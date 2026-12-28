@@ -428,13 +428,272 @@ function policyGuardAnswer(family: string, rawArgs: string | undefined): ServeRe
   return { family, ok: true, result: JSON.stringify(policyGuardRows(args)) };
 }
 
+interface ExitTaGuardArgs {
+  exit_order?: Array<{ name: string; tp_hit: boolean; ta_hit: boolean; loss_hit: boolean }>;
+  capital_exit?: Array<{ name: string; danger: boolean; confidence_pct: number }>;
+  loss_magnitude?: Array<{
+    name: string;
+    pnl_neg: boolean;
+    pnl_mag_cents: number;
+    floor_mag_cents: number;
+  }>;
+  dust_exit?: Array<{ name: string; dust_cents: number; mark_cents: number }>;
+  ta_exhausted?: Array<{
+    name: string;
+    rsi_overbought: boolean;
+    above_bb_upper: boolean;
+    macd_first_green: boolean;
+  }>;
+  ta_enter_blocked?: TaEnterCase[];
+  ta_income?: Array<{
+    name: string;
+    mark_c: number;
+    fees_c: number;
+    rewards_c: number;
+    pending_fees_c: number;
+    pending_rewards_c: number;
+  }>;
+  ta_outgo?: Array<{ name: string; deposit_c: number; rebalance_c: number; close_c: number }>;
+  ta_pnl?: Array<{
+    name: string;
+    mark_c: number;
+    fees_c: number;
+    rewards_c: number;
+    pending_fees_c: number;
+    pending_rewards_c: number;
+    deposit_c: number;
+    rebalance_c: number;
+    close_c: number;
+  }>;
+  ta_known?: Array<{
+    name: string;
+    mark_known: boolean;
+    pending_known: boolean;
+    overhead_known: boolean;
+    net_known: boolean;
+  }>;
+  ta_label?: Array<{ name: string; loss_c: number; known: boolean }>;
+  ta_nonnegative?: Array<{ name: string; known: boolean; loss_c: number }>;
+  ta_pnl_gate?: Array<{ name: string; known: boolean; loss_c: number }>;
+  ta_hold_ok?: Array<{ name: string; age_ms: number; min_hold_ms: number }>;
+  ta_rsi_trips?: Array<{ name: string; rsi: number; threshold: number }>;
+  ta_vote?: Array<{
+    name: string;
+    enabled: boolean;
+    hold_ok: boolean;
+    confluent: boolean;
+    pnl_ok: boolean;
+  }>;
+  ta_maturity_rt?: Array<{
+    name: string;
+    accrued_c: number;
+    roundtrip_c: number;
+    age_h: number;
+    fallback_h: number;
+  }>;
+  ta_maturity_dynamic?: Array<{
+    name: string;
+    accrued_c: number;
+    roundtrip_c: number;
+    age_h: number;
+    fallback_h: number;
+  }>;
+  ta_maturity_ge?: Array<{
+    name: string;
+    covered: boolean;
+    accrued_c: number;
+    roundtrip_c: number;
+    age_h: number;
+    fallback_h: number;
+    static_h: number;
+  }>;
+  ta_maturity_h?: Array<{
+    name: string;
+    floor_on: boolean;
+    accrued_c: number;
+    roundtrip_c: number;
+    age_h: number;
+    fallback_h: number;
+    static_h: number;
+  }>;
+  ta_signed_loss?: Array<{ name: string; net_neg: boolean; net_mag_c: number }>;
+  ta_pnl_gate_min?: Array<{
+    name: string;
+    known: boolean;
+    net_neg: boolean;
+    net_mag_c: number;
+    min_buffer_c: number;
+  }>;
+}
+
+function taRoundDiv(num: number, den: number): number {
+  return den === 0 ? 0 : Math.floor((num + Math.floor(den / 2)) / den);
+}
+
+function taMaturityRt(
+  accruedC: number,
+  roundtripC: number,
+  ageH: number,
+  fallbackH: number,
+): number {
+  return roundtripC === 0 ? fallbackH : taRoundDiv(roundtripC * ageH, accruedC);
+}
+
+function taMaturityDynamic(
+  accruedC: number,
+  roundtripC: number,
+  ageH: number,
+  fallbackH: number,
+): number {
+  return ageH === 0 ? fallbackH : taMaturityRt(accruedC, roundtripC, ageH, fallbackH);
+}
+
+function taMaturityGe(
+  covered: boolean,
+  accruedC: number,
+  roundtripC: number,
+  ageH: number,
+  fallbackH: number,
+  staticH: number,
+): number {
+  const dynamicH = taMaturityDynamic(accruedC, roundtripC, ageH, fallbackH);
+  return covered ? Math.max(staticH, dynamicH) : Math.max(staticH, fallbackH);
+}
+
+function taSignedLoss(netNeg: boolean, netMag: number): number {
+  return netNeg && 0 < netMag ? netMag : 0;
+}
+
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors every exit-ta-guards section.
 function taEnterAnswer(family: string, rawArgs: string | undefined): ServeResult {
-  const args = parseArgs<{ ta_enter_blocked?: TaEnterCase[] }>(rawArgs);
-  const rows = (args.ta_enter_blocked ?? []).map((c) => ({
-    family: "ta_enter_blocked",
-    name: c.name,
-    blocks: c.enabled && c.known && (c.extended_top || c.broken_support),
-  }));
+  const args = parseArgs<ExitTaGuardArgs>(rawArgs);
+  const rows = [
+    ...(args.exit_order ?? []).map((c) => ({
+      family: "exit_order",
+      name: c.name,
+      code: c.tp_hit ? 1 : c.ta_hit ? 2 : c.loss_hit ? 3 : 0,
+    })),
+    ...(args.capital_exit ?? []).map((c) => ({
+      family: "capital_exit",
+      name: c.name,
+      fires: c.danger,
+    })),
+    ...(args.loss_magnitude ?? []).map((c) => ({
+      family: "loss_magnitude",
+      name: c.name,
+      fires: c.pnl_neg && c.floor_mag_cents <= c.pnl_mag_cents,
+    })),
+    ...(args.dust_exit ?? []).map((c) => ({
+      family: "dust_exit",
+      name: c.name,
+      fires: 0 < c.dust_cents && c.mark_cents < c.dust_cents,
+    })),
+    ...(args.ta_exhausted ?? []).map((c) => ({
+      family: "ta_exhausted",
+      name: c.name,
+      fires: c.rsi_overbought && (c.above_bb_upper || c.macd_first_green),
+    })),
+    ...(args.ta_enter_blocked ?? []).map((c) => ({
+      family: "ta_enter_blocked",
+      name: c.name,
+      blocks: c.enabled && c.known && (c.extended_top || c.broken_support),
+    })),
+    ...(args.ta_income ?? []).map((c) => ({
+      family: "ta_income",
+      name: c.name,
+      income_c: c.mark_c + c.fees_c + c.rewards_c + (c.pending_fees_c + c.pending_rewards_c),
+    })),
+    ...(args.ta_outgo ?? []).map((c) => ({
+      family: "ta_outgo",
+      name: c.name,
+      outgo_c: c.deposit_c + (c.rebalance_c + c.close_c),
+    })),
+    ...(args.ta_pnl ?? []).map((c) => {
+      const income = c.mark_c + c.fees_c + c.rewards_c + (c.pending_fees_c + c.pending_rewards_c);
+      const outgo = c.deposit_c + (c.rebalance_c + c.close_c);
+      return {
+        family: "ta_pnl",
+        name: c.name,
+        gain_c: income > outgo ? income - outgo : 0,
+        loss_c: outgo > income ? outgo - income : 0,
+      };
+    }),
+    ...(args.ta_known ?? []).map((c) => ({
+      family: "ta_known",
+      name: c.name,
+      known: c.mark_known && c.pending_known && c.overhead_known && c.net_known,
+    })),
+    ...(args.ta_label ?? []).map((c) => ({
+      family: "ta_label",
+      name: c.name,
+      label: !c.known ? 0 : c.loss_c === 0 ? 2 : 1,
+    })),
+    ...(args.ta_nonnegative ?? []).map((c) => ({
+      family: "ta_nonnegative",
+      name: c.name,
+      nonnegative: c.known && c.loss_c === 0,
+    })),
+    ...(args.ta_pnl_gate ?? []).map((c) => ({
+      family: "ta_pnl_gate",
+      name: c.name,
+      passes: c.known && c.loss_c === 0,
+    })),
+    ...(args.ta_hold_ok ?? []).map((c) => ({
+      family: "ta_hold_ok",
+      name: c.name,
+      ok: c.min_hold_ms <= c.age_ms,
+    })),
+    ...(args.ta_rsi_trips ?? []).map((c) => ({
+      family: "ta_rsi_trips",
+      name: c.name,
+      trips: c.threshold < c.rsi,
+    })),
+    ...(args.ta_vote ?? []).map((c) => ({
+      family: "ta_vote",
+      name: c.name,
+      votes: c.enabled && c.hold_ok && c.confluent && c.pnl_ok,
+    })),
+    ...(args.ta_maturity_rt ?? []).map((c) => ({
+      family: "ta_maturity_rt",
+      name: c.name,
+      hours: taMaturityRt(c.accrued_c, c.roundtrip_c, c.age_h, c.fallback_h),
+    })),
+    ...(args.ta_maturity_dynamic ?? []).map((c) => ({
+      family: "ta_maturity_dynamic",
+      name: c.name,
+      hours: taMaturityDynamic(c.accrued_c, c.roundtrip_c, c.age_h, c.fallback_h),
+    })),
+    ...(args.ta_maturity_ge ?? []).map((c) => ({
+      family: "ta_maturity_ge",
+      name: c.name,
+      hours: taMaturityGe(c.covered, c.accrued_c, c.roundtrip_c, c.age_h, c.fallback_h, c.static_h),
+    })),
+    ...(args.ta_maturity_h ?? []).map((c) => ({
+      family: "ta_maturity_h",
+      name: c.name,
+      hours: c.floor_on
+        ? taMaturityGe(
+            c.roundtrip_c <= c.accrued_c,
+            c.accrued_c,
+            c.roundtrip_c,
+            c.age_h,
+            c.fallback_h,
+            c.static_h,
+          )
+        : c.static_h,
+    })),
+    ...(args.ta_signed_loss ?? []).map((c) => ({
+      family: "ta_signed_loss",
+      name: c.name,
+      loss_c: taSignedLoss(c.net_neg, c.net_mag_c),
+    })),
+    ...(args.ta_pnl_gate_min ?? []).map((c) => ({
+      family: "ta_pnl_gate_min",
+      name: c.name,
+      passes:
+        c.known && taSignedLoss(c.net_neg, c.net_mag_c) === 0 && c.min_buffer_c <= c.net_mag_c,
+    })),
+  ];
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 

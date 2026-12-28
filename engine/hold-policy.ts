@@ -36,109 +36,6 @@ import { liveCloseCostsUsd } from "./fee-capture.js";
  * exit (72h).
  */
 
-interface BreakEvenHoldInput {
-  readonly ageMs: number;
-  /** Fees this position has actually accrued (claimed + pending mark), USD. */
-  readonly accruedFeesUsd: number;
-  /** One round trip in USD (entry+exit swap, gas, harvest). */
-  readonly roundTripCostUsd: number;
-}
-
-/**
- * Time for the position's OWN realized fee rate to cover one round trip.
- * `null` when unmeasurable: age <= 0, no fees accrued yet, or no cost.
- *
- * Deliberately unbounded here — the caller clamps with `resolveExitMaturityMs`
- * so tests can assert the raw identity.
- */
-export function breakEvenHoldMs(input: BreakEvenHoldInput): number | null {
-  const { ageMs, accruedFeesUsd, roundTripCostUsd } = input;
-  if (!(ageMs > 0) || !(accruedFeesUsd > 0) || !(roundTripCostUsd > 0)) return null;
-  const hold = (roundTripCostUsd * ageMs) / accruedFeesUsd;
-  return Number.isFinite(hold) && hold > 0 ? hold : null;
-}
-
-interface ExitMaturityInput extends BreakEvenHoldInput {
-  /** Configured static gate (`MIN_YIELD_EXIT_AGE_MS`) — used when unknown. */
-  readonly fallbackMs: number;
-  /** Optional ceiling on the dynamic value (none by default). */
-  readonly capMs?: number | undefined;
-}
-
-/**
- * The age an economic EXIT must wait for: the break-even hold when the
- * position's realized fee rate is known, else the static fallback. No cap by
- * default — a cap would defeat the measurement.
- */
-export function resolveExitMaturityMs(input: ExitMaturityInput): number {
-  const fallback = Number.isFinite(input.fallbackMs) ? Math.max(0, input.fallbackMs) : 0;
-  const measured = breakEvenHoldMs(input);
-  if (measured === null) return fallback;
-  const capValue = input.capMs;
-  if (capValue === undefined || !Number.isFinite(capValue)) return measured;
-  return Math.min(measured, Math.max(0, capValue));
-}
-
-/**
- * Yield-regression predicate (BR9): a measured fee APR that fell below
- * `regressionPct` of the entry-time baseline marks dead capital. All three
- * conditions mirror live checkYieldRegressionExit: a positive entry
- * baseline (recorded at ENTER, measured prints only), a positive current
- * print, and a STRICT below-threshold decay. Lean twin: `yield_regression_fires`.
- */
-export function yieldRegressionFires(input: {
-  readonly entryAprPct: number | null;
-  readonly currentAprPct: number;
-  readonly regressionPct: number;
-}): boolean {
-  const entry = input.entryAprPct;
-  if (entry === null || !(entry > 0)) return false;
-  if (!(input.currentAprPct > 0)) return false;
-  return input.currentAprPct < entry * input.regressionPct;
-}
-
-interface TaMaturityFloorInput {
-  /** TA_EXHAUSTION_MATURITY_FLOOR master switch (default on live). */
-  readonly enabled: boolean;
-  readonly ageMs: number;
-  /** Cumulative claimed fees (+ pending mark, per caller) in USD. */
-  readonly accruedFeesUsd: number;
-  /** One modeled round trip in USD (liveCloseCostsUsd at current age). */
-  readonly roundTripCostUsd: number;
-  /** Static fallback gate (MIN_YIELD_EXIT_AGE_MS). */
-  readonly fallbackMs: number;
-  /** Configured static TA min-hold (TA_EXHAUSTION_MIN_HOLD_MS). */
-  readonly staticMinHoldMs: number;
-}
-
-/**
- * Effective TA min-hold after the dynamic maturity floor (extracted from
- * program.ts taPolicy so live and replay compose identically — BR8):
- * floor off → static. Floor on: the break-even hold binds ONLY once
- * accrued fees cover the round trip (cliff guard — below that the static
- * fallback governs, so near-zero earners don't get a 300h maturity longer
- * than the zero-fee fallback); the result never goes below the static hold.
- */
-export function resolveTaMaturityFloorMs(input: TaMaturityFloorInput): number {
-  // Sanitize both bounds: NaN must never propagate into a policy min-hold
-  // (a NaN comparison downstream silently disables the floor). Live config
-  // is validated, but hand-built replay configs are not.
-  const sanitize = (v: number): number => (Number.isFinite(v) ? Math.max(0, v) : 0);
-  const staticMs = sanitize(input.staticMinHoldMs);
-  const fallbackMs = sanitize(input.fallbackMs);
-  if (input.enabled !== true) return staticMs;
-  const maturityMs =
-    input.accruedFeesUsd >= input.roundTripCostUsd
-      ? resolveExitMaturityMs({
-          ageMs: input.ageMs,
-          accruedFeesUsd: input.accruedFeesUsd,
-          roundTripCostUsd: input.roundTripCostUsd,
-          fallbackMs,
-        })
-      : fallbackMs;
-  return Math.max(staticMs, maturityMs);
-}
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The three knobs that price one close: the exit-swap leg (fraction of the
@@ -167,35 +64,19 @@ export function economicExitRoundTripCostUsd(input: {
 }
 
 /**
- * The economic-EXIT maturity gate, extracted whole so live and replay run the
- * SAME composition: one modeled round trip at the configured close costs, the
- * break-even hold from this position's own fee rate, and the static fallback
- * when either side is unknown.
- *
- * Live computes this in `economicExitMature`; the replay kernel computes it
- * from the same inputs when a driver supplies close costs. A replay driver
- * without a cost model keeps its own verdict — a caller contract, not a
- * second policy.
+ * Yield-regression predicate (BR9): a measured fee APR that fell below
+ * `regressionPct` of the entry-time baseline marks dead capital. All three
+ * conditions mirror live checkYieldRegressionExit: a positive entry
+ * baseline (recorded at ENTER, measured prints only), a positive current
+ * print, and a STRICT below-threshold decay. Lean twin: `yield_regression_fires`.
  */
-export function economicExitMatureAt(input: {
-  readonly ageMs: number;
-  readonly accruedFeesUsd: number;
-  readonly positionSizeUsd: number;
-  readonly costs: CloseCostKnobs;
-  readonly fallbackMs: number;
+export function yieldRegressionFires(input: {
+  readonly entryAprPct: number | null;
+  readonly currentAprPct: number;
+  readonly regressionPct: number;
 }): boolean {
-  const ageMs = Math.max(input.ageMs, 0);
-  return (
-    ageMs >=
-    resolveExitMaturityMs({
-      ageMs,
-      accruedFeesUsd: input.accruedFeesUsd,
-      roundTripCostUsd: economicExitRoundTripCostUsd({
-        positionSizeUsd: input.positionSizeUsd,
-        ageMs,
-        costs: input.costs,
-      }),
-      fallbackMs: input.fallbackMs,
-    })
-  );
+  const entry = input.entryAprPct;
+  if (entry === null || !(entry > 0)) return false;
+  if (!(input.currentAprPct > 0)) return false;
+  return input.currentAprPct < entry * input.regressionPct;
 }

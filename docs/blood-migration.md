@@ -59,7 +59,7 @@ output columns are not consumed by any production call site.
 
 | Primary family | Wired at call site | Unwired subkernels |
 | --- | --- | --- |
-| `exit-ta-guards` | `ta_enter_blocked` | `exit_order`, `capital_exit`, `loss_magnitude_fires`, `dust_exit_fires`, `ta_exhausted`, `ta_income_c`, `ta_outgo_c`, `ta_gain_c`, `ta_loss_c`, `ta_known`, `ta_label`, `ta_nonnegative`, `ta_pnl_gate`, `ta_hold_ok`, `ta_rsi_trips`, `ta_vote`, `ta_maturity_rt_h`, `ta_maturity_dynamic_h`, `ta_maturity_ge`, `ta_maturity_h`, `ta_signed_loss_c`, `ta_pnl_gate_min` |
+| `exit-ta-guards` | `ta_enter_blocked`, `capital_exit`, `loss_magnitude_fires`, `dust_exit_fires`, `ta_exhausted`, `ta_income_c`, `ta_outgo_c`, `ta_gain_c`, `ta_loss_c`, `ta_known`, `ta_label`, `ta_nonnegative`, `ta_pnl_gate`, `ta_hold_ok`, `ta_rsi_trips`, `ta_vote`, `ta_maturity_rt_h`, `ta_maturity_dynamic_h`, `ta_maturity_ge`, `ta_maturity_h`, `ta_signed_loss_c`, `ta_pnl_gate_min` | `exit_order` (pure precedence spec; intentionally not wired — see the family header) |
 | `entry-band` | band-fit `cases`, `funded_bounds`, `oor_side` | — |
 | `downtrend-guard` | `combined`, `chart`, `mcap` | — |
 | `runner-guards` | `runner_provenance`, `scale_in_band`, `scale_in_topup`, `net_bleed_range`, `falling_knife` | — |
@@ -97,12 +97,9 @@ subkernels in primary families were wired through the shared primary path
   synchronous provenance-string predicate threaded through dozens of sync
   gate/sizing call sites, outside an integer-exact asynchronous surface.
 - `exit-ta-guards`: every subkernel other than the already-primary
-  `ta_enter_blocked` stays TypeScript in this batch. The production/replay
-  quantized `decidePool` path is synchronous, and the TA P&L/maturity
-  subkernels consume float USD/ms projections (cents/hour quantization is
-  lossy at the call boundary); the boolean vote subkernels sit behind the same
-  synchronous vote. They remain documented in the table above as the next
-  candidate when the quantized path gains an async seam.
+  `ta_enter_blocked` stayed TypeScript in batch 22. The remaining 21 were
+  wired in batch 27 (below); `exit_order` remains the documented pure
+  precedence spec.
 
 **Subkernel follow-up — cheap unwired subkernel wiring (2026-12-28).**
 The cheap unwired subkernels remaining after batch 22 were wired through the
@@ -2031,6 +2028,58 @@ protective checks. The frozen fixtures and oracle
 (`native/blood/fixtures/trailing-tp-cases.json`,
 `scripts/blood/oracle-trailing-tp.ts`) are unchanged and the test serve shim
 answers the family.
+
+**Phase 4 batch 27 — `exit-ta-guards` remaining subkernels wired (2026-12-28).**
+All 21 remaining fixture-covered `exit-ta-guards` subkernels now dispatch
+through the shared primary batch path (`runBloodKernelBatchPrimary`) from
+`engine/blood-exit-ta-guard-kernels.ts`, regardless of
+`PRISM_BLOOD_KERNEL_WORKER` / `PRISM_BLOOD_KERNEL_SHADOW`, with no production
+TypeScript twin (`exit_order` remains the documented pure precedence spec, not
+wired into `checkDeterministicExits`). Quantization contract at the host
+edge: money in integer micro-USD (cash-flow accounting and gates), RSI in
+micro-points (RSI rounds up, threshold down so the strict compare keeps every
+float overbought), hold times in microseconds, maturity in whole seconds with
+money in whole cents. The host keeps the float indicator projection
+(RSI(2)/Bollinger/MACD) and the float close-cost model only.
+
+- **Wired call sites and per-gate failure policy (fail SAFE unless noted):**
+  - TA vote (`ta_exhausted`/`ta_hold_ok`/`ta_rsi_trips`/`ta_vote`) and
+    projected P&L (`ta_known`/`ta_income`/`ta_outgo`/`ta_pnl`): live exit
+    preflight and `maybeTaExhaustionExitKernel`, plus the P&L gate
+    (`ta_label`/`ta_nonnegative`/`ta_pnl_gate`/`ta_pnl_gate_min`/
+    `ta_signed_loss`) in `engine/cycle/ta-profit-floor-kernels.ts`. Failure
+    returns no EXIT.
+  - TA maturity floor (`ta_maturity_rt`/`_dynamic`/`_ge`/`_h`): live
+    `taPolicy` in `engine/cycle/live-exit-evaluation.ts` and the generic
+    economic-EXIT maturity (`ta_maturity_dynamic_h`) on the same live path;
+    a disabled floor passes the static hold through without dispatch. Failure
+    marks the gate immature/unavailable → no TA/economic EXIT.
+  - Loss-magnitude floor (`loss_magnitude_fires`): live exit loss cap,
+    watchdog loss cap and the rebalance ordering guard / maker-unwind input.
+    Failure is fail CLOSED (breached) — capital protection is never disabled.
+  - Dust cleanup (`dust_exit_fires`): live exit dust gate. Failure is fail
+    SAFE (no dust exit).
+  - Capital EXIT precedence (`capital_exit`): `live-decision-risk.ts`
+    precomputes the verdict into `RiskCapitalExitOverrides.exitPriorityApproved`
+    (`evaluateRisk` gate 1); sync callers without an override keep the action
+    check. Failure is fail OPEN toward EXIT approval.
+- **Retired production twins:** `isTaExhausted`, `taExhaustionNetPnlUsd`,
+  `taExhaustionVote` (moved to `engine/ta-exhaustion-replay.ts`),
+  `resolveExitMaturityMs`/`resolveTaMaturityFloorMs`/`breakEvenHoldMs`/
+  `economicExitMatureAt` (moved to `engine/hold-policy-replay.ts`),
+  `isPositionLossCapBreached`/`capExitBeforeVolatility` (moved to
+  `engine/position-loss-cap-replay.ts`) and `isDustExit` (moved to
+  `scripts/blood/oracle-exit-ta-guards.ts`). The frozen synchronous replay
+  copies serve offline `decide-pool`/backtest and parity only.
+- **Frozen fixtures/parity unchanged:** `native/blood/fixtures/exit-ta-guard-cases.json`
+  and `scripts/blood/parity-exit-ta-guards.ts` still validate every family
+  row; the test serve shim answers all 22 sections;
+  `bench/blood-exit-ta-guards-primary.test.ts` pins flags-off dispatch,
+  quantization boundaries and each failure policy.
+- **Skipped:** `exit_order` (spec-only kernel by design); the float RSI/
+  Bollinger/MACD indicator math and the modeled close-cost formulas stay
+  TypeScript host projections; synchronous offline replay keeps the frozen
+  replay modules above.
 
 ### The gate and its shape
 

@@ -33,13 +33,16 @@ import {
   dipOffsetBinsForPct,
 } from "../engine/strategy-service.js";
 import {
-  isTaExhausted,
-  taExhaustionNetPnlUsd,
   taExhaustionReasoning,
   taExhaustionSignals,
-  taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
 } from "../engine/ta-exhaustion.js";
+import {
+  replayIsTaExhausted as isTaExhausted,
+  replayTaExhaustionLabel,
+  replayTaExhaustionNetPnlUsd as taExhaustionNetPnlUsd,
+  replayTaExhaustionVote as taExhaustionVote,
+} from "../engine/ta-exhaustion-replay.js";
 import {
   frozenTaExhaustionEffectiveMinNetUsd as taExhaustionEffectiveMinNetUsd,
   frozenTaExhaustionPnlGateSatisfied as taExhaustionPnlGateSatisfied,
@@ -142,11 +145,8 @@ import {
   isHighVolatilityPriceBpsMilliOracle as isHighVolatilityPriceBpsMilli,
   volatilityPriceBpsMilliOracle as volatilityPriceBpsMilli,
 } from "../scripts/blood/oracle-config-units.js";
-import {
-  resolveExitMaturityMs,
-  resolveTaMaturityFloorMs,
-  yieldRegressionFires,
-} from "../engine/hold-policy.js";
+import { yieldRegressionFires } from "../engine/hold-policy.js";
+import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../engine/hold-policy-replay.js";
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { rebaseAfterEconomicRebalance, trackPositionPeak } from "../ops/backtest.js";
 import {
@@ -566,7 +566,7 @@ function tsTaGate(netUsd: number): boolean {
 function tsTaLabelCode(netUsd: number): number {
   const signals = taExhaustionSignals(TA_TRIGGER_CLOSES);
   if (signals === null) throw new Error("trigger fixture must produce signals");
-  const reasoning = taExhaustionReasoning(signals, netUsd);
+  const reasoning = taExhaustionReasoning(signals, netUsd, replayTaExhaustionLabel(netUsd));
   if (reasoning.includes("P&L unknown")) return 0;
   return reasoning.includes("profit-exhaustion") ? 2 : 1;
 }

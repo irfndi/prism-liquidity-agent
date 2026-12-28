@@ -12,16 +12,19 @@ import {
   computeBollingerUpper,
   computeMacdHistogram,
   computeRsi2,
-  isTaExhausted,
   resolveTaExhaustionPolicy,
-  taExhaustionNetPnlUsd,
   taExhaustionReasoning,
   taExhaustionSignals,
-  taExhaustionVote,
   TA_EXHAUSTION_DEFAULT_POLICY,
   type TaExhaustionPolicy,
   type TaExhaustionExitInput,
 } from "../engine/ta-exhaustion.js";
+import {
+  replayIsTaExhausted as isTaExhausted,
+  replayTaExhaustionLabel,
+  replayTaExhaustionNetPnlUsd as taExhaustionNetPnlUsd,
+  replayTaExhaustionVote as taExhaustionVote,
+} from "../engine/ta-exhaustion-replay.js";
 import { evaluateTaProfitFloorKernel } from "../engine/blood-ta-profit-floor-kernels.js";
 import { maybeTaExhaustionExitKernel } from "../engine/cycle/ta-profit-floor-kernels.js";
 
@@ -67,21 +70,25 @@ describe("TA-exhaustion reasoning is P&L-honest (#237)", () => {
   if (signals === null) throw new Error("trigger fixture must produce signals");
 
   it("labels a non-negative projected P&L as profit-exhaustion with the net figure", () => {
-    const reasoning = taExhaustionReasoning(signals, 2.95);
+    const reasoning = taExhaustionReasoning(signals, 2.95, replayTaExhaustionLabel(2.95));
     expect(reasoning).toContain("profit-exhaustion");
     expect(reasoning).toContain("projected +$2.95");
     expect(reasoning).toContain("net of modeled close costs");
   });
 
   it("never labels a losing exit as profit-exhaustion", () => {
-    const reasoning = taExhaustionReasoning(signals, -0.36);
+    const reasoning = taExhaustionReasoning(signals, -0.36, replayTaExhaustionLabel(-0.36));
     expect(reasoning).not.toContain("profit-exhaustion");
     expect(reasoning).toContain("losing position");
     expect(reasoning).toContain("projected -$0.36");
   });
 
   it("reports unknown P&L as unknown instead of claiming either sign", () => {
-    const reasoning = taExhaustionReasoning(signals, Number.NaN);
+    const reasoning = taExhaustionReasoning(
+      signals,
+      Number.NaN,
+      replayTaExhaustionLabel(Number.NaN),
+    );
     expect(reasoning).not.toContain("profit-exhaustion");
     expect(reasoning).toContain("P&L unknown");
   });
@@ -90,7 +97,7 @@ describe("TA-exhaustion reasoning is P&L-honest (#237)", () => {
     const custom = taExhaustionSignals(TRIGGER_CLOSES, 95);
     if (custom === null) throw new Error("trigger fixture must produce signals");
     expect(custom.rsiOverbought).toBe(true);
-    expect(taExhaustionReasoning(custom, 1)).toContain("> 95");
+    expect(taExhaustionReasoning(custom, 1, replayTaExhaustionLabel(1))).toContain("> 95");
   });
 });
 
@@ -304,7 +311,11 @@ describe("TA indicator primitives", () => {
   it("reasoning names the MACD leg when BB-upper is not the trigger", () => {
     const signals = taExhaustionSignals(TRIGGER_CLOSES);
     if (signals === null) throw new Error("trigger fixture must produce signals");
-    const reasoning = taExhaustionReasoning({ ...signals, aboveBbUpper: false }, 1);
+    const reasoning = taExhaustionReasoning(
+      { ...signals, aboveBbUpper: false },
+      1,
+      replayTaExhaustionLabel(1),
+    );
     expect(reasoning).toContain("first-green MACD histogram");
     expect(reasoning).not.toContain("close above BB-upper");
   });

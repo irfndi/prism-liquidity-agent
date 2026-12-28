@@ -28,7 +28,7 @@ import {
   type MakerUnwindOorSide,
   type MakerUnwindVerdict,
 } from "../maker-unwind.js";
-import { isPositionLossCapBreached } from "../position-loss-cap.js";
+import { evaluateLossMagnitudeKernel } from "../blood-exit-ta-guard-kernels.js";
 import { evaluateMakerUnwindKernel, type ExitKernelDeps } from "./blood-exit-pipeline.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { rebalanceDirectionOkKernel } from "../blood-policy-kernels.js";
@@ -56,7 +56,7 @@ import {
 import { netBleedInRangeKernel, solBidFillKernel } from "../blood-entry-kernels.js";
 import { staleReadHoldReasoning } from "../stale-position-read.js";
 import {
-  capExitBeforeVolatility,
+  positionLossCapReasoning,
   resolveEffectiveMaxPositionLossPct,
 } from "../position-loss-cap.js";
 import {
@@ -353,6 +353,7 @@ function makerUnwindPositionSizeUsd(facts: MakerUnwindWiringFacts): number {
 function makerUnwindInputFor(
   facts: MakerUnwindWiringFacts,
   oorSide: MakerUnwindOorSide,
+  lossCapBreached: boolean,
 ): MakerUnwindInput {
   return {
     oorSide,
@@ -371,13 +372,7 @@ function makerUnwindInputFor(
     relistGasCostUsd: facts.relistGasCostUsd,
     unwindStartedAtMs: facts.unwindStartedAtMs,
     nowMs: facts.nowMs,
-    lossCapBreached: isPositionLossCapBreached({
-      depositedUsd: facts.depositedUsd,
-      currentValueUsd: facts.currentValueUsd,
-      cumulativeFeesClaimedUsd: facts.cumulativeFeesClaimedUsd,
-      cumulativeRewardsClaimedUsd: facts.cumulativeRewardsClaimedUsd,
-      maxLossPct: facts.maxPositionLossPct,
-    }),
+    lossCapBreached,
   };
 }
 
@@ -450,8 +445,18 @@ async function makerUnwindPolicyVerdict(
   oorSide: MakerUnwindOorSide,
   deps: ExitKernelDeps,
 ): Promise<MakerUnwindVerdict> {
+  const lossCapBreached = await evaluateLossMagnitudeKernel(
+    {
+      depositedUsd: facts.depositedUsd,
+      currentValueUsd: facts.currentValueUsd,
+      cumulativeFeesClaimedUsd: facts.cumulativeFeesClaimedUsd,
+      cumulativeRewardsClaimedUsd: facts.cumulativeRewardsClaimedUsd,
+      maxLossPct: facts.maxPositionLossPct,
+    },
+    deps,
+  );
   return evaluateMakerUnwindKernel(
-    makerUnwindInputFor(facts, oorSide),
+    makerUnwindInputFor(facts, oorSide, lossCapBreached),
     makerUnwindPolicyConfig(facts),
     deps,
   );
@@ -777,20 +782,25 @@ export function installRebalanceEvaluationHelpers(
     }
     return Effect.gen(function* () {
       if (rt.config.exitLossCapOrderGuardEnabled === true) {
-        const capOrder = capExitBeforeVolatility({
+        const markUsable =
+          !frame.isStaleRead(pos) && (frame.poolStateFresh || pos.valueMarkKnown === true);
+        const lossInput = {
           depositedUsd: pos.depositedUsd,
           currentValueUsd: pos.currentValueUsd,
           cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
           cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
           maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
-          markUsable:
-            !frame.isStaleRead(pos) && (frame.poolStateFresh || pos.valueMarkKnown === true),
-        });
-        if (capOrder.kind === "loss-cap") {
+        };
+        const breached = yield* failOpenPromise(
+          "live-rebalance.loss-cap-order-blood",
+          () => evaluateLossMagnitudeKernel(lossInput, { pool: frame.poolAddress }),
+          () => true,
+        );
+        if (markUsable && breached) {
           logger.info(
             `[loss-cap-order] ${frame.poolAddress} (${pos.positionId}) — loss cap preempts drift-volatility exit (σ=${frame.volatilityStddev.toFixed(2)}, drift=${(driftPct * 100).toFixed(0)}%)`,
           );
-          return frame.conf1PositionExit(pos, capOrder.reasoning);
+          return frame.conf1PositionExit(pos, positionLossCapReasoning(lossInput));
         }
       }
       if (!frame.volatilitySignalVerified(pos)) {

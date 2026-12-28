@@ -90,6 +90,7 @@ import type { ValuedBinUsd } from "../fee-capture.js";
 import type { PaperLadderSplit } from "../paper-ledger.js";
 import type { RiskContext, RiskResult } from "../services.js";
 import { resolveStopLossOverride } from "./capital-exit-kernels.js";
+import { evaluateCapitalExitKernel } from "../blood-exit-ta-guard-kernels.js";
 import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
@@ -130,9 +131,30 @@ function resolveDecisionRiskResult(
     if (decision.action === "HOLD") {
       return { approved: true, reason: "HOLD — no execution; risk gates skipped" };
     }
-    const capitalExit = yield* resolveStopLossOverride(rt.config.stopLossPct, decision, riskCtx, {
-      pool: decision.poolAddress,
-    });
+    const stopLossOverride = yield* resolveStopLossOverride(
+      rt.config.stopLossPct,
+      decision,
+      riskCtx,
+      {
+        pool: decision.poolAddress,
+      },
+    );
+    // Blood `exit-ta-guards` `capital_exit`: EXIT approval precedence (the
+    // confidence argument is accepted and dropped). Fail OPEN toward EXIT
+    // approval: an unavailable kernel never blocks capital protection.
+    const exitPriorityApproved = yield* failOpenPromise(
+      "cycle.capital-exit-priority-blood",
+      () =>
+        evaluateCapitalExitKernel(
+          {
+            danger: decision.action === "EXIT",
+            confidencePct: Number.isFinite(decision.confidence) ? decision.confidence * 100 : 0,
+          },
+          { pool: decision.poolAddress },
+        ),
+      () => decision.action === "EXIT",
+    );
+    const capitalExit = { ...stopLossOverride, exitPriorityApproved };
     const deploysFreshCapital =
       decision.action === "ENTER" ||
       (decision.action === "REBALANCE" && decision.rebalanceParams?.topUp !== undefined);

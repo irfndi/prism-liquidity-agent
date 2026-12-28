@@ -543,11 +543,6 @@ export function buildW15ExitReasoning(
   );
 }
 
-/** Dust-cleanup EXIT gate: REAL mark below the dust threshold. */
-export function isDustExit(dustExitUsd: number | undefined, currentValueUsd: number): boolean {
-  return (dustExitUsd ?? 0) > 0 && currentValueUsd < (dustExitUsd ?? 0);
-}
-
 /** Dust-cleanup EXIT reasoning. */
 export function buildDustExitReasoning(
   currentValueUsd: number,

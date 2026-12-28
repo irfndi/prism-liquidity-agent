@@ -5,24 +5,30 @@
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { isPositionLossCapBreached } from "../../engine/position-loss-cap.js";
-import { isDustExit } from "../../engine/cycle/program-policy.js";
+import { replayIsPositionLossCapBreached as isPositionLossCapBreached } from "../../engine/position-loss-cap-replay.js";
+import { oracleIsDustExit as isDustExit } from "./oracle-exit-ta-guards.js";
 import { evaluateRisk, type RiskConfig } from "../../engine/risk-service.js";
 import type { RiskContext } from "../../engine/services.js";
 import type { ActionType, AgentDecision } from "../../engine/types.js";
 import {
   TA_EXHAUSTION_DEFAULT_POLICY,
-  isTaExhausted,
-  taExhaustionNetPnlUsd,
   taExhaustionReasoning,
   taExhaustionSignals,
-  taExhaustionVote,
 } from "../../engine/ta-exhaustion.js";
+import {
+  replayIsTaExhausted as isTaExhausted,
+  replayTaExhaustionLabel,
+  replayTaExhaustionNetPnlUsd as taExhaustionNetPnlUsd,
+  replayTaExhaustionVote as taExhaustionVote,
+} from "../../engine/ta-exhaustion-replay.js";
 import {
   frozenMaybeTaExhaustionExit,
   frozenTaExhaustionPnlGateSatisfied,
 } from "./oracle-ta-profit-floor.js";
-import { resolveExitMaturityMs, resolveTaMaturityFloorMs } from "../../engine/hold-policy.js";
+import {
+  resolveExitMaturityMs,
+  resolveTaMaturityFloorMs,
+} from "../../engine/hold-policy-replay.js";
 import {
   cashflowIncomeCents,
   cashflowNetCents,
@@ -486,7 +492,7 @@ function taLabelExpect(c: TaLabelCase): number {
   const signals = taExhaustionSignals(TA_TRIGGER_CLOSES);
   if (signals === null) throw new Error("TA trigger fixture must produce signals");
   const netUsd = c.known ? (c.loss_c === 0 ? 0 : -(c.loss_c / 100)) : Number.NaN;
-  const reasoning = taExhaustionReasoning(signals, netUsd);
+  const reasoning = taExhaustionReasoning(signals, netUsd, replayTaExhaustionLabel(netUsd));
   if (reasoning.includes("P&L unknown")) return 0;
   return reasoning.includes("profit-exhaustion") ? 2 : 1;
 }

@@ -6,7 +6,7 @@
 // cash-flow argument shape on both sides of the gate, so the generator's
 // expected values and the parity checker's stale-fixture oracle cannot drift
 // apart.
-import { taExhaustionNetPnlUsd } from "../../engine/ta-exhaustion.js";
+import { replayTaExhaustionNetPnlUsd as taExhaustionNetPnlUsd } from "../../engine/ta-exhaustion-replay.js";
 
 export interface Cashflow {
   readonly mark_c: number;

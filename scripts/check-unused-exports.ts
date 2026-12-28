@@ -109,6 +109,14 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "Blood-primary positive-PnL-floored trailing take-profit kernel dispatch + hard profit-floor constant (wired by the exit evaluation and risk watchdog; parity/telemetry surface)",
   ],
   [
+    "engine/hold-policy-replay.ts",
+    "frozen synchronous hold-policy replay oracle for the retired exit-ta-guards maturity twins (offline backtest + parity/test surface)",
+  ],
+  [
+    "engine/position-loss-cap-replay.ts",
+    "frozen synchronous position-loss-cap replay oracle for the retired exit-ta-guards loss-magnitude twin (ordering tests + parity surface)",
+  ],
+  [
     "engine/maker-unwind.ts",
     "normal-lane maker-unwind config and verdict types (Blood primary; Lean/Blood parity surface)",
   ],
