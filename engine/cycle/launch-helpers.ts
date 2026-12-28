@@ -11,7 +11,11 @@ import type { PoolState } from "../types.js";
 import { isAprSelfOutlier } from "../regime-gate.js";
 import type { VolumeSpikeResult } from "../hot-window.js";
 import * as Effect from "effect/Effect";
-import { estimateEntrySolLamportsKernel } from "../wallet-reserve-kernels.js";
+import { failOpenPromise } from "../promise-seam.js";
+import {
+  estimateEntrySolLamportsKernel,
+  WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
+} from "../wallet-reserve-kernels.js";
 
 /** Measured-APR self-outlier flag for runner classification. */
 export function resolveRunnerAprOutlier(
@@ -104,16 +108,19 @@ export function resolveScaleInSolCost(
   deps: Parameters<typeof estimateEntrySolLamportsKernel>[1] = {},
 ): Effect.Effect<bigint, never> {
   if (!solFundedEntryMode) return Effect.succeed(0n);
-  return Effect.promise(() =>
-    estimateEntrySolLamportsKernel(
-      {
-        positionSizeUsd: topUpUsd,
-        solPriceUsd,
-        poolHasSolLeg,
-        solFunded: true,
-      },
-      deps,
-    ),
+  return failOpenPromise(
+    "cycle.scale-in-sol-cost",
+    () =>
+      estimateEntrySolLamportsKernel(
+        {
+          positionSizeUsd: topUpUsd,
+          solPriceUsd,
+          poolHasSolLeg,
+          solFunded: true,
+        },
+        deps,
+      ),
+    () => WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
   );
 }
 

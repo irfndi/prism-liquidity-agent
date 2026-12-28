@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import { ENTRY_SIZE_FLOOR_USD } from "../entry-sizing.js";
 import { fitEntrySizeToSolBudget } from "../entry-sol-budget.js";
+import { failOpenPromise } from "../promise-seam.js";
 import {
   estimateEntrySolLamportsKernel,
   WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
@@ -37,24 +38,28 @@ export function resizeEnterToFreeSol(input: {
   readonly minEntryLamports?: bigint | undefined;
   readonly wrapBufferLamports?: bigint | undefined;
 }): Effect.Effect<{ readonly sizeUsd: number; readonly lamports: bigint } | null, never> {
-  return Effect.promise(async () => {
-    const sizeUsd = await fitEntrySizeToSolBudget({
-      ...input,
-      solFunded: true,
-      minSizeUsd: input.minSizeUsd ?? ENTRY_SIZE_FLOOR_USD,
-    });
-    // `fitEntrySizeToSolBudget` returns the desired size verbatim only when it
-    // already fits; a distinct (even micro-equal) fitted size is a genuine resize.
-    if (sizeUsd === null || sizeUsd === input.desiredSizeUsd) return null;
-    const lamports = await estimateEntrySolLamportsKernel({
-      positionSizeUsd: sizeUsd,
-      solPriceUsd: input.solPriceUsd,
-      poolHasSolLeg: input.poolHasSolLeg,
-      solFunded: true,
-      minEntryLamports: input.minEntryLamports,
-      wrapBufferLamports: input.wrapBufferLamports,
-    });
-    if (lamports === WALLET_RESERVE_FAIL_CLOSED_LAMPORTS) return null;
-    return { sizeUsd, lamports };
-  });
+  return failOpenPromise(
+    "cycle.sol-budget-resize",
+    async () => {
+      const sizeUsd = await fitEntrySizeToSolBudget({
+        ...input,
+        solFunded: true,
+        minSizeUsd: input.minSizeUsd ?? ENTRY_SIZE_FLOOR_USD,
+      });
+      // `fitEntrySizeToSolBudget` returns the desired size verbatim only when it
+      // already fits; a distinct (even micro-equal) fitted size is a genuine resize.
+      if (sizeUsd === null || sizeUsd === input.desiredSizeUsd) return null;
+      const lamports = await estimateEntrySolLamportsKernel({
+        positionSizeUsd: sizeUsd,
+        solPriceUsd: input.solPriceUsd,
+        poolHasSolLeg: input.poolHasSolLeg,
+        solFunded: true,
+        minEntryLamports: input.minEntryLamports,
+        wrapBufferLamports: input.wrapBufferLamports,
+      });
+      if (lamports === WALLET_RESERVE_FAIL_CLOSED_LAMPORTS) return null;
+      return { sizeUsd, lamports };
+    },
+    () => null,
+  );
 }
