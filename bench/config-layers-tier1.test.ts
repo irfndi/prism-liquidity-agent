@@ -42,12 +42,12 @@ async function loadStrictConfig(env: Record<string, string | undefined>) {
 }
 
 describe("T1-7 ladder topology", () => {
-  it("derives two ladder slots from the Tier 0 switch with a one-slot fallback", () => {
+  it("derives two ladder slots from the Tier 0 switch with a one-slot fallback", async () => {
     expect(deriveLadderSlots(false)).toBe(1);
     expect(deriveLadderSlots(true)).toBe(2);
   });
 
-  it("shares one gate fallback: derived slots when absent, matching the loader default", () => {
+  it("shares one gate fallback: derived slots when absent, matching the loader default", async () => {
     expect(effectiveMaxPositionsPerPool(undefined, false)).toBe(1);
     expect(effectiveMaxPositionsPerPool(undefined, true)).toBe(2);
     expect(effectiveMaxPositionsPerPool(1, true)).toBe(1);
@@ -95,8 +95,8 @@ describe("T1-7 ladder topology", () => {
     expect(explicitThree.maxPositionsPerPool).toBe(3);
   });
 
-  it("shows the derived slots with T1-7 provenance", () => {
-    const rows = buildShowRows(
+  it("shows the derived slots with T1-7 provenance", async () => {
+    const rows = await buildShowRows(
       {
         ...showBase(),
         prismToml: new Map([["LADDER_ENABLED", "true"]]),
@@ -115,8 +115,8 @@ describe("T1-7 ladder topology", () => {
     });
   });
 
-  it("lets an explicit layer override the derived ladder slots", () => {
-    const overridden = buildShowRows(
+  it("lets an explicit layer override the derived ladder slots", async () => {
+    const overridden = await buildShowRows(
       {
         ...showBase(),
         prismToml: new Map([["LADDER_ENABLED", "true"]]),
@@ -130,8 +130,8 @@ describe("T1-7 ladder topology", () => {
     expect(overridden[0]?.provenance?.derived).toBeNull();
   });
 
-  it("reports no derived slots when the ladder switch is off", () => {
-    const off = buildShowRows(
+  it("reports no derived slots when the ladder switch is off", async () => {
+    const off = await buildShowRows(
       {
         ...showBase(),
         prismToml: new Map([["LADDER_ENABLED", "false"]]),
@@ -145,7 +145,7 @@ describe("T1-7 ladder topology", () => {
 });
 
 describe("T1-2 derived min-ticket percentage floor", () => {
-  it("derives 0.001 only when Tier 0 is active, with 0 as the legacy fallback", () => {
+  it("derives 0.001 only when Tier 0 is active, with 0 as the legacy fallback", async () => {
     expect(deriveMinEntrySizePct(false)).toBe(0);
     expect(deriveMinEntrySizePct(true)).toBe(0.001);
   });
@@ -172,8 +172,8 @@ describe("T1-2 derived min-ticket percentage floor", () => {
     expect(explicitZero.minEntrySizePct).toBe(0);
   });
 
-  it("shows the derived min-ticket percentage with T1-2 provenance when prism.toml is present", () => {
-    const rows = buildShowRows(
+  it("shows the derived min-ticket percentage with T1-2 provenance when prism.toml is present", async () => {
+    const rows = await buildShowRows(
       {
         ...showBase(),
         prismToml: new Map([["PAPER_TRADING", "true"]]),
@@ -191,8 +191,8 @@ describe("T1-2 derived min-ticket percentage floor", () => {
     });
   });
 
-  it("reports no derived percentage when no Tier 0 layer is present", () => {
-    const rows = buildShowRows(showBase(), "MIN_ENTRY_SIZE_PCT", true);
+  it("reports no derived percentage when no Tier 0 layer is present", async () => {
+    const rows = await buildShowRows(showBase(), "MIN_ENTRY_SIZE_PCT", true);
     expect(rows[0]?.source).toBeNull();
     expect(rows[0]?.provenance?.derived).toBeNull();
   });
@@ -232,7 +232,7 @@ describe("T1-6 round-trip-cost thresholds", () => {
     gasAwareMinDaysOfFeesPaidAhead: 3,
   };
 
-  it("never derives below the static floor", () => {
+  it("never derives below the static floor", async () => {
     const derived = deriveRoundTripThresholds(floors, {
       positionSizeUsd: 500,
       swapCostPct: 0.005,
@@ -276,8 +276,8 @@ describe("T1-6 round-trip-cost thresholds", () => {
     expect(explicit.expectedProfitMinNetUsd).toBe(1);
   });
 
-  it("shows T1-6 provenance for derived thresholds when prism.toml is present", () => {
-    const rows = buildShowRows(
+  it("shows T1-6 provenance for derived thresholds when prism.toml is present", async () => {
+    const rows = await buildShowRows(
       {
         ...showBase(),
         prismToml: new Map([["PAPER_TRADING", "true"]]),
@@ -292,13 +292,13 @@ describe("T1-6 round-trip-cost thresholds", () => {
       rule: "T1-6",
       fallback: false,
     });
-    const legacy = buildShowRows(showBase(), "EXPECTED_PROFIT_MIN_NET_USD", true);
+    const legacy = await buildShowRows(showBase(), "EXPECTED_PROFIT_MIN_NET_USD", true);
     expect(legacy[0]?.provenance?.derived).toBeNull();
   });
 });
 
 describe("T1-8 per-lane TVL floor inheritance", () => {
-  it("takes the higher of the Tier 0 floor and the lane absolute minimum", () => {
+  it("takes the higher of the Tier 0 floor and the lane absolute minimum", async () => {
     expect(deriveLaneMinTvlUsd(50_000, 5_000)).toBe(50_000);
     expect(deriveLaneMinTvlUsd(10_000, 1_000_000)).toBe(1_000_000);
     expect(deriveLaneMinTvlUsd(0, 500)).toBe(500);
@@ -330,8 +330,8 @@ describe("T1-8 per-lane TVL floor inheritance", () => {
     expect(explicit.marketScanMinTvlUsd).toBe(600_000 / 10);
   });
 
-  it("shows T1-8 provenance for a derived lane floor", () => {
-    const rows = buildShowRows(
+  it("shows T1-8 provenance for a derived lane floor", async () => {
+    const rows = await buildShowRows(
       {
         ...showBase(),
         prismToml: new Map([["PAPER_TRADING", "true"]]),
@@ -346,13 +346,13 @@ describe("T1-8 per-lane TVL floor inheritance", () => {
       inputs: { minPoolTvlUsd: 50_000, laneAbsoluteMinimum: 5_000 },
       fallback: false,
     });
-    const legacy = buildShowRows(showBase(), "LAUNCH_SCAN_MIN_TVL_USD", true);
+    const legacy = await buildShowRows(showBase(), "LAUNCH_SCAN_MIN_TVL_USD", true);
     expect(legacy[0]?.provenance?.derived).toBeNull();
   });
 });
 
 describe("T1-9 scan topology derivation", () => {
-  it("clamps derived top-K and page size to their documented bounds", () => {
+  it("clamps derived top-K and page size to their documented bounds", async () => {
     expect(deriveMarketScanTopK(1)).toBe(10);
     expect(deriveMarketScanTopK(3)).toBe(18);
     expect(deriveMarketScanTopK(10)).toBe(30);
@@ -361,7 +361,7 @@ describe("T1-9 scan topology derivation", () => {
     expect(deriveUniversePageSize({ topK: 30, pages: 1, axes: 1, createdAxis: false })).toBe(150);
   });
 
-  it("keeps the cycle budget off unless an overrun is observed, capped at 0.8x interval", () => {
+  it("keeps the cycle budget off unless an overrun is observed, capped at 0.8x interval", async () => {
     expect(deriveScanCycleBudgetMs({ scanIntervalMs: 60_000 })).toBe(0);
     expect(deriveScanCycleBudgetMs({ scanIntervalMs: 60_000, observedOverrunMs: 90_000 })).toBe(
       48_000,
@@ -394,8 +394,8 @@ describe("T1-9 scan topology derivation", () => {
     expect(explicit.marketScanUniversePageSize).toBe(100);
   });
 
-  it("shows T1-9 provenance for derived scan topology", () => {
-    const rows = buildShowRows(
+  it("shows T1-9 provenance for derived scan topology", async () => {
+    const rows = await buildShowRows(
       {
         ...showBase(),
         prismToml: new Map([["PAPER_TRADING", "true"]]),
@@ -410,7 +410,7 @@ describe("T1-9 scan topology derivation", () => {
       inputs: { maxOpenPositions: 3, marketScanTopK: 18 },
       fallback: false,
     });
-    const legacy = buildShowRows(showBase(), "MARKET_SCAN_TOP_K", true);
+    const legacy = await buildShowRows(showBase(), "MARKET_SCAN_TOP_K", true);
     expect(legacy[0]?.provenance?.derived).toBeNull();
   });
 });

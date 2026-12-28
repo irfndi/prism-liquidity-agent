@@ -91,7 +91,7 @@ import {
 import { preservedEntryDistribution } from "./live-rebalance-dispatch.js";
 
 /** Normalized volatility labels for the [vol-gate] audit/log rows. */
-function volatilityExitLabels(
+async function volatilityExitLabels(
   stddevBins: number,
   binStep: number,
   config: {
@@ -99,7 +99,7 @@ function volatilityExitLabels(
     readonly volatilityExitPriceBps?: number | undefined;
   },
 ) {
-  const priceBps = binVolatilityPriceBps(stddevBins, binStep);
+  const priceBps = await binVolatilityPriceBps(stddevBins, binStep);
   const normalizedLabel =
     priceBps === null ? "" : ` ≈ ${priceBps.toFixed(1)} bps @ binStep ${binStep}`;
   const thresholdLabel =
@@ -815,10 +815,8 @@ export function installRebalanceEvaluationHelpers(
         );
         return null;
       }
-      const { normalizedLabel, thresholdLabel } = volatilityExitLabels(
-        frame.volatilityStddev,
-        frame.pool.binStep,
-        rt.config,
+      const { normalizedLabel, thresholdLabel } = yield* Effect.promise(() =>
+        volatilityExitLabels(frame.volatilityStddev, frame.pool.binStep, rt.config),
       );
       logger.info(
         `[vol-gate] EXITING ${frame.poolAddress} (${pos.positionId}) — high volatility (stddev=${frame.volatilityStddev.toFixed(2)} bins${normalizedLabel}, threshold=${thresholdLabel}). Drift=${(driftPct * 100).toFixed(0)}%`,

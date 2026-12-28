@@ -11,14 +11,13 @@ import {
   binVolatilityPriceBps,
   isHighVolatilityForPool,
   isHighVolatilityPriceBps,
-  isHighVolatilityPriceBpsMilli,
-  volatilityPriceBpsMilli,
 } from "../engine/volatility-units.js";
 import {
-  CYCLE_KNOB_DEFINITIONS,
-  cycleKnobForCyclesKey,
-  effectiveCyclesForDuration,
-} from "../engine/config/cycle-units.js";
+  isHighVolatilityPriceBpsMilliKernel,
+  volatilityPriceBpsMilliKernel,
+  effectiveCyclesForDurationKernel,
+} from "../engine/blood-config-units-kernels.js";
+import { CYCLE_KNOB_DEFINITIONS, cycleKnobForCyclesKey } from "../engine/config/cycle-units.js";
 import { recommendStrategy } from "../engine/strategy-service.js";
 import { ConfigLive, ConfigService, clearConfigWarnings } from "../engine/config-service.js";
 import { buildShowRows } from "../cli/lib/config-layers.js";
@@ -60,48 +59,48 @@ afterEach(() => {
 });
 
 describe("volatility price-bps normalization (pure kernel)", () => {
-  it("compares binStep=1 and binStep=100 equivalently at the same price move", () => {
+  it("compares binStep=1 and binStep=100 equivalently at the same price move", async () => {
     // 100 bins × 1 bps/bin == 1 bin × 100 bps/bin == 100 bps (100,000 milli-bps).
-    expect(volatilityPriceBpsMilli(100_000, 1)).toBe(100_000);
-    expect(volatilityPriceBpsMilli(1_000, 100)).toBe(100_000);
-    expect(binVolatilityPriceBps(100, 1)).toBe(100);
-    expect(binVolatilityPriceBps(1, 100)).toBe(100);
-    expect(isHighVolatilityPriceBpsMilli(100_000, 1, 100)).toBe(true);
-    expect(isHighVolatilityPriceBpsMilli(1_000, 100, 100)).toBe(true);
-    expect(isHighVolatilityPriceBps(100, 1, 100)).toBe(true);
-    expect(isHighVolatilityPriceBps(1, 100, 100)).toBe(true);
+    expect(await volatilityPriceBpsMilliKernel(100_000, 1)).toBe(100_000);
+    expect(await volatilityPriceBpsMilliKernel(1_000, 100)).toBe(100_000);
+    expect(await binVolatilityPriceBps(100, 1)).toBe(100);
+    expect(await binVolatilityPriceBps(1, 100)).toBe(100);
+    expect(await isHighVolatilityPriceBpsMilliKernel(100_000, 1, 100)).toBe(true);
+    expect(await isHighVolatilityPriceBpsMilliKernel(1_000, 100, 100)).toBe(true);
+    expect(await isHighVolatilityPriceBps(100, 1, 100)).toBe(true);
+    expect(await isHighVolatilityPriceBps(1, 100, 100)).toBe(true);
   });
 
-  it("honors the inclusive >= boundary at equality and rejects one milli-bps below", () => {
-    expect(isHighVolatilityPriceBpsMilli(50_000, 1, 50)).toBe(true);
-    expect(isHighVolatilityPriceBpsMilli(49_999, 1, 50)).toBe(false);
-    expect(isHighVolatilityPriceBps(50, 1, 50)).toBe(true);
-    expect(isHighVolatilityPriceBps(0.049999, 1, 50)).toBe(false);
+  it("honors the inclusive >= boundary at equality and rejects one milli-bps below", async () => {
+    expect(await isHighVolatilityPriceBpsMilliKernel(50_000, 1, 50)).toBe(true);
+    expect(await isHighVolatilityPriceBpsMilliKernel(49_999, 1, 50)).toBe(false);
+    expect(await isHighVolatilityPriceBps(50, 1, 50)).toBe(true);
+    expect(await isHighVolatilityPriceBps(0.049999, 1, 50)).toBe(false);
   });
 
-  it("fails closed (false / null) on unknown or invalid inputs", () => {
-    expect(binVolatilityPriceBps(Number.NaN, 100)).toBeNull();
-    expect(binVolatilityPriceBps(1, 0)).toBeNull();
-    expect(binVolatilityPriceBps(1, -4)).toBeNull();
-    expect(binVolatilityPriceBps(-1, 100)).toBeNull();
-    expect(volatilityPriceBpsMilli(1, Number.NaN)).toBeNull();
-    expect(volatilityPriceBpsMilli(-1, 100)).toBeNull();
-    expect(isHighVolatilityPriceBps(Number.NaN, 100, 50)).toBe(false);
-    expect(isHighVolatilityPriceBps(1, Number.NaN, 50)).toBe(false);
-    expect(isHighVolatilityPriceBps(1, 0, 50)).toBe(false);
-    expect(isHighVolatilityPriceBps(1, 100, Number.NaN)).toBe(false);
-    expect(isHighVolatilityPriceBpsMilli(1, 100, -1)).toBe(false);
+  it("fails closed (false / null) on unknown or invalid inputs", async () => {
+    expect(await binVolatilityPriceBps(Number.NaN, 100)).toBeNull();
+    expect(await binVolatilityPriceBps(1, 0)).toBeNull();
+    expect(await binVolatilityPriceBps(1, -4)).toBeNull();
+    expect(await binVolatilityPriceBps(-1, 100)).toBeNull();
+    expect(await volatilityPriceBpsMilliKernel(1, Number.NaN)).toBeNull();
+    expect(await volatilityPriceBpsMilliKernel(-1, 100)).toBeNull();
+    expect(await isHighVolatilityPriceBps(Number.NaN, 100, 50)).toBe(false);
+    expect(await isHighVolatilityPriceBps(1, Number.NaN, 50)).toBe(false);
+    expect(await isHighVolatilityPriceBps(1, 0, 50)).toBe(false);
+    expect(await isHighVolatilityPriceBps(1, 100, Number.NaN)).toBe(false);
+    expect(await isHighVolatilityPriceBpsMilliKernel(1, 100, -1)).toBe(false);
     // Cold-start 0 stddev is not high-vol unless the threshold itself is 0.
-    expect(isHighVolatilityPriceBps(0, 100, 500)).toBe(false);
-    expect(isHighVolatilityPriceBps(0, 100, 0)).toBe(true);
+    expect(await isHighVolatilityPriceBps(0, 100, 500)).toBe(false);
+    expect(await isHighVolatilityPriceBps(0, 100, 0)).toBe(true);
   });
 
-  it("explicit legacy VOLATILITY_EXIT_STDDEV keeps raw-bin semantics and wins", () => {
+  it("explicit legacy VOLATILITY_EXIT_STDDEV keeps raw-bin semantics and wins", async () => {
     // 1 bin at binStep 100 is only 100 bps, far below 500 bps normalized, but
     // an explicit legacy threshold of 5 bins treats it as below 5 raw bins.
-    expect(isHighVolatilityForPool({ stddevBins: 1, binStep: 100 })).toBe(false);
+    expect(await isHighVolatilityForPool({ stddevBins: 1, binStep: 100 })).toBe(false);
     expect(
-      isHighVolatilityForPool({
+      await isHighVolatilityForPool({
         stddevBins: 1,
         binStep: 100,
         volatilityExitPriceBps: 100,
@@ -109,7 +108,7 @@ describe("volatility price-bps normalization (pure kernel)", () => {
       }),
     ).toBe(false);
     expect(
-      isHighVolatilityForPool({
+      await isHighVolatilityForPool({
         stddevBins: 6,
         binStep: 1,
         volatilityExitPriceBps: 100,
@@ -118,7 +117,7 @@ describe("volatility price-bps normalization (pure kernel)", () => {
       "legacy raw-bin compare fires even though 6 bps < 100 bps",
     ).toBe(true);
     expect(
-      isHighVolatilityForPool({
+      await isHighVolatilityForPool({
         stddevBins: 100,
         binStep: 1,
         volatilityExitPriceBps: 100,
@@ -126,9 +125,9 @@ describe("volatility price-bps normalization (pure kernel)", () => {
     ).toBe(true);
   });
 
-  it("recommendStrategy uses normalized threshold when binStep is present", () => {
+  it("recommendStrategy uses normalized threshold when binStep is present", async () => {
     expect(
-      recommendStrategy({
+      await recommendStrategy({
         volatilityStddev: 100,
         highVolThreshold: 5,
         netDriftBins: 0,
@@ -137,7 +136,7 @@ describe("volatility price-bps normalization (pure kernel)", () => {
       }),
     ).toBe("spot");
     expect(
-      recommendStrategy({
+      await recommendStrategy({
         volatilityStddev: 1,
         highVolThreshold: 5,
         netDriftBins: 0,
@@ -146,7 +145,7 @@ describe("volatility price-bps normalization (pure kernel)", () => {
       }),
     ).toBe("spot");
     expect(
-      recommendStrategy({
+      await recommendStrategy({
         volatilityStddev: 1,
         highVolThreshold: 5,
         netDriftBins: 0,
@@ -158,17 +157,17 @@ describe("volatility price-bps normalization (pure kernel)", () => {
 });
 
 describe("effective cycle window kernel", () => {
-  it("derives max(2, ceil(duration / cycle)) and preserves 0-ms disable", () => {
-    expect(effectiveCyclesForDuration(0, 600_000)).toBe(0);
-    expect(effectiveCyclesForDuration(1, 600_000)).toBe(2);
-    expect(effectiveCyclesForDuration(600_000, 600_000)).toBe(2);
-    expect(effectiveCyclesForDuration(1_200_000, 600_000)).toBe(2);
-    expect(effectiveCyclesForDuration(1_800_000, 600_000)).toBe(3);
-    expect(effectiveCyclesForDuration(6_000_000, 600_000)).toBe(10);
-    expect(effectiveCyclesForDuration(1_200_000, 60_000)).toBe(20);
-    expect(effectiveCyclesForDuration(1_200_000, 10_000)).toBe(120);
-    expect(effectiveCyclesForDuration(1_200_000, 0)).toBe(2);
-    expect(effectiveCyclesForDuration(Number.NaN, 600_000)).toBe(0);
+  it("derives max(2, ceil(duration / cycle)) and preserves 0-ms disable", async () => {
+    expect(await effectiveCyclesForDurationKernel(0, 600_000)).toBe(0);
+    expect(await effectiveCyclesForDurationKernel(1, 600_000)).toBe(2);
+    expect(await effectiveCyclesForDurationKernel(600_000, 600_000)).toBe(2);
+    expect(await effectiveCyclesForDurationKernel(1_200_000, 600_000)).toBe(2);
+    expect(await effectiveCyclesForDurationKernel(1_800_000, 600_000)).toBe(3);
+    expect(await effectiveCyclesForDurationKernel(6_000_000, 600_000)).toBe(10);
+    expect(await effectiveCyclesForDurationKernel(1_200_000, 60_000)).toBe(20);
+    expect(await effectiveCyclesForDurationKernel(1_200_000, 10_000)).toBe(120);
+    expect(await effectiveCyclesForDurationKernel(1_200_000, 0)).toBe(2);
+    expect(await effectiveCyclesForDurationKernel(Number.NaN, 600_000)).toBe(0);
   });
 });
 
@@ -255,7 +254,7 @@ describe("ConfigService unit-normalized defaults and wall-clock derivation", () 
     expect((await loadConfig()).volatilityExitPriceBps).toBe(10_000);
   });
 
-  it("every cycle knob definition mirrors the loader defaults", () => {
+  it("every cycle knob definition mirrors the loader defaults", async () => {
     expect(CYCLE_KNOB_DEFINITIONS.map((d) => d.cyclesKey)).toEqual([
       "OOR_GRACE_PERIOD_CYCLES",
       "OOR_RECOVERY_LOOKBACK_CYCLES",
@@ -279,8 +278,8 @@ describe("prism config show derived provenance for cycle windows", () => {
     presetName: null,
   };
 
-  it("reports derived source + inputs + formula when no explicit layer sets the cycles key", () => {
-    const rows = buildShowRows(emptyBuilt, undefined, true);
+  it("reports derived source + inputs + formula when no explicit layer sets the cycles key", async () => {
+    const rows = await buildShowRows(emptyBuilt, undefined, true);
     const row = rows.find((r) => r.key === "TRAILING_STOP_CONFIRM_CYCLES");
     expect(row?.source).toBe("derived");
     expect(row?.display).toBe("2");
@@ -301,8 +300,8 @@ describe("prism config show derived provenance for cycle windows", () => {
     expect(rows.find((r) => r.key === "MARKET_SCAN_RUNNER_CONFIRM_CYCLES")?.display).toBe("2");
   });
 
-  it("derives from an explicit canonical MS key and scan cadence (fallback false)", () => {
-    const rows = buildShowRows(
+  it("derives from an explicit canonical MS key and scan cadence (fallback false)", async () => {
+    const rows = await buildShowRows(
       {
         ...emptyBuilt,
         dotEnv: new Map([
@@ -328,8 +327,8 @@ describe("prism config show derived provenance for cycle windows", () => {
     });
   });
 
-  it("explicit legacy *_CYCLES always outranks derivation", () => {
-    const rows = buildShowRows(
+  it("explicit legacy *_CYCLES always outranks derivation", async () => {
+    const rows = await buildShowRows(
       {
         ...emptyBuilt,
         dotEnv: new Map([["TRAILING_STOP_CONFIRM_CYCLES", "1"]]),

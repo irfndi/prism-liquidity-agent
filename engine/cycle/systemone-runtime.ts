@@ -263,16 +263,16 @@ interface SystemOneShadowHeuristicInputs {
   readonly driftReject: boolean;
 }
 
-export function buildSystemOneShadowHeuristic(
+export async function buildSystemOneShadowHeuristic(
   inputs: SystemOneShadowHeuristicInputs,
-): SystemOneShadowHeuristic {
+): Promise<SystemOneShadowHeuristic> {
   // Same regime pick as the in-slot tail (see resolveEntryStrategySpec):
   // concrete shape as-is, auto from volatility/trend. Inlined — the tail
   // helper lives inside runScanCycle and is out of reach at module scope.
   const deposit: EntryStrategySpec =
     inputs.entryStrategyType !== "auto"
       ? inputs.entryStrategyType
-      : recommendStrategy({
+      : await recommendStrategy({
           volatilityStddev: inputs.volatilityStddev,
           highVolThreshold: inputs.volatilityExitStddev,
           volatilityExitPriceBps: inputs.volatilityExitPriceBps,

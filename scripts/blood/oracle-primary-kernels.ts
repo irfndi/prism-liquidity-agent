@@ -12,6 +12,17 @@ import {
 } from "./oracle-market-gate.js";
 import { tvlThresholdKernelRow } from "./oracle-tvl-threshold.js";
 import { downtrendGuardVerdictBps, mcapFloorVerdictMicro } from "./oracle-downtrend-guard.js";
+import {
+  feeIlExactCandidateFeeLegPasses,
+  feeIlExactEnterBlocked,
+  feeIlExactExitFires,
+  type FeeIlExactInput,
+} from "./oracle-fee-il.js";
+import {
+  effectiveCyclesForDurationOracle,
+  isHighVolatilityPriceBpsMilliOracle,
+  volatilityPriceBpsMilliOracle,
+} from "./oracle-config-units.js";
 
 const marketGateCaseArgSchema = z.object({
   name: z.string(),
@@ -97,7 +108,103 @@ const tvlThresholdArgSchema = z.object({
   max_pool_tvl_micro: z.number(),
 });
 
+const feeIlCaseArgSchema = z.object({
+  name: z.string(),
+  fees_nano: z.number(),
+  tvl_nano: z.number(),
+  ratio_ppt: z.number(),
+  elapsed_ms: z.number(),
+  conc_ppb: z.number(),
+  has_drift: z.boolean(),
+  bin_step: z.number(),
+  min_fee_il_ppb: z.number(),
+  candidate_threshold_ppb: z.number(),
+  fees_measured: z.boolean(),
+  mature: z.boolean(),
+  bin_utilization_known: z.boolean(),
+  il_protection_enabled: z.boolean(),
+});
+
+const configUnitsArgSchema = z.object({
+  volatility: z.array(
+    z.object({
+      name: z.string(),
+      stddev_milli_bins: z.number(),
+      bin_step_bps: z.number(),
+      threshold_bps: z.number(),
+    }),
+  ),
+  cycles: z.array(
+    z.object({
+      name: z.string(),
+      duration_ms: z.number(),
+      cycle_ms: z.number(),
+    }),
+  ),
+});
+
 export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {
+  if (family === "fee-il") {
+    const { cases } = z.object({ cases: z.array(feeIlCaseArgSchema) }).parse(args);
+    return JSON.stringify(
+      cases.map((c) => {
+        const input: FeeIlExactInput = {
+          feesNano: BigInt(c.fees_nano),
+          tvlNano: BigInt(c.tvl_nano),
+          ratioPpt: BigInt(c.ratio_ppt),
+          elapsedMs: BigInt(c.elapsed_ms),
+          concPpb: BigInt(c.conc_ppb),
+          hasDrift: c.has_drift,
+          binStep: BigInt(c.bin_step),
+        };
+        return {
+          name: c.name,
+          exitFires: feeIlExactExitFires(input, {
+            feesMeasured: c.fees_measured,
+            mature: c.mature,
+            binUtilizationKnown: c.bin_utilization_known,
+          }),
+          enterBlocked: feeIlExactEnterBlocked(
+            input,
+            c.il_protection_enabled,
+            c.fees_measured,
+            BigInt(c.min_fee_il_ppb),
+          ),
+          candidatePasses: feeIlExactCandidateFeeLegPasses(
+            input,
+            c.fees_measured,
+            BigInt(c.candidate_threshold_ppb),
+          ),
+        };
+      }),
+    );
+  }
+  if (family === "config-units") {
+    const { volatility, cycles } = configUnitsArgSchema.parse(args);
+    const rows: unknown[] = [];
+    for (const c of volatility) {
+      const price = volatilityPriceBpsMilliOracle(c.stddev_milli_bins, c.bin_step_bps);
+      if (price === null) throw new Error(`config-units oracle rejected ${c.name}`);
+      rows.push({
+        family: "volatility",
+        name: c.name,
+        price_bps_milli: price,
+        high: isHighVolatilityPriceBpsMilliOracle(
+          c.stddev_milli_bins,
+          c.bin_step_bps,
+          c.threshold_bps,
+        ),
+      });
+    }
+    for (const c of cycles) {
+      rows.push({
+        family: "cycles",
+        name: c.name,
+        effective_cycles: effectiveCyclesForDurationOracle(c.duration_ms, c.cycle_ms),
+      });
+    }
+    return JSON.stringify(rows);
+  }
   if (family === "capital") {
     const { cases } = z.object({ cases: z.array(capitalCaseArgSchema) }).parse(args);
     return JSON.stringify(cases.map((c) => capitalKernelRow(c)));

@@ -8,7 +8,8 @@ over the fixed-point USD ingestion contract, F8, the F2/F3
 capital-protection exits, the F10 ticket/sizing compares, the F11
 wallet/reserve drawdown/allocation-gate/SOL-budget compares and the F12
 market-gate fee-APR/turnover compares) and the integer decision kernel for
-fee/IL (F1, a second oracle; production remains float). This is thegate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
+fee/IL (F1; Blood primary since Phase 4 batch 18 — the float ratio stays a
+ranking/display projection). This is the gate named in [`docs/blood-migration.md`](blood-migration.md): a Blood host has
 nothing integer-exact to diff against until the values the decisions compare
 are themselves exact. This document enumerates every float-derived value that
 reaches a host decision, ranks it by decision risk, and records what can be
@@ -39,7 +40,7 @@ where one exists.
 
 | # | Value | Source | Current precision | Decision(s) that read it | Kernel | Risk |
 |---|---|---|---|---|---|---|
-| F1 | `feeIlRatio` | computed: `fees24hUsd / estimateDailyIlUsd` (`engine/strategy-service.ts:209-213`, `197-206`) | double over IL from `impermanentLossFraction(priceRatio)` (`:49`, `sqrt`), `cyclesPerDay`, concentration multiplier | **EXIT** `feeIlExitFires` (`feeIlRatio < 0.5`, `engine/fee-il-exit.ts:62`); **ENTER** `[fee-il-gate]` `feeIlRatio < minFeeIlRatio` (`engine/cycle/live-entry-gates.ts:851`); candidate gate `feeIlRatio > minFeeIlRatio × 1.5` (`engine/strategy-service.ts:1445+`) | Lean `fee_exit_fires` (ratio ×100); integer decision kernel `engine/fee-il-exact.ts` + Blood `fee-il` family (quantized projection; production still float) | **1 — capital-protection EXIT** |
+| F1 | `feeIlRatio` | computed: `fees24hUsd / estimateDailyIlUsd` (`engine/strategy-service.ts:209-213`, `197-206`) | double over IL from `impermanentLossFraction(priceRatio)` (`:49`, `sqrt`), `cyclesPerDay`, concentration multiplier | **EXIT** `feeIlExitFires` (`feeIlRatio < 0.5`, `engine/cycle/fee-il-live-kernels.ts` / frozen `engine/fee-il-replay.ts`); **ENTER** `[fee-il-gate]` `feeIlRatio < minFeeIlRatio` (`engine/cycle/live-entry-gates.ts`); candidate gate `feeIlRatio > minFeeIlRatio × 1.5` (`engine/strategy-service.ts`) | Lean `fee_exit_fires` (ratio ×100); Blood `fee-il` family primary (`engine/blood-fee-il-kernels.ts`, quantized projection in `engine/fee-il-model.ts`) | **1 — capital-protection EXIT** |
 | F2 | `lossPct` (position) | computed `(currentValueUsd − depositedUsd) / depositedUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`stopLossBreached`, 1e-12 USD BigInt) | integer USD 1e-12 + bps | **EXIT** stop-loss `(deposited − current) × 10000 > stopBps × deposited` (`engine/risk-service.ts` calls the guard) | Blood `stop_loss_breached` | **2 — capital-protection EXIT** |
 | F3 | equity drawdown | computed `(highestValueUsd − value) / highestValueUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`trailingDrawdownBreached`, 1e-12 USD BigInt); `highestValueUsd` persisted `REAL` is quantized once | integer USD 1e-12 + bps | **EXIT** trailing stop `(highest − value) × 10000 > thresholdBps × highest` (`engine/cycle/live-exit-evaluation.ts` and replay `engine/cycle/evaluate-pool.ts` call the guard) | Blood `trailing_drawdown_breached` | **3 — capital-protection EXIT** |
 | F4 | settlement sale shortfall | computed: `(spotUsd − quotedUsd) / spotUsd` from `atomicUsd` (`engine/autonomous/settlement-execution.ts`, was `:112-125`) | double | **money movement**: guard compares `shortfall > SETTLEMENT_MAX_IMPACT_PCT` and chunks the sale (½, ¼, ⅛ probes) | Lean `settlement_shortfall_bps` / `settlement_shortfall_blocks` | **4 — moves actual money** |
@@ -163,8 +164,11 @@ and a single guard constant.
 ## 4b. F1 fee/IL decision kernel — integer model + second oracle
 
 F1 now has a fixed-point decision kernel that reconciles the three gates against
-the float path over committed fixtures, with production deliberately left in
-float (`engine/fee-il-exact.ts`, mirrored by `native/blood/fee_il_kernels.blood`).
+the float path over committed fixtures. Since Phase 4 batch 18 the Blood kernel
+family (`native/blood/fee_il_kernels.blood`, dispatched from
+`engine/blood-fee-il-kernels.ts`) is the PRIMARY live decision; the retired
+TypeScript oracle lives on as the frozen `scripts/blood/oracle-fee-il.ts` (and
+the synchronous offline replay copy `engine/fee-il-replay.ts`).
 
 **Model.** The gate only ever needs the comparison `ratio ? threshold` where
 `ratio = fees24h / (tvl × IL(priceRatio) × cyclesPerDay × concentration)`.
@@ -198,11 +202,13 @@ boundaries, on the no-drift bin-step fallback, and on the unmeasured-fee path
 (`feesMeasured=false` never votes). Exact equality at a threshold is strict
 (neither `<` nor `>` fires).
 
-**Why production is not switched.** Switching the live gates to this kernel
-needs the ingestion contract to carry the integer values (nano-USD fees/TVL,
-pico ratio, ppb concentration); until then the float path is the source of
-truth and this module is the second oracle the Blood parity gate diffs
-(`verify:blood`, 241 fixture rows, `fee-il` family).
+**Live wiring.** Phase 4 batch 18 carries the integer values through
+`PoolMetrics.feeIlModel` (projected by `engine/fee-il-model.ts` at the ingestion
+edge, copied into `QuantizedPoolFacts.feeIlModel`): the EXIT floor, the
+`[fee-il-gate]` ENTER floor and the ×1.5 candidate leg all dispatch the Blood
+kernel; the float `feeIlRatio` only feeds ranking/display (weighted score,
+confidence, audit rows). `verify:blood` still diffs the `fee-il` family over its
+241 fixture rows.
 
 ### Bin utilization (F7)
 
@@ -574,7 +580,7 @@ The two capital-protection EXITs now compare in integers too:
 ## 6. Method
 
 - Inventory came from grepping every comparison in `engine/cycle/*`,
-  `engine/risk-service.ts`, `engine/fee-il-exit.ts`, `engine/cooldown.ts`,
+  `engine/risk-service.ts`, `engine/fee-il-model.ts`, `engine/blood-fee-il-kernels.ts`, `engine/cooldown.ts`,
   `engine/exit-impact.ts`, `engine/autonomous/settlement-execution.ts`,
   `engine/entry-sizing.ts`, `engine/market-gate.ts`, and reading
   `engine/strategy-service.ts` for the derived metrics.

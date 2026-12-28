@@ -493,10 +493,12 @@ function runEvaluatePool(
     frame.highVol =
       rt.config.volatilityExitStddev !== undefined
         ? isHighVolatility(frame.volatilityStddev, rt.config.volatilityExitStddev)
-        : isHighVolatilityPriceBps(
-            frame.volatilityStddev,
-            frame.pool.binStep,
-            rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
+        : yield* Effect.promise(() =>
+            isHighVolatilityPriceBps(
+              frame.volatilityStddev,
+              frame.pool.binStep,
+              rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
+            ),
           );
     if (!frame.gateDegraded) {
       if (needsBloodEntryGeometry(rt, frame)) {
@@ -589,16 +591,18 @@ function runEvaluatePool(
     // Resolve the deposit distribution for entries: a concrete configured
     // shape is used as-is; `auto` picks per pool from the recent volatility
     // regime (see recommendStrategy). `spot` is the default.
-    frame.entryStrategySpec = rt.resolveEntryStrategySpec(
-      rt.config.entryStrategyType,
-      frame.volatilityStddev,
-      rt.config.volatilityExitStddev,
-      frame.netDriftBins,
-      undefined,
-      undefined,
-      frame.pool.binStep,
-      rt.config.volatilityExitPriceBps,
-      rt.config.volatilityExitStddev,
+    frame.entryStrategySpec = yield* Effect.promise(() =>
+      rt.resolveEntryStrategySpec(
+        rt.config.entryStrategyType,
+        frame.volatilityStddev,
+        rt.config.volatilityExitStddev,
+        frame.netDriftBins,
+        undefined,
+        undefined,
+        frame.pool.binStep,
+        rt.config.volatilityExitPriceBps,
+        rt.config.volatilityExitStddev,
+      ),
     );
     yield* rt.processDecisionTail(
       frame.rawDecisions,

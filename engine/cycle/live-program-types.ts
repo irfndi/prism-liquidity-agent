@@ -1000,7 +1000,7 @@ export interface LiveProgramRuntime {
     binStep?: number,
     volatilityExitPriceBps?: number,
     legacyVolatilityExitStddev?: number,
-  ) => EntryStrategySpec;
+  ) => Promise<EntryStrategySpec>;
   resolveTailPosition: (
     trackedPositions: Map<string, PositionRecord>,
     decision: AgentDecision,

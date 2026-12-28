@@ -233,14 +233,16 @@ export function loadStrategySection(
     const oorRecoveryLookbackCyclesExplicit = yield* configKeyProvided(
       "OOR_RECOVERY_LOOKBACK_CYCLES",
     );
-    const oorRecoveryLookback = resolveCycleKnobResolution({
-      definition: oorRecoveryDef,
-      msValue: oorRecoveryLookbackMsRaw,
-      msProvided: oorRecoveryLookbackMsExplicit,
-      legacyCyclesValue: oorRecoveryLookbackCyclesRaw,
-      legacyProvided: oorRecoveryLookbackCyclesExplicit,
-      scanIntervalMs,
-    });
+    const oorRecoveryLookback = yield* Effect.promise(() =>
+      resolveCycleKnobResolution({
+        definition: oorRecoveryDef,
+        msValue: oorRecoveryLookbackMsRaw,
+        msProvided: oorRecoveryLookbackMsExplicit,
+        legacyCyclesValue: oorRecoveryLookbackCyclesRaw,
+        legacyProvided: oorRecoveryLookbackCyclesExplicit,
+        scanIntervalMs,
+      }),
+    );
     const oorRecoveryLookbackMs = oorRecoveryLookback.durationMs;
     const oorRecoveryLookbackCycles = oorRecoveryLookback.effectiveCycles;
     const oorRecoveryHoldThreshold = yield* validatedNumber("OOR_RECOVERY_HOLD_THRESHOLD", 0, 0.6);

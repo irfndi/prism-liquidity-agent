@@ -1,0 +1,42 @@
+/**
+ * Blood-primary `fee-il` EXIT dispatch for the live and launch paths.
+ *
+ * Both helpers read the quantized integer model (`PoolMetrics.feeIlModel` /
+ * `QuantizedPoolFacts.feeIlModel`) and apply the gate's failure policy: an
+ * unavailable kernel fails SAFE (no exit).
+ */
+import type { PoolMetrics } from "../types.js";
+import { evaluateFeeIlExitKernel } from "../blood-fee-il-kernels.js";
+import { feeIlExitGateFlags } from "./decide-pool.js";
+import type { QuantizedPoolContext } from "./quantized-pool-context.js";
+
+/** Live `[fee-il]` EXIT verdict for one quantized position context. */
+export function evaluateLiveFeeIlExit(context: QuantizedPoolContext): Promise<boolean> {
+  const flags = feeIlExitGateFlags(context);
+  return evaluateFeeIlExitKernel({
+    model: context.pool.feeIlModel,
+    feesMeasured: flags.feesMeasured,
+    mature: flags.mature,
+    binUtilizationKnown: flags.binUtilizationKnown,
+    ilProtectionEnabled: context.policy.ilProtectionEnabled,
+    minFeeIlRatioPpb: 0n,
+    candidateThresholdPpb: 0n,
+  });
+}
+
+/** Launch-lane fee/IL rule: mature by construction (timebox owns the
+ *  downside), gated on fresh measured datapi fees. */
+export function evaluateLaunchFeeIlExit(
+  metrics: PoolMetrics,
+  feesMeasured: boolean,
+): Promise<boolean> {
+  return evaluateFeeIlExitKernel({
+    model: metrics.feeIlModel,
+    feesMeasured,
+    mature: true,
+    binUtilizationKnown: metrics.binUtilizationKnown,
+    ilProtectionEnabled: true,
+    minFeeIlRatioPpb: 0n,
+    candidateThresholdPpb: 0n,
+  });
+}

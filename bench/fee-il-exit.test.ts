@@ -1,6 +1,7 @@
 /**
- * The fee/IL EXIT floor is ONE rule (`engine/fee-il-exit.ts`), and every lane
- * that can fire it must agree with it.
+ * The fee/IL EXIT floor is ONE rule: the Blood `fee-il` kernel family (primary
+ * on live paths; frozen `engine/fee-il-replay.ts` copy for the synchronous
+ * replay core), and every lane that can fire it must agree with it.
  *
  * Background (architecture review, item 1): the floor used to be written three
  * times — `engine/cycle/evaluate-pool.ts` (replay),
@@ -24,9 +25,14 @@ import { describe, it, expect } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { evaluateReplayPool, type ReplayPosition } from "../engine/cycle/evaluate-pool.js";
-import { FEE_IL_EXIT_FLOOR, feeIlExitFires } from "../engine/fee-il-exit.js";
+import {
+  FEE_IL_EXIT_FLOOR,
+  feeIlExactExitFires,
+  feeIlExitFires,
+} from "../scripts/blood/oracle-fee-il.js";
 import { launchPositionExit } from "../engine/launch-position.js";
 import type { PoolMetrics } from "../engine/types.js";
+import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 
 const NOW = 1_800_000_000_000;
 const HOUR_MS = 3.6e6;
@@ -43,6 +49,7 @@ function metricsWith(
     binArray: {} as PoolMetrics["binArray"],
     tvlVelocity: 0,
     feeIlRatio,
+    feeIlModel: feeIlModelForRatio(feeIlRatio),
     volumeAuthenticity: 0.9,
     binUtilization: 0.8,
     provenance,
@@ -103,6 +110,12 @@ function launchFeeIlFires(input: {
   readonly feesMeasured: boolean;
   readonly binUtilizationKnown: boolean;
 }): boolean {
+  const model = feeIlModelForRatio(input.feeIlRatio);
+  const feeIlExitFires = feeIlExactExitFires(model, {
+    feesMeasured: input.feesMeasured,
+    mature: true,
+    binUtilizationKnown: input.binUtilizationKnown,
+  });
   const result = launchPositionExit({
     createdAtMs: NOW - HOUR_MS,
     now: NOW,
@@ -113,8 +126,7 @@ function launchFeeIlFires(input: {
     peakFees1hUsd: 100,
     currentValueUsd: 100,
     peakValueUsd: 100,
-    feeIlRatio: input.feesMeasured ? input.feeIlRatio : null,
-    binUtilizationKnown: input.binUtilizationKnown,
+    feeIlExitFires,
     staleExitMinutes: 20,
     outOfRangeSinceMs: null,
     feesMeasuredFresh: input.feesMeasured,
@@ -267,8 +279,7 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
     for (const feesMeasured of BOOLS) {
       for (const binUtilizationKnown of BOOLS) {
         for (const feeIlRatio of RATIOS) {
-          const expected = feeIlExitFires({
-            feeIlRatio,
+          const expected = feeIlExactExitFires(feeIlModelForRatio(feeIlRatio), {
             feesMeasured,
             mature: true,
             binUtilizationKnown,
@@ -286,8 +297,7 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
     for (const feesMeasured of BOOLS) {
       for (const binUtilizationKnown of BOOLS) {
         for (const feeIlRatio of RATIOS) {
-          const expected = feeIlExitFires({
-            feeIlRatio,
+          const expected = feeIlExactExitFires(feeIlModelForRatio(feeIlRatio), {
             feesMeasured,
             mature: true,
             binUtilizationKnown,
@@ -313,13 +323,7 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
 
 describe("fee/IL EXIT — no lane may restate the floor", () => {
   const ROOT = path.resolve(import.meta.dirname, "..");
-  const OWNER = path.join("engine", "fee-il-exit.ts");
-  /** The lanes this scan protects: a private copy of the rule must be caught here. */
-  const PROTECTED = [
-    path.join("engine", "cycle", "decide-pool.ts"),
-    path.join("engine", "launch-position.ts"),
-  ] as const;
-
+  const OWNER = path.join("engine", "fee-il-replay.ts");
   /** A fee/IL floor comparison written outside the shared module. */
   const PRIVATE_FLOOR = /\bfeeIlRatio\s*<\s*(?:0?\.5\b|FEE_IL_EXIT_FLOOR\b)/;
 
@@ -349,21 +353,26 @@ describe("fee/IL EXIT — no lane may restate the floor", () => {
     expect(found.filter((hit) => !hit.startsWith(`${OWNER}:`))).toEqual([]);
   });
 
-  it("wires all three lanes through the shared predicate", () => {
-    for (const rel of PROTECTED) {
-      expect(
-        readFileSync(path.join(ROOT, rel), "utf8").includes("feeIlExitFires("),
-        `${rel} must call the shared feeIlExitFires predicate`,
-      ).toBe(true);
-    }
-    // Live and replay reach the shared predicate through the unified pure
-    // decidePool core (Slice 1): live via evaluateFeeIlExit, replay via
-    // decidePool.
+  it("wires live lanes through the Blood primary and replay through the frozen copy", () => {
+    // Replay core keeps the frozen integer copy; live dispatch goes through
+    // the Blood `fee-il` kernel with the frozen copy only as the document.
+    expect(readFileSync(path.join(ROOT, "engine", "cycle", "decide-pool.ts"), "utf8")).toContain(
+      "replayFeeIlExitFires(",
+    );
+    expect(
+      readFileSync(path.join(ROOT, "engine", "cycle", "live-exit-evaluation.ts"), "utf8"),
+    ).toContain("evaluateLiveFeeIlExit(");
+    expect(
+      readFileSync(path.join(ROOT, "engine", "cycle", "fee-il-live-kernels.ts"), "utf8"),
+    ).toContain("evaluateFeeIlExitKernel(");
     expect(
       readFileSync(path.join(ROOT, "engine", "cycle", "live-exit-evaluation.ts"), "utf8"),
     ).toContain("evaluateFeeIlExit(");
     expect(readFileSync(path.join(ROOT, "engine", "cycle", "evaluate-pool.ts"), "utf8")).toContain(
       "decidePool(",
+    );
+    expect(readFileSync(path.join(ROOT, "engine", "launch-position.ts"), "utf8")).toContain(
+      "feeIlExitFires",
     );
   });
 });

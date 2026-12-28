@@ -1,7 +1,7 @@
 // Generates the Blood parity fixture table for the fee/IL integer decision kernels
 // (`native/blood/fee_il_kernels.blood`).
 //
-// Oracle: `engine/fee-il-exact.ts` — the fixed-point model and the three gate predicates
+// Frozen oracle: `scripts/blood/oracle-fee-il.ts` — the fixed-point model and the three gate predicates
 // (EXIT 0.5 floor, ENTER floor, candidate x1.5). All inputs are integers in the model's
 // units (nano-USD fees/tvl, pico price ratio, ppb concentration/thresholds). Expected
 // values are the TS oracle's verdicts, so the fixture cannot drift from it.
@@ -20,7 +20,7 @@ import {
   feeIlExactExitFires,
   feeIlExactQuantize,
   type FeeIlExactInput,
-} from "../../engine/fee-il-exact.js";
+} from "./oracle-fee-il.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

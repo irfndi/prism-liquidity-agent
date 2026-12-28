@@ -55,6 +55,10 @@ import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
 import {
+  evaluateFeeIlCandidateLegKernel,
+  evaluateFeeIlEnterBlockedKernel,
+} from "../blood-fee-il-kernels.js";
+import {
   binUtilizationRequest,
   entryBandRequest,
   runnerProvenanceRequest,
@@ -1188,7 +1192,29 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       // from EVERY ENTER gate when feeIlRatioKnown=false (datapi-only).
       function checkFeeIlEnterGate(): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
-          if (!feeIlEnterFloorRejected(frame.quantized)) return false;
+          const pool = frame.quantized.pool;
+          const policy = frame.quantized.policy;
+          if (
+            !policy.ilProtectionEnabled ||
+            !pool.known.feesMeasured ||
+            pool.feeIlRatioPpm === null ||
+            policy.feeIlHardFloorPpm === null
+          ) {
+            return false;
+          }
+          const minFeeIlRatioPpb = BigInt(policy.feeIlHardFloorPpm) * 1000n;
+          const blocked = yield* Effect.promise(() =>
+            evaluateFeeIlEnterBlockedKernel({
+              model: pool.feeIlModel,
+              feesMeasured: true,
+              mature: false,
+              binUtilizationKnown: pool.known.binUtilization,
+              ilProtectionEnabled: true,
+              minFeeIlRatioPpb,
+              candidateThresholdPpb: BigInt(policy.minFeeIlRatioPpm ?? 0) * 1500n,
+            }),
+          );
+          if (!feeIlEnterFloorRejected(frame.quantized, blocked)) return false;
           yield* rt.audit
             .recordDecision({
               timestamp: Date.now(),
@@ -1371,6 +1397,20 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         () => runBloodEntryBatch(requests, { pool: frame.poolAddress }),
         () => null,
       );
+      const feeIlPasses: boolean = yield* Effect.promise(() => {
+        if (policy.minFeeIlRatioPpm === null) {
+          return Promise.resolve(!pool.known.feesMeasured);
+        }
+        return evaluateFeeIlCandidateLegKernel({
+          model: pool.feeIlModel,
+          feesMeasured: pool.known.feesMeasured,
+          mature: false,
+          binUtilizationKnown: pool.known.binUtilization,
+          ilProtectionEnabled: policy.ilProtectionEnabled,
+          minFeeIlRatioPpb: BigInt(policy.minFeeIlRatioPpm) * 1000n,
+          candidateThresholdPpb: BigInt(policy.minFeeIlRatioPpm) * 1500n,
+        });
+      });
       let candidateKernel: CandidateGateKernelDecisions;
       if (batchResult !== null) {
         const volume: VolumeAuthDecision | undefined =
@@ -1383,6 +1423,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           volumeAuthPasses: volume?.passes,
           binUtilizationPasses: bin?.above,
           tvlPasses: tvlReq === null ? undefined : (tvl?.aboveTwoX ?? false),
+          feeIlPasses,
         };
       } else {
         // Primary kernels unavailable: fail closed (deny candidacy).
@@ -1390,6 +1431,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           volumeAuthPasses: volumeReq === null ? undefined : false,
           binUtilizationPasses: binReq === null ? undefined : false,
           tvlPasses: tvlReq === null ? undefined : false,
+          feeIlPasses,
         };
       }
       // Candidate gates + weighted score come from the unified pure core over

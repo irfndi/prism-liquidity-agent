@@ -1,6 +1,6 @@
 ---
 name: verify-config-units
-description: Check Issue #888 Phase 2 config unit normalization (scale-invariant volatility price-bps kernel, wall-clock ms cycle windows with derived effective cycles, legacy explicit overrides, config-show derived provenance) with Lean laws/parity, the Blood config-units fixture leg, and the loader/show tests. Use when touching engine/volatility-units.ts, engine/config/cycle-units.ts, VOLATILITY_EXIT_PRICE_BPS / VOLATILITY_EXIT_STDDEV, the OOR/trailing/runner MS cycle keys, native/lean volatility/cycle kernels, or native/blood/config_units_kernels.blood.
+description: Check Issue #888 Phase 2 config unit normalization (scale-invariant volatility price-bps kernel, wall-clock ms cycle windows with derived effective cycles, legacy explicit overrides, config-show derived provenance) with Lean laws/parity, the Blood config-units primary dispatch (conversion gates) and fixture leg, and the loader/show tests. Use when touching engine/blood-config-units-kernels.ts, engine/volatility-units.ts, engine/config/cycle-units.ts, VOLATILITY_EXIT_PRICE_BPS / VOLATILITY_EXIT_STDDEV, the OOR/trailing/runner MS cycle keys, native/lean volatility/cycle kernels, or native/blood/config_units_kernels.blood.
 ---
 
 # Verify config unit normalization (Issue #888 Phase 2)
@@ -46,12 +46,17 @@ ignored; or `config show` presents a derived cycle count as a default.
 
 ## Where the property lives
 
-- `engine/volatility-units.ts` — `volatilityPriceBpsMilli`,
-  `isHighVolatilityPriceBpsMilli`, `isHighVolatilityPriceBps`,
-  `binVolatilityPriceBps`, `isHighVolatilityForPool`,
-  `DEFAULT_VOLATILITY_EXIT_PRICE_BPS`.
-- `engine/config/cycle-units.ts` — `CYCLE_KNOB_DEFINITIONS`,
-  `effectiveCyclesForDuration`, `resolveCycleKnobResolution`.
+- `engine/blood-config-units-kernels.ts` — Blood primary dispatch for
+  `volatility_price_bps_milli`, `is_high_volatility_price_bps` and
+  `effective_cycles_for_duration` (Phase 4 batch 18; no TS twin).
+- `engine/volatility-units.ts` — async float-projection wrappers
+  (`binVolatilityPriceBps`, `isHighVolatilityPriceBps`,
+  `isHighVolatilityForPool`) + `DEFAULT_VOLATILITY_EXIT_PRICE_BPS`; the
+  retired integer helpers `volatilityPriceBpsMilli` /
+  `isHighVolatilityPriceBpsMilli` now live in the frozen
+  `scripts/blood/oracle-config-units.ts`.
+- `engine/config/cycle-units.ts` — `CYCLE_KNOB_DEFINITIONS`, async
+  `resolveCycleKnobResolution` (dispatches the kernel).
 - Config parsing: `engine/config/sections/strategy.ts` +
   `engine/config/sections/market-scan.ts` + `engine/config-service.ts`
   (`configKeyProvided` presence check for explicit vs default/legacy);
@@ -128,8 +133,8 @@ with `bun run scripts/blood/gen-config-units-fixtures.ts`. Drop the Lean
 
 | Covered files | Covered symbols |
 | --- | --- |
-| `engine/volatility-units.ts`, `engine/strategy-service.ts` | `volatilityPriceBpsMilli`, `isHighVolatilityPriceBpsMilli`, `isHighVolatilityPriceBps`, `binVolatilityPriceBps`, `isHighVolatilityForPool`, normalized `recommendStrategy` path |
-| `engine/config/cycle-units.ts`, `engine/config/sections/{strategy,market-scan}.ts`, `engine/config-service.ts` | `effectiveCyclesForDuration`, `resolveCycleKnobResolution`, `configKeyProvided`, canonical MS + legacy cycle parsing |
+| `engine/blood-config-units-kernels.ts`, `engine/volatility-units.ts`, `engine/strategy-service.ts` | Blood primary volatility kernels + async float projections (`isHighVolatilityPriceBps`, `binVolatilityPriceBps`, `isHighVolatilityForPool`), normalized `recommendStrategy` path |
+| `engine/config/cycle-units.ts`, `engine/blood-config-units-kernels.ts`, `engine/config/sections/{strategy,market-scan}.ts`, `engine/config-service.ts` | `effectiveCyclesForDurationKernel`, async `resolveCycleKnobResolution`, `configKeyProvided`, canonical MS + legacy cycle parsing |
 | `cli/lib/config-layers.ts`, `cli/lib/config-show.ts` | `derivedCycleFor`, `provenanceFor`, `showRowFor`, derived human suffix |
 | `native/lean/PrismFormal/{Kernels,Laws}.lean`, `native/lean/Main.lean`, `bench/lean-parity.test.ts` | `volatility_price_bps_milli`, `is_high_volatility_price_bps`, `effective_cycles_for_duration` + laws + parity vectors |
 | `native/blood/config_units_kernels.blood`, `scripts/blood/gen-config-units-fixtures.ts`, `native/blood/fixtures/config-units-cases.json`, `scripts/blood/parity-config-units.ts`, `native/blood/kernel_tests.blood` | Blood twin (881 rows in the `config-units` family) + 2 law-pin tests |

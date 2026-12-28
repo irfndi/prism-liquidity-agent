@@ -117,7 +117,7 @@ export const showCommand = new Command("show")
         for (const w of built.tomlWarnings) console.error(`[config-toml] ${w}`);
         for (const w of built.prismWarnings) console.error(`[prism-toml] ${w}`);
         const includeProvenance = opts.sources === true || opts.json === true;
-        const rows = buildShowRows(built, opts.key, includeProvenance);
+        const rows = yield* Effect.promise(() => buildShowRows(built, opts.key, includeProvenance));
         const warnings = [
           fallenAngelShowWarning(layerMapsOf(built)),
           entryCapShowWarning(layerMapsOf(built)),

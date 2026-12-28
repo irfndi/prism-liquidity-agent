@@ -107,7 +107,7 @@ import {
   feeIlExactEnterBlocked,
   feeIlExactExitFires,
   type FeeIlExactInput,
-} from "../../engine/fee-il-exact.js";
+} from "./oracle-fee-il.js";
 import type { ConfigHistoryEvent } from "../../engine/config-history.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));

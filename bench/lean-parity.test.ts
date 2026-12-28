@@ -133,14 +133,13 @@ import {
   binVolatilityPriceBps,
   isHighVolatilityForPool,
   isHighVolatilityPriceBps,
-  isHighVolatilityPriceBpsMilli,
-  volatilityPriceBpsMilli,
 } from "../engine/volatility-units.js";
+import { cycleKnobDefinition, resolveCycleKnobResolution } from "../engine/config/cycle-units.js";
 import {
-  cycleKnobDefinition,
-  effectiveCyclesForDuration,
-  resolveCycleKnobResolution,
-} from "../engine/config/cycle-units.js";
+  effectiveCyclesForDurationOracle as effectiveCyclesForDuration,
+  isHighVolatilityPriceBpsMilliOracle as isHighVolatilityPriceBpsMilli,
+  volatilityPriceBpsMilliOracle as volatilityPriceBpsMilli,
+} from "../scripts/blood/oracle-config-units.js";
 import {
   resolveExitMaturityMs,
   resolveTaMaturityFloorMs,
@@ -276,7 +275,11 @@ import {
 import { evaluateRwaMarketHoursGate } from "../engine/market-hours.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { computePoolScore, type PoolScoreInput } from "../engine/pool-score.js";
-import { FEE_IL_EXIT_FLOOR, feeIlExitFires, type FeeIlExitInput } from "../engine/fee-il-exit.js";
+import {
+  FEE_IL_EXIT_FLOOR,
+  feeIlExitFires,
+  type FeeIlExitInput,
+} from "../scripts/blood/oracle-fee-il.js";
 import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
 import {
   isLeanAvailable,
@@ -9076,10 +9079,9 @@ describeIf("lean parity launch stale out-of-range no-fee exit", () => {
         peakFees1hUsd: null,
         currentValueUsd: 100,
         peakValueUsd: 100,
-        // ratio 2 is above the shared fee/IL floor, so the bin-known veto is
-        // inert for every vector here (pinned by bench/fee-il-exit.test.ts).
-        feeIlRatio: 2,
-        binUtilizationKnown: true,
+        // The fee/IL exit verdict is supplied by the caller (Blood fee-il
+        // kernel); the launch stale-no-fee vectors keep it quiet.
+        feeIlExitFires: false,
         staleExitMinutes: v.staleMinutes,
         outOfRangeSinceMs: oorSince,
         feesMeasuredFresh: v.feesFresh,
@@ -9097,7 +9099,7 @@ describeIf("lean parity launch stale out-of-range no-fee exit", () => {
 
 // ── Issue #888 Phase 2 config unit kernels vs engine unit modules ──────────
 describeIf("lean parity config unit kernels", () => {
-  it("volatility price-bps normalization matches binStep=1 vs 100 equivalence and boundaries", () => {
+  it("volatility price-bps normalization matches binStep=1 vs 100 equivalence and boundaries", async () => {
     const vectors = [
       { name: "zero-price", stddevMilli: 0, binStep: 100, threshold: 0 },
       { name: "zero-stddev-positive-threshold", stddevMilli: 0, binStep: 100, threshold: 5 },
@@ -9126,18 +9128,18 @@ describeIf("lean parity config unit kernels", () => {
       ).toBe(expectedHigh);
     }
     // Bin-step 1 with 100-bin stddev and bin-step 100 with 1-bin stddev agree.
-    expect(isHighVolatilityPriceBps(100, 1, 100), "binstep1-100-bin-equivalence").toBe(true);
-    expect(isHighVolatilityPriceBps(1, 100, 100), "binstep100-1-bin-equivalence").toBe(true);
-    expect(binVolatilityPriceBps(100, 1)).toBe(100);
-    expect(binVolatilityPriceBps(1, 100)).toBe(100);
+    expect(await isHighVolatilityPriceBps(100, 1, 100), "binstep1-100-bin-equivalence").toBe(true);
+    expect(await isHighVolatilityPriceBps(1, 100, 100), "binstep100-1-bin-equivalence").toBe(true);
+    expect(await binVolatilityPriceBps(100, 1)).toBe(100);
+    expect(await binVolatilityPriceBps(1, 100)).toBe(100);
     expect(
-      isHighVolatilityForPool({ stddevBins: 100, binStep: 1, volatilityExitPriceBps: 100 }),
+      await isHighVolatilityForPool({ stddevBins: 100, binStep: 1, volatilityExitPriceBps: 100 }),
     ).toBe(true);
     expect(
-      isHighVolatilityForPool({ stddevBins: 1, binStep: 100, volatilityExitPriceBps: 100 }),
+      await isHighVolatilityForPool({ stddevBins: 1, binStep: 100, volatilityExitPriceBps: 100 }),
     ).toBe(true);
     expect(
-      isHighVolatilityForPool({
+      await isHighVolatilityForPool({
         stddevBins: 1,
         binStep: 100,
         volatilityExitPriceBps: 100,
@@ -9147,7 +9149,7 @@ describeIf("lean parity config unit kernels", () => {
     ).toBe(false);
   });
 
-  it("effective cycle windows match wall-clock derivation, 2-cycle floor, and legacy override", () => {
+  it("effective cycle windows match wall-clock derivation, 2-cycle floor, and legacy override", async () => {
     const vectors: ReadonlyArray<readonly [number, number]> = [
       [0, 600_000],
       [0, 0],
@@ -9174,7 +9176,7 @@ describeIf("lean parity config unit kernels", () => {
     }
     // Default durations preserve the legacy cycle defaults at the default cadence.
     const trailing = cycleKnobDefinition("trailingStopConfirm");
-    const derivedDefault = resolveCycleKnobResolution({
+    const derivedDefault = await resolveCycleKnobResolution({
       definition: trailing,
       msValue: trailing.defaultMs,
       msProvided: false,
@@ -9184,7 +9186,7 @@ describeIf("lean parity config unit kernels", () => {
     });
     expect(derivedDefault.effectiveCycles).toBe(2);
     expect(derivedDefault.durationSource).toBe("default");
-    const fasterCadence = resolveCycleKnobResolution({
+    const fasterCadence = await resolveCycleKnobResolution({
       definition: trailing,
       msValue: trailing.defaultMs,
       msProvided: false,
@@ -9193,7 +9195,7 @@ describeIf("lean parity config unit kernels", () => {
       scanIntervalMs: 60_000,
     });
     expect(fasterCadence.effectiveCycles).toBe(20);
-    const legacyOverride = resolveCycleKnobResolution({
+    const legacyOverride = await resolveCycleKnobResolution({
       definition: trailing,
       msValue: trailing.defaultMs,
       msProvided: false,

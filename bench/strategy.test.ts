@@ -536,46 +536,46 @@ describe("DLMMStrategy", () => {
   });
 
   describe("recommendStrategy (ENTRY_STRATEGY_TYPE=auto regime pick)", () => {
-    it("picks curve for a calm, mean-reverting pool (low vol, no trend)", () => {
-      expect(recommendStrategy({ volatilityStddev: 1, highVolThreshold: 5, netDriftBins: 0 })).toBe(
-        "curve",
-      );
-    });
-
-    it("picks spot for a high-volatility pool without a dominant trend", () => {
-      expect(recommendStrategy({ volatilityStddev: 6, highVolThreshold: 5, netDriftBins: 2 })).toBe(
-        "spot",
-      );
-    });
-
-    it("picks bidask when the trend dominates the noise", () => {
-      expect(recommendStrategy({ volatilityStddev: 1, highVolThreshold: 5, netDriftBins: 5 })).toBe(
-        "bidask",
-      );
-    });
-
-    it("lets a dominant trend override the high-vol spot pick", () => {
-      // |drift| = 14 >= max(3, 2 × 6) → trend dominates even though vol is high.
+    it("picks curve for a calm, mean-reverting pool (low vol, no trend)", async () => {
       expect(
-        recommendStrategy({ volatilityStddev: 6, highVolThreshold: 5, netDriftBins: -14 }),
+        await recommendStrategy({ volatilityStddev: 1, highVolThreshold: 5, netDriftBins: 0 }),
+      ).toBe("curve");
+    });
+
+    it("picks spot for a high-volatility pool without a dominant trend", async () => {
+      expect(
+        await recommendStrategy({ volatilityStddev: 6, highVolThreshold: 5, netDriftBins: 2 }),
+      ).toBe("spot");
+    });
+
+    it("picks bidask when the trend dominates the noise", async () => {
+      expect(
+        await recommendStrategy({ volatilityStddev: 1, highVolThreshold: 5, netDriftBins: 5 }),
       ).toBe("bidask");
     });
 
-    it("picks curve when no regime signal exists yet (fresh bin history)", () => {
-      expect(recommendStrategy({ volatilityStddev: 0, highVolThreshold: 5, netDriftBins: 0 })).toBe(
-        "curve",
-      );
-    });
-
-    it("requires at least 3 bins of drift for a trend even in dead-calm pools", () => {
-      expect(recommendStrategy({ volatilityStddev: 0, highVolThreshold: 5, netDriftBins: 2 })).toBe(
-        "curve",
-      );
-    });
-
-    it("picks bidask at ATH proximity even without a dominant trend (AMA ATH play)", () => {
+    it("lets a dominant trend override the high-vol spot pick", async () => {
+      // |drift| = 14 >= max(3, 2 × 6) → trend dominates even though vol is high.
       expect(
-        recommendStrategy({
+        await recommendStrategy({ volatilityStddev: 6, highVolThreshold: 5, netDriftBins: -14 }),
+      ).toBe("bidask");
+    });
+
+    it("picks curve when no regime signal exists yet (fresh bin history)", async () => {
+      expect(
+        await recommendStrategy({ volatilityStddev: 0, highVolThreshold: 5, netDriftBins: 0 }),
+      ).toBe("curve");
+    });
+
+    it("requires at least 3 bins of drift for a trend even in dead-calm pools", async () => {
+      expect(
+        await recommendStrategy({ volatilityStddev: 0, highVolThreshold: 5, netDriftBins: 2 }),
+      ).toBe("curve");
+    });
+
+    it("picks bidask at ATH proximity even without a dominant trend (AMA ATH play)", async () => {
+      expect(
+        await recommendStrategy({
           volatilityStddev: 1,
           highVolThreshold: 5,
           netDriftBins: 0,
@@ -584,9 +584,9 @@ describe("DLMMStrategy", () => {
       ).toBe("bidask");
     });
 
-    it("does not flip to bidask below the ATH threshold or on unknown ATH", () => {
+    it("does not flip to bidask below the ATH threshold or on unknown ATH", async () => {
       expect(
-        recommendStrategy({
+        await recommendStrategy({
           volatilityStddev: 1,
           highVolThreshold: 5,
           netDriftBins: 0,
@@ -594,7 +594,7 @@ describe("DLMMStrategy", () => {
         }),
       ).toBe("curve");
       expect(
-        recommendStrategy({
+        await recommendStrategy({
           volatilityStddev: 1,
           highVolThreshold: 5,
           netDriftBins: 0,
@@ -603,9 +603,9 @@ describe("DLMMStrategy", () => {
       ).toBe("curve");
     });
 
-    it("honors a custom ATH threshold", () => {
+    it("honors a custom ATH threshold", async () => {
       expect(
-        recommendStrategy({
+        await recommendStrategy({
           volatilityStddev: 1,
           highVolThreshold: 5,
           netDriftBins: 0,
@@ -615,9 +615,9 @@ describe("DLMMStrategy", () => {
       ).toBe("bidask");
     });
 
-    it("picks spot at support in a calm regime (AMA support spot)", () => {
+    it("picks spot at support in a calm regime (AMA support spot)", async () => {
       expect(
-        recommendStrategy({
+        await recommendStrategy({
           volatilityStddev: 1,
           highVolThreshold: 5,
           netDriftBins: 0,
@@ -626,9 +626,9 @@ describe("DLMMStrategy", () => {
       ).toBe("spot");
     });
 
-    it("keeps the legacy curve pick when atSupport is false/undefined", () => {
+    it("keeps the legacy curve pick when atSupport is false/undefined", async () => {
       expect(
-        recommendStrategy({
+        await recommendStrategy({
           volatilityStddev: 1,
           highVolThreshold: 5,
           netDriftBins: 0,
@@ -644,22 +644,22 @@ describe("DLMMStrategy", () => {
     // dip entries do not rely on this pick: they force single-sided X with an
     // explicit below-active range, so no direction bug exists to fix here;
     // these pins keep the symmetry intentional rather than accidental.
-    it("is direction-symmetric: equal up/down dominant trends both pick bidask", () => {
-      const at = (netDriftBins: number) =>
+    it("is direction-symmetric: equal up/down dominant trends both pick bidask", async () => {
+      const at = async (netDriftBins: number) =>
         recommendStrategy({ volatilityStddev: 1, highVolThreshold: 5, netDriftBins });
-      expect(at(5)).toBe("bidask");
-      expect(at(-5)).toBe("bidask");
-      expect(at(3)).toBe("bidask");
-      expect(at(-3)).toBe("bidask");
+      expect(await at(5)).toBe("bidask");
+      expect(await at(-5)).toBe("bidask");
+      expect(await at(3)).toBe("bidask");
+      expect(await at(-3)).toBe("bidask");
     });
 
-    it("is direction-symmetric below the trend threshold", () => {
-      const at = (netDriftBins: number) =>
+    it("is direction-symmetric below the trend threshold", async () => {
+      const at = async (netDriftBins: number) =>
         recommendStrategy({ volatilityStddev: 6, highVolThreshold: 5, netDriftBins });
-      expect(at(11)).toBe("spot");
-      expect(at(-11)).toBe("spot");
-      expect(at(12)).toBe("bidask");
-      expect(at(-12)).toBe("bidask");
+      expect(await at(11)).toBe("spot");
+      expect(await at(-11)).toBe("spot");
+      expect(await at(12)).toBe("bidask");
+      expect(await at(-12)).toBe("bidask");
     });
   });
 
@@ -673,7 +673,7 @@ describe("DLMMStrategy", () => {
       "hot-window": value,
     });
 
-    it("rebases every config-backed threshold to the reloaded value", () => {
+    it("rebases every config-backed threshold to the reloaded value", async () => {
       const refreshed = refreshConfigBackedThresholds(
         { global: CONFIG, lanes: lanes(CONFIG) },
         { globalEvolved: false, evolvedLanes: new Set<LaneId>() },
@@ -683,7 +683,7 @@ describe("DLMMStrategy", () => {
       expect(refreshed.lanes).toEqual(lanes(NEXT));
     });
 
-    it("preserves independently evolved globals and lanes", () => {
+    it("preserves independently evolved globals and lanes", async () => {
       const evolvedGlobal = {
         minFeeIlRatio: 2.1,
         volumeAuthThreshold: 0.72,
@@ -710,7 +710,7 @@ describe("DLMMStrategy", () => {
       expect(refreshed.lanes["hot-window"]).toEqual(NEXT);
     });
 
-    it("is a no-op when nothing is config-backed", () => {
+    it("is a no-op when nothing is config-backed", async () => {
       const evolved = { minFeeIlRatio: 2.1, volumeAuthThreshold: 0.72, minBinUtilization: 0.3 };
       const all = new Set<LaneId>(["normal", "launch", "fallen-angel", "hot-window"]);
       const refreshed = refreshConfigBackedThresholds(

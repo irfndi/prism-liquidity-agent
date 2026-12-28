@@ -28,8 +28,9 @@
  * canonical MS key wins.
  */
 
+import { effectiveCyclesForDurationKernel } from "../blood-config-units-kernels.js";
+
 export const DEFAULT_SCAN_INTERVAL_MS = 600_000;
-const MIN_EFFECTIVE_CYCLES = 2;
 
 export type CycleKnobId =
   | "oorGracePeriod"
@@ -123,17 +124,6 @@ export function cycleKnobForCyclesKey(key: string): CycleKnobDefinition | undefi
   return CYCLE_KNOB_BY_CYCLES_KEY.get(key);
 }
 
-/**
- * Pure integer kernel matching
- * `native/lean/PrismFormal/Kernels.lean::effective_cycles_for_duration`.
- * Invalid cadence falls back to the shared 2-cycle floor.
- */
-export function effectiveCyclesForDuration(durationMs: number, cycleMs: number): number {
-  if (!Number.isFinite(durationMs) || durationMs <= 0) return 0;
-  if (!Number.isFinite(cycleMs) || cycleMs <= 0) return MIN_EFFECTIVE_CYCLES;
-  return Math.max(MIN_EFFECTIVE_CYCLES, Math.ceil(durationMs / cycleMs));
-}
-
 type CycleDurationSource = "ms-explicit" | "legacy-cycles" | "default";
 
 export interface CycleKnobResolution {
@@ -159,7 +149,9 @@ export interface CycleKnobResolutionInput {
  * legacy cycle count wins verbatim; otherwise the default duration is derived
  * against the effective cadence.
  */
-export function resolveCycleKnobResolution(input: CycleKnobResolutionInput): CycleKnobResolution {
+export async function resolveCycleKnobResolution(
+  input: CycleKnobResolutionInput,
+): Promise<CycleKnobResolution> {
   const { definition, scanIntervalMs } = input;
   const cadence =
     Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
@@ -168,7 +160,7 @@ export function resolveCycleKnobResolution(input: CycleKnobResolutionInput): Cyc
   if (input.msProvided) {
     return {
       durationMs: input.msValue,
-      effectiveCycles: effectiveCyclesForDuration(input.msValue, cadence),
+      effectiveCycles: await effectiveCyclesForDurationKernel(input.msValue, cadence),
       durationSource: "ms-explicit",
       derived: true,
     };
@@ -183,7 +175,7 @@ export function resolveCycleKnobResolution(input: CycleKnobResolutionInput): Cyc
   }
   return {
     durationMs: definition.defaultMs,
-    effectiveCycles: effectiveCyclesForDuration(definition.defaultMs, cadence),
+    effectiveCycles: await effectiveCyclesForDurationKernel(definition.defaultMs, cadence),
     durationSource: "default",
     derived: true,
   };

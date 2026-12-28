@@ -412,10 +412,10 @@ describe("recommendBinRangeForVolatility base override (Wave 9)", () => {
 });
 
 describe("width is orthogonal to the W7 strategy shape (Wave 9)", () => {
-  it("same σ feeds shape and width independently — no cross-talk", () => {
+  it("same σ feeds shape and width independently — no cross-talk", async () => {
     const highVolStddev = 5;
     // W7 shape rule: high-vol chop (no trend) → spot. Unchanged by Wave 9.
-    const strategySpec = recommendStrategy({
+    const strategySpec = await recommendStrategy({
       volatilityStddev: highVolStddev,
       highVolThreshold: 5,
       netDriftBins: 0,
@@ -432,7 +432,7 @@ describe("width is orthogonal to the W7 strategy shape (Wave 9)", () => {
     });
     expect(width).toBe(34);
     // Calm regime: W7 → curve, Wave 9 → narrower. Orthogonal knobs.
-    const calmRange = recommendStrategy({
+    const calmRange = await recommendStrategy({
       volatilityStddev: 1,
       highVolThreshold: 5,
       netDriftBins: 0,

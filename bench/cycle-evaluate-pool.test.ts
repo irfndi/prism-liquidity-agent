@@ -3,6 +3,7 @@ import { evaluateReplayPool } from "../engine/cycle/evaluate-pool.js";
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
 import { evaluateRisk } from "../engine/risk-service.js";
 import type { PoolMetrics, Position } from "../engine/types.js";
+import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 
 const metrics: PoolMetrics = {
   // SAFETY: This test fixture is constructed to satisfy the asserted service/domain contract and is exercised by the surrounding test.
@@ -12,6 +13,7 @@ const metrics: PoolMetrics = {
   tvlVelocity: 0,
   // feeIl 3.0 → static confidence exactly 0.65 (passes the gate at drift 0).
   feeIlRatio: 3,
+  feeIlModel: feeIlModelForRatio(3),
   volumeAuthenticity: 0.9,
   binUtilization: 0.8,
   provenance: "datapi",
@@ -113,7 +115,7 @@ describe("evaluateReplayPool", () => {
       ...base,
       position: undefined,
       openPositions: [],
-      metrics: { ...metrics, feeIlRatio: 2 },
+      metrics: { ...metrics, feeIlRatio: 2, feeIlModel: feeIlModelForRatio(2) },
     });
 
     expect(result.riskApproved).toBe(false);
@@ -125,7 +127,7 @@ describe("evaluateReplayPool", () => {
       ...base,
       position: undefined,
       openPositions: [],
-      metrics: { ...metrics, feeIlRatio: 0.5 },
+      metrics: { ...metrics, feeIlRatio: 0.5, feeIlModel: feeIlModelForRatio(0.5) },
     });
     expect(lowFeeIl.riskApproved).toBe(false);
     expect(lowFeeIl.rejectTag).toBe("[fee-il-gate]");
@@ -661,7 +663,7 @@ describe("evaluateReplayPool", () => {
         taCloses,
         positionAgeMs: 86_400_000,
         taPolicy,
-        metrics: { ...metrics, feeIlRatio },
+        metrics: { ...metrics, feeIlRatio, feeIlModel: feeIlModelForRatio(feeIlRatio) },
       });
       expect(gated.decision.action).toBe("HOLD");
     }
@@ -696,7 +698,7 @@ describe("evaluateReplayPool", () => {
       taCloses,
       positionAgeMs: 86_400_000,
       taPolicy,
-      metrics: { ...metrics, feeIlRatio: 0.5 },
+      metrics: { ...metrics, feeIlRatio: 0.5, feeIlModel: feeIlModelForRatio(0.5) },
     });
 
     expect(result.decision.action).toBe("EXIT");
@@ -718,7 +720,12 @@ describe("evaluateReplayPool", () => {
       taCloses,
       positionAgeMs: 86_400_000,
       taPolicy,
-      metrics: { ...metrics, provenance: "geckoterminal", feeIlRatio: 5 },
+      metrics: {
+        ...metrics,
+        provenance: "geckoterminal",
+        feeIlRatio: 5,
+        feeIlModel: feeIlModelForRatio(5),
+      },
     });
 
     expect(result.decision.action).toBe("HOLD");
@@ -1084,7 +1091,12 @@ describe("evaluateReplayPool", () => {
       trailingStopPct: 0.9,
       position: taPosition,
       openPositions: [],
-      metrics: { ...metrics, feeIlRatio: 0.4, volumeAuthenticity: 0.95 },
+      metrics: {
+        ...metrics,
+        feeIlRatio: 0.4,
+        feeIlModel: feeIlModelForRatio(0.4),
+        volumeAuthenticity: 0.95,
+      },
       yieldMature: true,
     });
     expect(fired.decision.action).toBe("EXIT");
@@ -1096,7 +1108,12 @@ describe("evaluateReplayPool", () => {
       trailingStopPct: 0.9,
       position: taPosition,
       openPositions: [],
-      metrics: { ...metrics, feeIlRatio: 0.4, volumeAuthenticity: 0.95 },
+      metrics: {
+        ...metrics,
+        feeIlRatio: 0.4,
+        feeIlModel: feeIlModelForRatio(0.4),
+        volumeAuthenticity: 0.95,
+      },
       yieldMature: false,
     });
     expect(immature.decision.action).toBe("HOLD");
@@ -1109,6 +1126,7 @@ describe("evaluateReplayPool", () => {
       metrics: {
         ...metrics,
         feeIlRatio: 0.4,
+        feeIlModel: feeIlModelForRatio(0.4),
         volumeAuthenticity: 0.95,
         binUtilizationKnown: false,
       },
@@ -1123,7 +1141,12 @@ describe("evaluateReplayPool", () => {
       trailingStopPct: 0.9,
       position: taPosition,
       openPositions: [],
-      metrics: { ...metrics, feeIlRatio: 0.4, volumeAuthenticity: 0.5 },
+      metrics: {
+        ...metrics,
+        feeIlRatio: 0.4,
+        feeIlModel: feeIlModelForRatio(0.4),
+        volumeAuthenticity: 0.5,
+      },
       yieldMature: true,
       yieldEntryAprPct: 500,
     });
@@ -1137,6 +1160,7 @@ describe("evaluateReplayPool", () => {
       metrics: {
         ...metrics,
         feeIlRatio: 0.4,
+        feeIlModel: feeIlModelForRatio(0.4),
         volumeAuthenticity: 0.95,
         // SAFETY: fixture pool carries only kernel-read fields (see yieldMetrics).
         pool: {

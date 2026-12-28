@@ -611,11 +611,27 @@ export interface RaydiumPaperPositionRecord {
   readonly realizedPnlUsd: number | null;
 }
 
+/** Integer-exact fee/IL model inputs quantized at the ingestion edge
+ *  (`engine/fee-il-model.ts`); the `fee-il` Blood kernel and the frozen
+ *  replay oracle read these, never the float ratio. */
+export interface FeeIlModelFacts {
+  readonly feesNano: bigint;
+  readonly tvlNano: bigint;
+  readonly ratioPpt: bigint;
+  readonly elapsedMs: bigint;
+  readonly concPpb: bigint;
+  readonly hasDrift: boolean;
+  readonly binStep: bigint;
+}
+
 export interface PoolMetrics {
   pool: PoolState;
   binArray: BinArray;
   tvlVelocity: number; // % change in TVL over last N intervals
   feeIlRatio: number;
+  /** Integer model inputs for the fee/IL decision gates (absent on legacy or
+   *  hand-built rows; the gates then apply their out-of-domain policy). */
+  readonly feeIlModel?: FeeIlModelFacts | null | undefined;
   volumeAuthenticity: number; // 0–1 score (0 when unknown)
   /** Integer milli-unit score (0–1000) the authenticity gates compare without
    *  dividing; absent on legacy/hydrated rows, recovered via volumeAuthMilliOf. */

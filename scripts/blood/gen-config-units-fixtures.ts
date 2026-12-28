@@ -1,10 +1,9 @@
 // Generates the Blood parity fixture table for the Issue #888 Phase 2 config
 // unit kernels (`native/blood/config_units_kernels.blood`).
 //
-// Oracles:
-// - `engine/volatility-units.ts` (`volatilityPriceBpsMilli`,
-//   `isHighVolatilityPriceBpsMilli`)
-// - `engine/config/cycle-units.ts` (`effectiveCyclesForDuration`)
+// Frozen oracles:
+// - `scripts/blood/oracle-config-units.ts` (moved from
+//   `engine/volatility-units.ts` / `engine/config/cycle-units.ts`)
 //
 // Expected values are the TS oracles' verdicts on the integer grids, so the
 // fixture cannot drift from them. `scripts/blood/parity-config-units.ts`
@@ -17,10 +16,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  isHighVolatilityPriceBpsMilli,
-  volatilityPriceBpsMilli,
-} from "../../engine/volatility-units.js";
-import { effectiveCyclesForDuration } from "../../engine/config/cycle-units.js";
+  effectiveCyclesForDurationOracle,
+  isHighVolatilityPriceBpsMilliOracle,
+  volatilityPriceBpsMilliOracle,
+} from "./oracle-config-units.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -60,7 +59,7 @@ function addVolatility(
   binStepBps: number,
   thresholdBps: number,
 ): void {
-  const price = volatilityPriceBpsMilli(stddevMilliBins, binStepBps);
+  const price = volatilityPriceBpsMilliOracle(stddevMilliBins, binStepBps);
   if (price === null) {
     throw new Error(`volatility oracle rejected fixture input ${name}`);
   }
@@ -70,7 +69,7 @@ function addVolatility(
     bin_step_bps: binStepBps,
     threshold_bps: thresholdBps,
     expected_price_bps_milli: price,
-    expected_high: isHighVolatilityPriceBpsMilli(stddevMilliBins, binStepBps, thresholdBps),
+    expected_high: isHighVolatilityPriceBpsMilliOracle(stddevMilliBins, binStepBps, thresholdBps),
   });
 }
 
@@ -79,7 +78,7 @@ function addCycle(rows: CycleRow[], name: string, durationMs: number, cycleMs: n
     name,
     duration_ms: durationMs,
     cycle_ms: cycleMs,
-    expected_effective_cycles: effectiveCyclesForDuration(durationMs, cycleMs),
+    expected_effective_cycles: effectiveCyclesForDurationOracle(durationMs, cycleMs),
   });
 }
 

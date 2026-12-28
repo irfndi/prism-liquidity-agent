@@ -1,16 +1,16 @@
 // Parity family: Issue #888 Phase 2 config unit kernels (volatility price-bps
 // normalization + wall-clock cycle windows).
 //
-// TS oracle helpers are imported from the live modules; fixtures come from
+// Frozen oracle helpers (not the retired live modules); fixtures come from
 // `scripts/blood/gen-config-units-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
-  isHighVolatilityPriceBpsMilli,
-  volatilityPriceBpsMilli,
-} from "../../engine/volatility-units.js";
-import { effectiveCyclesForDuration } from "../../engine/config/cycle-units.js";
+  effectiveCyclesForDurationOracle,
+  isHighVolatilityPriceBpsMilliOracle,
+  volatilityPriceBpsMilliOracle,
+} from "./oracle-config-units.js";
 
 const nonNegInt = z.number().int().nonnegative();
 
@@ -61,18 +61,18 @@ interface VolatilityExpectation {
 }
 
 function volatilityExpect(c: VolatilityCase): VolatilityExpectation {
-  const price = volatilityPriceBpsMilli(c.stddev_milli_bins, c.bin_step_bps);
+  const price = volatilityPriceBpsMilliOracle(c.stddev_milli_bins, c.bin_step_bps);
   if (price === null) {
     throw new Error(`config-units TS oracle rejected fixture row ${c.name}`);
   }
   return {
     priceBpsMilli: price,
-    high: isHighVolatilityPriceBpsMilli(c.stddev_milli_bins, c.bin_step_bps, c.threshold_bps),
+    high: isHighVolatilityPriceBpsMilliOracle(c.stddev_milli_bins, c.bin_step_bps, c.threshold_bps),
   };
 }
 
 function cycleExpect(c: CycleCase): number {
-  return effectiveCyclesForDuration(c.duration_ms, c.cycle_ms);
+  return effectiveCyclesForDurationOracle(c.duration_ms, c.cycle_ms);
 }
 
 function checkFixtureText(f: ConfigUnitsFixture): Diff[] {

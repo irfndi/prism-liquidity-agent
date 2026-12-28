@@ -673,7 +673,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
     };
   }
   /** Deposit distribution for entries: configured shape as-is; auto picks from volatility regime. */
-  function resolveEntryStrategySpec(
+  async function resolveEntryStrategySpec(
     entryStrategyType: EntryStrategyType,
     volatilityStddev: number,
     highVolThreshold: number | undefined,
@@ -683,7 +683,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
     binStep?: number,
     volatilityExitPriceBps?: number,
     legacyVolatilityExitStddev?: number,
-  ): EntryStrategySpec {
+  ): Promise<EntryStrategySpec> {
     if (entryStrategyType !== "auto") return entryStrategyType;
     const baseArgs = {
       volatilityStddev,
@@ -693,7 +693,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
       athBidaskThreshold,
       atSupport: taSignal?.atSupport ?? false,
     };
-    return recommendStrategy(
+    return await recommendStrategy(
       binStep === undefined
         ? baseArgs
         : {
