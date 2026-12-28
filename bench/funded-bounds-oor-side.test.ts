@@ -250,7 +250,7 @@ describe("single-sided funded width preservation", () => {
     // Paper has no wallet, so its single-sided shapes are the EXPLICIT forced
     // lanes (Case A). Both books share `resolveFundedBinBounds`, so the same
     // forced band must persist byte-identically.
-    const paperY = await resolvePaperEntryFundingGeometry({
+    const paperY = resolvePaperEntryFundingGeometry({
       lowerBinId: 4_980,
       upperBinId: 5_020,
       activeBinId: 5_000,
@@ -272,7 +272,7 @@ describe("single-sided funded width preservation", () => {
     expect(paperY.geometry.lowerBinId).toBe(liveY.lowerBinId);
     expect(paperY.geometry.upperBinId).toBe(liveY.upperBinId);
 
-    const paperX = await resolvePaperEntryFundingGeometry({
+    const paperX = resolvePaperEntryFundingGeometry({
       lowerBinId: 4_980,
       upperBinId: 5_020,
       activeBinId: 5_000,
@@ -530,7 +530,7 @@ describe("paper entry funded-bounds and leg parity", () => {
   });
 
   it("buildPaperPositionRecord falls back to decision.entrySingleSidedSide and clamps", async () => {
-    const pos = await buildPaperPositionRecord({
+    const pos = buildPaperPositionRecord({
       decision: { ...paperDecision(), entrySingleSidedSide: "y" },
       pool: paperPool(),
       positionId: "paper-direct",
@@ -548,9 +548,9 @@ describe("paper entry funded-bounds and leg parity", () => {
     expect(pos.entryAmountYUsd).toBe(1000);
   });
 
-  it("resolvePaperEntryFundingGeometry matches live deposit modes", async () => {
+  it("resolvePaperEntryFundingGeometry matches live deposit modes", () => {
     expect(
-      await resolvePaperEntryFundingGeometry({
+      resolvePaperEntryFundingGeometry({
         lowerBinId: ACTIVE - 20,
         upperBinId: ACTIVE + 20,
         activeBinId: ACTIVE,

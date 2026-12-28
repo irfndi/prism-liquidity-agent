@@ -360,3 +360,88 @@ export interface LegacyPositionBoundsInput {
   readonly entryAmountYUsd: number | null | undefined;
   readonly lastRebalanceAt?: number | null | undefined;
 }
+
+function adjustFundedBoundsSync(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  depositMode: EntryDepositMode,
+  forcedSide?: EntrySingleSidedSide,
+): readonly [number, number] {
+  if (depositMode === "single-sided-y") {
+    return adjustYBoundsSync(lowerBinId, upperBinId, activeBinId, forcedSide);
+  }
+  if (depositMode === "single-sided-x") {
+    return adjustXBoundsSync(lowerBinId, upperBinId, activeBinId, forcedSide);
+  }
+  return [lowerBinId, upperBinId];
+}
+
+function adjustYBoundsSync(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  forcedSide?: EntrySingleSidedSide,
+): readonly [number, number] {
+  if (forcedSide === "y") {
+    return [
+      lowerBinId,
+      upperBinId >= activeBinId ? activeBinId - 1 - MIN_ENTRY_EMPTY_BIN_MARGIN : upperBinId,
+    ];
+  }
+  if (forcedSide === undefined && upperBinId > activeBinId && lowerBinId <= activeBinId) {
+    return [activeBinId - (requestedWidthBins(lowerBinId, upperBinId) - 1), activeBinId];
+  }
+  return [lowerBinId, Math.min(upperBinId, activeBinId)];
+}
+
+function adjustXBoundsSync(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  forcedSide?: EntrySingleSidedSide,
+): readonly [number, number] {
+  if (forcedSide === "x") {
+    return [
+      lowerBinId <= activeBinId ? activeBinId + 1 + MIN_ENTRY_EMPTY_BIN_MARGIN : lowerBinId,
+      upperBinId,
+    ];
+  }
+  if (forcedSide === undefined && lowerBinId < activeBinId && upperBinId >= activeBinId) {
+    return [activeBinId, activeBinId + (requestedWidthBins(lowerBinId, upperBinId) - 1)];
+  }
+  return [Math.max(lowerBinId, activeBinId), upperBinId];
+}
+
+/** Paper-path synchronous funded-bounds helper (the paper executor runs under a
+ *  synchronous Effect host). Live entry paths always use the Blood primary
+ *  `resolveFundedBinBounds` above; this mirror is retained only for the paper
+ *  book and its parity tests. */
+export function resolveFundedBinBoundsSync(
+  lowerBinId: number,
+  upperBinId: number,
+  activeBinId: number,
+  depositMode: EntryDepositMode,
+  forcedSide?: EntrySingleSidedSide,
+): FundedBinBoundsResult {
+  if (!finiteInt(lowerBinId) || !finiteInt(upperBinId) || !finiteInt(activeBinId)) {
+    return { ok: false, reason: "non-integer bin ids" };
+  }
+  if (lowerBinId > upperBinId) {
+    return { ok: false, reason: `inverted range ${lowerBinId}..${upperBinId}` };
+  }
+  const [lower, upper] = adjustFundedBoundsSync(
+    lowerBinId,
+    upperBinId,
+    activeBinId,
+    depositMode,
+    forcedSide,
+  );
+  if (lower > upper) {
+    return {
+      ok: false,
+      reason: `deposit mode ${depositMode} has no funded bins in range ${lowerBinId}..${upperBinId} at active bin ${activeBinId}`,
+    };
+  }
+  return { ok: true, lowerBinId: lower, upperBinId: upper };
+}

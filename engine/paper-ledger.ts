@@ -2,7 +2,10 @@ import * as Effect from "effect/Effect";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import type { AppConfig } from "./config-service.js";
-import { entryDepositModeForSingleSidedSide, resolveFundedBinBounds } from "./entry-range-guard.js";
+import {
+  entryDepositModeForSingleSidedSide,
+  resolveFundedBinBoundsSync,
+} from "./entry-range-guard.js";
 import { splitTwoSidedEntryLegsUsd } from "./entry-sizing.js";
 import {
   DEFAULT_PAPER_PRIORITY_FEE_USD,
@@ -314,15 +317,15 @@ export type PaperEntryFundingResult =
  * adapter resolves, so paper rows never book a 50/50 two-sided shape or an
  * unfunded band the live entry would clamp or reject.
  */
-export async function resolvePaperEntryFundingGeometry(input: {
+export function resolvePaperEntryFundingGeometry(input: {
   readonly lowerBinId: number;
   readonly upperBinId: number;
   readonly activeBinId: number;
   readonly fullSizeUsd: number;
   readonly entrySingleSidedSide: EntrySingleSidedSide | undefined;
-}): Promise<PaperEntryFundingResult> {
+}): PaperEntryFundingResult {
   const depositMode = entryDepositModeForSingleSidedSide(input.entrySingleSidedSide);
-  const funded = await resolveFundedBinBounds(
+  const funded = resolveFundedBinBoundsSync(
     input.lowerBinId,
     input.upperBinId,
     input.activeBinId,
@@ -516,16 +519,16 @@ export function applyNormalEntryRangeFields(
 }
 
 /** Build a paper PositionRecord (single + ladder legs share every dip/shape rule). */
-export async function buildPaperPositionRecord(input: PaperPositionInput): Promise<PositionRecord> {
+export function buildPaperPositionRecord(input: PaperPositionInput): PositionRecord {
   const { decision, pool } = input;
   const singleSidedSide = input.entrySingleSidedSide ?? decision.entrySingleSidedSide;
-  const funding = await resolvePaperEntryFundingGeometry({
+  const funding = resolvePaperEntryFundingGeometry({
     lowerBinId: input.lowerBinId,
     upperBinId: input.upperBinId,
     activeBinId: input.activeBinId,
     fullSizeUsd: input.fullSizeUsd,
     entrySingleSidedSide: singleSidedSide,
-  }).catch(() => ({ ok: false as const, reason: "Blood funded_bounds unavailable" }));
+  });
   const bounds = funding.ok
     ? { lowerBinId: funding.geometry.lowerBinId, upperBinId: funding.geometry.upperBinId }
     : { lowerBinId: input.lowerBinId, upperBinId: input.upperBinId };
@@ -764,29 +767,25 @@ export function savePaperLadderLeg(
   pairId: string,
 ): Effect.Effect<string, never> {
   return Effect.gen(function* () {
-    const pos = yield* Effect.tryPromise({
-      try: () =>
-        buildPaperPositionRecord({
-          decision,
-          pool,
-          positionId: `paper-${decision.poolAddress}-${randomUUID()}`,
-          positionPubKey: null,
-          depositedUsd: halfSize,
-          fullSizeUsd: halfSize,
-          activeBinId: pool.activeBinId,
-          lowerBinId,
-          upperBinId,
-          entryStrategySpec,
-          launchRunner: deps.launchRunner,
-          entrySingleSidedSide: deps.entrySingleSidedSide ?? decision.entrySingleSidedSide,
-          signalTimestamp,
-          signalSnapshotId,
-          entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
-          cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
-          entryMcapUsd: deps.entryMcapUsd,
-        }),
-      catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
-    }).pipe(Effect.orDie);
+    const pos = buildPaperPositionRecord({
+      decision,
+      pool,
+      positionId: `paper-${decision.poolAddress}-${randomUUID()}`,
+      positionPubKey: null,
+      depositedUsd: halfSize,
+      fullSizeUsd: halfSize,
+      activeBinId: pool.activeBinId,
+      lowerBinId,
+      upperBinId,
+      entryStrategySpec,
+      launchRunner: deps.launchRunner,
+      entrySingleSidedSide: deps.entrySingleSidedSide ?? decision.entrySingleSidedSide,
+      signalTimestamp,
+      signalSnapshotId,
+      entrySolPriceUsd: solPriceOrNull(deps.cycleSolPriceUsd),
+      cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
+      entryMcapUsd: deps.entryMcapUsd,
+    });
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     emitPositionOpenedEvent(pos, "paper");

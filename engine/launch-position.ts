@@ -334,6 +334,26 @@ export function scaleInTopUpUsd(input: ScaleInTopUpInput): number {
  * AND the launch mode agree — runner entries always carry
  * `positionMode: "launch"` from their lane dispatch.
  */
+/** Paper-path synchronous scale-in helpers (paper executor runs under a
+ *  synchronous Effect host). Live paths dispatch the Blood primary kernels. */
+export type ScaleInBandLeg = "x" | "y" | "both";
+
+export function scaleInBandLeg(input: {
+  readonly activeBinId: number;
+  readonly newLowerBinId: number;
+  readonly newUpperBinId: number;
+}): ScaleInBandLeg {
+  if (input.newUpperBinId <= input.activeBinId) return "y";
+  if (input.newLowerBinId > input.activeBinId) return "x";
+  return "both";
+}
+
+export function scaleInTopUpLegUsd(leg: ScaleInBandLeg, topUpUsd: number) {
+  if (leg === "x") return { xUsd: topUpUsd, yUsd: 0 };
+  if (leg === "y") return { xUsd: 0, yUsd: topUpUsd };
+  return { xUsd: topUpUsd / 2, yUsd: topUpUsd / 2 };
+}
+
 export function isLaunchRunnerPosition(input: {
   readonly launchRunner?: boolean | null | undefined;
   readonly positionMode?: string | null | undefined;

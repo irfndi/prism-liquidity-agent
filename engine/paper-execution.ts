@@ -32,8 +32,12 @@ import {
   resolveHedgeMarkPriceUsd,
   type HedgeShadowState,
 } from "./hedge-model.js";
-import { isLaunchRunnerPosition, isScaleInRebalance } from "./launch-position.js";
-import { scaleInBandKernel, scaleInTopUpLegUsdKernel } from "./blood-entry-kernels.js";
+import {
+  isLaunchRunnerPosition,
+  isScaleInRebalance,
+  scaleInBandLeg,
+  scaleInTopUpLegUsd,
+} from "./launch-position.js";
 import {
   applyCompoundToCostBasis,
   computeRealizedPnlSol,
@@ -624,7 +628,7 @@ function isPaperRunnerScaleIn(
   return isLaunchRunnerPosition(position) && params.topUp !== undefined && topUpUsd > 0;
 }
 
-async function buildPaperRebalancedPosition(
+function buildPaperRebalancedPosition(
   current: PositionRecord,
   scaled: {
     readonly depositedUsd: number;
@@ -634,11 +638,11 @@ async function buildPaperRebalancedPosition(
   params: RebalanceParams,
   pool: PaperExecPool,
   topUpUsd: number,
-): Promise<PositionRecord> {
+): PositionRecord {
   const runnerScaleIn = isLaunchRunnerPosition(current) && isScaleInRebalance(params);
   const legUsd = runnerScaleIn
-    ? await scaleInTopUpLegUsdKernel(
-        await scaleInBandKernel({
+    ? scaleInTopUpLegUsd(
+        scaleInBandLeg({
           activeBinId: pool.activeBinId,
           newLowerBinId: params.newLowerBinId,
           newUpperBinId: params.newUpperBinId,
@@ -745,10 +749,7 @@ export function executePaperRebalance(
       highestValueUsd: current.highestValueUsd,
       compoundedFeesUsd: topUpUsd,
     });
-    const updated = yield* Effect.tryPromise({
-      try: () => buildPaperRebalancedPosition(current, scaled, params, pool, topUpUsd),
-      catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
-    }).pipe(Effect.orDie);
+    const updated = buildPaperRebalancedPosition(current, scaled, params, pool, topUpUsd);
     deps.trackedPositions.set(updated.positionId, updated);
     yield* persist(`savePosition ${updated.positionId}`, deps.db.savePosition(updated));
     // Range-establishing rebalance resets realized lifetime in-range counters.
