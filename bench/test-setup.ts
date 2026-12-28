@@ -1,14 +1,9 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { z } from "zod";
+import { fileURLToPath } from "url";
 import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
-import {
-  BloodKernelWorker,
-  setSharedBloodKernelWorkerForTest,
-  type BloodKernelBatchItem,
-  type BloodKernelBatchOutcome,
-} from "../engine/blood-kernels-worker.js";
+import { bloodBinaryPath } from "../engine/blood-binary-path.js";
 
 // Program-cycle tests do not stub GeckoTerminal OHLCV (they rely on the live
 // request failing fast and the caller failing open). The shared keyless pacer
@@ -28,90 +23,12 @@ if (!process.env.PRISM_LOGS_DIR) {
   process.env.PRISM_LOGS_DIR = dir;
 }
 
-const volumeAuthArgsSchema = z.object({
-  cases: z.array(
-    z.object({
-      name: z.string(),
-      measured: z.boolean(),
-      auth_milli: z.number(),
-      floor_milli: z.number(),
-    }),
-  ),
-});
-
-const binUtilizationArgsSchema = z.object({
-  cases: z.array(
-    z.object({
-      name: z.string(),
-      bin_known: z.boolean(),
-      active_count: z.number(),
-      total_bins: z.number(),
-      threshold_bps: z.number(),
-    }),
-  ),
-});
-
-/**
- * Test-only in-process kernel stub for the two primary families, so the unit
- * suite (which has no Blood toolchain/binary) still exercises production
- * callers with the frozen integer contract. Tests that assert fail-closed
- * behavior pass their own worker or an explicit PRISM_BLOOD_BIN path, which
- * bypasses this stub.
- */
-class TestPrimaryBloodKernelWorker extends BloodKernelWorker {
-  constructor() {
-    super({ binary: null });
-  }
-
-  override requestBatch(
-    items: readonly BloodKernelBatchItem[],
-  ): Promise<BloodKernelBatchOutcome[]> {
-    return Promise.resolve(
-      items.map((item): BloodKernelBatchOutcome => {
-        if (item.family === "volume-auth") {
-          const args = volumeAuthArgsSchema.parse(item.args);
-          return {
-            family: item.family,
-            ok: true,
-            result: JSON.stringify(
-              args.cases.map((c) => ({
-                name: c.name,
-                passes: c.measured && c.auth_milli >= c.floor_milli,
-                fires: c.measured && c.auth_milli < c.floor_milli,
-              })),
-            ),
-          };
-        }
-        if (item.family === "bin-utilization") {
-          const args = binUtilizationArgsSchema.parse(item.args);
-          return {
-            family: item.family,
-            ok: true,
-            result: JSON.stringify(
-              args.cases.map((c) => ({
-                name: c.name,
-                below:
-                  c.bin_known &&
-                  c.total_bins > 0 &&
-                  c.active_count * 10_000 < c.threshold_bps * c.total_bins,
-                above:
-                  c.bin_known &&
-                  c.total_bins > 0 &&
-                  c.active_count * 10_000 > c.threshold_bps * c.total_bins,
-              })),
-            ),
-          };
-        }
-        return {
-          family: item.family,
-          ok: false,
-          error: { code: "unused", message: "unused" },
-        };
-      }),
-    );
-  }
-}
-
-if (!process.env.PRISM_TEST_DISABLE_BLOOD_STUB) {
-  setSharedBloodKernelWorkerForTest(new TestPrimaryBloodKernelWorker());
+// The `[ta-gate]` ENTER damper is Blood-primary; test shards run without the
+// Blood toolchain, so point PRISM_BLOOD_BIN at a serve-protocol shim that
+// answers the frozen `ta_enter_blocked` kernel when no real binary resolves.
+// Tests that exercise worker failure paths pass their own env/worker.
+if (!process.env.PRISM_BLOOD_BIN && bloodBinaryPath(process.env) === null) {
+  const shim = fileURLToPath(new URL("./fixtures/blood-ta-enter-shim.ts", import.meta.url));
+  fs.chmodSync(shim, 0o755);
+  process.env.PRISM_BLOOD_BIN = shim;
 }

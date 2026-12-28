@@ -4,7 +4,8 @@
 // - TS oracles: `engine/ta-exhaustion.ts` (`isTaExhausted`,
 //   `taExhaustionSignals`, `taExhaustionNetPnlUsd`, `taExhaustionReasoning`,
 //   `taExhaustionPnlGateSatisfied`, `maybeTaExhaustionExit`),
-//   `engine/ta-signals.ts` (`isTaEnterBlocked`),
+//   (the `ta_enter_blocked` TS predicate was retired in Phase 4 batch 1;
+//   its committed fixture expectations are the frozen oracle),
 //   `engine/hold-policy.ts` (`resolveExitMaturityMs`, `resolveTaMaturityFloorMs`),
 //   `engine/position-loss-cap.ts` (`isPositionLossCapBreached`),
 //   `engine/cycle/program-policy.ts` (`isDustExit`),

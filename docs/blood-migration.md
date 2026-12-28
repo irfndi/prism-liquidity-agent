@@ -111,18 +111,18 @@ pre-alpha, which is exactly why it starts on kernels with a numeric oracle.
 Machine: Ubuntu 24.04, x86-64, 2 vCPU, 7 GiB RAM behind a 6.6 GiB cgroup cap, Clang 18.1.3,
 glibc 2.39. Numbers are wall clock from this box, not vendor claims.
 
-| Step | Result |
-|---|---|
-| Prebuilt install (`tools/install/install.sh`) | 5.4 s, 229 MB at `~/.blood/toolchains/v0.0.20`, checksum-verified |
-| `blood --version` | `blood 0.0.20 (#46d1449e, store vintage #c0ae8ad1)` |
-| `git clone --depth 1` of the repo | 12.7 s, 7,068 files |
-| `blood new hello && blood test` | 0.7 s, 1 test passed |
-| `blood check` on this package (cold / warm) | 7.2 s / 1.4 s |
-| `blood test` on this package, 17 tests | 1.5 s warm |
-| `blood lint` on this package | 0.9 s, 0 findings |
-| `blood build` of this package (cold store / warm) | 2.08 s / ~1.6 s, 264 KB binary, 293 MB peak RSS, 79 MB store |
-| Parity run: 312 fixture rows | 4–6 ms (52k–78k rows/s) |
-| **Compiler self-build from source** | **did not complete: OOM-killed twice** |
+| Step                                              | Result                                                            |
+| ------------------------------------------------- | ----------------------------------------------------------------- |
+| Prebuilt install (`tools/install/install.sh`)     | 5.4 s, 229 MB at `~/.blood/toolchains/v0.0.20`, checksum-verified |
+| `blood --version`                                 | `blood 0.0.20 (#46d1449e, store vintage #c0ae8ad1)`               |
+| `git clone --depth 1` of the repo                 | 12.7 s, 7,068 files                                               |
+| `blood new hello && blood test`                   | 0.7 s, 1 test passed                                              |
+| `blood check` on this package (cold / warm)       | 7.2 s / 1.4 s                                                     |
+| `blood test` on this package, 17 tests            | 1.5 s warm                                                        |
+| `blood lint` on this package                      | 0.9 s, 0 findings                                                 |
+| `blood build` of this package (cold store / warm) | 2.08 s / ~1.6 s, 264 KB binary, 293 MB peak RSS, 79 MB store      |
+| Parity run: 312 fixture rows                      | 4–6 ms (52k–78k rows/s)                                           |
+| **Compiler self-build from source**               | **did not complete: OOM-killed twice**                            |
 
 **Toolchain pin (0.0.25).** The lane is pinned to **Blood 0.0.25** (store vintage
 `#e480e909`; `blood --version` is `blood 0.0.25 (store vintage #e480e909)` — 0.0.25 omits
@@ -349,7 +349,7 @@ than diff against it:
 - `cooldown_low_yield_ms` — the fee-density interpolation. TS used to walk
   `t = (density - low) / (high - low)` through `number` and then clamp while the
   kernel divided in Nats. That deferral was resolved by F9 (integer ppm density
-  + integer ms interpolation in production, `low_yield_kernels.blood` family).
+  - integer ms interpolation in production, `low_yield_kernels.blood` family).
 - `settlement_shortfall_bps` / `settlement_shortfall_blocks` — TS derives the shortfall from
   USD floats (`settlementQuoteShortfallPct`); the Nat-cent twin models that float.
 
@@ -1009,8 +1009,9 @@ risk-halt, market-hours and ops guards:
   `evaluateRisk` gate 1, confidence-free), `loss_magnitude_fires` (vs
   `isPositionLossCapBreached` on the precomputed cent floor) and
   `dust_exit_fires` (vs `isDustExit`); plus all 19 integer-exact `ta_*`
-  kernels: `ta_exhausted` (vs `isTaExhausted`), `ta_enter_blocked` (vs
-  `isTaEnterBlocked`), `ta_income_c`/`ta_outgo_c`/`ta_gain_c`/`ta_loss_c` (vs
+  kernels: `ta_exhausted` (vs `isTaExhausted`), `ta_enter_blocked` (the TS
+  predicate retired in Phase 4 batch 1; the committed fixture is the frozen
+  oracle), `ta_income_c`/`ta_outgo_c`/`ta_gain_c`/`ta_loss_c` (vs
   `taExhaustionNetPnlUsd`, with Lean saturating Nat subtraction),
   `ta_known` (provenance conjunction vs `taExhaustionNetPnlUsd` finite/NaN),
   `ta_label` (vs `taExhaustionReasoning`), `ta_nonnegative`/`ta_pnl_gate`/
@@ -1074,8 +1075,8 @@ clean.
   P0-1 funded single-sided bounds + OOR side (`funded_lower_bin`,
   `funded_upper_bin`, `funded_bounds_valid`, `classify_oor_side`, Lean twins +
   laws/pins + `Main.lean` probes; `entry-band` grew to 1,680 rows: 1,275 band
-  + 274 funded_bounds + 131 oor_side). After W10: 22 families, 13,388 rows,
-  `blood test` 195 tests.
+  - 274 funded_bounds + 131 oor_side). After W10: 22 families, 13,388 rows,
+    `blood test` 195 tests.
 - **W11** — `native/blood/rebalance_force_kernels.blood` ports
   `adjusted_rebalance_benefit_cents`, `rebalance_benefit_ok` and
   `rebalance_force_ok` against `adjustedRebalanceBenefitUsd` /
@@ -1171,10 +1172,10 @@ fixture parity:
   threshold pins, mcap token-antitone / floor-monotone laws, combined
   precedence pins) and `Main.lean` probes; fixtures
   `native/blood/fixtures/downtrend-guard-cases.json` (1,266 rows: 614 chart
-  + 302 mcap + 350 combined) via `scripts/blood/gen-downtrend-guard-fixtures.ts`;
-  parity in `scripts/blood/parity-downtrend-guard.ts`; 5 Blood
-  law-replay/property tests plus the shared malformed-payload test in
-  `native/blood/kernel_tests.blood`.
+  - 302 mcap + 350 combined) via `scripts/blood/gen-downtrend-guard-fixtures.ts`;
+    parity in `scripts/blood/parity-downtrend-guard.ts`; 5 Blood
+    law-replay/property tests plus the shared malformed-payload test in
+    `native/blood/kernel_tests.blood`.
 - **`tremor-exit`** (`native/blood/tremor_exit_kernels.blood`) —
   `tremor_prune`, `tremor_advance`, `tremor_exit_reason` and `tremor_step`
   against the TypeScript `evaluateTremorStep` oracle in `engine/tremor-exit.ts`
@@ -1183,20 +1184,20 @@ fixture parity:
   `pnlBps`, explicit `nowMs`/`windowMs`, normalized `drop_bps`,
   `severe_drop_bps`, `rearm_bps`, `bounce_exit_bps`, `rebreak_bps` and
   `min_drops`, prior tremor state → exit/reason (`none`/`bounce`/`rebreak`)
-  + next state; `inDip` hysteresis counts a prolonged dip once, a severe dip
-  arms immediately, an armed bounce at/above `bounceExitBps` exits, and a
-  rebreak after recovery or a third dip exits; invalid/disabled input fails
-  closed with the prior state unchanged). Lean kernels + laws in
-  `Kernels.lean` / `Laws.lean` (`minDrops = 0`/invalid never exits and returns
-  the prior state, in-dip no double count, severe dip immediately arms, armed
-  bounce recovery exits with reason 1, window-prune and sequence pins) and
-  `Main.lean` probes; fixtures
-  `native/blood/fixtures/tremor-exit-cases.json` (3,600 rows: Lean sequence
-  pins, config-normalization grid × prior states, seeded sweep) via
-  `scripts/blood/gen-tremor-exit-fixtures.ts` (shared projection in
-  `scripts/blood/tremor-exit-projection.ts`); parity in
-  `scripts/blood/parity-tremor-exit.ts`; 5 Blood law-replay/property tests
-  plus the shared malformed-payload test.
+  - next state; `inDip` hysteresis counts a prolonged dip once, a severe dip
+    arms immediately, an armed bounce at/above `bounceExitBps` exits, and a
+    rebreak after recovery or a third dip exits; invalid/disabled input fails
+    closed with the prior state unchanged). Lean kernels + laws in
+    `Kernels.lean` / `Laws.lean` (`minDrops = 0`/invalid never exits and returns
+    the prior state, in-dip no double count, severe dip immediately arms, armed
+    bounce recovery exits with reason 1, window-prune and sequence pins) and
+    `Main.lean` probes; fixtures
+    `native/blood/fixtures/tremor-exit-cases.json` (3,600 rows: Lean sequence
+    pins, config-normalization grid × prior states, seeded sweep) via
+    `scripts/blood/gen-tremor-exit-fixtures.ts` (shared projection in
+    `scripts/blood/tremor-exit-projection.ts`); parity in
+    `scripts/blood/parity-tremor-exit.ts`; 5 Blood law-replay/property tests
+    plus the shared malformed-payload test.
 - `native/blood/prism_kernels.blood` gained `downtrend-guard` and
   `tremor-exit` (37 subcommands: 30 integer kernel families plus 7 frames);
   `native/blood/kernel_tests.blood` gained 11 law-replay/property/malformed
@@ -1531,11 +1532,11 @@ usable guards to booleans).
   fixtures keep their argument shapes.
 - **Fixtures** `native/blood/fixtures/clmm-paper-cases.json` (112 rows: 8 lane
   gates, 21 Raydium + 17 Orca admission vectors, 12 exits + 12 close-cost rows
-  + realized rows per venue) generated by
-  `scripts/blood/gen-clmm-paper-fixtures.ts` from live
-  `isRaydiumPaperCandidate`, `isOrcaPaperCandidate`, `evaluateClmmPaperExit`
-  and `paperCloseCostsUsd`; parity in `scripts/blood/parity-clmm-paper.ts`
-  re-derives every row from those production functions on each gate run.
+  - realized rows per venue) generated by
+    `scripts/blood/gen-clmm-paper-fixtures.ts` from live
+    `isRaydiumPaperCandidate`, `isOrcaPaperCandidate`, `evaluateClmmPaperExit`
+    and `paperCloseCostsUsd`; parity in `scripts/blood/parity-clmm-paper.ts`
+    re-derives every row from those production functions on each gate run.
 - **What stays in TS.** Observation normalization, lane config resolution,
   band geometry/tick alignment, position lifecycle persistence, fee accrual
   and mark/IL valuation stay in `engine/venues/clmm-paper-kernel.ts` and the
@@ -1758,7 +1759,8 @@ their parity families split into `scripts/blood/parity-policy-guards.ts` and
 The W9 families add the live exit/TA/halt/market-hours/retry oracles
 (`isPositionLossCapBreached`, `isDustExit`, `evaluateRisk`,
 `rollingRealizedPnlHaltedFromCloses`/`trailingRealizedPnlSumUsd`,
-`evaluateRwaMarketHoursGate`, `isTaExhausted`, `isTaEnterBlocked`,
+`evaluateRwaMarketHoursGate`, `isTaExhausted` (the `ta_enter_blocked` TS
+predicate was retired in Phase 4 batch 1),
 `taExhaustionNetPnlUsd`/`taExhaustionReasoning`/`taExhaustionPnlGateSatisfied`/
 `taExhaustionVote`/`taExhaustionSignals`/`maybeTaExhaustionExit`,
 `resolveExitMaturityMs`/`resolveTaMaturityFloorMs`, `retryableJob`/
@@ -1788,11 +1790,11 @@ Run it: `bun run verify:blood` (needs `blood` on `PATH`, or `BLOOD_BIN` pointing
 
 Same box (Ubuntu 24.04, 2 vCPU, 6.6 GiB cap, Clang 18.1.3), warm store:
 
-| | |
-|---|---|
-| `blood build` of the four-file package | 1.6–2.9 s, 264 KB binary |
+|                                                        |                            |
+| ------------------------------------------------------ | -------------------------- |
+| `blood build` of the four-file package                 | 1.6–2.9 s, 264 KB binary   |
 | `blood check` / `blood test` (34 tests) / `blood lint` | 1.4 s / 1.9 s / 0 findings |
-| Parity run, 510 rows across four families | 9 ms total (≈55k rows/s) |
+| Parity run, 510 rows across four families              | 9 ms total (≈55k rows/s)   |
 
 Stage-1 friction beyond stage 0: there is no string-literal `match` (dispatch is `if`/`==`
 chains), a family function that decodes a fixture cannot `fail` from a catch arm (so it returns
@@ -1819,7 +1821,7 @@ cleanly on EOF.
 Request line:
 
 ```json
-{"id":"1","family":"pool-score","args":"{\"cases\":[...]}"}
+{ "id": "1", "family": "pool-score", "args": "{\"cases\":[...]}" }
 ```
 
 - `id` is an opaque request id echoed in the response (string).
@@ -1830,7 +1832,7 @@ Request line:
 Success response:
 
 ```json
-{"id":"1","family":"pool-score","ok":true,"result":"[{...}]"}
+{ "id": "1", "family": "pool-score", "ok": true, "result": "[{...}]" }
 ```
 
 `result` carries the family's raw output text (the JSON document for the integer
@@ -1842,13 +1844,31 @@ get an error response with `"id":null` and the worker keeps serving.
 Batch request line (one stdio round-trip for the whole batch):
 
 ```json
-{"id":"b1","batch":[{"family":"pool-score","args":"{\"cases\":[...]}"},{"family":"no-such-family","args":"{}"}]}
+{
+  "id": "b1",
+  "batch": [
+    { "family": "pool-score", "args": "{\"cases\":[...]}" },
+    { "family": "no-such-family", "args": "{}" }
+  ]
+}
 ```
 
 Batch response line (one line, `results` in request order):
 
 ```json
-{"id":"b1","ok":true,"count":2,"results":[{"family":"pool-score","ok":true,"result":"[{...}]"},{"family":"no-such-family","ok":false,"error":{"code":"unknown_family","message":"unknown kernel family"}}]}
+{
+  "id": "b1",
+  "ok": true,
+  "count": 2,
+  "results": [
+    { "family": "pool-score", "ok": true, "result": "[{...}]" },
+    {
+      "family": "no-such-family",
+      "ok": false,
+      "error": { "code": "unknown_family", "message": "unknown kernel family" }
+    }
+  ]
+}
 ```
 
 Each item carries the same `ok`/`result`/`error` shape as a single response and
@@ -1870,27 +1890,39 @@ flag is enabled. Guardrail: this client is for pure integer decision kernels
 only; private keys, tx signing, settlement, RPC auth/TLS and SQLite ledger
 writes stay in TypeScript.
 
-**Wired call site (canary soak).** The first production decision call site is
-the `[ta-gate]` ENTER damper in `engine/cycle/live-entry-gates.ts`
-(`checkTaEnterGate`), which now awaits `evaluateTaEnterBlocked` in
-`engine/cycle/blood-ta-enter-guard.ts`. That helper dispatches the
-`exit-ta-guards` family's `ta_enter_blocked` kernel over the persistent worker
-when the flag is enabled and otherwise returns the existing `isTaEnterBlocked`
-predicate unchanged; the TypeScript predicate is also the fallback on any
-worker error/timeout and remains the parity oracle for the kernel. The
-decision is pure boolean logic over the `TaSignal` flags (`enabled`, known
-signal, `extendedTop`, `brokenSupport`), with no keys, signing, settlement, RPC
-auth/TLS or SQLite ledger writes on the path, and nothing is deleted.
+**Phase 4 batch 1 — TA-ENTER Blood primary.** The `[ta-gate]` ENTER damper in
+`engine/cycle/live-entry-gates.ts` (`checkTaEnterGate`) now evaluates the
+`exit-ta-guards` family's `ta_enter_blocked` kernel as the PRIMARY computation.
+`evaluateTaEnterBlocked` in `engine/cycle/blood-ta-enter-guard.ts` calls
+`runBloodKernelPrimary` (`engine/blood-kernels-worker.ts`): the persistent
+worker is always used (it no longer depends on `PRISM_BLOOD_KERNEL_WORKER`) and
+there is no TypeScript twin. The duplicated TypeScript predicate
+(`isTaEnterBlocked` in `engine/ta-signals.ts` and the fallback closures at the
+cycle call site and in the guard) is deleted. The committed fixture
+`native/blood/fixtures/exit-ta-guard-cases.json` plus
+`scripts/blood/parity-exit-ta-guards.ts` (which compares Blood against the
+fixture's committed `expected_blocks`) and the Lean twin are the frozen oracle;
+TA signal computation (`assessTaSignal`, SuperTrend, Fib, entry-dip) stays TS.
 
-To enable the canary soak: build the kernel binary (`bun run verify:blood`
-builds it at `native/blood/.out/prism-blood-kernels`, or point `PRISM_BLOOD_BIN`
-at an existing build) and set `PRISM_BLOOD_KERNEL_WORKER=1` (`true`/`on` are
-also accepted) for the engine process. With the flag unset, the cycle runs the
-TypeScript predicate exactly as before and no worker process is spawned.
-Before any duplicated TS math is deleted, the soak must observe: the Blood
-`ta_enter_blocked` decision matching the TypeScript oracle on every evaluated
-pool, no unexpected fallback on worker errors or timeouts, and steady reuse of
-one persistent worker process (no crash-restart churn, bounded RSS).
+**Failure policy (worker-absent) — fail open.** When the gate is enabled and
+the kernel cannot answer — missing Blood binary, worker crash, request timeout,
+malformed JSON, a schema-invalid response, or a typed kernel error —
+`evaluateTaEnterBlocked` logs a warning naming the family, error code and
+repair path and returns `false`, allowing the normal-lane ENTER to proceed
+through the remaining gates. `[ta-gate]` is a soft normal-lane damper layered
+over the hard capital-protection gates and already fails open on cold/junk TA
+history; a Blood outage must not become a global normal-lane entry freeze (nor
+break paper/test environments without the compiled binary). With
+`TA_GATE_ENABLED=false` (`enabled=false`) the guard returns `false` without
+dispatching to Blood. Primary evaluations increment the same per-family
+counters as the soak path (failures count as `fallbacks`), so
+`GET /v1/capabilities` → `bloodKernel` and `bun run blood:probe` keep reporting
+the retired family and surface a broken worker. The binary resolves like the
+renderers (`bun run verify:blood` builds
+`native/blood/.out/prism-blood-kernels`, or point `PRISM_BLOOD_BIN` at an
+existing build). `bench/blood-ta-enter-guard.test.ts` covers the kernel
+verdicts and each failure path (missing binary, crash, timeout, malformed JSON,
+wrong shape).
 
 **Phase 2A — entry / screening / sizing pipeline (batched).** The next slice
 wires the integer-exact engine-facing families into the scan/decision cycle
@@ -2025,12 +2057,13 @@ on the strength of this protocol alone.
 kernels it called still have no Blood family (`clamp_thr`, `evolve_thr`); both stay TS/Lean as
 float-dependent production logic. The reasons a replacement Blood host would not have been
 viable remain documented policy:
-1. *RPC credentials.* `pkg/http/tls` is unaudited and the ownership checker has known gaps:
+
+1. _RPC credentials._ `pkg/http/tls` is unaudited and the ownership checker has known gaps:
    keys, signing and RPC auth stay in TS, and a credential-holding sidecar would be a different
    architecture, not a port.
-2. *The SQLite position ledger.* `pkg/bsqlite` exists, but two writers with two transactional
+2. _The SQLite position ledger._ `pkg/bsqlite` exists, but two writers with two transactional
    models on one money ledger is the migration risk, not the driver.
-3. *The float boundary.* Most host decision kernels take money as cents from a float projection
+3. _The float boundary._ Most host decision kernels take money as cents from a float projection
    (`engine/` computes USD in `number`), so a native host cannot switch until those projections
    are integer-exact in production — a money-path change with its own justification.
 

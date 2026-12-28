@@ -47,7 +47,7 @@ import {
   feeIlEnterFloorRejected,
 } from "./decide-pool.js";
 import type { CandidateGateKernelDecisions } from "../strategy-service.js";
-import { isTaEnterBlocked, resolveTaEntryDip } from "../ta-signals.js";
+import { resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
@@ -848,7 +848,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
           const taEnterBlocked = yield* failOpenPromise(
             "cycle.ta-enter-guard",
             () => evaluateTaEnterBlocked(true, taSignal, { pool: frame.poolAddress }),
-            () => isTaEnterBlocked(true, taSignal),
+            () => true,
           );
           if (taEnterBlocked && taSignal !== null) {
             const s = taSignal;

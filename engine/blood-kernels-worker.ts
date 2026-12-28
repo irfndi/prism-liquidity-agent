@@ -650,21 +650,12 @@ export function bloodKernelShadowStats(
 
 let sharedWorker: BloodKernelWorker | null = null;
 let sharedWorkerBinary: string | null = null;
-let testSharedWorker: BloodKernelWorker | null = null;
-
-/** Test seam: when set, a worker is used for primary families if no Blood
- *  binary resolves and no explicit PRISM_BLOOD_BIN was supplied. */
-export function setSharedBloodKernelWorkerForTest(worker: BloodKernelWorker | null): void {
-  testSharedWorker = worker;
-}
 
 function sharedWorkerFor(
   env: Readonly<Record<string, string | undefined>>,
 ): BloodKernelWorker | null {
   const binary = bloodBinaryPath(env);
-  if (binary === null) {
-    return env["PRISM_BLOOD_BIN"] === undefined ? testSharedWorker : null;
-  }
+  if (binary === null) return null;
   if (sharedWorker === null || sharedWorkerBinary !== binary) {
     sharedWorker?.close();
     sharedWorker = createBloodKernelWorker({ binary, env });
@@ -887,11 +878,10 @@ export async function runBloodKernelPrimary<T>(
 ): Promise<BloodKernelPrimaryOutcome<T>> {
   const worker = options.worker ?? sharedWorkerFor(options.env ?? process.env);
   const generation = shadowState.generation;
-  const current = shadowState.generation === generation;
   shadowState.calls += 1;
   familyShadowState(options.family).calls += 1;
   if (worker === null) {
-    notePrimaryFailure(options.family, current);
+    notePrimaryFailure(options.family, shadowState.generation === generation);
     return {
       ok: false,
       code: "unavailable",
@@ -903,18 +893,19 @@ export async function runBloodKernelPrimary<T>(
   try {
     raw = await worker.request(options.family, options.args);
   } catch (error) {
+    const current = shadowState.generation === generation;
     notePrimaryFailure(options.family, current);
     if (current) shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
     return workerFailureOutcome(error instanceof Error ? error : new Error(String(error)));
   }
-  if (current) {
+  if (shadowState.generation === generation) {
     shadowState.restarts = Math.max(shadowState.restarts, worker.restarts);
     recordLatency(options.family, performance.now() - started);
   }
   try {
     return { ok: true, value: parseBloodResult(raw, options.schema) };
   } catch (error) {
-    notePrimaryFailure(options.family, current);
+    notePrimaryFailure(options.family, shadowState.generation === generation);
     return {
       ok: false,
       code: "malformed_result",
