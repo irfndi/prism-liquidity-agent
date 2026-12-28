@@ -1,8 +1,9 @@
 // Maker-unwind normal-lane policy integer kernels (W15 maker-unwind family).
 //
-// Three oracles must agree:
-// - TS oracle: `evaluateMakerUnwind` and `makerUnwindGasCostBps` in
-//   `engine/maker-unwind.ts`
+// Three oracles agree:
+// - frozen Blood fixture: `native/blood/fixtures/maker-unwind-cases.json`
+//   (the TS `evaluateMakerUnwind` / `makerUnwindGasCostBps` oracle was retired
+//   in Phase 4 batch 8; the kernel is now the primary production computation)
 // - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
 //   `evaluate_maker_unwind`, `maker_unwind_gas_bps` and their helpers
 //   (laws in `Laws.lean`)

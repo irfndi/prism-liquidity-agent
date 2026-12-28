@@ -1,4 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createBloodKernelWorker } from "../engine/blood-kernels-worker.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Keypair, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
 import type { MakerUnwindInput } from "../engine/maker-unwind.js";
@@ -18,6 +24,42 @@ import type {
   DlmmProPoolRead,
   DlmmProSdkPort,
 } from "../engine/venues/dlmm-pro-sdk-port.js";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const PACKAGE_DIR = join(ROOT, "native/blood");
+
+function hasBloodToolchain(): boolean {
+  try {
+    execFileSync("blood", ["--version"], { encoding: "utf8", timeout: 30_000, stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let binaryDir = "";
+let worker: ReturnType<typeof createBloodKernelWorker>;
+
+beforeAll(() => {
+  if (!hasBloodToolchain()) return;
+  binaryDir = mkdtempSync(join(tmpdir(), "blood-dlmm-pro-"));
+  const binary = join(binaryDir, "prism-blood-kernels");
+  execFileSync("blood", ["build", "-o", binary], {
+    cwd: PACKAGE_DIR,
+    stdio: "pipe",
+    timeout: 180_000,
+  });
+  worker = createBloodKernelWorker({ binary });
+}, 240_000);
+
+afterAll(() => {
+  worker?.close();
+  if (binaryDir.length > 0) rmSync(binaryDir, { recursive: true, force: true });
+});
+
+function kernelDeps() {
+  return { worker, env: {} };
+}
 
 const DPRO_PROGRAM_ID = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
 const UNKNOWN_PROGRAM_ID = Keypair.generate().publicKey.toBase58();
@@ -240,21 +282,22 @@ function makeDeps(fake: FakePort, overrides: Partial<DlmmProLimitUnwindDeps> = {
   };
 }
 
-function placePlan(
+async function placePlan(
   policyOverrides: Partial<MakerUnwindInput> = {},
   amountXAtomic = "1000000",
-): DlmmProLimitUnwindPlan {
+): Promise<DlmmProLimitUnwindPlan> {
   return planDlmmProLimitUnwind(
     policyInput(policyOverrides),
     poolRead({ tickSpacing: 1 }),
     { amountXAtomic, existingOrder: null },
     ENABLED_CONFIG,
+    kernelDeps(),
   );
 }
 
-describe("DLMM Pro limit-order planner", () => {
-  it("places a spacing-aligned ask strictly above the active tick", () => {
-    const plan = placePlan();
+describe.skipIf(!hasBloodToolchain())("DLMM Pro limit-order planner", () => {
+  it("places a spacing-aligned ask strictly above the active tick", async () => {
+    const plan = await placePlan();
     expect(plan.kind).toBe("place-limit-order");
     if (plan.kind !== "place-limit-order") return;
     expect(plan.isAskSide).toBe(true);
@@ -270,7 +313,7 @@ describe("DLMM Pro limit-order planner", () => {
     expect(plan.expectedEdgeBps).toBeGreaterThan(0);
   });
 
-  it("falls back to market exit for every maker safety reason", () => {
+  it("falls back to market exit for every maker safety reason", async () => {
     const cases: Array<[Partial<MakerUnwindInput>, string]> = [
       [{ isQuoteStableOrSolX: true }, "quote-leg-x"],
       [{ hasTokenX: false }, "no-token-x"],
@@ -280,48 +323,52 @@ describe("DLMM Pro limit-order planner", () => {
       [{ estimatedTakerImpactBps: 1 }, "unprofitable-vs-gas"],
     ];
     for (const [overrides, reason] of cases) {
-      const plan = placePlan(overrides);
+      const plan = await placePlan(overrides);
       expect(plan).toEqual({ kind: "fallback-market-exit", reason });
     }
   });
 
-  it("cancels an open order on loss cap, timeout and downtrend (EXIT sovereignty)", () => {
-    const lossCap = planDlmmProLimitUnwind(
+  it("cancels an open order on loss cap, timeout and downtrend (EXIT sovereignty)", async () => {
+    const lossCap = await planDlmmProLimitUnwind(
       policyInput({ lossCapBreached: true }),
       poolRead(),
       { amountXAtomic: "1000000", existingOrder: orderRead() },
       ENABLED_CONFIG,
+      kernelDeps(),
     );
     expect(lossCap).toEqual({ kind: "cancel-and-market-exit", reason: "loss-cap" });
 
-    const timeout = planDlmmProLimitUnwind(
+    const timeout = await planDlmmProLimitUnwind(
       policyInput({ nowMs: 2_000_000, unwindStartedAtMs: 0 }),
       poolRead(),
       { amountXAtomic: "1000000", existingOrder: orderRead() },
       ENABLED_CONFIG,
+      kernelDeps(),
     );
     expect(timeout).toEqual({ kind: "cancel-and-market-exit", reason: "timeout" });
 
-    const downtrend = planDlmmProLimitUnwind(
+    const downtrend = await planDlmmProLimitUnwind(
       policyInput({ recentDriftBps: -400 }),
       poolRead(),
       { amountXAtomic: "1000000", existingOrder: orderRead() },
       ENABLED_CONFIG,
+      kernelDeps(),
     );
     expect(downtrend).toEqual({ kind: "cancel-and-market-exit", reason: "downtrend-break" });
   });
 
-  it("holds an open order inside its window and cancels when the order is filled", () => {
-    const hold = planDlmmProLimitUnwind(
+  it("holds an open order inside its window and cancels when the order is filled", async () => {
+    const hold = await planDlmmProLimitUnwind(
       policyInput({ unwindStartedAtMs: 999_000 }),
       poolRead(),
       { amountXAtomic: "1000000", existingOrder: orderRead() },
       ENABLED_CONFIG,
+      kernelDeps(),
     );
     expect(hold.kind).toBe("hold-limit-order");
     if (hold.kind === "hold-limit-order") expect(hold.remainingMs).toBeGreaterThan(0);
 
-    const filled = planDlmmProLimitUnwind(
+    const filled = await planDlmmProLimitUnwind(
       policyInput({ unwindStartedAtMs: 999_000 }),
       poolRead(),
       {
@@ -329,35 +376,41 @@ describe("DLMM Pro limit-order planner", () => {
         existingOrder: orderRead({ filled: true, remainingAtomic: "0" }),
       },
       ENABLED_CONFIG,
+      kernelDeps(),
     );
     expect(filled).toEqual({ kind: "cancel-and-market-exit", reason: "filled" });
   });
 
-  it("rejects unusable geometry, pools and amounts before any SDK call", () => {
-    expect(placePlan({}, "3")).toEqual({ kind: "fallback-market-exit", reason: "amount-unusable" });
+  it("rejects unusable geometry, pools and amounts before any SDK call", async () => {
+    expect(await placePlan({}, "3")).toEqual({
+      kind: "fallback-market-exit",
+      reason: "amount-unusable",
+    });
     expect(
-      planDlmmProLimitUnwind(
+      await planDlmmProLimitUnwind(
         policyInput(),
         { tickSpacing: null, tickCurrentId: 0 },
         { amountXAtomic: "1000000", existingOrder: null },
         ENABLED_CONFIG,
+        kernelDeps(),
       ),
     ).toEqual({ kind: "fallback-market-exit", reason: "invalid-pool" });
-    const tooWide = planDlmmProLimitUnwind(
+    const tooWide = await planDlmmProLimitUnwind(
       policyInput(),
       poolRead(),
       { amountXAtomic: "1000000", existingOrder: null },
       { enabled: true, widthBins: 300 },
+      kernelDeps(),
     );
     expect(tooWide).toEqual({ kind: "fallback-market-exit", reason: "span-too-wide" });
   });
 });
 
-describe("DLMM Pro limit-order execution", () => {
+describe.skipIf(!hasBloodToolchain())("DLMM Pro limit-order execution", () => {
   it("places through the policy-guarded signer when every live gate holds", async () => {
     const fake = createFakePort();
     const { deps, marketExit } = makeDeps(fake);
-    const plan = placePlan();
+    const plan = await placePlan();
     const result = await executeDlmmProLimitUnwind(deps, {
       plan,
       pool: poolRead({ tickSpacing: 1 }),
@@ -408,7 +461,7 @@ describe("DLMM Pro limit-order execution", () => {
       const fake = createFakePort();
       const { deps, marketExit } = makeDeps(fake, { gate });
       const result = await executeDlmmProLimitUnwind(deps, {
-        plan: placePlan(),
+        plan: await placePlan(),
         pool,
         existingOrder: null,
       });
@@ -424,7 +477,7 @@ describe("DLMM Pro limit-order execution", () => {
     const fake = createFakePort({ failOpenBuild: true });
     const { deps, marketExit } = makeDeps(fake);
     const result = await executeDlmmProLimitUnwind(deps, {
-      plan: placePlan(),
+      plan: await placePlan(),
       pool: poolRead({ tickSpacing: 1 }),
       existingOrder: null,
     });
@@ -497,7 +550,7 @@ describe("DLMM Pro limit-order execution", () => {
     const { deps, marketExit } = makeDeps(fake);
     await expect(
       executeDlmmProLimitUnwind(deps, {
-        plan: placePlan(),
+        plan: await placePlan(),
         pool: poolRead({ tickSpacing: 1 }),
         existingOrder: null,
       }),

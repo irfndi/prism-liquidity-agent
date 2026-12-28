@@ -23,7 +23,6 @@ import {
 } from "../fee-capture.js";
 import { isStableOrSol } from "../market-gate.js";
 import {
-  evaluateMakerUnwind,
   type MakerUnwindForceExitReason,
   type MakerUnwindInput,
   type MakerUnwindOorSide,
@@ -406,13 +405,6 @@ function makerUnwindPolicyConfig(facts: MakerUnwindWiringFacts) {
   };
 }
 
-function makerUnwindPolicyVerdict(
-  facts: MakerUnwindWiringFacts,
-  oorSide: MakerUnwindOorSide,
-): MakerUnwindVerdict {
-  return evaluateMakerUnwind(makerUnwindInputFor(facts, oorSide), makerUnwindPolicyConfig(facts));
-}
-
 function isMakerUnwindSovereignStop(
   reason: string,
 ): reason is "timeout" | "loss-cap" | "downtrend-break" {
@@ -464,37 +456,7 @@ function placementMakerUnwindVerdict(
   };
 }
 
-/**
- * Evaluate the opt-in normal-lane maker-unwind for one position.
- *
- * EXIT supremacy is structural: the phase-1 deterministic exits (loss cap,
- * tremor, IL dominance, W15 depeg/drain, TVL, age) run BEFORE this wiring and
- * the phase-2 evaluation skips any position already decided this cycle. This
- * function only ever emits the policy's own taker-exit fallbacks while a
- * window is active.
- */
-export function evaluateMakerUnwindWiring(facts: MakerUnwindWiringFacts): MakerUnwindWiringVerdict {
-  if (facts.enabled !== true) return { action: "disabled" };
-  if (facts.lane !== "normal") return { action: "refused", reason: "launch-lane" };
-  const active = facts.unwindStartedAtMs !== null;
-  const oorSide = classifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId) ?? "in";
-  if (active) {
-    // Recovery invalidates the window premise (the Ask filled or price left
-    // the band): drop the tracker so normal lane logic resumes.
-    if (oorSide !== "below") return { action: "clear" };
-    return activeMakerUnwindVerdict(facts, makerUnwindPolicyVerdict(facts, oorSide));
-  }
-  if (oorSide !== "below") return { action: "refused", reason: "not-oor-below" };
-  // A tremor-armed position is still in a flash-dump/bounce sequence: the
-  // tremor exit owns it, so never relist it as a waiting Ask.
-  if (facts.tremorArmed === true) return { action: "refused", reason: "tremor-armed" };
-  // A price outage cannot price the relist gas; placement fails closed. An
-  // ACTIVE window still evaluates (timeout/loss/downtrend need no SOL price).
-  if (facts.relistGasCostKnown !== true) return { action: "refused", reason: "invalid-input" };
-  return placementMakerUnwindVerdict(facts, makerUnwindPolicyVerdict(facts, oorSide));
-}
-
-async function makerUnwindPolicyVerdictKernel(
+async function makerUnwindPolicyVerdict(
   facts: MakerUnwindWiringFacts,
   oorSide: MakerUnwindOorSide,
   deps: ExitKernelDeps,
@@ -507,11 +469,20 @@ async function makerUnwindPolicyVerdictKernel(
 }
 
 /**
- * Blood-wired variant of `evaluateMakerUnwindWiring`: identical decision
- * structure, dispatching the maker-unwind policy kernel through the persistent
- * worker (with the TypeScript verdict as fallback and shadow oracle).
+ * Evaluate the opt-in normal-lane maker-unwind for one position.
+ *
+ * EXIT supremacy is structural: the phase-1 deterministic exits (loss cap,
+ * tremor, IL dominance, W15 depeg/drain, TVL, age) run BEFORE this wiring and
+ * the phase-2 evaluation skips any position already decided this cycle. This
+ * function only ever emits the policy's own taker-exit fallbacks while a
+ * window is active.
+ *
+ * The Blood `maker-unwind` kernel is the primary and only computation (Phase 4
+ * batch 8). An unavailable or malformed Blood result fails safe through the
+ * kernel wrapper as `force-taker-exit invalid-input`, so no placement or active
+ * hold is synthesized from a missing verdict.
  */
-export async function evaluateMakerUnwindWiringKernel(
+export async function evaluateMakerUnwindWiring(
   facts: MakerUnwindWiringFacts,
   deps: ExitKernelDeps = {},
 ): Promise<MakerUnwindWiringVerdict> {
@@ -520,19 +491,19 @@ export async function evaluateMakerUnwindWiringKernel(
   const active = facts.unwindStartedAtMs !== null;
   const oorSide = classifyOorSide(facts.lowerBinId, facts.upperBinId, facts.activeBinId) ?? "in";
   if (active) {
+    // Recovery invalidates the window premise (the Ask filled or price left
+    // the band): drop the tracker so normal lane logic resumes.
     if (oorSide !== "below") return { action: "clear" };
-    return activeMakerUnwindVerdict(
-      facts,
-      await makerUnwindPolicyVerdictKernel(facts, oorSide, deps),
-    );
+    return activeMakerUnwindVerdict(facts, await makerUnwindPolicyVerdict(facts, oorSide, deps));
   }
   if (oorSide !== "below") return { action: "refused", reason: "not-oor-below" };
+  // A tremor-armed position is still in a flash-dump/bounce sequence: the
+  // tremor exit owns it, so never relist it as a waiting Ask.
   if (facts.tremorArmed === true) return { action: "refused", reason: "tremor-armed" };
+  // A price outage cannot price the relist gas; placement fails closed. An
+  // ACTIVE window still evaluates (timeout/loss/downtrend need no SOL price).
   if (facts.relistGasCostKnown !== true) return { action: "refused", reason: "invalid-input" };
-  return placementMakerUnwindVerdict(
-    facts,
-    await makerUnwindPolicyVerdictKernel(facts, oorSide, deps),
-  );
+  return placementMakerUnwindVerdict(facts, await makerUnwindPolicyVerdict(facts, oorSide, deps));
 }
 
 function makerUnwindBaseFeeRateBps(frame: LivePoolFrame): number {
@@ -1813,8 +1784,8 @@ export function installRebalanceEvaluationHelpers(
       const facts = makerUnwindFactsForPosition(rt, frame, pos, nowMs);
       const verdict = yield* failOpenPromise(
         "live-rebalance.makerUnwind",
-        () => evaluateMakerUnwindWiringKernel(facts, { pool: frame.poolAddress }),
-        () => evaluateMakerUnwindWiring(facts),
+        () => evaluateMakerUnwindWiring(facts, { pool: frame.poolAddress }),
+        () => ({ action: "clear" as const }),
       );
       if (verdict.action === "place") {
         setBoundedMap(

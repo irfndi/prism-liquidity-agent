@@ -119,10 +119,10 @@ import {
 import { quoteAdjustedHodlUsd } from "./position-mark.js";
 import {
   evaluateMakerUnwindWiring,
-  evaluateMakerUnwindWiringKernel,
   makerUnwindFactsForPosition,
+  type MakerUnwindWiringVerdict,
 } from "./live-rebalance-evaluation.js";
-import { bloodExitKernelsActive, evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
+import { evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
@@ -989,7 +989,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
   function makerUnwindStopDecision(
     pos: PositionRecord,
     tracker: NonNullable<LiveProgramRuntime["makerUnwindStartedAtMs"]>,
-    verdict: ReturnType<typeof evaluateMakerUnwindWiring>,
+    verdict: MakerUnwindWiringVerdict,
   ): AgentDecision | null {
     if (verdict.action === "force-exit") {
       tracker.delete(pos.positionId);
@@ -1004,15 +1004,8 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     const active = makerUnwindActiveFacts(pos);
     if (active === null) return null;
     const facts = active.facts;
-    const verdict = bloodExitKernelsActive()
-      ? await evaluateMakerUnwindWiringKernel(facts, { pool: frame.poolAddress })
-      : evaluateMakerUnwindWiring(facts);
+    const verdict = await evaluateMakerUnwindWiring(facts, { pool: frame.poolAddress });
     return makerUnwindStopDecision(pos, active.tracker, verdict);
-  }
-  function makerUnwindActiveStopExitTs(pos: PositionRecord): AgentDecision | null {
-    const active = makerUnwindActiveFacts(pos);
-    if (active === null) return null;
-    return makerUnwindStopDecision(pos, active.tracker, evaluateMakerUnwindWiring(active.facts));
   }
   function maybeMaxPositionAgeExit(pos: PositionRecord): AgentDecision | null {
     const ageInput = {
@@ -1848,7 +1841,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       const makerUnwindStop = yield* failOpenPromise(
         "live-exit.makerUnwind",
         () => makerUnwindActiveStopExit(pos),
-        () => makerUnwindActiveStopExitTs(pos),
+        () => null,
       );
       if (makerUnwindStop !== null) {
         frame.rawDecisions.push(makerUnwindStop);

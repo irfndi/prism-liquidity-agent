@@ -1,14 +1,18 @@
 // Parity family: W15 maker-unwind policy kernels.
 //
-// TS oracle is the live kernel `evaluateMakerUnwind` / `makerUnwindGasCostBps`
-// via the shared projection in `scripts/blood/maker-unwind-projection.ts`;
-// fixtures come from `scripts/blood/gen-maker-unwind-fixtures.ts`. Extracted
-// from parity.ts to keep that gate file under the repository file-size cap.
+// The TypeScript `evaluateMakerUnwind` / `makerUnwindGasCostBps` oracle was
+// retired in Phase 4 batch 8; the committed fixture expected values are the
+// frozen oracle. The shared projection in
+// `scripts/blood/maker-unwind-projection.ts` still re-derives the micro-USD
+// host operands so the gate fails on a stale projection, and every Blood row
+// is compared against the frozen fixture expectations. Extracted from parity.ts
+// to keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import {
   makerUnwindExpectation,
   makerUnwindGasExpectation,
+  projectMakerUnwindGas,
   projectMakerUnwindRow,
   type MakerUnwindCaseRow,
 } from "./maker-unwind-projection.js";
@@ -95,22 +99,20 @@ type MakerUnwindFixture = z.infer<typeof makerUnwindFixture>;
 type MakerUnwindRow = z.infer<typeof makerUnwindRow>;
 
 function checkGasRow(c: GasCase): Diff[] {
-  const want = makerUnwindGasExpectation(c.position_size_usd, c.relist_gas_cost_usd);
+  const projection = projectMakerUnwindGas(c.position_size_usd, c.relist_gas_cost_usd);
   const checks: ReadonlyArray<readonly [string, unknown, unknown]> = [
-    ["size_micro", want.sizeMicro, c.size_micro],
-    ["gas_micro", want.gasMicro, c.gas_micro],
-    ["expected_known", want.known, c.expected_known],
-    ["expected_gas_bps", want.gasBps, c.expected_gas_bps],
+    ["size_micro", projection.sizeMicro, c.size_micro],
+    ["gas_micro", projection.gasMicro, c.gas_micro],
   ];
   return checks
     .filter(([, now, stored]) => now !== stored)
     .map(
       ([field, now, stored]) =>
-        `${c.name}.${field}: TS now ${String(now)}, fixture ${String(stored)}`,
+        `${c.name}.${field}: projection now ${String(now)}, fixture ${String(stored)}`,
     );
 }
 
-/** The fixture row with the raw nullable window restored for the TS oracle. */
+/** The fixture row with the raw nullable window restored for the projection. */
 function oracleRowOf(c: VerdictCase): MakerUnwindCaseRow {
   return { ...c, unwind_started_at_ms: c.unwind_started_at_ms_raw };
 }
@@ -118,26 +120,18 @@ function oracleRowOf(c: VerdictCase): MakerUnwindCaseRow {
 function checkVerdictRow(c: VerdictCase): Diff[] {
   const row = oracleRowOf(c);
   const projection = projectMakerUnwindRow(row);
-  const want = makerUnwindExpectation(row);
   const checks: ReadonlyArray<readonly [string, unknown, unknown]> = [
     ["oor_code", projection.oorCode, c.oor_code],
     ["position_size_micro", projection.positionSizeMicro, c.position_size_micro],
     ["relist_gas_cost_micro", projection.relistGasCostMicro, c.relist_gas_cost_micro],
     ["started_known", projection.startedKnown, c.started_known],
     ["unwind_started_at_ms", projection.unwindStartedAtMs, c.unwind_started_at_ms],
-    ["expected_action", want.action, c.expected_action],
-    ["expected_reason", want.reason, c.expected_reason],
-    ["expected_lower_bin_id", want.lowerBinId, c.expected_lower_bin_id],
-    ["expected_upper_bin_id", want.upperBinId, c.expected_upper_bin_id],
-    ["expected_edge_bps", want.edgeBps, c.expected_edge_bps],
-    ["expected_timeout_at_ms", want.timeoutAtMs, c.expected_timeout_at_ms],
-    ["expected_remaining_ms", want.remainingMs, c.expected_remaining_ms],
   ];
   return checks
     .filter(([, now, stored]) => now !== stored)
     .map(
       ([field, now, stored]) =>
-        `${c.name}.${field}: TS now ${String(now)}, fixture ${String(stored)}`,
+        `${c.name}.${field}: projection now ${String(now)}, fixture ${String(stored)}`,
     );
 }
 
@@ -149,13 +143,13 @@ function compareGasRow(c: GasCase, got: MakerUnwindRow | undefined, index: numbe
   if (got === undefined || got.family !== "gas" || got.name !== c.name) {
     return [`${c.name}: row ${index} is ${got?.family}:${got?.name} (expected gas)`];
   }
-  const want = makerUnwindGasExpectation(c.position_size_usd, c.relist_gas_cost_usd);
+  const want = makerUnwindGasExpectation(c);
   const diffs: Diff[] = [];
   if (got.known !== want.known) {
-    diffs.push(`${c.name}.known: blood ${String(got.known)} ts ${String(want.known)}`);
+    diffs.push(`${c.name}.known: blood ${String(got.known)} expected ${String(want.known)}`);
   }
   if (got.gasBps !== want.gasBps) {
-    diffs.push(`${c.name}.gasBps: blood ${got.gasBps} ts ${want.gasBps}`);
+    diffs.push(`${c.name}.gasBps: blood ${got.gasBps} expected ${want.gasBps}`);
   }
   return diffs;
 }
@@ -164,7 +158,7 @@ function compareVerdictRow(c: VerdictCase, got: MakerUnwindRow | undefined, inde
   if (got === undefined || got.family !== "verdict" || got.name !== c.name) {
     return [`${c.name}: row ${index} is ${got?.family}:${got?.name} (expected verdict)`];
   }
-  const want = makerUnwindExpectation(oracleRowOf(c));
+  const want = makerUnwindExpectation(c);
   const checks: ReadonlyArray<readonly [string, number, number]> = [
     ["action", got.action, want.action],
     ["reason", got.reason, want.reason],
@@ -175,8 +169,8 @@ function compareVerdictRow(c: VerdictCase, got: MakerUnwindRow | undefined, inde
     ["remainingMs", got.remainingMs, want.remainingMs],
   ];
   return checks
-    .filter(([, blood, ts]) => blood !== ts)
-    .map(([field, blood, ts]) => `${c.name}.${field}: blood ${blood} ts ${ts}`);
+    .filter(([, blood, expected]) => blood !== expected)
+    .map(([field, blood, expected]) => `${c.name}.${field}: blood ${blood} expected ${expected}`);
 }
 
 function compareRows(f: MakerUnwindFixture, rows: ReadonlyArray<MakerUnwindRow>): Diff[] {

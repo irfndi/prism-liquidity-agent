@@ -295,9 +295,9 @@ import {
   toMilli,
   toNat,
 } from "./lean-parity-harness.js";
-import { makerUnwindGasCostBps } from "../engine/maker-unwind.js";
 import {
   makerUnwindExpectation,
+  projectMakerUnwindGas,
   projectMakerUnwindRow,
   type MakerUnwindCaseRow,
 } from "../scripts/blood/maker-unwind-projection.js";
@@ -9988,10 +9988,50 @@ describeIf("lean parity W14 downtrend and tremor kernels", () => {
 describeIf("lean parity W15 maker-unwind policy", () => {
   const boolLit = (value: boolean): string => (value ? "True{}" : "False{}");
 
-  function leanCall(row: MakerUnwindCaseRow): string {
-    const projection = projectMakerUnwindRow(row);
-    const startedKnown = row.unwind_started_at_ms !== null;
-    const started = row.unwind_started_at_ms ?? 0;
+  interface VerdictCase extends MakerUnwindCaseRow {
+    readonly oor_code: number;
+    readonly position_size_micro: number;
+    readonly relist_gas_cost_micro: number;
+    readonly started_known: boolean;
+    readonly unwind_started_at_ms: number;
+    readonly unwind_started_at_ms_raw: number | null;
+    readonly expected_action: number;
+    readonly expected_reason: number;
+    readonly expected_lower_bin_id: number;
+    readonly expected_upper_bin_id: number;
+    readonly expected_edge_bps: number;
+    readonly expected_timeout_at_ms: number;
+    readonly expected_remaining_ms: number;
+  }
+
+  interface GasCase {
+    readonly name: string;
+    readonly position_size_usd: number;
+    readonly relist_gas_cost_usd: number;
+    readonly size_micro: number;
+    readonly gas_micro: number;
+    readonly expected_known: boolean;
+    readonly expected_gas_bps: number;
+  }
+
+  const MAKER_UNWIND_FIXTURE_PATH = new URL(
+    "../native/blood/fixtures/maker-unwind-cases.json",
+    import.meta.url,
+  );
+  // SAFETY: the committed maker-unwind fixture schema matches these rows
+  // (validated by gen-maker-unwind-fixtures.ts and parity-maker-unwind.ts).
+  const makerUnwindFixture = JSON.parse(readFileSync(MAKER_UNWIND_FIXTURE_PATH, "utf8")) as {
+    readonly gas: ReadonlyArray<GasCase>;
+    readonly cases: ReadonlyArray<VerdictCase>;
+  };
+
+  function leanCall(row: VerdictCase): string {
+    const projection = projectMakerUnwindRow({
+      ...row,
+      unwind_started_at_ms: row.unwind_started_at_ms_raw,
+    });
+    const startedKnown = row.unwind_started_at_ms_raw !== null;
+    const started = row.unwind_started_at_ms_raw ?? 0;
     return [
       `K.evaluate_maker_unwind(${projection.oorCode}, ${row.active_bin_id}, ${row.bin_step},`,
       `${boolLit(row.has_token_x)}, ${boolLit(row.is_quote_stable_or_sol_x)},`,
@@ -10029,180 +10069,47 @@ describeIf("lean parity W15 maker-unwind policy", () => {
     };
   }
 
-  const NOW = 1_000_000;
-
-  function row(overrides: Partial<MakerUnwindCaseRow>): MakerUnwindCaseRow {
-    return {
-      name: "parity",
-      oor_side: "below",
-      active_bin_id: 5_000,
-      bin_step: 100,
-      has_token_x: true,
-      is_quote_stable_or_sol_x: false,
-      position_size_usd: 20,
-      unrealized_pnl_bps: -100,
-      recent_drift_bps: -20,
-      estimated_taker_impact_bps: 150,
-      base_fee_rate_bps: 100,
-      relist_gas_cost_usd: 0.03,
-      unwind_started_at_ms: null,
-      now_ms: NOW,
-      loss_cap_breached: false,
-      enabled: true,
-      width_bins: 6,
-      min_offset_bins: 1,
-      max_timeout_ms: 1_800_000,
-      max_loss_bps: -500,
-      min_expected_save_bps: 30,
-      max_downtrend_bps: -300,
-      ...overrides,
-    };
+  function checkFrozenVerdictCase(c: VerdictCase): void {
+    const expected = makerUnwindExpectation(c);
+    const lean = parseVerdict(runLeanText(leanCall(c)));
+    expect(lean, c.name).toEqual(expected);
   }
 
-  function checkRow(label: string, candidate: MakerUnwindCaseRow): void {
-    const expected = makerUnwindExpectation(candidate);
-    const lean = parseVerdict(runLeanText(leanCall(candidate)));
-    expect(lean, label).toEqual(expected);
-  }
-
-  function checkOorGrid(): void {
-    for (const oorSide of ["below", "above", "in", "unknown"] as const) {
-      for (const hasTokenX of [true, false]) {
-        for (const quote of [false, true]) {
-          checkRow(
-            `oor-${oorSide}-x${hasTokenX ? 1 : 0}-q${quote ? 1 : 0}`,
-            row({
-              oor_side: oorSide,
-              has_token_x: hasTokenX,
-              is_quote_stable_or_sol_x: quote,
-            }),
-          );
-        }
-      }
-    }
-  }
-
-  function checkPnlAndDriftGrid(): void {
-    for (const pnl of [-100, -499, -500, -501]) {
-      for (const breach of [false, true]) {
-        checkRow(
-          `pnl-${pnl}-b${breach ? 1 : 0}`,
-          row({
-            unrealized_pnl_bps: pnl,
-            loss_cap_breached: breach,
-          }),
-        );
-      }
-    }
-    for (const drift of [-299, -300, -301, 0]) {
-      checkRow(`drift-${drift}`, row({ recent_drift_bps: drift }));
-    }
-  }
-
-  function checkEdgeAndConfigGrid(): void {
-    for (const minSave of [0, 30, 235, 236, -1]) {
-      checkRow(`minsave-${minSave}`, row({ min_expected_save_bps: minSave }));
-    }
-    for (const impact of [14, 15, 16]) {
-      checkRow(
-        `edge-${impact}`,
-        row({
-          estimated_taker_impact_bps: impact,
-          base_fee_rate_bps: 0,
-          min_expected_save_bps: 0,
-        }),
-      );
-    }
-    for (const [width, offset, timeout] of [
-      [0, 1, 1_800_000],
-      [6, 0, 1_800_000],
-      [6, 1, 0],
-    ] as const) {
-      checkRow(
-        `config-w${width}-o${offset}-t${timeout}`,
-        row({
-          width_bins: width,
-          min_offset_bins: offset,
-          max_timeout_ms: timeout,
-        }),
-      );
-    }
-  }
-
-  function checkWindowAndBandGrid(): void {
-    for (const [width, offset] of [
-      [1, 1],
-      [2, 5],
-      [10, 2],
-    ] as const) {
-      checkRow(`band-w${width}-o${offset}`, row({ width_bins: width, min_offset_bins: offset }));
-    }
-    for (const started of [null, NOW - 1, NOW - 1_799_999, NOW - 1_800_000, NOW - 1_800_001]) {
-      checkRow(
-        `window-${started === null ? "none" : String(started - NOW)}`,
-        row({
-          unwind_started_at_ms: started,
-        }),
-      );
-    }
-  }
-
-  it("maker-unwind kernel matches evaluateMakerUnwind on the safety and OOR axes", () => {
-    checkRow("base-place", row({}));
-    checkRow("loss-cap-pnl", row({ unrealized_pnl_bps: -500 }));
-    checkRow("loss-cap-flag", row({ loss_cap_breached: true }));
-    checkRow(
-      "loss-cap-precedes-timeout",
-      row({
-        unrealized_pnl_bps: -900,
-        unwind_started_at_ms: NOW - 1_000_000,
-        max_timeout_ms: 600_000,
-      }),
+  it("maker-unwind Lean twin matches the frozen fixture safety and OOR axes", () => {
+    const cases = makerUnwindFixture.cases.filter(
+      (c) => c.name.startsWith("lean-") || c.name.startsWith("sweep-oor-"),
     );
-    checkRow(
-      "timeout-at-threshold",
-      row({
-        unwind_started_at_ms: NOW - 900_000,
-        max_timeout_ms: 900_000,
-      }),
-    );
-    checkRow(
-      "window-holds",
-      row({
-        unwind_started_at_ms: NOW - 900_000,
-        max_timeout_ms: 900_001,
-      }),
-    );
-    checkOorGrid();
-    checkPnlAndDriftGrid();
+    expect(cases.length).toBeGreaterThan(30);
+    for (const c of cases) checkFrozenVerdictCase(c);
   });
 
-  it("maker-unwind kernel matches evaluateMakerUnwind on the edge, band and config axes", () => {
-    checkEdgeAndConfigGrid();
-    checkWindowAndBandGrid();
-    for (const enabled of [false, true]) {
-      checkRow(`enabled-${enabled ? 1 : 0}`, row({ enabled }));
-    }
-    checkRow("zero-size-invalid", row({ position_size_usd: 0 }));
-    checkRow("inverted-clock-invalid", row({ unwind_started_at_ms: NOW + 1 }));
-    checkRow("zero-gas", row({ relist_gas_cost_usd: 0 }));
-    checkRow("max-loss-zero", row({ max_loss_bps: 0, unrealized_pnl_bps: 0 }));
+  it("maker-unwind Lean twin matches the frozen fixture edge, band and config axes", () => {
+    const cases = makerUnwindFixture.cases.filter(
+      (c) =>
+        c.name.startsWith("sweep-pnl-") ||
+        c.name.startsWith("sweep-drift-") ||
+        c.name.startsWith("sweep-minsave-") ||
+        c.name.startsWith("sweep-band-") ||
+        c.name.startsWith("sweep-window-") ||
+        c.name.startsWith("sweep-edge-") ||
+        c.name.startsWith("sweep-enabled-") ||
+        c.name.startsWith("sweep-config-") ||
+        c.name.startsWith("sweep-maxloss-"),
+    );
+    expect(cases.length).toBeGreaterThan(30);
+    for (const c of cases) checkFrozenVerdictCase(c);
   });
 
-  it("maker-unwind gas ceiling matches makerUnwindGasCostBps", () => {
-    const sizes = [0, 0.000003, 0.01, 1, 3.333333, 20, 1_000];
-    const costs = [0, 0.000001, 0.00003, 0.001, 0.03, 1.5, 50];
-    for (const sizeUsd of sizes) {
-      for (const costUsd of costs) {
-        const candidate = row({ position_size_usd: sizeUsd, relist_gas_cost_usd: costUsd });
-        const projection = projectMakerUnwindRow(candidate);
-        const bps = makerUnwindGasCostBps(sizeUsd, costUsd);
-        const expected = bps === null ? "none" : String(bps);
-        const lean = runLeanText(
-          `K.maker_unwind_gas_bps(${projection.positionSizeMicro}n, ${projection.relistGasCostMicro}n)`,
-        ).trim();
-        expect(lean, `gas s${String(sizeUsd)}-c${String(costUsd)}`).toBe(expected);
-      }
+  it("maker-unwind gas ceiling Lean twin matches the frozen fixture", () => {
+    const rows = makerUnwindFixture.gas;
+    expect(rows.length).toBeGreaterThan(50);
+    for (const row of rows) {
+      const projection = projectMakerUnwindGas(row.position_size_usd, row.relist_gas_cost_usd);
+      const lean = runLeanText(
+        `K.maker_unwind_gas_bps(${projection.sizeMicro}n, ${projection.gasMicro}n)`,
+      ).trim();
+      const expected = row.expected_known ? String(row.expected_gas_bps) : "none";
+      expect(lean, `gas ${row.name}`).toBe(expected);
     }
   });
 });

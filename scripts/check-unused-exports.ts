@@ -110,7 +110,7 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
   ],
   [
     "engine/maker-unwind.ts",
-    "pure integer-exact normal-lane maker-unwind policy kernel awaiting live wiring (Lean/Blood parity surface)",
+    "normal-lane maker-unwind config and verdict types (Blood primary; Lean/Blood parity surface)",
   ],
   [
     "engine/whale-impact-gate.ts",

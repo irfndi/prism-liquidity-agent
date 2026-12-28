@@ -113,27 +113,31 @@ function facts(overrides: Partial<MakerUnwindWiringFacts> = {}): MakerUnwindWiri
   };
 }
 
-function rebalanceDecision(verdict: ReturnType<typeof evaluateMakerUnwindWiring>): AgentDecision {
+function rebalanceDecision(
+  verdict: Awaited<ReturnType<typeof evaluateMakerUnwindWiring>>,
+): AgentDecision {
   if (verdict.action !== "place") throw new Error(`expected place, got ${verdict.action}`);
   return verdict.decision;
 }
 
-describe("evaluateMakerUnwindWiring — opt-in defaults", () => {
-  it("is inert while disabled, even for an otherwise-eligible OOR-below position", () => {
-    expect(evaluateMakerUnwindWiring(facts({ enabled: false }))).toEqual({ action: "disabled" });
+describe.skipIf(!HAS_BLOOD_TOOLCHAIN)("evaluateMakerUnwindWiring — opt-in defaults", () => {
+  it("is inert while disabled, even for an otherwise-eligible OOR-below position", async () => {
+    expect(await evaluateMakerUnwindWiring(facts({ enabled: false }))).toEqual({
+      action: "disabled",
+    });
   });
 
-  it("is inert while disabled even with an active window", () => {
-    const verdict = evaluateMakerUnwindWiring(
+  it("is inert while disabled even with an active window", async () => {
+    const verdict = await evaluateMakerUnwindWiring(
       facts({ enabled: false, unwindStartedAtMs: 1_000_000 - 10_000 }),
     );
     expect(verdict).toEqual({ action: "disabled" });
   });
 });
 
-describe("evaluateMakerUnwindWiring — placement geometry", () => {
-  it("places a 1-sided Ask BidAsk band strictly above the active bin", () => {
-    const verdict = evaluateMakerUnwindWiring(facts());
+describe.skipIf(!HAS_BLOOD_TOOLCHAIN)("evaluateMakerUnwindWiring — placement geometry", () => {
+  it("places a 1-sided Ask BidAsk band strictly above the active bin", async () => {
+    const verdict = await evaluateMakerUnwindWiring(facts());
     expect(verdict.action).toBe("place");
     const decision = rebalanceDecision(verdict);
     expect(decision.action).toBe("REBALANCE");
@@ -151,39 +155,39 @@ describe("evaluateMakerUnwindWiring — placement geometry", () => {
     if (verdict.action === "place") expect(verdict.expectedEdgeBps).toBe(84);
   });
 
-  it("honors a wider configured band", () => {
+  it("honors a wider configured band", async () => {
     const decision = rebalanceDecision(
-      evaluateMakerUnwindWiring(facts({ widthBins: 6, activeBinId: 42 })),
+      await evaluateMakerUnwindWiring(facts({ widthBins: 6, activeBinId: 42 })),
     );
     expect(decision.rebalanceParams?.newLowerBinId).toBe(43);
     expect(decision.rebalanceParams?.newUpperBinId).toBe(48);
   });
 
-  it("refuses a launch-lane position", () => {
-    expect(evaluateMakerUnwindWiring(facts({ lane: "launch" }))).toEqual({
+  it("refuses a launch-lane position", async () => {
+    expect(await evaluateMakerUnwindWiring(facts({ lane: "launch" }))).toEqual({
       action: "refused",
       reason: "launch-lane",
     });
   });
 
-  it("refuses a quote/stable/SOL Token X leg", () => {
-    const verdict = evaluateMakerUnwindWiring(facts({ tokenXMint: SOL_MINT }));
+  it("refuses a quote/stable/SOL Token X leg", async () => {
+    const verdict = await evaluateMakerUnwindWiring(facts({ tokenXMint: SOL_MINT }));
     expect(verdict).toEqual({ action: "refused", reason: "quote-leg-x" });
   });
 
-  it("refuses an in-range or above-range position", () => {
-    expect(evaluateMakerUnwindWiring(facts({ activeBinId: 5005 }))).toEqual({
+  it("refuses an in-range or above-range position", async () => {
+    expect(await evaluateMakerUnwindWiring(facts({ activeBinId: 5005 }))).toEqual({
       action: "refused",
       reason: "not-oor-below",
     });
-    expect(evaluateMakerUnwindWiring(facts({ activeBinId: 5011 }))).toEqual({
+    expect(await evaluateMakerUnwindWiring(facts({ activeBinId: 5011 }))).toEqual({
       action: "refused",
       reason: "not-oor-below",
     });
   });
 
-  it("refuses a tiny ticket whose relist gas exceeds the maker edge", () => {
-    const verdict = evaluateMakerUnwindWiring(
+  it("refuses a tiny ticket whose relist gas exceeds the maker edge", async () => {
+    const verdict = await evaluateMakerUnwindWiring(
       facts({
         depositedUsd: 0.5,
         currentValueUsd: 0.5,
@@ -193,24 +197,26 @@ describe("evaluateMakerUnwindWiring — placement geometry", () => {
     expect(verdict).toEqual({ action: "refused", reason: "unprofitable-vs-gas" });
   });
 
-  it("refuses placement while the position's tremor memory is armed", () => {
-    expect(evaluateMakerUnwindWiring(facts({ tremorArmed: true }))).toEqual({
+  it("refuses placement while the position's tremor memory is armed", async () => {
+    expect(await evaluateMakerUnwindWiring(facts({ tremorArmed: true }))).toEqual({
       action: "refused",
       reason: "tremor-armed",
     });
   });
 
-  it("refuses placement when the relist gas cannot be priced", () => {
-    expect(evaluateMakerUnwindWiring(facts({ relistGasCostKnown: false }))).toEqual({
+  it("refuses placement when the relist gas cannot be priced", async () => {
+    expect(await evaluateMakerUnwindWiring(facts({ relistGasCostKnown: false }))).toEqual({
       action: "refused",
       reason: "invalid-input",
     });
   });
 });
 
-describe("evaluateMakerUnwindWiring — active window", () => {
-  it("holds an active window instead of re-placing", () => {
-    const verdict = evaluateMakerUnwindWiring(facts({ unwindStartedAtMs: 1_000_000 - 60_000 }));
+describe.skipIf(!HAS_BLOOD_TOOLCHAIN)("evaluateMakerUnwindWiring — active window", () => {
+  it("holds an active window instead of re-placing", async () => {
+    const verdict = await evaluateMakerUnwindWiring(
+      facts({ unwindStartedAtMs: 1_000_000 - 60_000 }),
+    );
     expect(verdict.action).toBe("hold");
     if (verdict.action !== "hold") return;
     expect(verdict.remainingMs).toBe(1_740_000);
@@ -219,8 +225,10 @@ describe("evaluateMakerUnwindWiring — active window", () => {
     expect(verdict.decision.rebalanceParams).toBeUndefined();
   });
 
-  it("forces the taker exit on timeout", () => {
-    const verdict = evaluateMakerUnwindWiring(facts({ unwindStartedAtMs: 1_000_000 - 1_800_000 }));
+  it("forces the taker exit on timeout", async () => {
+    const verdict = await evaluateMakerUnwindWiring(
+      facts({ unwindStartedAtMs: 1_000_000 - 1_800_000 }),
+    );
     expect(verdict.action).toBe("force-exit");
     if (verdict.action !== "force-exit") return;
     expect(verdict.reason).toBe("timeout");
@@ -229,8 +237,8 @@ describe("evaluateMakerUnwindWiring — active window", () => {
     expect(verdict.decision.reasoning).toContain("[maker-unwind-timeout]");
   });
 
-  it("forces the taker exit on the loss floor", () => {
-    const verdict = evaluateMakerUnwindWiring(
+  it("forces the taker exit on the loss floor", async () => {
+    const verdict = await evaluateMakerUnwindWiring(
       facts({ currentValueUsd: 94, unwindStartedAtMs: 1_000_000 - 60_000 }),
     );
     expect(verdict.action).toBe("force-exit");
@@ -239,8 +247,8 @@ describe("evaluateMakerUnwindWiring — active window", () => {
     expect(verdict.decision.reasoning).toContain("[maker-unwind-stop]");
   });
 
-  it("forces the taker exit on a downtrend break", () => {
-    const verdict = evaluateMakerUnwindWiring(
+  it("forces the taker exit on a downtrend break", async () => {
+    const verdict = await evaluateMakerUnwindWiring(
       facts({ netDriftBins: -40, unwindStartedAtMs: 1_000_000 - 60_000 }),
     );
     expect(verdict.action).toBe("force-exit");
@@ -249,21 +257,21 @@ describe("evaluateMakerUnwindWiring — active window", () => {
     expect(verdict.decision.reasoning).toContain("[maker-unwind-stop]");
   });
 
-  it("clears the window on recovery in/above range", () => {
+  it("clears the window on recovery in/above range", async () => {
     expect(
-      evaluateMakerUnwindWiring(facts({ activeBinId: 5005, unwindStartedAtMs: 999_000 })),
+      await evaluateMakerUnwindWiring(facts({ activeBinId: 5005, unwindStartedAtMs: 999_000 })),
     ).toEqual({ action: "clear" });
     expect(
-      evaluateMakerUnwindWiring(facts({ activeBinId: 5015, unwindStartedAtMs: 999_000 })),
+      await evaluateMakerUnwindWiring(facts({ activeBinId: 5015, unwindStartedAtMs: 999_000 })),
     ).toEqual({ action: "clear" });
   });
 
-  it("places only after the loss floor and downtrend checks pass", () => {
-    expect(evaluateMakerUnwindWiring(facts({ currentValueUsd: 94 }))).toEqual({
+  it("places only after the loss floor and downtrend checks pass", async () => {
+    expect(await evaluateMakerUnwindWiring(facts({ currentValueUsd: 94 }))).toEqual({
       action: "refused",
       reason: "loss-cap",
     });
-    expect(evaluateMakerUnwindWiring(facts({ netDriftBins: -40 }))).toEqual({
+    expect(await evaluateMakerUnwindWiring(facts({ netDriftBins: -40 }))).toEqual({
       action: "refused",
       reason: "downtrend-break",
     });
@@ -394,7 +402,7 @@ describe("live maker-unwind wiring — default OFF", () => {
   }, 20_000);
 });
 
-describe("live maker-unwind wiring — enabled placement", () => {
+describe.skipIf(!HAS_BLOOD_TOOLCHAIN)("live maker-unwind wiring — enabled placement", () => {
   it("dispatches the single-sided Ask BidAsk REBALANCE and executes it", async () => {
     const decisions = await runMakerUnwindCycles({ enabled: true });
     const rebalances = decisions.filter(

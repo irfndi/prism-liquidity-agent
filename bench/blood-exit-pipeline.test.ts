@@ -22,7 +22,6 @@ import {
   resolveReentryCooldownMs,
   type ExitCooldownConfig,
 } from "../engine/cooldown.js";
-import { evaluateMakerUnwind } from "../engine/maker-unwind.js";
 import {
   computeCooldownArmKernel,
   evaluateMakerUnwindKernel,
@@ -380,6 +379,14 @@ function expectTremorVerdict(
 const MAKER_FIXTURES = [
   {
     name: "place-below",
+    expected: {
+      action: "place-maker-unwind" as const,
+      lowerBinId: 101,
+      upperBinId: 106,
+      strategy: "bidask" as const,
+      expectedEdgeBps: 91,
+      timeoutAtMs: 2_800_000,
+    },
     input: {
       oorSide: "below" as const,
       activeBinId: 100,
@@ -407,6 +414,10 @@ const MAKER_FIXTURES = [
   },
   {
     name: "active-hold",
+    expected: {
+      action: "hold-maker-unwind" as const,
+      remainingMs: 1_300_000,
+    },
     input: {
       oorSide: "below" as const,
       activeBinId: 100,
@@ -434,6 +445,10 @@ const MAKER_FIXTURES = [
   },
   {
     name: "loss-cap-stop",
+    expected: {
+      action: "force-taker-exit" as const,
+      reason: "loss-cap" as const,
+    },
     input: {
       oorSide: "below" as const,
       activeBinId: 100,
@@ -477,13 +492,6 @@ describe("Blood exit pipeline wiring (flags off / fallback / shadow)", () => {
       const result = await computeCooldownArmKernel(fixture.input, { worker, env: {} });
       expect(result, fixture.name).toEqual(tsCooldownArm(fixture.input));
     }
-    for (const fixture of MAKER_FIXTURES) {
-      const result = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
-        worker,
-        env: {},
-      });
-      expect(result, fixture.name).toEqual(evaluateMakerUnwind(fixture.input, fixture.config));
-    }
     expect(worker.calls).toHaveLength(0);
     expect(worker.isRunning).toBe(false);
   });
@@ -494,13 +502,6 @@ describe("Blood exit pipeline wiring (flags off / fallback / shadow)", () => {
     for (const fixture of ARM_FIXTURES) {
       const result = await computeCooldownArmKernel(fixture.input, { worker, env });
       expect(result, fixture.name).toEqual(tsCooldownArm(fixture.input));
-    }
-    for (const fixture of MAKER_FIXTURES) {
-      const result = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
-        worker,
-        env,
-      });
-      expect(result, fixture.name).toEqual(evaluateMakerUnwind(fixture.input, fixture.config));
     }
   });
 
@@ -636,6 +637,88 @@ describe("Blood exit pipeline wiring (flags off / fallback / shadow)", () => {
     expect(worker.calls).toHaveLength(0);
   });
 
+  it("maker-unwind is Blood primary with the worker flag off and ignores shadow mode", async () => {
+    resetBloodKernelShadowStats();
+    const worker = new ReplyWorker(() =>
+      Promise.resolve(
+        JSON.stringify([
+          {
+            family: "verdict",
+            name: "exit-maker-unwind",
+            action: 1,
+            reason: 0,
+            lowerBinId: 101,
+            upperBinId: 106,
+            edgeBps: 91,
+            timeoutAtMs: 2_800_000,
+            remainingMs: 0,
+          },
+        ]),
+      ),
+    );
+    const fixture = MAKER_FIXTURES.find((item) => item.name === "place-below")!;
+    const result = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
+      worker,
+      env: { PRISM_BLOOD_KERNEL_WORKER: "0", [BLOOD_KERNEL_SHADOW_FLAG]: "1" },
+    });
+    expect(worker.calls).toHaveLength(1);
+    expect(worker.calls[0]?.family).toBe("maker-unwind");
+    expect(result).toEqual(fixture.expected);
+    expect(bloodKernelShadowStats({})).toMatchObject({ calls: 1, mismatches: 0, fallbacks: 0 });
+  });
+
+  it("maker-unwind fails safe (force taker exit) when Blood is unavailable or malformed", async () => {
+    const fixture = MAKER_FIXTURES.find((item) => item.name === "place-below")!;
+    const failSafe = { action: "force-taker-exit", reason: "invalid-input" };
+    const missing = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
+      env: { PRISM_BLOOD_BIN: join(tmpdir(), "definitely-missing-maker-unwind-bin") },
+    });
+    expect(missing).toEqual(failSafe);
+    const failing = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
+      worker: new FailingWorker({ binary: null }),
+      env: {},
+    });
+    expect(failing).toEqual(failSafe);
+    const malformed = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
+      worker: new ReplyWorker(() => Promise.resolve("not-json")),
+      env: {},
+    });
+    expect(malformed).toEqual(failSafe);
+    const outOfRange = await evaluateMakerUnwindKernel(fixture.input, fixture.config, {
+      worker: new ReplyWorker(() =>
+        Promise.resolve(
+          JSON.stringify([
+            {
+              family: "verdict",
+              name: "exit-maker-unwind",
+              action: 9,
+              reason: 0,
+              lowerBinId: 0,
+              upperBinId: 0,
+              edgeBps: 0,
+              timeoutAtMs: 0,
+              remainingMs: 0,
+            },
+          ]),
+        ),
+      ),
+      env: {},
+    });
+    expect(outOfRange).toEqual(failSafe);
+  });
+
+  it("maker-unwind fails safe without dispatching on non-integer inputs", async () => {
+    const worker = new ReplyWorker(() => Promise.reject(new Error("must not be called")));
+    const fixture = MAKER_FIXTURES.find((item) => item.name === "place-below")!;
+    const result = await evaluateMakerUnwindKernel(
+      { ...fixture.input, activeBinId: Number.NaN },
+      fixture.config,
+      { worker, env: {} },
+    );
+    expect(result).toEqual({ action: "force-taker-exit", reason: "invalid-input" });
+    expect(worker.calls).toHaveLength(0);
+  });
+
   it("batches all kernels needed for a cooldown arm into one request", async () => {
     const worker = new RecordingWorker({ binary: null });
     const env = { [BLOOD_KERNEL_WORKER_FLAG]: "1" };
@@ -696,7 +779,7 @@ describe.skipIf(!hasBloodToolchain())("Blood exit pipeline flag-on parity", () =
           worker,
           env,
         });
-        expect(result, fixture.name).toEqual(evaluateMakerUnwind(fixture.input, fixture.config));
+        expect(result, fixture.name).toEqual(fixture.expected);
       }
       const stats = bloodKernelShadowStats(env);
       // 8 cooldown-arm kernels + 4 tremor + 3 maker-unwind = 15.

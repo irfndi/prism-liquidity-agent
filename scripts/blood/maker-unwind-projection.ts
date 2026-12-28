@@ -1,39 +1,16 @@
 // Shared projection for the W15 maker-unwind parity families.
 //
-// The TS oracle is the live kernel in `engine/maker-unwind.ts`; the Blood port
-// (`native/blood/maker_unwind_kernels.blood`) and the Lean twin
-// (`evaluate_maker_unwind` in `native/lean/PrismFormal/Kernels.lean`) take the
-// same decision over integer micro-USD / bps / bin / ms operands. This module
-// re-derives every projected integer and expected verdict so the gate fails on
-// a stale fixture as well as on a disagreeing row.
-import {
-  evaluateMakerUnwind,
-  makerUnwindGasCostBps,
-  type MakerUnwindOorSide,
-  type MakerUnwindVerdict,
-} from "../../engine/maker-unwind.js";
+// The TypeScript `evaluateMakerUnwind` / `makerUnwindGasCostBps` oracle was
+// retired in Phase 4 batch 8; the committed
+// `native/blood/fixtures/maker-unwind-cases.json` expected values are the
+// frozen oracle. The Blood port (`native/blood/maker_unwind_kernels.blood`)
+// and the Lean twin (`evaluate_maker_unwind` in
+// `native/lean/PrismFormal/Kernels.lean`) take the same decision over integer
+// micro-USD / bps / bin / ms operands. This module keeps the raw-USD →
+// micro-USD host projection so the parity gate fails on a stale projection or
+// a disagreeing Blood row.
+import type { MakerUnwindOorSide } from "../../engine/maker-unwind.js";
 import { usdToMicroUsdScaledCeil, usdToMicroUsdScaledFloor } from "../../engine/fixed-usd.js";
-
-/** Blood/Lean action codes: 0 = force-taker-exit, 1 = place, 2 = hold. */
-const MAKER_UNWIND_ACTION = {
-  "force-taker-exit": 0,
-  "place-maker-unwind": 1,
-  "hold-maker-unwind": 2,
-} as const;
-
-/** Blood/Lean force-reason codes (0 = none). */
-const MAKER_UNWIND_REASON = {
-  none: 0,
-  "loss-cap": 1,
-  timeout: 2,
-  "downtrend-break": 3,
-  "quote-leg-x": 4,
-  "no-token-x": 5,
-  "not-oor-below": 6,
-  "unprofitable-vs-gas": 7,
-  disabled: 8,
-  "invalid-input": 9,
-} as const;
 
 const OOR_CODES: ReadonlyArray<readonly [MakerUnwindOorSide, number]> = [
   ["below", 0],
@@ -93,7 +70,7 @@ export function projectMakerUnwindRow(row: MakerUnwindCaseRow): MakerUnwindProje
   };
 }
 
-interface MakerUnwindExpected {
+export interface MakerUnwindExpected {
   readonly action: number;
   readonly reason: number;
   readonly lowerBinId: number;
@@ -103,88 +80,56 @@ interface MakerUnwindExpected {
   readonly remainingMs: number;
 }
 
-/** Normalizes a verdict into the one row shape the Blood family emits. */
-function normalizeMakerUnwindVerdict(verdict: MakerUnwindVerdict): MakerUnwindExpected {
-  if (verdict.action === "force-taker-exit") {
-    return {
-      action: MAKER_UNWIND_ACTION["force-taker-exit"],
-      reason: MAKER_UNWIND_REASON[verdict.reason],
-      lowerBinId: 0,
-      upperBinId: 0,
-      edgeBps: 0,
-      timeoutAtMs: 0,
-      remainingMs: 0,
-    };
-  }
-  if (verdict.action === "place-maker-unwind") {
-    return {
-      action: MAKER_UNWIND_ACTION["place-maker-unwind"],
-      reason: MAKER_UNWIND_REASON.none,
-      lowerBinId: verdict.lowerBinId,
-      upperBinId: verdict.upperBinId,
-      edgeBps: verdict.expectedEdgeBps,
-      timeoutAtMs: verdict.timeoutAtMs,
-      remainingMs: 0,
-    };
-  }
+export interface MakerUnwindFactoredRow {
+  readonly expected_action: number;
+  readonly expected_reason: number;
+  readonly expected_lower_bin_id: number;
+  readonly expected_upper_bin_id: number;
+  readonly expected_edge_bps: number;
+  readonly expected_timeout_at_ms: number;
+  readonly expected_remaining_ms: number;
+}
+
+/** Frozen fixture expectation for one verdict row (no TypeScript oracle recompute). */
+export function makerUnwindExpectation(row: MakerUnwindFactoredRow): MakerUnwindExpected {
   return {
-    action: MAKER_UNWIND_ACTION["hold-maker-unwind"],
-    reason: MAKER_UNWIND_REASON.none,
-    lowerBinId: 0,
-    upperBinId: 0,
-    edgeBps: 0,
-    timeoutAtMs: 0,
-    remainingMs: verdict.remainingMs,
+    action: row.expected_action,
+    reason: row.expected_reason,
+    lowerBinId: row.expected_lower_bin_id,
+    upperBinId: row.expected_upper_bin_id,
+    edgeBps: row.expected_edge_bps,
+    timeoutAtMs: row.expected_timeout_at_ms,
+    remainingMs: row.expected_remaining_ms,
   };
 }
 
-/** Calls the live TS kernel with the row's raw operands and normalizes the verdict. */
-export function makerUnwindExpectation(row: MakerUnwindCaseRow): MakerUnwindExpected {
-  const verdict = evaluateMakerUnwind(
-    {
-      oorSide: row.oor_side,
-      activeBinId: row.active_bin_id,
-      binStep: row.bin_step,
-      hasTokenX: row.has_token_x,
-      isQuoteStableOrSolX: row.is_quote_stable_or_sol_x,
-      positionSizeUsd: row.position_size_usd,
-      unrealizedPnlBps: row.unrealized_pnl_bps,
-      recentDriftBps: row.recent_drift_bps,
-      estimatedTakerImpactBps: row.estimated_taker_impact_bps,
-      baseFeeRateBps: row.base_fee_rate_bps,
-      relistGasCostUsd: row.relist_gas_cost_usd,
-      unwindStartedAtMs: row.unwind_started_at_ms,
-      nowMs: row.now_ms,
-      lossCapBreached: row.loss_cap_breached,
-    },
-    {
-      enabled: row.enabled,
-      widthBins: row.width_bins,
-      minOffsetBins: row.min_offset_bins,
-      maxTimeoutMs: row.max_timeout_ms,
-      maxLossBps: row.max_loss_bps,
-      minExpectedSaveBps: row.min_expected_save_bps,
-      maxDowntrendBps: row.max_downtrend_bps,
-    },
-  );
-  return normalizeMakerUnwindVerdict(verdict);
+export interface MakerUnwindGasProjection {
+  readonly sizeMicro: number;
+  readonly gasMicro: number;
 }
 
-interface MakerUnwindGasExpected {
+/** Raw-float USD → exact micro-USD operands for one gas row. */
+export function projectMakerUnwindGas(
+  positionSizeUsd: number,
+  relistGasCostUsd: number,
+): MakerUnwindGasProjection {
+  return {
+    sizeMicro: Number(usdToMicroUsdScaledFloor(positionSizeUsd, 1) ?? 0n),
+    gasMicro: Number(usdToMicroUsdScaledCeil(relistGasCostUsd, 1) ?? 0n),
+  };
+}
+
+export interface MakerUnwindGasExpected {
   readonly known: boolean;
   readonly gasBps: number;
 }
 
-/** Calls the live gas-bps ceiling and returns the projected micro operands too. */
-export function makerUnwindGasExpectation(
-  positionSizeUsd: number,
-  relistGasCostUsd: number,
-): MakerUnwindGasExpected & { readonly sizeMicro: number; readonly gasMicro: number } {
-  const bps = makerUnwindGasCostBps(positionSizeUsd, relistGasCostUsd);
-  return {
-    sizeMicro: Number(usdToMicroUsdScaledFloor(positionSizeUsd, 1) ?? 0n),
-    gasMicro: Number(usdToMicroUsdScaledCeil(relistGasCostUsd, 1) ?? 0n),
-    known: bps !== null,
-    gasBps: bps ?? 0,
-  };
+export interface MakerUnwindGasFactoredRow {
+  readonly expected_known: boolean;
+  readonly expected_gas_bps: number;
+}
+
+/** Frozen fixture expectation for one gas row (no TypeScript oracle recompute). */
+export function makerUnwindGasExpectation(row: MakerUnwindGasFactoredRow): MakerUnwindGasExpected {
+  return { known: row.expected_known, gasBps: row.expected_gas_bps };
 }
