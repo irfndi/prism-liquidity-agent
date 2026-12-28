@@ -113,6 +113,17 @@ export interface DlmmProPoolDetails {
   readonly fees1hUsd?: number | null | undefined;
   readonly fees4hUsd?: number | null | undefined;
   readonly fees12hUsd?: number | null | undefined;
+  /** Short-window volume prints (`volume.{30m,1h}` USD); absent/undefined = unmeasured. */
+  readonly volume30mUsd?: number | null | undefined;
+  readonly volume1hUsd?: number | null | undefined;
+  /** Measured fee/TVL ratio prints (`fee_tvl_ratio.{30m,1h}`, percent). */
+  readonly feeTvlRatio30mPct?: number | null | undefined;
+  readonly feeTvlRatio1hPct?: number | null | undefined;
+  /** Provider fee-scheduler flags (`pool_config.has_fee_scheduler` etc.). */
+  readonly hasFeeScheduler?: boolean | null | undefined;
+  readonly feeSchedulerActive?: boolean | null | undefined;
+  /** Launchpad provenance (`launchpad`, e.g. pump.fun); null/empty = none. */
+  readonly launchpad?: string | null | undefined;
   readonly poolCreatedAtMs: number | null;
 }
 

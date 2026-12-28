@@ -729,6 +729,24 @@ export interface AppConfigCore {
   readonly dlmmProPaperMinTvlUsd?: number;
   readonly dlmmProPaperMinFeeAprPct?: number;
   readonly dlmmProPaperMinPoolAgeHours?: number;
+  /** Paper admission ceiling on pool age in hours (0 = off; young-pool launch mode). */
+  readonly dlmmProPaperMaxPoolAgeHours?: number;
+  /** Paper admission: require SOL-quoted pools (tokenY = SOL). Default false. */
+  readonly dlmmProPaperSolQuoteOnly?: boolean;
+  /** Paper admission: minimum API 30m volume USD (0 = off). */
+  readonly dlmmProPaperMinVolume30mUsd?: number;
+  /** Paper admission: minimum API 30m fee/TVL ratio percent (0 = off). */
+  readonly dlmmProPaperMinFeeTvl30mPct?: number;
+  /** Paper admission: minimum API 1h fee/TVL ratio percent (0 = off). */
+  readonly dlmmProPaperMinFeeTvl1hPct?: number;
+  /** Paper admission: minimum measured base fee percent (0 = off). */
+  readonly dlmmProPaperMinBaseFeePct?: number;
+  /** Paper admission: require non-empty launchpad provenance. Default false. */
+  readonly dlmmProPaperRequireLaunchpad?: boolean;
+  /** Paper admission: require the provider's fee-scheduler flag. Default false. */
+  readonly dlmmProPaperRequireFeeScheduler?: boolean;
+  /** Admit scheduler-flagged pools on measured short-window fee/TVL. Default false. */
+  readonly dlmmProPaperSchedulerMeasuredFeeBasis?: boolean;
   readonly dlmmProPaperHoldHorizonHours?: number;
   readonly dlmmProPaperRangeHalfWidthPct?: number;
   readonly dlmmProPaperTakeProfitPct?: number;

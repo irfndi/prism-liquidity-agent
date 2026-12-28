@@ -289,6 +289,54 @@ describe("venue paper-book config consolidation (D7)", () => {
     });
   });
 
+  it("parses the DLMM Pro paper fast-trade/launch filter knobs and sub-hour max hold", async () => {
+    const config = await loadStrictConfig({
+      DLMM_PRO_PAPER_ENABLED: "true",
+      DLMM_PRO_PAPER_MAX_POOL_AGE_HOURS: "3",
+      DLMM_PRO_PAPER_SOL_QUOTE_ONLY: "true",
+      DLMM_PRO_PAPER_MIN_VOLUME_30M_USD: "25000",
+      DLMM_PRO_PAPER_MIN_FEE_TVL_30M_PCT: "4.5",
+      DLMM_PRO_PAPER_MIN_FEE_TVL_1H_PCT: "3.5",
+      DLMM_PRO_PAPER_MIN_BASE_FEE_PCT: "2",
+      DLMM_PRO_PAPER_REQUIRE_LAUNCHPAD: "true",
+      DLMM_PRO_PAPER_REQUIRE_FEE_SCHEDULER: "true",
+      DLMM_PRO_PAPER_SCHEDULER_MEASURED_FEE_BASIS: "true",
+      DLMM_PRO_PAPER_MAX_HOLD_HOURS: "0.5",
+    });
+    expect(config.dlmmProPaperMaxPoolAgeHours).toBe(3);
+    expect(config.dlmmProPaperSolQuoteOnly).toBe(true);
+    expect(config.dlmmProPaperMinVolume30mUsd).toBe(25_000);
+    expect(config.dlmmProPaperMinFeeTvl30mPct).toBe(4.5);
+    expect(config.dlmmProPaperMinFeeTvl1hPct).toBe(3.5);
+    expect(config.dlmmProPaperMinBaseFeePct).toBe(2);
+    expect(config.dlmmProPaperRequireLaunchpad).toBe(true);
+    expect(config.dlmmProPaperRequireFeeScheduler).toBe(true);
+    expect(config.dlmmProPaperSchedulerMeasuredFeeBasis).toBe(true);
+    // Sub-hour timebox is accepted for DLMM Pro Paper.
+    expect(config.dlmmProPaperMaxHoldHours).toBe(0.5);
+
+    const defaults = await loadStrictConfig({});
+    expect(defaults.dlmmProPaperMaxPoolAgeHours).toBe(0);
+    expect(defaults.dlmmProPaperSolQuoteOnly).toBe(false);
+    expect(defaults.dlmmProPaperMinVolume30mUsd).toBe(0);
+    expect(defaults.dlmmProPaperMinFeeTvl30mPct).toBe(0);
+    expect(defaults.dlmmProPaperMinFeeTvl1hPct).toBe(0);
+    expect(defaults.dlmmProPaperMinBaseFeePct).toBe(0);
+    expect(defaults.dlmmProPaperRequireLaunchpad).toBe(false);
+    expect(defaults.dlmmProPaperRequireFeeScheduler).toBe(false);
+    expect(defaults.dlmmProPaperSchedulerMeasuredFeeBasis).toBe(false);
+    expect(defaults.dlmmProPaperMaxHoldHours).toBe(12);
+
+    const parsedToml = parseTier0TomlText(
+      `schema_version = 1\n[venues.dlmm_pro]\npaper_max_pool_age_hours = 3\npaper_sol_quote_only = true\npaper_require_launchpad = true\n`,
+    );
+    expect(parsedToml.ok).toBe(true);
+    if (!parsedToml.ok) return;
+    expect(parsedToml.explicit.get("DLMM_PRO_PAPER_MAX_POOL_AGE_HOURS")).toBe("3");
+    expect(parsedToml.explicit.get("DLMM_PRO_PAPER_SOL_QUOTE_ONLY")).toBe("true");
+    expect(parsedToml.explicit.get("DLMM_PRO_PAPER_REQUIRE_LAUNCHPAD")).toBe("true");
+  });
+
   it("maps structured prism.toml [venues.*] tables to canonical keys with full parity", async () => {
     const parsed = parseTier0TomlText(VENUE_TOML_TEXT);
     expect(parsed.ok).toBe(true);
@@ -438,7 +486,7 @@ describe("venue paper-book config consolidation (D7)", () => {
     }
     expect(byVenue.get("raydium")).toBe(16);
     expect(byVenue.get("orca")).toBe(14);
-    expect(byVenue.get("dlmm_pro")).toBe(15);
+    expect(byVenue.get("dlmm_pro")).toBe(24);
 
     for (const envKey of [
       "RAYDIUM_PAPER_PORTFOLIO_USD",

@@ -60,6 +60,15 @@ export interface VenuePaperBookValues {
   readonly holdHorizonHours?: number;
   readonly pools?: ReadonlyArray<string>;
   readonly poolsRaw?: string;
+  readonly maxPoolAgeHours?: number;
+  readonly solQuoteOnly?: boolean;
+  readonly minVolume30mUsd?: number;
+  readonly minFeeTvl30mPct?: number;
+  readonly minFeeTvl1hPct?: number;
+  readonly minBaseFeePct?: number;
+  readonly requireLaunchpad?: boolean;
+  readonly requireFeeScheduler?: boolean;
+  readonly schedulerMeasuredFeeBasis?: boolean;
 }
 
 export interface RaydiumRadarValues {
@@ -176,7 +185,58 @@ const DLMM_PRO_EXTRA_NUMBER_FIELDS = {
     fallback: 12,
     max: 720,
   },
+  maxPoolAgeHours: {
+    envSuffix: "PAPER_MAX_POOL_AGE_HOURS",
+    tomlLeaf: "paper_max_pool_age_hours",
+    min: 0,
+    fallback: 0,
+    max: 8_760,
+  },
+  minVolume30mUsd: {
+    envSuffix: "PAPER_MIN_VOLUME_30M_USD",
+    tomlLeaf: "paper_min_volume_30m_usd",
+    min: 0,
+    fallback: 0,
+    max: 1_000_000_000,
+  },
+  minFeeTvl30mPct: {
+    envSuffix: "PAPER_MIN_FEE_TVL_30M_PCT",
+    tomlLeaf: "paper_min_fee_tvl_30m_pct",
+    min: 0,
+    fallback: 0,
+    max: 100_000,
+  },
+  minFeeTvl1hPct: {
+    envSuffix: "PAPER_MIN_FEE_TVL_1H_PCT",
+    tomlLeaf: "paper_min_fee_tvl_1h_pct",
+    min: 0,
+    fallback: 0,
+    max: 100_000,
+  },
+  minBaseFeePct: {
+    envSuffix: "PAPER_MIN_BASE_FEE_PCT",
+    tomlLeaf: "paper_min_base_fee_pct",
+    min: 0,
+    fallback: 0,
+    max: 99,
+  },
 } as const satisfies Record<string, VenueNumberFieldTemplate>;
+
+const DLMM_PRO_EXTRA_BOOLEAN_FIELDS = {
+  solQuoteOnly: { envSuffix: "PAPER_SOL_QUOTE_ONLY", tomlLeaf: "paper_sol_quote_only" },
+  requireLaunchpad: { envSuffix: "PAPER_REQUIRE_LAUNCHPAD", tomlLeaf: "paper_require_launchpad" },
+  requireFeeScheduler: {
+    envSuffix: "PAPER_REQUIRE_FEE_SCHEDULER",
+    tomlLeaf: "paper_require_fee_scheduler",
+  },
+  schedulerMeasuredFeeBasis: {
+    envSuffix: "PAPER_SCHEDULER_MEASURED_FEE_BASIS",
+    tomlLeaf: "paper_scheduler_measured_fee_basis",
+  },
+} as const;
+
+/** DLMM Pro allows sub-hour timeboxes (quick launch trades); others stay ≥1h. */
+const DLMM_PRO_MAX_HOLD_MIN_HOURS = 0.05;
 
 const RAYDIUM_RADAR_NUMBER_FIELDS = {
   refreshIntervalMs: {
@@ -213,12 +273,16 @@ const VENUE_PAPER_DEFAULTS: VenuePaperBookDefaults = {
 
 function numberFieldSpec(venue: VenueId, template: VenueNumberFieldTemplate): VenueConfigFieldSpec {
   const prefix = VENUE_ENV_PREFIX[venue];
+  const min =
+    venue === "dlmm_pro" && template.envSuffix === "PAPER_MAX_HOLD_HOURS"
+      ? DLMM_PRO_MAX_HOLD_MIN_HOURS
+      : template.min;
   const base: VenueConfigFieldSpec = {
     venue,
     envKey: `${prefix}_${template.envSuffix}`,
     tomlKey: `venues.${venue}.${template.tomlLeaf}`,
     kind: "number",
-    min: template.min,
+    min,
     fallback: template.fallback,
   };
   return template.max === undefined ? base : { ...base, max: template.max };
@@ -263,6 +327,9 @@ function buildVenueConfigFields(): VenueConfigFieldSpec[] {
     if (venue === "dlmm_pro") {
       for (const template of Object.values(DLMM_PRO_EXTRA_NUMBER_FIELDS)) {
         fields.push(numberFieldSpec(venue, template));
+      }
+      for (const extra of Object.values(DLMM_PRO_EXTRA_BOOLEAN_FIELDS)) {
+        fields.push(booleanFieldSpec(venue, extra.envSuffix, extra.tomlLeaf, false));
       }
     }
     if (venue === "raydium") {
@@ -318,7 +385,16 @@ export function parseVenuePaperBookConfig(
     const envKey = (suffix: string): string => `${prefix}_${suffix}`;
     const readNumber = (field: keyof typeof PAPER_NUMBER_FIELDS) => {
       const template = PAPER_NUMBER_FIELDS[field];
-      return readVenueNumber(helpers, envKey(template.envSuffix), template, defaults[field]);
+      const effectiveTemplate =
+        prefix === "DLMM_PRO" && field === "maxHoldHours"
+          ? { ...template, min: DLMM_PRO_MAX_HOLD_MIN_HOURS }
+          : template;
+      return readVenueNumber(
+        helpers,
+        envKey(template.envSuffix),
+        effectiveTemplate,
+        defaults[field],
+      );
     };
     const base: VenuePaperBookValues = {
       enabled: yield* helpers.validatedBoolean(envKey("PAPER_ENABLED"), defaults.enabled),
@@ -347,10 +423,44 @@ export function parseVenuePaperBookConfig(
         holdHorizon,
         holdHorizon.fallback,
       );
+      const readExtraNumber = (
+        template: VenueNumberFieldTemplate,
+      ): Effect.Effect<number, never, never> =>
+        readVenueNumber(helpers, envKey(template.envSuffix), template, template.fallback);
+      const maxPoolAgeHours = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.maxPoolAgeHours);
+      const minVolume30mUsd = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minVolume30mUsd);
+      const minFeeTvl30mPct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minFeeTvl30mPct);
+      const minFeeTvl1hPct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minFeeTvl1hPct);
+      const minBaseFeePct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minBaseFeePct);
+      const solQuoteOnly = yield* helpers.validatedBoolean(
+        envKey(DLMM_PRO_EXTRA_BOOLEAN_FIELDS.solQuoteOnly.envSuffix),
+        false,
+      );
+      const requireLaunchpad = yield* helpers.validatedBoolean(
+        envKey(DLMM_PRO_EXTRA_BOOLEAN_FIELDS.requireLaunchpad.envSuffix),
+        false,
+      );
+      const requireFeeScheduler = yield* helpers.validatedBoolean(
+        envKey(DLMM_PRO_EXTRA_BOOLEAN_FIELDS.requireFeeScheduler.envSuffix),
+        false,
+      );
+      const schedulerMeasuredFeeBasis = yield* helpers.validatedBoolean(
+        envKey(DLMM_PRO_EXTRA_BOOLEAN_FIELDS.schedulerMeasuredFeeBasis.envSuffix),
+        false,
+      );
       const pools = yield* readVenuePools(helpers, envKey("PAPER_POOLS"));
       return {
         ...base,
         holdHorizonHours,
+        maxPoolAgeHours,
+        solQuoteOnly,
+        minVolume30mUsd,
+        minFeeTvl30mPct,
+        minFeeTvl1hPct,
+        minBaseFeePct,
+        requireLaunchpad,
+        requireFeeScheduler,
+        schedulerMeasuredFeeBasis,
         pools: pools.pools,
         poolsRaw: pools.raw,
       };
@@ -379,4 +489,27 @@ export function parseRaydiumRadarConfig(
     );
     return { enabled, refreshIntervalMs, topK };
   });
+}
+
+function numberOrZero(value: number | undefined): number {
+  return value ?? 0;
+}
+
+function booleanOrFalse(value: boolean | undefined): boolean {
+  return value ?? false;
+}
+
+/** DLMM Pro fast-window / launch filter config fields for the loader section. */
+export function dlmmProPaperExtraConfigFields(values: VenuePaperBookValues) {
+  return {
+    dlmmProPaperMaxPoolAgeHours: numberOrZero(values.maxPoolAgeHours),
+    dlmmProPaperSolQuoteOnly: booleanOrFalse(values.solQuoteOnly),
+    dlmmProPaperMinVolume30mUsd: numberOrZero(values.minVolume30mUsd),
+    dlmmProPaperMinFeeTvl30mPct: numberOrZero(values.minFeeTvl30mPct),
+    dlmmProPaperMinFeeTvl1hPct: numberOrZero(values.minFeeTvl1hPct),
+    dlmmProPaperMinBaseFeePct: numberOrZero(values.minBaseFeePct),
+    dlmmProPaperRequireLaunchpad: booleanOrFalse(values.requireLaunchpad),
+    dlmmProPaperRequireFeeScheduler: booleanOrFalse(values.requireFeeScheduler),
+    dlmmProPaperSchedulerMeasuredFeeBasis: booleanOrFalse(values.schedulerMeasuredFeeBasis),
+  };
 }

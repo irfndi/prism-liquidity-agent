@@ -68,6 +68,32 @@ export type DlmmProPaperConfig = ClmmPaperConfig & {
    * absent = only SOL is exempt.
    */
   readonly stablecoinMints?: ReadonlySet<string>;
+  /** Pool-age ceiling in hours (young-pool launch mode). 0/absent = off. */
+  readonly maxPoolAgeHours?: number;
+  /** Restrict admission to SOL-quoted pools (tokenY = SOL). false/absent = off. */
+  readonly solQuoteOnly?: boolean;
+  /**
+   * Shortest-window volume floor (DLMM Pro API `volume["30m"]`, USD). The API
+   * publishes 30m/1h/2h/4h/12h/24h only (no 1m/5m), so 30m is the tightest
+   * native volume window. 0/absent = off; unknown fails closed when armed.
+   */
+  readonly minVolume30mUsd?: number;
+  /** Measured fee/TVL floor on API `fee_tvl_ratio["30m"]` percent. 0/absent = off. */
+  readonly minFeeTvl30mPct?: number;
+  /** Measured fee/TVL floor on API `fee_tvl_ratio["1h"]` percent. 0/absent = off. */
+  readonly minFeeTvl1hPct?: number;
+  /** Measured base-fee floor percent (`pool_config.base_fee_pct`). 0/absent = off. */
+  readonly minBaseFeePct?: number;
+  /** Require a non-empty launchpad provenance (post-graduation). false/absent = off. */
+  readonly requireLaunchpad?: boolean;
+  /** Require the provider's fee-scheduler flag (`has_fee_scheduler`). false/absent = off. */
+  readonly requireFeeScheduler?: boolean;
+  /**
+   * Admit fee-scheduler-flagged pools whose schedule curve is not exposed by
+   * the API using the measured short-window fee/TVL annualized as the
+   * admission fee basis. false/absent = current fail-closed behavior.
+   */
+  readonly schedulerMeasuredFeeBasis?: boolean;
 };
 
 export type DlmmProPaperLaneChanges = ClmmPaperLaneChanges<DlmmProPaperPositionRecord>;
@@ -105,7 +131,24 @@ export function dlmmProPaperConfigFrom(
     ...resolved,
     holdHorizonMs: holdHorizonHours * 3_600_000,
     stablecoinMints: config.stablecoinMints,
+    maxPoolAgeHours: numberOrZero(config.dlmmProPaperMaxPoolAgeHours),
+    solQuoteOnly: booleanOrFalse(config.dlmmProPaperSolQuoteOnly),
+    minVolume30mUsd: numberOrZero(config.dlmmProPaperMinVolume30mUsd),
+    minFeeTvl30mPct: numberOrZero(config.dlmmProPaperMinFeeTvl30mPct),
+    minFeeTvl1hPct: numberOrZero(config.dlmmProPaperMinFeeTvl1hPct),
+    minBaseFeePct: numberOrZero(config.dlmmProPaperMinBaseFeePct),
+    requireLaunchpad: booleanOrFalse(config.dlmmProPaperRequireLaunchpad),
+    requireFeeScheduler: booleanOrFalse(config.dlmmProPaperRequireFeeScheduler),
+    schedulerMeasuredFeeBasis: booleanOrFalse(config.dlmmProPaperSchedulerMeasuredFeeBasis),
   };
+}
+
+function numberOrZero(value: number | undefined): number {
+  return value ?? 0;
+}
+
+function booleanOrFalse(value: boolean | undefined): boolean {
+  return value ?? false;
 }
 
 interface ScheduledFeeMetrics {
@@ -166,17 +209,56 @@ function stableFeeAprPct(stableDailyFeesUsd: number | null, tvlUsd: number | nul
   return Number.isFinite(aprPct) && aprPct >= 0 ? aprPct : null;
 }
 
+const HOURS_PER_YEAR = 365 * 24;
+const THIRTY_MINUTES_PER_HOUR = 2;
+
+/** Measured fee/TVL ratio percent windows annualized to APR percent (min of windows). */
+function measuredFeeTvlAprPct(observation: DlmmProPoolObservation): number | null {
+  const rates: number[] = [];
+  const ratio30m = observation.feeTvlRatio30mPct;
+  if (ratio30m !== null && ratio30m !== undefined && Number.isFinite(ratio30m) && ratio30m >= 0) {
+    rates.push(ratio30m * THIRTY_MINUTES_PER_HOUR * HOURS_PER_YEAR);
+  }
+  const ratio1h = observation.feeTvlRatio1hPct;
+  if (ratio1h !== null && ratio1h !== undefined && Number.isFinite(ratio1h) && ratio1h >= 0) {
+    rates.push(ratio1h * HOURS_PER_YEAR);
+  }
+  return rates.length === 0 ? null : Math.min(...rates);
+}
+
+/**
+ * Opt-in measured fee basis for fee-scheduler-flagged pools: the live API
+ * exposes `has_fee_scheduler` but no schedule curve, so admission stays
+ * fail-closed (null fee schedule) unless this mode is armed, in which case
+ * the measured short-window fee/TVL annualized drives the fee basis.
+ */
+function schedulerMeasuredFeeAprPct(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+): number | null {
+  if (config.schedulerMeasuredFeeBasis !== true) return null;
+  if (observation.feeSchedule !== null) return null;
+  if (observation.hasFeeScheduler !== true) return null;
+  const ratioApr = measuredFeeTvlAprPct(observation);
+  if (ratioApr !== null) return ratioApr;
+  return stableFeeAprPct(stableWindowedDailyFeesUsd(observation), observation.tvlUsd);
+}
+
 function dlmmProObservationView(
   observation: DlmmProPoolObservation,
   holdHorizonMs: number,
   nowMs: number,
+  config?: DlmmProPaperConfig,
 ): ClmmPaperObservationView {
   const metrics = scheduledFeeMetrics(observation, holdHorizonMs, nowMs);
   const stableDailyFeesUsd = stableWindowedDailyFeesUsd(observation);
+  const measuredBasisApr =
+    config === undefined ? null : schedulerMeasuredFeeAprPct(observation, config);
+  const admissionFeeAprPct = metrics.expectedFeeAprPct ?? measuredBasisApr;
+  const accrualFees24hUsd =
+    metrics.expectedFees24hUsd ?? (measuredBasisApr !== null ? stableDailyFeesUsd : null);
   const rankAprPct =
-    stableFeeAprPct(stableDailyFeesUsd, observation.tvlUsd) ??
-    metrics.expectedFeeAprPct ??
-    undefined;
+    stableFeeAprPct(stableDailyFeesUsd, observation.tvlUsd) ?? admissionFeeAprPct ?? undefined;
   return normalizeClmmPaperObservation({
     poolAddress: observation.poolAddress,
     priceNative: observation.priceNative,
@@ -184,9 +266,9 @@ function dlmmProObservationView(
     // The scheduled expected fees stay the view's accrual base for legacy
     // two-sided rows; the honest measured base travels separately so only
     // live-mirror positions read it.
-    fees24hUsd: metrics.expectedFees24hUsd,
+    fees24hUsd: accrualFees24hUsd,
     volume24hUsd: observation.volume24hUsd,
-    feeAprPct: metrics.expectedFeeAprPct,
+    feeAprPct: admissionFeeAprPct,
     poolAgeHours: observation.poolAgeHours,
     quotePriceUsd: observation.tokenYPriceUsd,
     stableDailyFeesUsd: stableDailyFeesUsd ?? undefined,
@@ -194,7 +276,17 @@ function dlmmProObservationView(
   });
 }
 
-function hasBasicPoolFields(observation: DlmmProPoolObservation): boolean {
+function hasMeasuredSchedulerBasis(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+): boolean {
+  return config.schedulerMeasuredFeeBasis === true && observation.hasFeeScheduler === true;
+}
+
+function hasBasicPoolFields(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+): boolean {
   return (
     observation.venue === "meteora-dlmm-pro" &&
     finitePositive(observation.priceNative) &&
@@ -203,8 +295,71 @@ function hasBasicPoolFields(observation: DlmmProPoolObservation): boolean {
     Number.isSafeInteger(observation.currentTick) &&
     observation.tokenX.decimals !== null &&
     observation.tokenY.decimals !== null &&
-    observation.feeSchedule !== null
+    (observation.feeSchedule !== null || hasMeasuredSchedulerBasis(observation, config))
   );
+}
+
+function finiteNumberAtLeast(value: number | null | undefined, floor: number): boolean {
+  return value !== null && value !== undefined && Number.isFinite(value) && value >= floor;
+}
+
+/** 0/undefined floor = off; an armed floor fails closed on an unknown value. */
+function meetsOptionalFloor(value: number | null | undefined, floor: number | undefined): boolean {
+  const threshold = floor ?? 0;
+  if (!(threshold > 0)) return true;
+  return finiteNumberAtLeast(value, threshold);
+}
+
+function poolAgeWithinCeiling(
+  observation: DlmmProPoolObservation,
+  maxPoolAgeHours: number | undefined,
+): boolean {
+  const ceiling = maxPoolAgeHours ?? 0;
+  if (!(ceiling > 0)) return true;
+  const age = observation.poolAgeHours;
+  if (age === null || !Number.isFinite(age)) return false;
+  return age <= ceiling;
+}
+
+function hasLaunchpadProvenance(observation: DlmmProPoolObservation): boolean {
+  const launchpad = observation.launchpad;
+  return launchpad !== null && launchpad !== undefined && launchpad.trim().length > 0;
+}
+
+function passesShortWindowFloors(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+): boolean {
+  return (
+    meetsOptionalFloor(observation.volume30mUsd, config.minVolume30mUsd) &&
+    meetsOptionalFloor(observation.feeTvlRatio30mPct, config.minFeeTvl30mPct) &&
+    meetsOptionalFloor(observation.feeTvlRatio1hPct, config.minFeeTvl1hPct)
+  );
+}
+
+function passesLaunchFilters(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+): boolean {
+  if (config.requireLaunchpad === true && !hasLaunchpadProvenance(observation)) return false;
+  if (config.requireFeeScheduler === true && observation.hasFeeScheduler !== true) return false;
+  return meetsOptionalFloor(observation.baseFeePct, config.minBaseFeePct);
+}
+
+/**
+ * Opt-in DLMM Pro Paper admission filters (all default-off): young-pool age
+ * ceiling, SOL-quote-only, short-window volume/fee-TVL floors, base-fee floor
+ * and launch provenance (launchpad / fee scheduler). Each armed threshold
+ * fails closed on an unknown API field.
+ */
+function passesDlmmProPaperFilters(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+): boolean {
+  if (!poolAgeWithinCeiling(observation, config.maxPoolAgeHours)) return false;
+  if (config.solQuoteOnly === true && observation.tokenY.mint !== SOL_MINT) return false;
+  if (!passesShortWindowFloors(observation, config)) return false;
+  return passesLaunchFilters(observation, config);
 }
 
 function hasOpenAccessState(observation: DlmmProPoolObservation, nowMs: number): boolean {
@@ -218,8 +373,12 @@ function hasOpenAccessState(observation: DlmmProPoolObservation, nowMs: number):
   );
 }
 
-function hasValidDlmmProAdmission(observation: DlmmProPoolObservation, nowMs: number): boolean {
-  return hasBasicPoolFields(observation) && hasOpenAccessState(observation, nowMs);
+function hasValidDlmmProAdmission(
+  observation: DlmmProPoolObservation,
+  config: DlmmProPaperConfig,
+  nowMs: number,
+): boolean {
+  return hasBasicPoolFields(observation, config) && hasOpenAccessState(observation, nowMs);
 }
 
 /**
@@ -264,10 +423,11 @@ function isDlmmProPaperCandidate(
   config: DlmmProPaperConfig,
   nowMs: number,
 ): boolean {
-  if (!hasValidDlmmProAdmission(observation, nowMs)) return false;
+  if (!hasValidDlmmProAdmission(observation, config, nowMs)) return false;
   if (!safetyAllowsEntry(observation, config)) return false;
+  if (!passesDlmmProPaperFilters(observation, config)) return false;
   return meetsClmmPaperMarketFloors(
-    dlmmProObservationView(observation, config.holdHorizonMs, nowMs),
+    dlmmProObservationView(observation, config.holdHorizonMs, nowMs, config),
     config,
   );
 }
@@ -433,7 +593,7 @@ function buildDlmmProPaperPosition(
     depositedUsd: config.entrySizeUsd,
     currentValueUsd: config.entrySizeUsd,
     cumulativeFeesUsd: 0,
-    entryFeeAprPct: metrics.expectedFeeAprPct,
+    entryFeeAprPct: metrics.expectedFeeAprPct ?? view.feeAprPct,
     entryTvlUsd: observation.tvlUsd ?? 0,
     entryFeeRatePpm: entryFeeRatePpm(feePctNow),
     entryPoolAgeHours: observation.poolAgeHours,
@@ -522,7 +682,7 @@ export function evaluateDlmmProPaperLane(
   const evaluationNow = input.now;
   const adapter: ClmmPaperLaneAdapter<DlmmProPoolObservation, DlmmProPaperPositionRecord> = {
     viewObservation: (observation) =>
-      dlmmProObservationView(observation, config.holdHorizonMs, evaluationNow),
+      dlmmProObservationView(observation, config.holdHorizonMs, evaluationNow, config),
     isCandidate: (observation) => isDlmmProPaperCandidate(observation, config, evaluationNow),
     buildPosition: (observation, view, laneConfig, now, makePositionId) =>
       buildDlmmProPaperPosition(

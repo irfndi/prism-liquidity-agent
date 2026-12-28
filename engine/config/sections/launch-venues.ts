@@ -9,7 +9,11 @@ import {
 import { resolveRaydiumLiveEnabled } from "../warnings.js";
 import { parseLaneList } from "../parse.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
-import { parseRaydiumRadarConfig, parseVenuePaperBookConfig } from "./venue-paper-shared.js";
+import {
+  dlmmProPaperExtraConfigFields,
+  parseRaydiumRadarConfig,
+  parseVenuePaperBookConfig,
+} from "./venue-paper-shared.js";
 
 export function loadLaunchVenuesSection(
   helpers: ConfigLoadHelpers,
@@ -430,6 +434,7 @@ export function loadLaunchVenuesSection(
         dlmmProPaperMinTvlUsd: dlmmProPaper.minTvlUsd,
         dlmmProPaperMinFeeAprPct: dlmmProPaper.minFeeAprPct,
         dlmmProPaperMinPoolAgeHours: dlmmProPaper.minPoolAgeHours,
+        ...dlmmProPaperExtraConfigFields(dlmmProPaper),
         dlmmProPaperHoldHorizonHours: dlmmProPaper.holdHorizonHours ?? 12,
         dlmmProPaperRangeHalfWidthPct: dlmmProPaper.rangeHalfWidthPct,
         dlmmProPaperTakeProfitPct: dlmmProPaper.takeProfitPct,

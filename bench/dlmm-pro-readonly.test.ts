@@ -187,6 +187,40 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
     expect(snapshot.warnings).toEqual([]);
   });
 
+  it("parses short-window volume/fee-TVL, fee-scheduler flags, and launchpad provenance", async () => {
+    const raw = fixture({
+      feeSchedule: undefined,
+      pool_config: {
+        tick_spacing: 4,
+        base_fee_pct: 2,
+        has_fee_scheduler: true,
+        is_fee_scheduler_active: true,
+        is_activated: true,
+      },
+      add_liquidity_enabled: true,
+      swap_enabled: true,
+      volume: { "30m": 12_000, "1h": 25_000, "24h": 100_000 },
+      fee_tvl_ratio: { "30m": 3.5, "1h": 2.5, "24h": 1.0 },
+      launchpad: "pump.fun",
+    });
+    const snapshot = await fetchDlmmProPoolReadOnly(POOL, {
+      fetchImpl: fetchJson(raw),
+      nowMs: OBSERVED_AT,
+    });
+    expect(snapshot).not.toBeNull();
+    if (snapshot === null) return;
+    expect(snapshot.dlmmPro).toMatchObject({
+      volume30mUsd: 12_000,
+      volume1hUsd: 25_000,
+      feeTvlRatio30mPct: 3.5,
+      feeTvlRatio1hPct: 2.5,
+      hasFeeScheduler: true,
+      feeSchedulerActive: true,
+      launchpad: "pump.fun",
+      baseFeePct: 2,
+    });
+  });
+
   it("honors baseUrl, hold horizon, and now overrides; derives price from tick when absent", async () => {
     const raw = fixture({
       address: OTHER_POOL,
