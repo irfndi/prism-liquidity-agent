@@ -168,7 +168,7 @@ jobs:
 
       - name: Run tests (shard ${{ matrix.shard }}/${{ matrix.total }})
         run: |
-          bun --bun vitest run --coverage --reporter=blob \
+          bun --bun vitest run --coverage --reporter=verbose \
             --shard=${{ matrix.shard }}/${{ matrix.total }} \
             --coverage.thresholds.lines=0 \
             --coverage.thresholds.functions=0 \
