@@ -749,11 +749,24 @@ interface VerifySimulatedSwapDeltasInput {
   /** When true, missing/partial simulation metadata (and a run where no delta
    *  could be evaluated) fails closed instead of acting as a no-op. */
   readonly requireComplete?: boolean | undefined;
+  /** Verified wallet-owned rent outlays proven by
+   *  `verifySimulatedInnerInstructions` (System createAccount into a
+   *  wallet-owned SPL/Token-2022 ATA, recoverable by the empty-ATA rent-reclaim
+   *  sweep). Only credited toward Token->SOL minimum-out so a legitimate ATA
+   *  setup does not count against swap output, bounded by the inner
+   *  createAccount cap. */
+  readonly verifiedRentOutlayLamports?: bigint | undefined;
 }
 
 interface SimulatedSwapDeltaVerification {
   readonly ok: boolean;
   readonly reasons: ReadonlyArray<string>;
+}
+
+interface SimulatedInnerInstructionsVerification extends SimulatedSwapDeltaVerification {
+  /** Lamports verified as wallet-recoverable rent outlays (wallet-owned ATA
+   *  createAccount). Zero when none were proven. */
+  readonly verifiedRentOutlayLamports: bigint;
 }
 
 function parseTokenAmount(entry: SimulatedTokenBalanceLike): bigint | null {
@@ -920,7 +933,14 @@ export function verifySimulatedSwapDeltas(
     } else if (input.outputMint === SOL_MINT) {
       const preLamports = BigInt(Math.trunc(pre));
       const postLamports = BigInt(Math.trunc(post));
-      const received = postLamports - preLamports + feeAtomic;
+      const rawRentCredit = input.verifiedRentOutlayLamports ?? 0n;
+      const rentCredit =
+        rawRentCredit > MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS
+          ? MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS
+          : rawRentCredit > 0n
+            ? rawRentCredit
+            : 0n;
+      const received = postLamports - preLamports + feeAtomic + rentCredit;
       evaluated = true;
       if (received < input.minimumOutAmountAtomic) {
         reasons.push(
@@ -1341,7 +1361,7 @@ function inspectInnerSystemCreateAccount(args: {
   readonly data: Uint8Array | null;
   readonly policy: TokenTransferPolicy;
   readonly reasons: string[];
-}): void {
+}): bigint {
   const { label, accounts, info, data, policy, reasons } = args;
   if (
     data !== null &&
@@ -1349,7 +1369,7 @@ function inspectInnerSystemCreateAccount(args: {
       readU32LE(data) !== SYSTEM_CREATE_ACCOUNT_INSTRUCTION)
   ) {
     reasons.push(`${label}: malformed inner SystemProgram createAccount data`);
-    return;
+    return 0n;
   }
   const source = pubkeyOrNull(info?.source ?? null) ?? accounts[0] ?? null;
   const created = pubkeyOrNull(info?.account ?? info?.newAccount ?? null) ?? accounts[1] ?? null;
@@ -1362,32 +1382,36 @@ function inspectInnerSystemCreateAccount(args: {
   const lamports = lamportsToBigInt(info?.lamports) ?? (data !== null ? readU64LE(data, 4) : null);
   if (source === null || created === null || owner === null || lamports === null) {
     reasons.push(`${label}: inner SystemProgram createAccount accounts could not be resolved`);
-    return;
+    return 0n;
   }
   if (!source.equals(policy.wallet)) {
     reasons.push(
       `${label}: inner SystemProgram createAccount payer ${source.toBase58()} is not the wallet`,
     );
-    return;
+    return 0n;
   }
   const createdKey = created.toBase58();
   if (!policy.walletAtas.has(createdKey) && !policy.recipientAtas.has(createdKey)) {
     reasons.push(
       `${label}: inner SystemProgram createAccount account ${createdKey} is not a wallet/recipient ATA`,
     );
-    return;
+    return 0n;
   }
   if (!owner.equals(TOKEN_PROGRAM_ID) && !owner.equals(TOKEN_2022_PROGRAM_ID)) {
     reasons.push(
       `${label}: inner SystemProgram createAccount owner ${owner.toBase58()} is not SPL Token/Token-2022`,
     );
-    return;
+    return 0n;
   }
   if (lamports > MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS) {
     reasons.push(
       `${label}: inner SystemProgram createAccount lamports ${lamports.toString()} exceeds bound ${MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS.toString()}`,
     );
+    return 0n;
   }
+  // Only a wallet-owned ATA is recoverable by the wallet's empty-ATA reclaim
+  // sweep; recipient-owned setup rent is not credited against swap output.
+  return policy.walletAtas.has(createdKey) ? lamports : 0n;
 }
 
 /**
@@ -1410,15 +1434,16 @@ function inspectInnerSystemCreateAccount(args: {
 // oxlint-disable-next-line complexity -- per-program inner instruction decode (parsed + partially-decoded) with drain accounting.
 export function verifySimulatedInnerInstructions(
   input: VerifySimulatedInnerInstructionsInput,
-): SimulatedSwapDeltaVerification {
+): SimulatedInnerInstructionsVerification {
   const reasons: string[] = [];
+  let verifiedRentOutlayLamports = 0n;
   let wallet: PublicKey | null = null;
   try {
     wallet = new PublicKey(input.walletAddress);
   } catch {
     reasons.push("inner-instruction wallet address is not a valid public key");
   }
-  if (wallet === null) return { ok: false, reasons };
+  if (wallet === null) return { ok: false, reasons, verifiedRentOutlayLamports };
   // The swap's own endpoints are never route intermediates: a direct caller
   // that passes inputMint/outputMint in `routeIntermediateMints` must not
   // reclassify them into the intermediate hop branch, where the quoted
@@ -1443,7 +1468,7 @@ export function verifySimulatedInnerInstructions(
     recipient: parseOptionalPolicyPubkey(input.recipient, "recipient", reasons),
     routeIntermediateMints,
   });
-  if (reasons.length > 0) return { ok: false, reasons };
+  if (reasons.length > 0) return { ok: false, reasons, verifiedRentOutlayLamports };
   const context: InnerTransferContext = {
     policy,
     inputMint: input.inputMint,
@@ -1570,7 +1595,7 @@ export function verifySimulatedInnerInstructions(
             data !== null &&
             readU32LE(data) === SYSTEM_CREATE_ACCOUNT_INSTRUCTION);
         if (isCreateAccount) {
-          inspectInnerSystemCreateAccount({
+          verifiedRentOutlayLamports += inspectInnerSystemCreateAccount({
             label,
             accounts,
             info,
@@ -1684,5 +1709,5 @@ export function verifySimulatedInnerInstructions(
       );
     }
   }
-  return { ok: reasons.length === 0, reasons };
+  return { ok: reasons.length === 0, reasons, verifiedRentOutlayLamports };
 }
