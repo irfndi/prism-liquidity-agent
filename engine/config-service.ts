@@ -1069,6 +1069,21 @@ export const ConfigLive: Layer.Layer<ConfigService, never, never> = Layer.effect
 );
 
 /**
+ * The engine's boot load: the same ConfigLive the CLI resolves, awaited through
+ * runPromise because the config graph now contains async seams (Blood kernel
+ * dispatch for the cycle-unit derivations). `Effect.runSync` refuses those with
+ * "An asynchronous Effect was executed with Effect.runSync", which took the
+ * whole engine down at startup.
+ */
+export function loadEngineConfig(): Promise<AppConfig> {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* ConfigService;
+    }).pipe(Effect.provide(ConfigLive)),
+  );
+}
+
+/**
  * Strict reload resolution: an invalid supplied value REJECTS the reload
  * instead of committing a startup fallback. `env` is the same reconstructed
  * record the caller hands the ConfigProvider, so capital-tier defaults and DB
