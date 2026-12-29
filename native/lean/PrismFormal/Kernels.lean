@@ -3218,3 +3218,16 @@ def consec_loss_trip
     (observations : List ConsecObservation) : Bool :=
   decide (0 < max_losses) &&
     decide (max_losses ≤ consec_loss_streak min_loss_micro min_loss_pct_ppm observations)
+
+/-! ## Route intermediate spend authorization (cumulative)
+
+`engine/swap-tx-verify.ts` bounds a wallet transfer of a quote-declared route
+intermediate mint by BOTH the hop amount and the cumulative amount already
+spent for that mint. The host projects a missing quote budget to 0, so the
+`0 < budget` term IS the fail-closed missing-budget rule. -/
+
+/-- A positive quoted budget authorizes an intermediate hop only when the
+cumulative spend after the hop stays within it; a zero budget always rejects.
+The TS twin is `intermediateSpendAllowed` in `engine/swap-token-policy.ts`. -/
+def intermediate_spend_allowed (budget spent amount : Nat) : Bool :=
+  decide (0 < budget) && decide (spent + amount ≤ budget)

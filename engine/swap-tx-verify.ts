@@ -39,6 +39,7 @@ import {
   inspectAssociatedTokenInstruction,
   inspectSystemInstruction,
   inspectTokenInstruction,
+  intermediateSpendAllowed,
   readU32LE,
   safeAta,
   type TokenTransferPolicy,
@@ -1277,16 +1278,15 @@ function inspectInnerTokenTransfer(args: {
       );
       return;
     }
-    const cumulative = (context.cumulativeByMint.get(mint) ?? 0n) + intermediateAmount;
+    const spent = context.cumulativeByMint.get(mint) ?? 0n;
+    const cumulative = spent + intermediateAmount;
     context.cumulativeByMint.set(mint, cumulative);
     const budget = context.intermediateBudgetByMint.get(mint);
-    if (budget === undefined) {
+    if (!intermediateSpendAllowed(budget ?? 0n, spent, intermediateAmount)) {
       reasons.push(
-        `${label}: inner SPL transfer of route intermediate mint ${mint} has no quoted intermediate amount`,
-      );
-    } else if (cumulative > budget) {
-      reasons.push(
-        `${label}: inner SPL transfers spend ${cumulative.toString()} > quoted intermediate amount ${budget.toString()} for mint ${mint}`,
+        budget === undefined
+          ? `${label}: inner SPL transfer of route intermediate mint ${mint} has no quoted intermediate amount`
+          : `${label}: inner SPL transfers spend ${cumulative.toString()} > quoted intermediate amount ${budget.toString()} for mint ${mint}`,
       );
     }
     return;
@@ -1419,14 +1419,21 @@ export function verifySimulatedInnerInstructions(
     reasons.push("inner-instruction wallet address is not a valid public key");
   }
   if (wallet === null) return { ok: false, reasons };
+  // The swap's own endpoints are never route intermediates: a direct caller
+  // that passes inputMint/outputMint in `routeIntermediateMints` must not
+  // reclassify them into the intermediate hop branch, where the quoted
+  // intermediate budget would replace the input spend cap or swallow an
+  // output-token drain. Filter both the set and the per-mint budgets.
+  const endpointMints = new Set([input.inputMint, input.outputMint]);
   const routeIntermediateMints = parsePolicyPubkeyList(
     input.routeIntermediateMints,
     "routeIntermediateMints",
     reasons,
-  );
-  const intermediateBudgetByMint = parseIntermediateAtomicBudget(
-    input.routeIntermediateAtomicBudget,
-    reasons,
+  ).filter((mint) => !endpointMints.has(mint.toBase58()));
+  const intermediateBudgetByMint = new Map(
+    [...parseIntermediateAtomicBudget(input.routeIntermediateAtomicBudget, reasons)].filter(
+      ([mint]) => !endpointMints.has(mint),
+    ),
   );
   const policy = buildTokenTransferPolicy({
     wallet,

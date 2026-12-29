@@ -79,6 +79,17 @@ export function safeAta(mint: PublicKey, owner: PublicKey, programId: PublicKey)
   }
 }
 
+/**
+ * Cumulative route-intermediate spend authorization (`engine/swap-tx-verify.ts`
+ * inner-transfer accounting): a positive quoted budget authorizes a spend only
+ * while the cumulative amount stays within it. A missing quote budget is
+ * projected to 0 by the caller, so an unquoted or zero budget always rejects
+ * (fail-closed). Mirrors the Lean `intermediate_spend_allowed` kernel.
+ */
+export function intermediateSpendAllowed(budget: bigint, spent: bigint, amount: bigint): boolean {
+  return budget > 0n && spent + amount <= budget;
+}
+
 // oxlint-disable-next-line complexity -- wallet ATA + expected output + fee-account policy set construction.
 export function buildTokenTransferPolicy(args: {
   readonly wallet: PublicKey;

@@ -40,6 +40,7 @@ import {
   verifySimulatedSwapDeltas,
   type SimulatedInnerGroupLike,
 } from "../engine/swap-tx-verify.js";
+import { buildTokenTransferPolicy } from "../engine/swap-token-policy.js";
 import { verifyJupiterV2Transaction } from "../engine/jupiter-v2.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
@@ -1923,6 +1924,127 @@ describe("multi-hop route intermediate inner transfers", () => {
     });
     expect(result.ok).toBe(false);
     expect(result.reasons.join(" ")).toContain("is not the wallet's own ATA or a swap destination");
+  });
+});
+
+// ─── Route endpoints are never intermediate hops ────────────────────────────
+//
+// `verifySimulatedInnerInstructions` is a direct-caller API: nothing stops a
+// caller from putting `inputMint`/`outputMint` in the quote-declared
+// intermediate list. If either endpoint took the intermediate branch, the
+// quoted intermediate budget would replace the input spend cap (inputMint) or
+// swallow an output-token drain (outputMint). These regressions pin the
+// endpoint filter in both the hop set and the per-mint budget map.
+
+describe("route endpoint mints can never be intermediate hops", () => {
+  const base = {
+    walletAddress: WALLET_ADDRESS,
+    inputMint: INPUT_MINT.toBase58(),
+    outputMint: OUTPUT_MINT.toBase58(),
+    expectedInputAtomic: 1_000n,
+  };
+
+  it("classifies input/output mints as quoted swap mints, never intermediate-only", () => {
+    const policy = buildTokenTransferPolicy({
+      wallet: WALLET,
+      extraTransferDestinations: new Set(),
+      inputMint: INPUT_MINT,
+      outputMint: OUTPUT_MINT,
+      recipient: null,
+      routeIntermediateMints: [INPUT_MINT, OUTPUT_MINT],
+    });
+    expect(policy.intermediateOnlyMints.has(INPUT_MINT.toBase58())).toBe(false);
+    expect(policy.intermediateOnlyMints.has(OUTPUT_MINT.toBase58())).toBe(false);
+  });
+
+  it("keeps the quoted input cap when inputMint is passed as a route intermediate", () => {
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "1001",
+      }),
+    ]);
+    // A generous intermediate budget must not widen the quoted input bound.
+    const result = verifySimulatedInnerInstructions({
+      ...base,
+      routeIntermediateMints: [INPUT_MINT.toBase58()],
+      routeIntermediateAtomicBudget: new Map([[INPUT_MINT.toBase58(), 10_000n]]),
+      groups,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("quoted input cap");
+  });
+
+  it("accumulates split input spends against expectedInputAtomic, not the endpoint budget", () => {
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "600",
+      }),
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "600",
+      }),
+    ]);
+    const result = verifySimulatedInnerInstructions({
+      ...base,
+      routeIntermediateMints: [INPUT_MINT.toBase58()],
+      routeIntermediateAtomicBudget: new Map([[INPUT_MINT.toBase58(), 10_000n]]),
+      groups,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("quoted input cap");
+  });
+
+  it("ignores an endpoint budget that would be stricter than the quoted input cap", () => {
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "5",
+      }),
+    ]);
+    // A zero endpoint budget must not impose an intermediate cap on the input.
+    expect(
+      verifySimulatedInnerInstructions({
+        ...base,
+        routeIntermediateMints: [INPUT_MINT.toBase58()],
+        routeIntermediateAtomicBudget: new Map([[INPUT_MINT.toBase58(), 0n]]),
+        groups,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("never routes the output mint into the intermediate branch", () => {
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletOutputAta,
+        mint: OUTPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "10",
+      }),
+    ]);
+    // A generous intermediate budget must not authorize sending output away.
+    const result = verifySimulatedInnerInstructions({
+      ...base,
+      routeIntermediateMints: [OUTPUT_MINT.toBase58()],
+      routeIntermediateAtomicBudget: new Map([[OUTPUT_MINT.toBase58(), 10_000n]]),
+      groups,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("sends output token");
   });
 });
 

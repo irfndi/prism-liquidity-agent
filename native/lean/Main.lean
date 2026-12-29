@@ -2019,6 +2019,12 @@ private def runKernel : String → List String → Option String
       return toString
         (companion_cmd_guard chatAllowlisted commandCode mutationsEnabled sensitiveKey confirmed
           nowMs expiresAtMs ttlMs)
+  -- Cumulative route-intermediate spend authorization kernel.
+  | "intermediate_spend_allowed", [a, b, c] => do
+      let budget ← parseNat a
+      let spent ← parseNat b
+      let amount ← parseNat c
+      return toString (intermediate_spend_allowed budget spent amount)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do
