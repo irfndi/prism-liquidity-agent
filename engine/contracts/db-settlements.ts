@@ -102,6 +102,19 @@ export interface DbSettlementsApi {
   readonly saveSettlementJob: (job: SettlementJobRecord) => Effect.Effect<void, Error>;
   /** Idempotent creation: insert only when no row with this id exists. */
   readonly createSettlementJob?: (job: SettlementJobRecord) => Effect.Effect<boolean, Error>;
+  /**
+   * Atomic guarded revival of an orphan terminal row: succeeds (true) only
+   * while the row is still `terminal`, signature-less (`tx_signature IS NULL`),
+   * and has no confirmed output (`confirmed_output_atomic IS NULL`) — never
+   * overwrites active, confirmed, signed, or already-settled/output-credited
+   * rows. Resets `finalized_at`, `realized_pnl_usd`, and the claim lease so the
+   * revived generation can re-finalize and update realized PnL when it sells.
+   * Optional on the DbApi surface (mirrors claimSettlementJob/createSettlementJob):
+   * partial test doubles may omit it; DbLive always provides it.
+   */
+  readonly reviveTerminalSettlementJob?: (
+    job: SettlementJobRecord,
+  ) => Effect.Effect<boolean, Error>;
 
   readonly getSettlementJob: (id: string) => Effect.Effect<SettlementJobRecord | null, Error>;
 

@@ -1998,7 +1998,7 @@ describe("settlement job processing", () => {
     expect(finalizedCount).toBe(0);
   });
 
-  it("finalizes confirmed-but-unfinalized jobs while skipping already-finalized ones", async () => {
+  it("refinalizes a mixed finalized/unfinalized confirmed group with the refinalize flag", async () => {
     // Given
     const unfinalizedJob = settlementJob({
       id: "unfinalized",
@@ -2061,6 +2061,7 @@ describe("settlement job processing", () => {
         realizedPnlSol: null,
         finalizedAt: 10_000,
         signalSnapshotId: null,
+        refinalize: true,
       },
     ]);
   });
