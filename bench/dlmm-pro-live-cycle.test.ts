@@ -6,6 +6,11 @@ import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { defaultAppConfig } from "./helpers.js";
 import { SOL_MINT } from "../engine/constants.js";
 import {
+  createMetadataDlmmProLiveEnterBackoffStore,
+  type DlmmProLiveEnterBackoffRecord,
+  type DlmmProLiveEnterBackoffStore,
+} from "../engine/dlmm-pro-live-enter-backoff.js";
+import {
   createMetadataDlmmProLiveEntryIntentStore,
   createMetadataDlmmProLivePositionStore,
   runDlmmProLiveCycle,
@@ -85,6 +90,8 @@ interface FakePortOptions {
   readonly limitOrder?: DlmmProLimitOrderRead | null;
   /** Throw when the OPEN transaction is handed to the sender (never records it). */
   readonly failOpenSend?: boolean;
+  /** Throw when the ADD-liquidity transaction is handed to the sender. */
+  readonly failAddSend?: boolean;
   /** Throw when the final close tx is sent, AFTER a successful liquidity removal. */
   readonly failCloseSend?: boolean;
   /** Throw from `buildClosePosition` (entry-intent cleanup failure test). */
@@ -229,6 +236,7 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
   ]);
   const solLamports = { current: 10_000_000_000n };
   let txCounter = 0;
+  let openSentInPlan = 0;
   const state: FakePort = {
     port: dlmmProLive.createUnavailableSdkPort(),
     calls,
@@ -321,8 +329,15 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
     async sendAndConfirmTransaction(transaction) {
       calls.push({ method: "sendAndConfirmTransaction", input: transaction });
       const code = transaction.instructions[0]?.data[0] ?? 0;
-      if (options.failOpenSend === true && code === ACTION_CODE["open-position"]) {
-        throw new Error("fake port: open send failed");
+      if (code === ACTION_CODE["open-position"]) {
+        const isOpenSend = openSentInPlan === 0;
+        openSentInPlan += 1;
+        if (isOpenSend && options.failOpenSend === true) {
+          throw new Error("fake port: open send failed");
+        }
+        if (!isOpenSend && options.failAddSend === true) {
+          throw new Error("fake port: add liquidity send failed");
+        }
       }
       if (options.failCloseSend === true && code === ACTION_CODE["close-position"]) {
         throw new Error("fake port: close send failed");
@@ -337,6 +352,7 @@ function createFakePort(options: FakePortOptions = {}): FakePort {
     },
     async buildOpenPosition(input) {
       calls.push({ method: "buildOpenPosition", input });
+      openSentInPlan = 0;
       return {
         open: built(
           "open-position",
@@ -472,6 +488,31 @@ function memoryIntents(initial: ReadonlyArray<DlmmProLiveEntryIntent> = []): Mem
     remove: (positionAddress) =>
       Effect.sync(() => {
         const index = rows.findIndex((row) => row.positionAddress === positionAddress);
+        if (index >= 0) rows.splice(index, 1);
+      }),
+  };
+}
+
+interface MemoryBackoffStore extends DlmmProLiveEnterBackoffStore {
+  readonly rows: DlmmProLiveEnterBackoffRecord[];
+}
+
+function memoryBackoff(
+  initial: ReadonlyArray<DlmmProLiveEnterBackoffRecord> = [],
+): MemoryBackoffStore {
+  const rows = [...initial];
+  return {
+    rows,
+    list: () => Effect.succeed([...rows]),
+    put: (record) =>
+      Effect.sync(() => {
+        const index = rows.findIndex((row) => row.poolAddress === record.poolAddress);
+        if (index >= 0) rows[index] = record;
+        else rows.push(record);
+      }),
+    remove: (poolAddress) =>
+      Effect.sync(() => {
+        const index = rows.findIndex((row) => row.poolAddress === poolAddress);
         if (index >= 0) rows.splice(index, 1);
       }),
   };
@@ -642,16 +683,19 @@ function deps(input: {
   readonly limitUnwindPort?: DlmmProSdkPort | null;
   readonly limitUnwindSigner?: DlmmProLiveCycleDeps["limitUnwindSigner"];
   readonly entryIntents?: DlmmProLiveEntryIntentStore;
+  readonly enterBackoff?: DlmmProLiveEnterBackoffStore;
+  readonly nowMs?: number;
 }): DlmmProLiveCycleDeps {
   const pricesUsd = new Map<string, number>();
   if (input.fake.prices.x !== null) pricesUsd.set(FAKE_MINT_X, input.fake.prices.x);
   if (input.fake.prices.y !== null) pricesUsd.set(FAKE_MINT_Y, input.fake.prices.y);
   return {
-    nowMs: NOW,
+    nowMs: input.nowMs ?? NOW,
     config: cycleConfig(input.config),
     adapter: input.adapter,
     store: input.store,
     entryIntents: input.entryIntents ?? memoryIntents(),
+    enterBackoff: input.enterBackoff,
     candidates: input.candidates ?? [candidate()],
     requestedSizeUsd: input.requestedSizeUsd ?? 100,
     existingOpenPositions: input.existingOpenPositions ?? [],
@@ -1699,6 +1743,99 @@ describe("DLMM Pro live cycle: recoverable entry intents", () => {
     expect(blockedFake.callsTo("buildOpenPosition")).toHaveLength(0);
     expect(blockedIntents.rows.length).toBe(1);
   });
+
+  it("closes and clears the entry intent when openPosition lands but addLiquidity fails", async () => {
+    const intents = memoryIntents();
+    const fake = createFakePort({
+      failAddSend: true,
+      position: positionRead({
+        slots: [
+          {
+            index: 0,
+            tickLowerId: -1000,
+            tickUpperId: 1000,
+            liquidityAtomic: "0",
+            feeXAtomic: "0",
+            feeYAtomic: "0",
+          },
+        ],
+        liquidityAtomic: "0",
+        principalXAtomic: "0",
+        principalYAtomic: "0",
+      }),
+    });
+    const store = memoryStore();
+    const outcome = await run({
+      store,
+      adapter: makeAdapter(fake, LIVE_GATE, {
+        onEntryIntent: async (intent) => {
+          await Effect.runPromise(intents.put(intent));
+        },
+        now: () => NOW,
+      }),
+      fake,
+      entryIntents: intents,
+    });
+    expect(outcome.enters).toHaveLength(0);
+    expect(outcome.refusedEnters.some((row) => row.reason.includes("addLiquidity failed"))).toBe(
+      true,
+    );
+    expect(fake.callsTo("buildOpenPosition")).toHaveLength(1);
+    expect(fake.callsTo("buildClosePosition")).toHaveLength(1);
+    expect(intents.rows).toHaveLength(0);
+    expect(store.rows).toHaveLength(0);
+    expect(
+      outcome.warnings.some((line) => line.includes("[entry-intent] recovered unfinished entry")),
+    ).toBe(true);
+  });
+
+  it("backs off repeated ENTER failures on one pool instead of retrying every cycle", async () => {
+    let clockNow = NOW;
+    const fake = createFakePort({ failOpenSend: true, position: null });
+    const intents = memoryIntents();
+    const backoff = memoryBackoff();
+    const adapter = makeAdapter(fake, LIVE_GATE, {
+      onEntryIntent: async (intent) => {
+        await Effect.runPromise(intents.put(intent));
+      },
+      now: () => clockNow,
+    });
+    const runAt = (nowMs: number) => {
+      clockNow = nowMs;
+      return Effect.runPromise(
+        runDlmmProLiveCycle(
+          deps({
+            store: memoryStore(),
+            adapter,
+            fake,
+            entryIntents: intents,
+            enterBackoff: backoff,
+            nowMs,
+          }),
+        ),
+      );
+    };
+
+    const first = await runAt(NOW);
+    expect(first.enters).toHaveLength(0);
+    expect(backoff.rows).toHaveLength(1);
+    expect(backoff.rows[0]?.consecutiveFailures).toBe(1);
+    expect(backoff.rows[0]?.nextAttemptAtMs).toBe(NOW + 15 * 60_000);
+
+    const sentBefore = fake.sent.length;
+    const opensBefore = fake.callsTo("buildOpenPosition").length;
+    const second = await runAt(NOW + 5 * 60_000);
+    expect(second.enters).toHaveLength(0);
+    expect(second.refusedEnters[0]?.reason).toContain("[enter-backoff]");
+    expect(fake.callsTo("buildOpenPosition")).toHaveLength(opensBefore);
+    expect(fake.sent).toHaveLength(sentBefore);
+
+    const third = await runAt(NOW + 15 * 60_000 + 1);
+    expect(third.enters).toHaveLength(0);
+    expect(third.refusedEnters.some((row) => row.reason.includes("[enter-failed]"))).toBe(true);
+    expect(backoff.rows[0]?.consecutiveFailures).toBe(2);
+    expect(backoff.rows[0]?.nextAttemptAtMs).toBe(NOW + 15 * 60_000 + 1 + 30 * 60_000);
+  });
 });
 
 describe("DLMM Pro live cycle: confirmed account absence", () => {
@@ -1755,6 +1892,36 @@ describe("DLMM Pro live cycle: persistence", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.positionAddress).toBe(FAKE_POSITION);
     await Effect.runPromise(store.remove(FAKE_POSITION));
+    expect(await Effect.runPromise(store.list())).toHaveLength(0);
+    expect(metadata.size).toBe(0);
+  });
+
+  it("persists and clears a per-pool ENTER backoff record", async () => {
+    const metadata = new Map<string, string>();
+    const db = {
+      getMetadataByPrefix: (prefix: string) =>
+        Effect.succeed(new Map([...metadata.entries()].filter(([key]) => key.startsWith(prefix)))),
+      setMetadata: (key: string, value: string) => {
+        metadata.set(key, value);
+        return Effect.void;
+      },
+      deleteMetadata: (key: string) => {
+        metadata.delete(key);
+        return Effect.void;
+      },
+    };
+    const store = createMetadataDlmmProLiveEnterBackoffStore(db);
+    await Effect.runPromise(
+      store.put({
+        poolAddress: FAKE_POOL,
+        consecutiveFailures: 2,
+        nextAttemptAtMs: NOW + 30 * 60_000,
+      }),
+    );
+    const rows = await Effect.runPromise(store.list());
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.consecutiveFailures).toBe(2);
+    await Effect.runPromise(store.remove(FAKE_POOL));
     expect(await Effect.runPromise(store.list())).toHaveLength(0);
     expect(metadata.size).toBe(0);
   });

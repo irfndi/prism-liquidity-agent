@@ -39,6 +39,7 @@ import {
   type DlmmProLiveEntryCandidate,
   type DlmmProLivePositionRecord,
 } from "../dlmm-pro-live-cycle.js";
+import { createMetadataDlmmProLiveEnterBackoffStore } from "../dlmm-pro-live-enter-backoff.js";
 import { dlmmProLive } from "../dlmm-pro-live.js";
 import { liveCloseCostsUsd } from "../fee-capture.js";
 import { createLogger } from "../logger.js";
@@ -260,6 +261,7 @@ export function runDlmmProLiveCycleHook(
 ): Effect.Effect<DlmmProLiveCycleOutcome | null, never> {
   const store = createMetadataDlmmProLivePositionStore(input.db);
   const intentStore = createMetadataDlmmProLiveEntryIntentStore(input.db);
+  const enterBackoffStore = createMetadataDlmmProLiveEnterBackoffStore(input.db);
   const publishOpenBook = (records: ReadonlyArray<DlmmProLivePositionRecord>): void => {
     input.onOpenExposure(
       records
@@ -547,6 +549,7 @@ export function runDlmmProLiveCycleHook(
       adapter,
       store,
       entryIntents: intentStore,
+      enterBackoff: enterBackoffStore,
       candidates,
       requestedSizeUsd,
       existingOpenPositions: input.trackedPositions,
