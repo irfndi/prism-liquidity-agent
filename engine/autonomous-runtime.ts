@@ -46,6 +46,7 @@ export {
 export {
   loadPositionBackedMints,
   matchOrphanMintToClosedPosition,
+  mergePersistedOrphanJobs,
   ORPHAN_SETTLEMENT_ATTRIBUTION_WINDOW_MS,
   persistSweptSettlementJobs,
   sweepOrphanSettlements,

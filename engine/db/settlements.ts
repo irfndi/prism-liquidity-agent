@@ -273,6 +273,7 @@ type SettlementStore = Pick<
   | "releaseSettlementJobClaim"
   | "saveSettlementJob"
   | "createSettlementJob"
+  | "reviveTerminalSettlementJob"
   | "getSettlementJob"
   | "listSettlementJobs"
 >;
@@ -543,6 +544,41 @@ export function createSettlementStore(
             job.error,
             job.createdAt,
             job.updatedAt,
+          ) > 0,
+        // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
+        catch: (error) => error as Error,
+      }),
+
+    reviveTerminalSettlementJob: (job) =>
+      // Strictly conditional UPDATE: only a still-terminal, signature-less row
+      // with no confirmed output can be revived. A row that concurrently
+      // transitioned to active/confirmed/credited matches zero rows, so a
+      // stale in-memory sweep can never clobber it. Clearing the claim lease
+      // hands the revived generation a clean claim.
+      Effect.try({
+        try: () =>
+          runOne(
+            db,
+            `UPDATE settlement_jobs
+                SET position_id = ?, pool_address = ?, amount_atomic = ?, status = ?,
+                    attempts = ?, next_retry_at = ?, expires_at = ?, error = ?,
+                    created_at = ?, updated_at = ?,
+                    claim_owner = NULL, claim_expires_at = NULL
+              WHERE id = ?
+                AND status = 'terminal'
+                AND tx_signature IS NULL
+                AND confirmed_output_atomic IS NULL`,
+            job.positionId,
+            job.poolAddress,
+            job.amountAtomic,
+            job.status,
+            job.attempts,
+            job.nextRetryAt,
+            job.expiresAt,
+            job.error,
+            job.createdAt,
+            job.updatedAt,
+            job.id,
           ) > 0,
         // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
         catch: (error) => error as Error,

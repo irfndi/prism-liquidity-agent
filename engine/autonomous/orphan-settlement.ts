@@ -323,20 +323,16 @@ function nextOrphanSweepJob(
 }
 
 /**
- * Issue #166: a SOL-funded entry that fails after the swap leaves the bought
- * token stranded in the wallet with no position and no recovery path once its
- * rollback settlement died. Each cycle this compares wallet holdings against
- * the mints that are actually accounted for (position legs, active settlement
- * jobs) and re-enqueues a fresh sell-settlement job for everything else.
- * Dust below `settlementDustUsd` stays put; unpriceable tokens are treated as
- * dust too (value unknown ⇒ $0 for sweep purposes — issue #183: quoting an
- * unquotable mint 400s forever, so enqueuing them was an infinite retry loop)
- * and re-qualify automatically once a price resolves. Fail-open end to
- * end: a holdings read, pool-state fetch, or price fetch failure skips only
- * its own contribution and never blocks the cycle. RPC cost is gated —
- * position legs are only fetched when candidate mints actually exist, and
- * holdings come from the wallet balance's existing 30s cached snapshot.
+ * A swept job is a revival when it carries prior attempts: `newOrphanJob`
+ * always starts at attempts 0, while `reviveOrphanJob` increments the terminal
+ * row's attempts (>= 1). New and revived rows need different guarded writes
+ * (INSERT OR IGNORE vs conditional terminal-only UPDATE), so the distinction
+ * must stay exact.
  */
+function isRevivedOrphanSettlementJob(job: SettlementJobRecord): boolean {
+  return job.attempts > 0;
+}
+
 /**
  * Persists swept jobs and returns only the ones the database accepted.
  *
@@ -345,32 +341,70 @@ function nextOrphanSweepJob(
  * still holds — so a sold balance becomes an unaudited transfer that survives
  * only in chain history. Skipping leaves the balance untouched for a clean
  * retry on the next cycle.
+ *
+ * New jobs use the idempotent `createSettlementJob` (INSERT OR IGNORE) and
+ * revivals use the terminal-only guarded `reviveTerminalSettlementJob`; both
+ * honor the actual boolean outcome, so an ignored duplicate or a revival
+ * rejected by a concurrent state transition is never reported as persisted.
  */
 export function persistSweptSettlementJobs(
-  db: Pick<DbApi, "saveSettlementJob" | "createSettlementJob">,
+  db: Pick<DbApi, "saveSettlementJob" | "createSettlementJob" | "reviveTerminalSettlementJob">,
   jobs: ReadonlyArray<SettlementJobRecord>,
 ): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
   return Effect.gen(function* () {
     const persisted: SettlementJobRecord[] = [];
     for (const job of jobs) {
+      const revived = isRevivedOrphanSettlementJob(job);
+      const reviveJob = db.reviveTerminalSettlementJob;
       const createJob = db.createSettlementJob;
-      const saved = yield* (
-        createJob ? createJob(job) : db.saveSettlementJob(job).pipe(Effect.as(true))
-      ).pipe(
-        Effect.as(true),
-        Effect.catch(() => Effect.succeed(false)),
-      );
+      const write = revived
+        ? reviveJob
+          ? reviveJob(job)
+          : db.saveSettlementJob(job).pipe(Effect.as(true))
+        : createJob
+          ? createJob(job)
+          : db.saveSettlementJob(job).pipe(Effect.as(true));
+      const saved = yield* write.pipe(Effect.catch(() => Effect.succeed(false)));
       if (saved) {
         persisted.push(job);
         continue;
       }
-      logger.warn("Settlement job not persisted — not processing, sweep retries next cycle", {
-        jobId: job.id,
-        mint: job.tokenMint,
-      });
+      logger.warn(
+        revived
+          ? "Settlement job revival not persisted — not processing, sweep retries next cycle"
+          : "Settlement job not persisted — not processing, sweep retries next cycle",
+        {
+          jobId: job.id,
+          mint: job.tokenMint,
+        },
+      );
     }
     return persisted;
   });
+}
+
+/**
+ * Merge persisted sweep jobs into the cycle's in-memory settlement list.
+ * A revived orphan reuses the terminal row's id in place, so replacing by id
+ * keeps one entry per job instead of handing the processor a stale terminal
+ * duplicate alongside the revived pending row. New jobs append in order.
+ */
+export function mergePersistedOrphanJobs(
+  existing: ReadonlyArray<SettlementJobRecord>,
+  persisted: ReadonlyArray<SettlementJobRecord>,
+): SettlementJobRecord[] {
+  const merged = [...existing];
+  const indexById = new Map<string, number>(merged.map((job, index) => [job.id, index]));
+  for (const job of persisted) {
+    const index = indexById.get(job.id);
+    if (index === undefined) {
+      indexById.set(job.id, merged.length);
+      merged.push(job);
+    } else {
+      merged[index] = job;
+    }
+  }
+  return merged;
 }
 
 /** How long after a broadcast a terminal job's mint stays reserved from orphan sweeping. */
@@ -420,6 +454,21 @@ function sweepAttributionClosedPositions(
   );
 }
 
+/**
+ * Issue #166: a SOL-funded entry that fails after the swap leaves the bought
+ * token stranded in the wallet with no position and no recovery path once its
+ * rollback settlement died. Each cycle this compares wallet holdings against
+ * the mints that are actually accounted for (position legs, active settlement
+ * jobs) and re-enqueues a fresh sell-settlement job for everything else.
+ * Dust below `settlementDustUsd` stays put; unpriceable tokens are treated as
+ * dust too (value unknown ⇒ $0 for sweep purposes — issue #183: quoting an
+ * unquotable mint 400s forever, so enqueuing them was an infinite retry loop)
+ * and re-qualify automatically once a price resolves. Fail-open end to
+ * end: a holdings read, pool-state fetch, or price fetch failure skips only
+ * its own contribution and never blocks the cycle. RPC cost is gated —
+ * position legs are only fetched when candidate mints actually exist, and
+ * holdings come from the wallet balance's existing 30s cached snapshot.
+ */
 export function sweepOrphanSettlements(
   input: OrphanSettlementSweepInput,
 ): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
