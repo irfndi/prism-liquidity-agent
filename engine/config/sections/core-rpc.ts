@@ -270,6 +270,12 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.settlementMaxImpactPct,
       100,
     );
+    const exitSettlementMaxImpactBps = yield* validatedNumber(
+      "EXIT_SETTLEMENT_MAX_IMPACT_BPS",
+      100,
+      AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.exitSettlementMaxImpactBps,
+      500,
+    );
     const settlementDustUsd = yield* validatedNumber(
       "SETTLEMENT_DUST_USD",
       0,
@@ -514,6 +520,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         maxSwapSlippageBps,
         maxSwapPriceImpactBps,
         settlementMaxImpactPct,
+        exitSettlementMaxImpactBps,
         settlementDustUsd,
         settlementMaxPendingMs,
         maxDailyDrawdownPct,

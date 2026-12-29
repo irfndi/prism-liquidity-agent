@@ -1,7 +1,8 @@
 import * as Effect from "effect/Effect";
 import { chaosDrillPoint } from "../chaos-drill.js";
 import { randomUUID } from "crypto";
-import { SOL_MINT } from "../constants.js";
+import { HARD_MAX_EXIT_SETTLEMENT_SWAP_PRICE_IMPACT_BPS, SOL_MINT } from "../constants.js";
+import { SwapValidationError } from "../errors.js";
 import { createLogger } from "../logger.js";
 import type { SwapQuote } from "../services.js";
 import { venueById, type VenueDescriptor, type VenueQuote } from "../venue.js";
@@ -214,9 +215,13 @@ interface SettlementQuoteContext {
 
 function makeSettlementQuoter(
   context: SettlementQuoteContext,
-): (amountAtomic: bigint, slippageBps: number) => Effect.Effect<QuoteAttempt, never> {
+): (
+  amountAtomic: bigint,
+  slippageBps: number,
+  exitSettlementMaxImpactBps?: number,
+) => Effect.Effect<QuoteAttempt, never> {
   const { ops, job, venue, inputDecimals, inputPriceUsd, solPriceUsd } = context;
-  return (amountAtomic, slippageBps) =>
+  return (amountAtomic, slippageBps, exitSettlementMaxImpactBps) =>
     venue
       .quoteExit(
         { quoteSwap: ops.quoteSwap },
@@ -229,6 +234,9 @@ function makeSettlementQuoter(
           inputPriceUsd,
           outputPriceUsd: solPriceUsd,
           slippageBps,
+          ...(exitSettlementMaxImpactBps === undefined
+            ? undefined
+            : { exitSettlementMaxImpactBps }),
         },
       )
       .pipe(
@@ -394,6 +402,21 @@ function dyadicSaleProbe(
   });
 }
 
+/** True when a settlement quote failure is the adapter's price-impact cap
+ *  refusal (`price_impact_exceeded` / "Swap price impact exceeds Nbps"). */
+function isPriceImpactExceededError(error: Error): boolean {
+  if (error instanceof SwapValidationError && error.reason === "price_impact_exceeded") return true;
+  return /price[_ ]impact exceeds|price_impact_exceeded/i.test(error.message);
+}
+
+/** EXIT-settlement unwind cap from config, clamped to 100..500 bps. 100 is
+ *  inert (the relaxed retry is skipped). */
+function exitSettlementUnwindCapBps(input: SettlementProcessorInput): number {
+  const raw = input.exitSettlementMaxImpactBps;
+  if (raw === undefined || !Number.isFinite(raw)) return 100;
+  return Math.min(HARD_MAX_EXIT_SETTLEMENT_SWAP_PRICE_IMPACT_BPS, Math.max(100, Math.round(raw)));
+}
+
 function resolveSettlementSaleChunk(
   input: SettlementProcessorInput,
   ops: SettlementSwapOps,
@@ -407,7 +430,7 @@ function resolveSettlementSaleChunk(
     const threshold = settlementImpactThresholdPct(input);
     const maxBps = Math.round((threshold ?? 0) * 100);
     const venue = venueById(input.venue ?? "meteora-dlmm");
-    const quoteAt = makeSettlementQuoter({
+    const baseQuoter = makeSettlementQuoter({
       ops,
       job,
       venue,
@@ -435,13 +458,48 @@ function resolveSettlementSaleChunk(
         () => true,
       );
     };
-    const full = yield* quoteAt(amountAtomic, input.maxSwapSlippageBps);
-    const resolved = yield* fullSizeSaleProbe(threshold, inputPriceUsd, amountAtomic, full, blocks);
-    if (resolved.probe !== null) return resolved.probe;
-    if (resolved.mustFail) {
-      return yield* Effect.fail(resolved.initialError ?? new Error("Settlement sale quote failed"));
+    const attemptAtCap = (
+      exitSettlementMaxImpactBps?: number,
+    ): Effect.Effect<SettlementSaleProbe, Error> => {
+      const quoteAt: (
+        amountAtomic: bigint,
+        slippageBps: number,
+      ) => Effect.Effect<QuoteAttempt, never> = (amount, slippageBps) =>
+        baseQuoter(amount, slippageBps, exitSettlementMaxImpactBps);
+      return Effect.gen(function* () {
+        const full = yield* quoteAt(amountAtomic, input.maxSwapSlippageBps);
+        const resolved = yield* fullSizeSaleProbe(
+          threshold,
+          inputPriceUsd,
+          amountAtomic,
+          full,
+          blocks,
+        );
+        if (resolved.probe !== null) return resolved.probe;
+        if (resolved.mustFail) {
+          return yield* Effect.fail(
+            resolved.initialError ?? new Error("Settlement sale quote failed"),
+          );
+        }
+        return yield* dyadicSaleProbe(input, quoteAt, amountAtomic, resolved.initialError, blocks);
+      });
+    };
+    const strict = yield* attemptAtCap(undefined).pipe(Effect.result);
+    if (strict._tag === "Success") return strict.success;
+    const unwindCapBps = exitSettlementUnwindCapBps(input);
+    if (unwindCapBps <= 100 || !isPriceImpactExceededError(strict.failure)) {
+      return yield* Effect.fail(strict.failure);
     }
-    return yield* dyadicSaleProbe(input, quoteAt, amountAtomic, resolved.initialError, blocks);
+    logger.warn(
+      "[settlement-exit-unwind] 100bps settlement quotes refused by price impact; retrying exit unwind at the bounded cap",
+      {
+        jobId: job.id,
+        positionId: job.positionId,
+        tokenMint: job.tokenMint,
+        unwindCapBps,
+      },
+    );
+    return yield* attemptAtCap(unwindCapBps);
   });
 }
 

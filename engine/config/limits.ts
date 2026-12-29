@@ -43,6 +43,7 @@ const NUMERIC_CONFIG_LIMITS: ReadonlyMap<string, NumericLimit> = new Map([
   // Audit §10 range fixes (declared ranges shared with packs / prism.toml).
   ["MAX_SWAP_SLIPPAGE_BPS", { min: 0, max: 50, fallback: 50, integer: true }],
   ["MAX_SWAP_PRICE_IMPACT_BPS", { min: 0, max: 100, fallback: 100, integer: true }],
+  ["EXIT_SETTLEMENT_MAX_IMPACT_BPS", { min: 100, max: 500, fallback: 100, integer: true }],
   [
     "LAUNCH_SCAN_TOP_K",
     { min: 1, max: LAUNCH_SCAN_TOP_K_MAX, fallback: LAUNCH_SCAN_TOP_K_MAX, integer: true },

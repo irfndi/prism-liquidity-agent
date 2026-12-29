@@ -118,6 +118,15 @@ export interface SwapRequest {
    * cap, so a measurement quote above it fails before a transaction is built.
    */
   readonly forMeasurementOnly?: boolean;
+  /**
+   * Opt-in post-close EXIT-settlement unwind cap override in bps. When set,
+   * quote/prepare/simulate/submit validate the price impact against this cap
+   * (clamped to `HARD_MAX_EXIT_SETTLEMENT_SWAP_PRICE_IMPACT_BPS`) instead of
+   * the stricter entry/rebalance `HARD_MAX_SWAP_PRICE_IMPACT_BPS`. Only
+   * settlement execution sets this, and only after the 100bps full + dyadic
+   * chunk probes fail with `price_impact_exceeded`.
+   */
+  readonly exitSettlementMaxImpactBps?: number;
 }
 
 export interface SwapQuote {

@@ -650,6 +650,82 @@ describe("AdapterService.quoteSwap measurement-only quotes", () => {
       restore();
     }
   });
+
+  it("allows a bounded exit-settlement unwind cap and rejects malformed overrides", async () => {
+    // 300bps quote: refused by the default 100bps cap, accepted at the
+    // opt-in settlement unwind cap of 300bps.
+    const { fetchImpl, restore } = mockImpactQuote("0.03");
+    try {
+      const layer = buildLayer();
+      const rejected = await Effect.runPromise(
+        runQuote(layer, quoteRequest(false)).pipe(Effect.result),
+      );
+      expect(rejected._tag).toBe("Failure");
+      if (rejected._tag === "Failure") {
+        expect(rejected.failure).toBeInstanceOf(SwapValidationError);
+        if (rejected.failure instanceof SwapValidationError) {
+          expect(rejected.failure.reason).toBe("price_impact_exceeded");
+        }
+      }
+
+      const accepted = await Effect.runPromise(
+        runQuote(layer, { ...quoteRequest(false), exitSettlementMaxImpactBps: 300 }).pipe(
+          Effect.result,
+        ),
+      );
+      expect(accepted._tag).toBe("Success");
+      if (accepted._tag === "Success") {
+        expect(accepted.success.priceImpactBps).toBe(300);
+        expect(accepted.success.request.exitSettlementMaxImpactBps).toBe(300);
+      }
+
+      const malformed = await Effect.runPromise(
+        runQuote(layer, { ...quoteRequest(false), exitSettlementMaxImpactBps: 501 }).pipe(
+          Effect.result,
+        ),
+      );
+      expect(malformed._tag).toBe("Failure");
+      if (malformed._tag === "Failure") {
+        expect(malformed.failure).toBeInstanceOf(SwapValidationError);
+        if (malformed.failure instanceof SwapValidationError) {
+          expect(malformed.failure.reason).toBe("malformed_payload");
+        }
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it("re-enforces the same bounded cap at prepare (not the strict entry cap)", async () => {
+    const { fetchImpl, restore } = mockImpactQuote("0.03");
+    try {
+      const layer = buildLayer();
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.quoteSwap || !adapter.prepareSwap) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          const quote = yield* adapter.quoteSwap({
+            ...quoteRequest(false),
+            exitSettlementMaxImpactBps: 300,
+          });
+          return yield* adapter.prepareSwap(quote);
+        }).pipe(Effect.provide(layer), Effect.result),
+      );
+      // Impact validation passed (else it would fail as a SwapValidationError
+      // before the /swap build); the fixture's /swap endpoint returns 500.
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") {
+        expect(result.failure).not.toBeInstanceOf(SwapValidationError);
+        expect(result.failure.message).toContain("Jupiter swap build failed: 500");
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+    }
+  });
 });
 
 // Regression (CodeRabbit on PR #1117): missing/non-numeric/negative

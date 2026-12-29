@@ -27,6 +27,14 @@ export interface SettlementProcessorInput {
    * single-sale behavior); the program always passes the validated config.
    */
   readonly settlementMaxImpactPct?: number;
+  /**
+   * Opt-in post-close EXIT-settlement unwind cap in bps (100..500, default
+   * 100 = inert). Used ONLY after the 100bps full-size + dyadic chunk probes
+   * fail with `price_impact_exceeded`, so a position close never strands an
+   * unhedged memecoin bag in the live wallet. Entry/rebalance swaps stay at
+   * the strict 100bps cap.
+   */
+  readonly exitSettlementMaxImpactBps?: number;
   readonly settlementDustUsd?: number;
   /** Live close cost: per-transaction gas, USD (entry + exit = 2 txs). */
   readonly liveCloseTxCostUsd?: number;
@@ -63,7 +71,7 @@ export function atomicUsd(amountAtomic: bigint, decimals: number, priceUsd: numb
 const TRANSIENT_HTTP_STATUS =
   /(?:failed|HTTP):?\s*(408|425|429|5\d{2})\b|HTTP\/\d(?:\.\d)?\s+(408|425|429|5\d{2})\b|status code (408|425|429|5\d{2})\b/i;
 const TRANSIENT_NETWORK =
-  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|stale_quote|quote age \d+ms is invalid|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)|sol price unavailable|token prices? unavailable|price read (?:failed|unavailable)|settlement probe kernel unavailable/i;
+  /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|stale_quote|quote age \d+ms is invalid|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)|sol price unavailable|token prices? unavailable|price read (?:failed|unavailable)|settlement probe kernel unavailable|price[ _]impact exceeds|price_impact_exceeded/i;
 
 /**
  * Nested `cause` messages. Effect wraps a rejected `tryPromise` in an

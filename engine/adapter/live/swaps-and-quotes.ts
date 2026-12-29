@@ -34,7 +34,7 @@ import {
   programLogTail,
   underlyingErrorMessage,
 } from "../../errors.js";
-import { SOL_MINT } from "../../constants.js";
+import { HARD_MAX_EXIT_SETTLEMENT_SWAP_PRICE_IMPACT_BPS, SOL_MINT } from "../../constants.js";
 import { MAX_SUPPORTED_TRANSACTION_VERSION } from "../../solana-tx-version.js";
 import type { PreparedSwap, SwapSimulation, SwapStatus } from "../../services.js";
 import { isAmbiguousSendFailure } from "../../adapter-retry.js";
@@ -303,9 +303,25 @@ export function createSwaps(
     return Number(raw) * 10_000;
   }
 
+  function resolveSwapPriceImpactCap(exitSettlementMaxImpactBps?: number): number {
+    const configuredImpactCap = Math.min(
+      config.maxSwapPriceImpactBps ?? HARD_MAX_SWAP_PRICE_IMPACT_BPS,
+      HARD_MAX_SWAP_PRICE_IMPACT_BPS,
+    );
+    if (exitSettlementMaxImpactBps === undefined) return configuredImpactCap;
+    if (
+      !Number.isInteger(exitSettlementMaxImpactBps) ||
+      exitSettlementMaxImpactBps < 0 ||
+      exitSettlementMaxImpactBps > HARD_MAX_EXIT_SETTLEMENT_SWAP_PRICE_IMPACT_BPS
+    ) {
+      return configuredImpactCap;
+    }
+    return Math.max(configuredImpactCap, exitSettlementMaxImpactBps);
+  }
+
   function validateQuotePriceImpact(
     priceImpactBps: number,
-    options?: { readonly enforceCap?: boolean },
+    options?: { readonly enforceCap?: boolean; readonly exitSettlementMaxImpactBps?: number },
   ): Effect.Effect<void, SwapValidationError> {
     // Invalid impact DATA is a malformed payload, never a confirmed cap
     // refusal: consumers (engine/exit-impact.ts) treat a confirmed refusal as
@@ -324,10 +340,7 @@ export function createSwaps(
     // HARD_MAX_SWAP_PRICE_IMPACT_BPS. Execution never relies on this call with
     // the cap relaxed — prepareSwap/submitSwap re-run it at the hard cap.
     if (options?.enforceCap === false) return Effect.void;
-    const configuredImpactCap = Math.min(
-      config.maxSwapPriceImpactBps ?? HARD_MAX_SWAP_PRICE_IMPACT_BPS,
-      HARD_MAX_SWAP_PRICE_IMPACT_BPS,
-    );
+    const configuredImpactCap = resolveSwapPriceImpactCap(options?.exitSettlementMaxImpactBps);
     // A cap refusal requires a VALID, finite, non-negative impact above the
     // configured ceiling — the only shape that confirms excessive impact.
     if (priceImpactBps > configuredImpactCap) {
@@ -520,6 +533,9 @@ export function createSwaps(
       const priceImpactBps = parseQuotePriceImpactBps(payload);
       yield* validateQuotePriceImpact(priceImpactBps, {
         enforceCap: request.forMeasurementOnly !== true,
+        ...(request.exitSettlementMaxImpactBps === undefined
+          ? undefined
+          : { exitSettlementMaxImpactBps: request.exitSettlementMaxImpactBps }),
       });
       const outAmountAtomic = parseAtomicString(payload.outAmount);
       const minimumOutAmountAtomic = parseAtomicString(payload.otherAmountThreshold);
@@ -624,6 +640,20 @@ export function createSwaps(
       if (request.inputMint === request.outputMint) {
         return yield* Effect.fail(
           swapValidationError("quote", "route_mismatch", "Swap input and output mints must differ"),
+        );
+      }
+      if (
+        request.exitSettlementMaxImpactBps !== undefined &&
+        (!Number.isInteger(request.exitSettlementMaxImpactBps) ||
+          request.exitSettlementMaxImpactBps < 0 ||
+          request.exitSettlementMaxImpactBps > HARD_MAX_EXIT_SETTLEMENT_SWAP_PRICE_IMPACT_BPS)
+      ) {
+        return yield* Effect.fail(
+          swapValidationError(
+            "quote",
+            "malformed_payload",
+            `Swap exit settlement price impact cap must be an integer within 0..${HARD_MAX_EXIT_SETTLEMENT_SWAP_PRICE_IMPACT_BPS}bps`,
+          ),
         );
       }
       const configuredSlippageCap = Math.min(
@@ -940,7 +970,11 @@ export function createSwaps(
       // quote time so diagnostic probes can measure thin pools, but it must
       // never build an executable transaction. Always re-enforce the hard cap
       // from the REVALIDATED raw payload.
-      yield* validateQuotePriceImpact(revalidatedQuote.priceImpactBps);
+      yield* validateQuotePriceImpact(revalidatedQuote.priceImpactBps, {
+        ...(revalidatedQuote.request.exitSettlementMaxImpactBps === undefined
+          ? undefined
+          : { exitSettlementMaxImpactBps: revalidatedQuote.request.exitSettlementMaxImpactBps }),
+      });
       const response = yield* Effect.tryPromise(() =>
         jupiterFetch("https://api.jup.ag/swap/v1/swap", {
           method: "POST",
@@ -1054,7 +1088,11 @@ export function createSwaps(
     // oxlint-disable-next-line complexity -- freshness + simulation + optional balance delta checks.
     return Effect.gen(function* () {
       yield* ensureFreshQuote(prepared.quote, "simulate");
-      yield* validateQuotePriceImpact(prepared.quote.priceImpactBps);
+      yield* validateQuotePriceImpact(prepared.quote.priceImpactBps, {
+        ...(prepared.quote.request.exitSettlementMaxImpactBps === undefined
+          ? undefined
+          : { exitSettlementMaxImpactBps: prepared.quote.request.exitSettlementMaxImpactBps }),
+      });
       if (!preparedTransactions.has(prepared.transactionBase64)) {
         return yield* Effect.fail(
           swapValidationError(
@@ -1200,7 +1238,11 @@ export function createSwaps(
   ): Effect.Effect<string, Error> {
     return Effect.gen(function* () {
       yield* ensureFreshQuote(prepared.quote, "submit");
-      yield* validateQuotePriceImpact(prepared.quote.priceImpactBps);
+      yield* validateQuotePriceImpact(prepared.quote.priceImpactBps, {
+        ...(prepared.quote.request.exitSettlementMaxImpactBps === undefined
+          ? undefined
+          : { exitSettlementMaxImpactBps: prepared.quote.request.exitSettlementMaxImpactBps }),
+      });
       prunePreparedState(Date.now());
       if (!simulatedTransactions.delete(prepared.transactionBase64)) {
         return yield* Effect.fail(

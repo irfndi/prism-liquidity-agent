@@ -98,6 +98,10 @@ export interface AppConfigCore {
    *  quoted sale may short before chunking). Default 5 (0..100); 100
    *  effectively disables the guard. */
   readonly settlementMaxImpactPct: number;
+  /** Opt-in post-close EXIT-settlement unwind cap in bps (100..500; default
+   *  100 = inert). Only used after the 100bps full + dyadic probes fail with
+   *  `price_impact_exceeded`. */
+  readonly exitSettlementMaxImpactBps: number;
   readonly settlementDustUsd: number;
   readonly settlementMaxPendingMs: number;
   readonly maxDailyDrawdownPct: number;

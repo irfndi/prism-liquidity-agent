@@ -1,5 +1,8 @@
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+// Hard ceiling for the opt-in post-close EXIT-settlement unwind cap
+// (`EXIT_SETTLEMENT_MAX_IMPACT_BPS`): settlement-only, never entry/rebalance.
+export const HARD_MAX_EXIT_SETTLEMENT_SWAP_PRICE_IMPACT_BPS = 500;
 
 // 0.02 SOL reserved for fees and non-System-program costs.
 export const GAS_RESERVE_LAMPORTS = 20_000_000n;

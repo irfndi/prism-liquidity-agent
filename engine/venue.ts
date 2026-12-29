@@ -51,6 +51,7 @@ export interface VenueSwapRequest {
   readonly amountAtomic: bigint;
   readonly slippageBps: number;
   readonly forMeasurementOnly?: boolean;
+  readonly exitSettlementMaxImpactBps?: number;
 }
 
 export interface VenueSwapQuote {
@@ -82,6 +83,7 @@ interface VenueQuoteRequest {
   readonly outputPriceUsd: number | null;
   readonly slippageBps: number;
   readonly forMeasurementOnly?: boolean | undefined;
+  readonly exitSettlementMaxImpactBps?: number | undefined;
 }
 
 /** Normalized quote result consumed by the impact/shortfall guards. */
@@ -156,10 +158,15 @@ function buildVenueQuote<S extends VenueSwapQuote>(
     amountAtomic: request.inputAmountAtomic,
     slippageBps: request.slippageBps,
   };
-  const withMeasurementFlag: VenueSwapRequest =
-    request.forMeasurementOnly === undefined
-      ? swapRequest
-      : { ...swapRequest, forMeasurementOnly: request.forMeasurementOnly };
+  const withMeasurementFlag: VenueSwapRequest = {
+    ...swapRequest,
+    ...(request.forMeasurementOnly === undefined
+      ? undefined
+      : { forMeasurementOnly: request.forMeasurementOnly }),
+    ...(request.exitSettlementMaxImpactBps === undefined
+      ? undefined
+      : { exitSettlementMaxImpactBps: request.exitSettlementMaxImpactBps }),
+  };
   return Effect.map(deps.quoteSwap(withMeasurementFlag), (swap) => {
     const spotValueUsd = atomicUsdValue(
       request.inputAmountAtomic,

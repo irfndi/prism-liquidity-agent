@@ -39,6 +39,7 @@ export const AUTONOMOUS_TOKEN_CONFIG_DEFAULTS = {
   maxSwapSlippageBps: 50,
   maxSwapPriceImpactBps: 100,
   settlementMaxImpactPct: 5,
+  exitSettlementMaxImpactBps: 100,
   settlementDustUsd: 0.1,
   settlementMaxPendingMs: 3_600_000,
   maxDailyDrawdownPct: 5,
