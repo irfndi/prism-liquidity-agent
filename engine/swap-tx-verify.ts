@@ -1375,7 +1375,7 @@ function inspectInnerSystemCreateAccount(args: {
   readonly data: Uint8Array | null;
   readonly policy: TokenTransferPolicy;
   readonly reasons: string[];
-}): bigint | null {
+}): { readonly account: string; readonly lamports: bigint } | null {
   const { label, accounts, info, data, policy, reasons } = args;
   if (
     data !== null &&
@@ -1433,7 +1433,11 @@ function inspectInnerSystemCreateAccount(args: {
     );
     return null;
   }
-  return lamports;
+  // Only the wallet-bound volume-accumulator PDA rent is credited to the
+  // native delta: wallet ATA rent can be refunded by a same-tx closeAccount,
+  // and that refund already appears in the pre/post balances.
+  if (volumeAccumulatorProgram === null) return null;
+  return { account: createdKey, lamports };
 }
 
 /**
@@ -1459,6 +1463,7 @@ export function verifySimulatedInnerInstructions(
 ): SimulatedSwapInnerVerification {
   const reasons: string[] = [];
   let verifiedRentOutlayLamports = 0n;
+  const fundedRentByAccount = new Map<string, bigint>();
   let wallet: PublicKey | null = null;
   try {
     wallet = new PublicKey(input.walletAddress);
@@ -1598,6 +1603,10 @@ export function verifySimulatedInnerInstructions(
           });
           continue;
         }
+        if (tag === TOKEN_CLOSE_ACCOUNT_INSTRUCTION) {
+          const closedAccount = pubkeyOrNull(info?.account ?? null) ?? accounts[0] ?? null;
+          if (closedAccount !== null) fundedRentByAccount.delete(closedAccount.toBase58());
+        }
         const innerReasons: string[] = [];
         inspectTokenInstruction({
           index: sequence,
@@ -1625,7 +1634,12 @@ export function verifySimulatedInnerInstructions(
             policy,
             reasons,
           });
-          if (verifiedRent !== null) verifiedRentOutlayLamports += verifiedRent;
+          if (verifiedRent !== null) {
+            fundedRentByAccount.set(
+              verifiedRent.account,
+              (fundedRentByAccount.get(verifiedRent.account) ?? 0n) + verifiedRent.lamports,
+            );
+          }
           continue;
         }
         const synthData =
@@ -1731,6 +1745,9 @@ export function verifySimulatedInnerInstructions(
         `inner instructions deliver ${outputReceivedAtomic.toString()} of output mint ${input.outputMint} to the wallet, below quoted minimum ${minimumOut.toString()}`,
       );
     }
+  }
+  for (const lamports of fundedRentByAccount.values()) {
+    verifiedRentOutlayLamports += lamports;
   }
   return { ok: reasons.length === 0, reasons, verifiedRentOutlayLamports };
 }

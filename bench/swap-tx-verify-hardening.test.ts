@@ -1438,6 +1438,39 @@ describe("Pump user_volume_accumulator createAccount (#1241)", () => {
       }).ok,
     ).toBe(false);
   });
+
+  it("does not credit ATA rent that a same-tx closeAccount already refunded", () => {
+    const groups = innerGroup([
+      {
+        programId: SystemProgram.programId.toBase58(),
+        accounts: [WALLET_ADDRESS, walletOutputAta.toBase58()],
+        parsed: {
+          type: "createAccount",
+          info: {
+            source: WALLET_ADDRESS,
+            account: walletOutputAta.toBase58(),
+            lamports: 2_039_280,
+            owner: TOKEN_PROGRAM_ID.toBase58(),
+          },
+        },
+      },
+      {
+        programId: TOKEN_PROGRAM_ID.toBase58(),
+        accounts: [walletOutputAta.toBase58(), WALLET_ADDRESS, WALLET_ADDRESS],
+        parsed: {
+          type: "closeAccount",
+          info: {
+            account: walletOutputAta.toBase58(),
+            destination: WALLET_ADDRESS,
+            owner: WALLET_ADDRESS,
+          },
+        },
+      },
+    ]);
+    const result = verifySimulatedInnerInstructions({ ...base, groups });
+    expect(result.ok).toBe(true);
+    expect(result.verifiedRentOutlayLamports).toBe(0n);
+  });
 });
 
 // ─── Adapter wiring: ALT fetch at prepare, inner instructions at simulate ────

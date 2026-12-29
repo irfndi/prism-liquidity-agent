@@ -834,8 +834,7 @@ function checkSimulation(args: {
           Number.isFinite(rentRaw) && rentRaw >= 0
             ? BigInt(Math.floor(rentRaw))
             : DEFAULT_SOL_RENT_BOUND_LAMPORTS;
-        const allowedOutflow =
-          inputSol + maxPriorityFeeLamports + rentBound + verifiedRentOutlayLamports;
+        const allowedOutflow = inputSol + maxPriorityFeeLamports + rentBound;
         if (nativeOutflow > allowedOutflow) {
           addViolation(
             violations,
