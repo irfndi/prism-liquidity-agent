@@ -1277,6 +1277,169 @@ describe("simulated inner instruction verification (#612/#624)", () => {
   });
 });
 
+// ─── #1241: Pump.fun/PumpSwap user_volume_accumulator PDA createAccount ──────
+
+describe("Pump user_volume_accumulator createAccount (#1241)", () => {
+  const PUMP_AMM_PROGRAM = new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
+  const PUMP_FUN_PROGRAM = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+  const VOLUME_ACCUMULATOR_SEED = Buffer.from("user_volume_accumulator");
+  const volumeAccumulatorPda = (wallet: PublicKey, program: PublicKey) =>
+    PublicKey.findProgramAddressSync([VOLUME_ACCUMULATOR_SEED, wallet.toBuffer()], program)[0];
+  const base = {
+    walletAddress: WALLET_ADDRESS,
+    inputMint: INPUT_MINT.toBase58(),
+    outputMint: OUTPUT_MINT.toBase58(),
+    expectedInputAtomic: 1_000n,
+  };
+  const rawCreateData = (lamports: bigint, owner: PublicKey) => {
+    const data = Buffer.alloc(52);
+    data.writeUInt32LE(0, 0);
+    data.writeBigUInt64LE(lamports, 4);
+    data.writeBigUInt64LE(8n, 12);
+    owner.toBuffer().copy(data, 20);
+    return bs58.encode(data);
+  };
+
+  it("accepts the exact wallet-bound PDA owned by Pump.fun AMM / Pump.fun", () => {
+    for (const program of [PUMP_AMM_PROGRAM, PUMP_FUN_PROGRAM]) {
+      const pda = volumeAccumulatorPda(WALLET, program);
+      const parsed = innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [WALLET_ADDRESS, pda.toBase58()],
+          parsed: {
+            type: "createAccount",
+            info: {
+              source: WALLET_ADDRESS,
+              account: pda.toBase58(),
+              lamports: 1_497_000,
+              owner: program.toBase58(),
+            },
+          },
+        },
+      ]);
+      const parsedResult = verifySimulatedInnerInstructions({ ...base, groups: parsed });
+      expect(parsedResult.ok, program.toBase58()).toBe(true);
+      expect(parsedResult.verifiedRentOutlayLamports, program.toBase58()).toBe(1_497_000n);
+
+      const raw = innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [WALLET_ADDRESS, pda.toBase58()],
+          data: rawCreateData(1_497_000n, program),
+        },
+      ]);
+      expect(verifySimulatedInnerInstructions({ ...base, groups: raw }).ok).toBe(true);
+    }
+  });
+
+  it("still fails closed for wrong owner, non-wallet-derived PDA, wrong payer, and oversize lamports", () => {
+    const pda = volumeAccumulatorPda(WALLET, PUMP_AMM_PROGRAM);
+    const createWith = (args: {
+      readonly source?: PublicKey;
+      readonly account?: PublicKey;
+      readonly owner?: PublicKey;
+      readonly lamports?: number;
+    }) =>
+      innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [(args.source ?? WALLET).toBase58(), (args.account ?? pda).toBase58()],
+          parsed: {
+            type: "createAccount",
+            info: {
+              source: (args.source ?? WALLET).toBase58(),
+              account: (args.account ?? pda).toBase58(),
+              lamports: args.lamports ?? 1_497_000,
+              owner: (args.owner ?? PUMP_AMM_PROGRAM).toBase58(),
+            },
+          },
+        },
+      ]);
+
+    expect(
+      verifySimulatedInnerInstructions({ ...base, groups: createWith({ owner: ATTACKER }) }).ok,
+    ).toBe(false);
+    expect(
+      verifySimulatedInnerInstructions({
+        ...base,
+        groups: createWith({ owner: TOKEN_PROGRAM_ID }),
+      }).ok,
+    ).toBe(false);
+    expect(
+      verifySimulatedInnerInstructions({
+        ...base,
+        groups: createWith({ account: volumeAccumulatorPda(ATTACKER, PUMP_AMM_PROGRAM) }),
+      }).ok,
+    ).toBe(false);
+    expect(
+      verifySimulatedInnerInstructions({ ...base, groups: createWith({ source: ATTACKER }) }).ok,
+    ).toBe(false);
+    expect(
+      verifySimulatedInnerInstructions({ ...base, groups: createWith({ lamports: 10_000_001 }) })
+        .ok,
+    ).toBe(false);
+  });
+
+  it("credits only verified wallet-paid rent in verifySimulatedSwapDeltas for Token -> SOL swaps", () => {
+    const pda = volumeAccumulatorPda(WALLET, PUMP_AMM_PROGRAM);
+    const rent = 1_497_000n;
+    const groups = innerGroup([
+      {
+        programId: SystemProgram.programId.toBase58(),
+        accounts: [WALLET_ADDRESS, pda.toBase58()],
+        parsed: {
+          type: "createAccount",
+          info: {
+            source: WALLET_ADDRESS,
+            account: pda.toBase58(),
+            lamports: Number(rent),
+            owner: PUMP_AMM_PROGRAM.toBase58(),
+          },
+        },
+      },
+    ]);
+    const inner = verifySimulatedInnerInstructions({ ...base, groups });
+    expect(inner.ok).toBe(true);
+    expect(inner.verifiedRentOutlayLamports).toBe(rent);
+
+    const fee = 5_000n;
+    const minOut = 1_000_000n;
+    const pre = 5_000_000_000n;
+    const post = pre - fee - rent + minOut;
+    const metadata = {
+      preBalances: [Number(pre)],
+      postBalances: [Number(post)],
+      fee: Number(fee),
+    };
+    const deltaBase = {
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000n,
+      minimumOutAmountAtomic: minOut,
+      metadata,
+    };
+    expect(verifySimulatedSwapDeltas(deltaBase).ok).toBe(false);
+    expect(
+      verifySimulatedSwapDeltas({
+        ...deltaBase,
+        verifiedRentOutlayLamports: inner.verifiedRentOutlayLamports,
+      }).ok,
+    ).toBe(true);
+
+    // Hostile: unverified rent (no createAccount verification) is never credited,
+    // and a 1-lamport shortfall still fails even with a verified rent credit.
+    expect(
+      verifySimulatedSwapDeltas({
+        ...deltaBase,
+        metadata: { ...metadata, postBalances: [Number(post - 1n)] },
+        verifiedRentOutlayLamports: rent,
+      }).ok,
+    ).toBe(false);
+  });
+});
+
 // ─── Adapter wiring: ALT fetch at prepare, inner instructions at simulate ────
 
 function makeAdapterLayer(): Layer.Layer<AdapterService, never, never> {

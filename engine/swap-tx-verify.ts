@@ -66,6 +66,27 @@ const COMPUTE_BUDGET_SET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4;
 
 const ADDRESS_LOOKUP_TABLE_PROGRAM_ID = "AddressLookupTab1e1111111111111111111111111";
 
+/** Pump.fun / PumpSwap initialize a wallet-bound user_volume_accumulator PDA
+ *  via a CPI System createAccount funded by the wallet during a swap. Only
+ *  the exact PDA derived from this wallet for one of these programs is
+ *  allowed, and only when it is owned by that program. */
+const PUMP_USER_VOLUME_ACCUMULATOR_SEED = Buffer.from("user_volume_accumulator");
+const PUMP_USER_VOLUME_ACCUMULATOR_PROGRAMS: ReadonlyArray<PublicKey> = [
+  new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"), // pump.fun AMM
+  new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"), // pump.fun
+];
+
+function pumpUserVolumeAccumulatorProgram(account: PublicKey, wallet: PublicKey): PublicKey | null {
+  for (const programId of PUMP_USER_VOLUME_ACCUMULATOR_PROGRAMS) {
+    const [pda] = PublicKey.findProgramAddressSync(
+      [PUMP_USER_VOLUME_ACCUMULATOR_SEED, wallet.toBuffer()],
+      programId,
+    );
+    if (pda.equals(account)) return programId;
+  }
+  return null;
+}
+
 /**
  * Curated allowlist of programs a legitimate Jupiter swap transaction may
  * target: Jupiter's aggregator, SPL Token/Token-2022 + associated token
@@ -749,11 +770,20 @@ interface VerifySimulatedSwapDeltasInput {
   /** When true, missing/partial simulation metadata (and a run where no delta
    *  could be evaluated) fails closed instead of acting as a no-op. */
   readonly requireComplete?: boolean | undefined;
+  /** Wallet-paid rent outlays already verified by the inner-instruction check
+   *  (wallet-bound ATA or user_volume_accumulator PDA createAccount CPIs).
+   *  Credited back when measuring the wallet's native SOL delta. */
+  readonly verifiedRentOutlayLamports?: bigint | undefined;
 }
 
 interface SimulatedSwapDeltaVerification {
   readonly ok: boolean;
   readonly reasons: ReadonlyArray<string>;
+}
+
+interface SimulatedSwapInnerVerification extends SimulatedSwapDeltaVerification {
+  /** Wallet-paid rent for wallet-bound accounts proven by verified createAccount CPIs. */
+  readonly verifiedRentOutlayLamports: bigint;
 }
 
 function parseTokenAmount(entry: SimulatedTokenBalanceLike): bigint | null {
@@ -877,6 +907,10 @@ export function verifySimulatedSwapDeltas(
   const reasons: string[] = [];
   const { metadata } = input;
   const requireComplete = input.requireComplete === true;
+  const verifiedRent =
+    input.verifiedRentOutlayLamports !== undefined && input.verifiedRentOutlayLamports > 0n
+      ? input.verifiedRentOutlayLamports
+      : 0n;
   const walletIndex = input.walletAccountIndex ?? 0;
   const solInvolved = input.inputMint === SOL_MINT || input.outputMint === SOL_MINT;
   const hasNativeBalances =
@@ -910,7 +944,7 @@ export function verifySimulatedSwapDeltas(
     } else if (input.inputMint === SOL_MINT) {
       const preLamports = BigInt(Math.trunc(pre));
       const postLamports = BigInt(Math.trunc(post));
-      const spent = preLamports - postLamports - feeAtomic;
+      const spent = preLamports - postLamports - feeAtomic - verifiedRent;
       evaluated = true;
       if (spent > input.expectedInputAtomic) {
         reasons.push(
@@ -920,7 +954,7 @@ export function verifySimulatedSwapDeltas(
     } else if (input.outputMint === SOL_MINT) {
       const preLamports = BigInt(Math.trunc(pre));
       const postLamports = BigInt(Math.trunc(post));
-      const received = postLamports - preLamports + feeAtomic;
+      const received = postLamports - preLamports + feeAtomic + verifiedRent;
       evaluated = true;
       if (received < input.minimumOutAmountAtomic) {
         reasons.push(
@@ -1341,7 +1375,7 @@ function inspectInnerSystemCreateAccount(args: {
   readonly data: Uint8Array | null;
   readonly policy: TokenTransferPolicy;
   readonly reasons: string[];
-}): void {
+}): bigint | null {
   const { label, accounts, info, data, policy, reasons } = args;
   if (
     data !== null &&
@@ -1349,7 +1383,7 @@ function inspectInnerSystemCreateAccount(args: {
       readU32LE(data) !== SYSTEM_CREATE_ACCOUNT_INSTRUCTION)
   ) {
     reasons.push(`${label}: malformed inner SystemProgram createAccount data`);
-    return;
+    return null;
   }
   const source = pubkeyOrNull(info?.source ?? null) ?? accounts[0] ?? null;
   const created = pubkeyOrNull(info?.account ?? info?.newAccount ?? null) ?? accounts[1] ?? null;
@@ -1362,32 +1396,44 @@ function inspectInnerSystemCreateAccount(args: {
   const lamports = lamportsToBigInt(info?.lamports) ?? (data !== null ? readU64LE(data, 4) : null);
   if (source === null || created === null || owner === null || lamports === null) {
     reasons.push(`${label}: inner SystemProgram createAccount accounts could not be resolved`);
-    return;
+    return null;
   }
   if (!source.equals(policy.wallet)) {
     reasons.push(
       `${label}: inner SystemProgram createAccount payer ${source.toBase58()} is not the wallet`,
     );
-    return;
+    return null;
   }
   const createdKey = created.toBase58();
-  if (!policy.walletAtas.has(createdKey) && !policy.recipientAtas.has(createdKey)) {
-    reasons.push(
-      `${label}: inner SystemProgram createAccount account ${createdKey} is not a wallet/recipient ATA`,
-    );
-    return;
-  }
-  if (!owner.equals(TOKEN_PROGRAM_ID) && !owner.equals(TOKEN_2022_PROGRAM_ID)) {
-    reasons.push(
-      `${label}: inner SystemProgram createAccount owner ${owner.toBase58()} is not SPL Token/Token-2022`,
-    );
-    return;
+  const volumeAccumulatorProgram = pumpUserVolumeAccumulatorProgram(created, policy.wallet);
+  if (volumeAccumulatorProgram !== null) {
+    if (!owner.equals(volumeAccumulatorProgram)) {
+      reasons.push(
+        `${label}: inner SystemProgram createAccount owner ${owner.toBase58()} is not ${volumeAccumulatorProgram.toBase58()}`,
+      );
+      return null;
+    }
+  } else {
+    if (!policy.walletAtas.has(createdKey) && !policy.recipientAtas.has(createdKey)) {
+      reasons.push(
+        `${label}: inner SystemProgram createAccount account ${createdKey} is not a wallet/recipient ATA`,
+      );
+      return null;
+    }
+    if (!owner.equals(TOKEN_PROGRAM_ID) && !owner.equals(TOKEN_2022_PROGRAM_ID)) {
+      reasons.push(
+        `${label}: inner SystemProgram createAccount owner ${owner.toBase58()} is not SPL Token/Token-2022`,
+      );
+      return null;
+    }
   }
   if (lamports > MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS) {
     reasons.push(
       `${label}: inner SystemProgram createAccount lamports ${lamports.toString()} exceeds bound ${MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS.toString()}`,
     );
+    return null;
   }
+  return lamports;
 }
 
 /**
@@ -1410,15 +1456,16 @@ function inspectInnerSystemCreateAccount(args: {
 // oxlint-disable-next-line complexity -- per-program inner instruction decode (parsed + partially-decoded) with drain accounting.
 export function verifySimulatedInnerInstructions(
   input: VerifySimulatedInnerInstructionsInput,
-): SimulatedSwapDeltaVerification {
+): SimulatedSwapInnerVerification {
   const reasons: string[] = [];
+  let verifiedRentOutlayLamports = 0n;
   let wallet: PublicKey | null = null;
   try {
     wallet = new PublicKey(input.walletAddress);
   } catch {
     reasons.push("inner-instruction wallet address is not a valid public key");
   }
-  if (wallet === null) return { ok: false, reasons };
+  if (wallet === null) return { ok: false, reasons, verifiedRentOutlayLamports };
   // The swap's own endpoints are never route intermediates: a direct caller
   // that passes inputMint/outputMint in `routeIntermediateMints` must not
   // reclassify them into the intermediate hop branch, where the quoted
@@ -1443,7 +1490,7 @@ export function verifySimulatedInnerInstructions(
     recipient: parseOptionalPolicyPubkey(input.recipient, "recipient", reasons),
     routeIntermediateMints,
   });
-  if (reasons.length > 0) return { ok: false, reasons };
+  if (reasons.length > 0) return { ok: false, reasons, verifiedRentOutlayLamports };
   const context: InnerTransferContext = {
     policy,
     inputMint: input.inputMint,
@@ -1570,7 +1617,7 @@ export function verifySimulatedInnerInstructions(
             data !== null &&
             readU32LE(data) === SYSTEM_CREATE_ACCOUNT_INSTRUCTION);
         if (isCreateAccount) {
-          inspectInnerSystemCreateAccount({
+          const verifiedRent = inspectInnerSystemCreateAccount({
             label,
             accounts,
             info,
@@ -1578,6 +1625,7 @@ export function verifySimulatedInnerInstructions(
             policy,
             reasons,
           });
+          if (verifiedRent !== null) verifiedRentOutlayLamports += verifiedRent;
           continue;
         }
         const synthData =
@@ -1684,5 +1732,5 @@ export function verifySimulatedInnerInstructions(
       );
     }
   }
-  return { ok: reasons.length === 0, reasons };
+  return { ok: reasons.length === 0, reasons, verifiedRentOutlayLamports };
 }

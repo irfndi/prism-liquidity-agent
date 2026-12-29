@@ -759,6 +759,29 @@ function checkSimulation(args: {
   readonly violations: JupiterV2Violation[];
 }): void {
   const { input, wallet, maxPriorityFeeLamports, violations } = args;
+  let verifiedRentOutlayLamports = 0n;
+  if (input.innerInstructions !== undefined) {
+    const inner = verifySimulatedInnerInstructions({
+      walletAddress: wallet.toBase58(),
+      inputMint: input.inputMint,
+      outputMint: input.outputMint,
+      expectedInputAtomic: input.inAmountAtomic,
+      minimumOutAmountAtomic: input.minimumOutAmountAtomic,
+      groups: input.innerInstructions,
+      allowedTransferDestinations:
+        input.feeAccount !== null && input.feeAccount !== undefined
+          ? [input.feeAccount]
+          : undefined,
+      recipient:
+        input.recipient !== null && input.recipient !== undefined ? input.recipient : undefined,
+      routeIntermediateMints: input.routeIntermediateMints,
+      routeIntermediateAtomicBudget: input.routeIntermediateAtomicBudget,
+    });
+    verifiedRentOutlayLamports = inner.verifiedRentOutlayLamports;
+    for (const reason of inner.reasons) {
+      addViolation(violations, "simulation_delta_mismatch", reason);
+    }
+  }
   const metadata = input.simulation;
   if (metadata === undefined || metadata === null) {
     if (input.requireSimulation === true) {
@@ -778,6 +801,7 @@ function checkSimulation(args: {
       metadata,
       walletAccountIndex: input.walletAccountIndex,
       requireComplete: input.requireSimulation === true,
+      verifiedRentOutlayLamports,
     });
     for (const reason of deltas.reasons) {
       addViolation(violations, "simulation_delta_mismatch", reason);
@@ -810,7 +834,8 @@ function checkSimulation(args: {
           Number.isFinite(rentRaw) && rentRaw >= 0
             ? BigInt(Math.floor(rentRaw))
             : DEFAULT_SOL_RENT_BOUND_LAMPORTS;
-        const allowedOutflow = inputSol + maxPriorityFeeLamports + rentBound;
+        const allowedOutflow =
+          inputSol + maxPriorityFeeLamports + rentBound + verifiedRentOutlayLamports;
         if (nativeOutflow > allowedOutflow) {
           addViolation(
             violations,
@@ -819,27 +844,6 @@ function checkSimulation(args: {
           );
         }
       }
-    }
-  }
-  if (input.innerInstructions !== undefined) {
-    const inner = verifySimulatedInnerInstructions({
-      walletAddress: wallet.toBase58(),
-      inputMint: input.inputMint,
-      outputMint: input.outputMint,
-      expectedInputAtomic: input.inAmountAtomic,
-      minimumOutAmountAtomic: input.minimumOutAmountAtomic,
-      groups: input.innerInstructions,
-      allowedTransferDestinations:
-        input.feeAccount !== null && input.feeAccount !== undefined
-          ? [input.feeAccount]
-          : undefined,
-      recipient:
-        input.recipient !== null && input.recipient !== undefined ? input.recipient : undefined,
-      routeIntermediateMints: input.routeIntermediateMints,
-      routeIntermediateAtomicBudget: input.routeIntermediateAtomicBudget,
-    });
-    for (const reason of inner.reasons) {
-      addViolation(violations, "simulation_delta_mismatch", reason);
     }
   }
 }
