@@ -20,6 +20,7 @@ import {
   signedTransactionSignature,
 } from "../../swap-output.js";
 import {
+  collectClosedTokenAccounts,
   verifyRemoteSwapTransaction,
   verifySimulatedInnerInstructions,
   verifySimulatedSwapDeltas,
@@ -1158,6 +1159,45 @@ export function createSwaps(
         }> | null;
         readonly fee?: number | null;
       };
+      // Inner instructions are the simulation evidence standard Solana RPC
+      // actually returns (pre/post token balances are not part of the
+      // simulateTransaction response), so they are mandatory here: decode
+      // every CPI the simulation executed and bound wallet-token movement
+      // to the quoted input. Absent/malformed inner instructions fail
+      // closed rather than submitting unverified.
+      const accountKeys = yield* simulatedAccountKeys(simulationTransaction);
+      const innerGroups = normalizeSimulatedInnerGroups(
+        simulation.value.innerInstructions ?? null,
+        accountKeys,
+      );
+      const closedTokenAccounts = collectClosedTokenAccounts(
+        simulationTransaction.message.compiledInstructions.map((instruction) => ({
+          programId:
+            accountKeys[instruction.programIdIndex] === undefined
+              ? null
+              : new PublicKey(accountKeys[instruction.programIdIndex]!),
+          accounts: instruction.accountKeyIndexes.map((accountIndex) =>
+            accountKeys[accountIndex] === undefined
+              ? null
+              : new PublicKey(accountKeys[accountIndex]!),
+          ),
+          data: instruction.data,
+        })),
+      );
+      const innerCheck =
+        innerGroups === null
+          ? null
+          : verifySimulatedInnerInstructions({
+              walletAddress: activeWallet.publicKey.toBase58(),
+              inputMint: prepared.quote.request.inputMint,
+              outputMint: prepared.quote.request.outputMint,
+              expectedInputAtomic: prepared.quote.request.amountAtomic,
+              minimumOutAmountAtomic: prepared.quote.minimumOutAmountAtomic,
+              groups: innerGroups,
+              routeIntermediateMints: prepared.quote.routeIntermediateMints,
+              routeIntermediateAtomicBudget: prepared.quote.routeIntermediateSpendAtomic,
+              closedTokenAccounts,
+            });
       const deltaCheck = verifySimulatedSwapDeltas({
         walletAddress: activeWallet.publicKey.toBase58(),
         inputMint: prepared.quote.request.inputMint,
@@ -1171,6 +1211,7 @@ export function createSwaps(
           postTokenBalances: simulatedValue.postTokenBalances ?? null,
           fee: simulatedValue.fee ?? null,
         },
+        verifiedRentOutlayLamports: innerCheck?.verifiedRentOutlayLamports,
       });
       if (!deltaCheck.ok) {
         return yield* Effect.fail(
@@ -1181,18 +1222,7 @@ export function createSwaps(
           ),
         );
       }
-      // Inner instructions are the simulation evidence standard Solana RPC
-      // actually returns (pre/post token balances are not part of the
-      // simulateTransaction response), so they are mandatory here: decode
-      // every CPI the simulation executed and bound wallet-token movement
-      // to the quoted input. Absent/malformed inner instructions fail
-      // closed rather than submitting unverified.
-      const accountKeys = yield* simulatedAccountKeys(simulationTransaction);
-      const innerGroups = normalizeSimulatedInnerGroups(
-        simulation.value.innerInstructions ?? null,
-        accountKeys,
-      );
-      if (innerGroups === null) {
+      if (innerGroups === null || innerCheck === null) {
         return yield* Effect.fail(
           swapValidationError(
             "simulate",
@@ -1201,16 +1231,6 @@ export function createSwaps(
           ),
         );
       }
-      const innerCheck = verifySimulatedInnerInstructions({
-        walletAddress: activeWallet.publicKey.toBase58(),
-        inputMint: prepared.quote.request.inputMint,
-        outputMint: prepared.quote.request.outputMint,
-        expectedInputAtomic: prepared.quote.request.amountAtomic,
-        minimumOutAmountAtomic: prepared.quote.minimumOutAmountAtomic,
-        groups: innerGroups,
-        routeIntermediateMints: prepared.quote.routeIntermediateMints,
-        routeIntermediateAtomicBudget: prepared.quote.routeIntermediateSpendAtomic,
-      });
       if (!innerCheck.ok) {
         return yield* Effect.fail(
           swapValidationError(

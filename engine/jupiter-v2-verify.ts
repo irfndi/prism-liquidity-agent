@@ -13,6 +13,7 @@ import { parseJupiterV2ExpireAtMs } from "./jupiter-v2-schemas.js";
 import { MAX_TRANSACTION_COMPUTE_UNITS } from "./tx-priority.js";
 import {
   ALLOWED_SWAP_PROGRAM_IDS,
+  collectClosedTokenAccounts,
   verifyRemoteSwapTransaction,
   verifySimulatedInnerInstructions,
   verifySimulatedSwapDeltas,
@@ -756,10 +757,31 @@ function checkSimulation(args: {
   readonly input: VerifyJupiterV2TransactionInput;
   readonly wallet: PublicKey;
   readonly maxPriorityFeeLamports: bigint;
+  readonly closedTokenAccounts: ReadonlyArray<string>;
   readonly violations: JupiterV2Violation[];
 }): void {
-  const { input, wallet, maxPriorityFeeLamports, violations } = args;
+  const { input, wallet, maxPriorityFeeLamports, closedTokenAccounts, violations } = args;
   const metadata = input.simulation;
+  const inner =
+    input.innerInstructions !== undefined
+      ? verifySimulatedInnerInstructions({
+          walletAddress: wallet.toBase58(),
+          inputMint: input.inputMint,
+          outputMint: input.outputMint,
+          expectedInputAtomic: input.inAmountAtomic,
+          minimumOutAmountAtomic: input.minimumOutAmountAtomic,
+          groups: input.innerInstructions,
+          allowedTransferDestinations:
+            input.feeAccount !== null && input.feeAccount !== undefined
+              ? [input.feeAccount]
+              : undefined,
+          recipient:
+            input.recipient !== null && input.recipient !== undefined ? input.recipient : undefined,
+          routeIntermediateMints: input.routeIntermediateMints,
+          routeIntermediateAtomicBudget: input.routeIntermediateAtomicBudget,
+          closedTokenAccounts,
+        })
+      : null;
   if (metadata === undefined || metadata === null) {
     if (input.requireSimulation === true) {
       addViolation(
@@ -778,6 +800,7 @@ function checkSimulation(args: {
       metadata,
       walletAccountIndex: input.walletAccountIndex,
       requireComplete: input.requireSimulation === true,
+      verifiedRentOutlayLamports: inner?.verifiedRentOutlayLamports,
     });
     for (const reason of deltas.reasons) {
       addViolation(violations, "simulation_delta_mismatch", reason);
@@ -821,23 +844,7 @@ function checkSimulation(args: {
       }
     }
   }
-  if (input.innerInstructions !== undefined) {
-    const inner = verifySimulatedInnerInstructions({
-      walletAddress: wallet.toBase58(),
-      inputMint: input.inputMint,
-      outputMint: input.outputMint,
-      expectedInputAtomic: input.inAmountAtomic,
-      minimumOutAmountAtomic: input.minimumOutAmountAtomic,
-      groups: input.innerInstructions,
-      allowedTransferDestinations:
-        input.feeAccount !== null && input.feeAccount !== undefined
-          ? [input.feeAccount]
-          : undefined,
-      recipient:
-        input.recipient !== null && input.recipient !== undefined ? input.recipient : undefined,
-      routeIntermediateMints: input.routeIntermediateMints,
-      routeIntermediateAtomicBudget: input.routeIntermediateAtomicBudget,
-    });
+  if (inner !== null) {
     for (const reason of inner.reasons) {
       addViolation(violations, "simulation_delta_mismatch", reason);
     }
@@ -1052,6 +1059,7 @@ export function verifyJupiterV2Transaction(
       input,
       wallet,
       maxPriorityFeeLamports: caps.maxPriorityFeeLamports,
+      closedTokenAccounts: collectClosedTokenAccounts(instructions),
       violations,
     });
     return { ok: violations.length === 0, violations };

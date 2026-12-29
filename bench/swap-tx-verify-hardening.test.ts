@@ -1927,6 +1927,283 @@ describe("multi-hop route intermediate inner transfers", () => {
   });
 });
 
+// ─── Wallet-owned ATA rent vs Token->SOL minimum-out (#1239) ────────────────
+
+const ATA_RENT_LAMPORTS = 754_475n;
+
+function parsedCreateAccount(args: {
+  readonly account: PublicKey;
+  readonly lamports: bigint;
+  readonly owner?: PublicKey;
+}): SimulatedInnerGroupLike["instructions"][number] {
+  return {
+    programId: SystemProgram.programId.toBase58(),
+    accounts: [WALLET_ADDRESS, args.account.toBase58()],
+    parsed: {
+      type: "createAccount",
+      info: {
+        source: WALLET_ADDRESS,
+        account: args.account.toBase58(),
+        lamports: Number(args.lamports),
+        owner: (args.owner ?? TOKEN_2022_PROGRAM_ID).toBase58(),
+      },
+    },
+  };
+}
+
+function parsedSystemTransfer(
+  source: PublicKey,
+  destination: PublicKey,
+  lamports: bigint,
+): SimulatedInnerGroupLike["instructions"][number] {
+  return {
+    programId: SystemProgram.programId.toBase58(),
+    accounts: [source.toBase58(), destination.toBase58()],
+    parsed: {
+      type: "transfer",
+      info: {
+        source: source.toBase58(),
+        destination: destination.toBase58(),
+        lamports: Number(lamports),
+      },
+    },
+  };
+}
+
+describe("Token->SOL swap rent outlay accounting (#1239)", () => {
+  const solMint = new PublicKey(SOL_MINT);
+  const pumpAta = getAssociatedTokenAddressSync(PUMP_MINT, WALLET, false, TOKEN_2022_PROGRAM_ID);
+  const sharedAta = getAssociatedTokenAddressSync(
+    SHARED_INTERMEDIATE_MINT,
+    WALLET,
+    false,
+    TOKEN_2022_PROGRAM_ID,
+  );
+  const route = {
+    walletAddress: WALLET_ADDRESS,
+    inputMint: INPUT_MINT.toBase58(),
+    outputMint: SOL_MINT,
+    expectedInputAtomic: 1_000n,
+    minimumOutAmountAtomic: 1_000_000n,
+    routeIntermediateMints: [PUMP_MINT.toBase58(), SHARED_INTERMEDIATE_MINT.toBase58()],
+  };
+  const fee = 5_000;
+  const pre = 10_000_000;
+  const swapInner = (creates: ReadonlyArray<SimulatedInnerGroupLike["instructions"][number]>) =>
+    innerGroup([
+      ...creates,
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "1000",
+      }),
+      parsedTransferChecked({
+        source: VAULT,
+        mint: solMint,
+        destination: walletWsolAta,
+        authority: VAULT,
+        amount: "1000000",
+      }),
+    ]);
+
+  it("credits verified wallet-owned ATA creation rent against Token->SOL output", () => {
+    for (const [label, accounts, rent] of [
+      ["one ATA", [pumpAta], ATA_RENT_LAMPORTS],
+      ["two ATAs", [pumpAta, sharedAta], ATA_RENT_LAMPORTS * 2n],
+    ] as const) {
+      const groups = swapInner(
+        accounts.map((account) => parsedCreateAccount({ account, lamports: ATA_RENT_LAMPORTS })),
+      );
+      const inner = verifySimulatedInnerInstructions({ ...route, groups });
+      expect(inner.ok, `${label}: ${inner.reasons.join("; ")}`).toBe(true);
+      expect(inner.verifiedRentOutlayLamports, label).toBe(rent);
+      const metadata = {
+        preBalances: [pre],
+        postBalances: [pre - Number(rent) - fee + 1_000_000],
+        fee,
+      };
+      const withoutCredit = verifySimulatedSwapDeltas({
+        walletAddress: WALLET_ADDRESS,
+        inputMint: INPUT_MINT.toBase58(),
+        outputMint: SOL_MINT,
+        expectedInputAtomic: 1_000n,
+        minimumOutAmountAtomic: 1_000_000n,
+        metadata,
+      });
+      expect(withoutCredit.ok, label).toBe(false);
+      const withCredit = verifySimulatedSwapDeltas({
+        walletAddress: WALLET_ADDRESS,
+        inputMint: INPUT_MINT.toBase58(),
+        outputMint: SOL_MINT,
+        expectedInputAtomic: 1_000n,
+        minimumOutAmountAtomic: 1_000_000n,
+        metadata,
+        verifiedRentOutlayLamports: inner.verifiedRentOutlayLamports,
+      });
+      expect(withCredit.ok, `${label}: ${withCredit.reasons.join("; ")}`).toBe(true);
+    }
+  });
+
+  it("still fails closed when the swap under-delivers actual output", () => {
+    const groups = swapInner([
+      parsedCreateAccount({ account: pumpAta, lamports: ATA_RENT_LAMPORTS }),
+    ]);
+    const inner = verifySimulatedInnerInstructions({ ...route, groups });
+    expect(inner.ok).toBe(true);
+    const underDelivered = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000n,
+      minimumOutAmountAtomic: 1_000_001n,
+      metadata: {
+        preBalances: [pre],
+        postBalances: [pre - Number(ATA_RENT_LAMPORTS) - fee + 1_000_000],
+        fee,
+      },
+      verifiedRentOutlayLamports: inner.verifiedRentOutlayLamports,
+    });
+    expect(underDelivered.ok).toBe(false);
+    expect(underDelivered.reasons.join(" ").toLowerCase()).toContain("minimumoutamountatomic");
+  });
+
+  it("never credits rent for an attacker or recipient account nor allows a hostile SOL siphon", () => {
+    const attackerAccount = Keypair.generate().publicKey;
+    const hostileCreate = swapInner([
+      parsedCreateAccount({ account: attackerAccount, lamports: ATA_RENT_LAMPORTS }),
+    ]);
+    const hostileCreateResult = verifySimulatedInnerInstructions({
+      ...route,
+      groups: hostileCreate,
+    });
+    expect(hostileCreateResult.ok).toBe(false);
+    expect(hostileCreateResult.reasons.join(" ")).toContain("not a wallet/recipient ATA");
+    expect(hostileCreateResult.verifiedRentOutlayLamports).toBe(0n);
+
+    const recipient = Keypair.generate().publicKey;
+    const recipientAta = getAssociatedTokenAddressSync(
+      INPUT_MINT,
+      recipient,
+      false,
+      TOKEN_2022_PROGRAM_ID,
+    );
+    const recipientCreate = verifySimulatedInnerInstructions({
+      ...route,
+      recipient: recipient.toBase58(),
+      groups: swapInner([
+        parsedCreateAccount({ account: recipientAta, lamports: ATA_RENT_LAMPORTS }),
+      ]),
+    });
+    expect(recipientCreate.ok, recipientCreate.reasons.join("; ")).toBe(true);
+    expect(recipientCreate.verifiedRentOutlayLamports).toBe(0n);
+
+    const siphon = verifySimulatedInnerInstructions({
+      ...route,
+      groups: swapInner([parsedSystemTransfer(WALLET, ATTACKER, ATA_RENT_LAMPORTS)]),
+    });
+    expect(siphon.ok).toBe(false);
+    expect(siphon.reasons.join(" ")).toContain("unauthorized SystemProgram.transfer");
+
+    const post = pre - Number(ATA_RENT_LAMPORTS) - fee - 500_000 + 1_000_000;
+    const delta = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000n,
+      minimumOutAmountAtomic: 1_000_000n,
+      metadata: { preBalances: [pre], postBalances: [post], fee },
+      verifiedRentOutlayLamports: ATA_RENT_LAMPORTS,
+    });
+    expect(delta.ok).toBe(false);
+  });
+
+  it("does not credit rent for an ATA created and closed in the same transaction", () => {
+    const closePump = {
+      programId: TOKEN_2022_PROGRAM_ID.toBase58(),
+      accounts: [pumpAta, WALLET, WALLET].map((key) => key.toBase58()),
+      parsed: {
+        type: "closeAccount",
+        info: {
+          account: pumpAta.toBase58(),
+          destination: WALLET_ADDRESS,
+          owner: WALLET_ADDRESS,
+        },
+      },
+    };
+    const innerClose = verifySimulatedInnerInstructions({
+      ...route,
+      groups: swapInner([
+        parsedCreateAccount({ account: pumpAta, lamports: ATA_RENT_LAMPORTS }),
+        closePump,
+      ]),
+    });
+    expect(innerClose.ok, innerClose.reasons.join("; ")).toBe(true);
+    expect(innerClose.verifiedRentOutlayLamports).toBe(0n);
+
+    const topLevelClose = verifySimulatedInnerInstructions({
+      ...route,
+      closedTokenAccounts: [pumpAta.toBase58()],
+      groups: swapInner([parsedCreateAccount({ account: pumpAta, lamports: ATA_RENT_LAMPORTS })]),
+    });
+    expect(topLevelClose.ok).toBe(true);
+    expect(topLevelClose.verifiedRentOutlayLamports).toBe(0n);
+
+    const partiallyClosed = verifySimulatedInnerInstructions({
+      ...route,
+      closedTokenAccounts: [pumpAta.toBase58()],
+      groups: swapInner([
+        parsedCreateAccount({ account: pumpAta, lamports: ATA_RENT_LAMPORTS }),
+        parsedCreateAccount({ account: sharedAta, lamports: ATA_RENT_LAMPORTS }),
+      ]),
+    });
+    expect(partiallyClosed.ok).toBe(true);
+    expect(partiallyClosed.verifiedRentOutlayLamports).toBe(ATA_RENT_LAMPORTS);
+
+    // Refunded rent is already in the post balance, so a permitted 500k SOL
+    // debit cannot be hidden behind a phantom rent credit.
+    const post = pre + 1_000_000 - 500_000 - fee;
+    const delta = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000n,
+      minimumOutAmountAtomic: 1_000_000n,
+      metadata: { preBalances: [pre], postBalances: [post], fee },
+      verifiedRentOutlayLamports: innerClose.verifiedRentOutlayLamports,
+    });
+    expect(delta.ok).toBe(false);
+    expect(delta.reasons.join(" ").toLowerCase()).toContain("minimumoutamountatomic");
+  });
+
+  it("wires verified rent through the Jupiter V2 simulation check", () => {
+    const created = createIntermediateAta(WALLET, PUMP_MINT, TOKEN_2022_PROGRAM_ID);
+    const groups = swapInner([
+      parsedCreateAccount({ account: pumpAta, lamports: ATA_RENT_LAMPORTS }),
+    ]);
+    const result = verifyJupiterV2Transaction({
+      wallet: WALLET,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      inAmountAtomic: 1_000n,
+      minimumOutAmountAtomic: 1_000_000n,
+      maxPriorityFeeLamports: 500_000,
+      transaction: legacyTx([created.instruction]),
+      routeIntermediateMints: [PUMP_MINT.toBase58()],
+      simulation: {
+        preBalances: [pre],
+        postBalances: [pre - Number(ATA_RENT_LAMPORTS) - fee + 1_000_000],
+        fee,
+      },
+      innerInstructions: groups,
+    });
+    expect(result.ok, result.violations.map((violation) => violation.message).join("; ")).toBe(
+      true,
+    );
+  });
+});
+
 // ─── Route endpoints are never intermediate hops ────────────────────────────
 //
 // `verifySimulatedInnerInstructions` is a direct-caller API: nothing stops a
