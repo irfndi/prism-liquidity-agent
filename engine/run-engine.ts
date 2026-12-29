@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { program, buildLayer } from "./program.js";
-import { ConfigService, ConfigLive, type AppConfig } from "./config-service.js";
+import { loadEngineConfig, type AppConfig } from "./config-service.js";
 import { requestConfigReload } from "./config/hot-reload.js";
 import { diagnoseEntryCapConflicts, formatEntryCapConflict } from "./config-conflicts.js";
 import {
@@ -188,7 +188,7 @@ function ensureError(cause: unknown): Error {
   return new Error(String(cause));
 }
 
-export function runEngine(): Promise<void> {
+export async function runEngine(): Promise<void> {
   errorReporter.setAppVersion(getCurrentVersion());
 
   const logger = createLogger("run-engine");
@@ -225,11 +225,7 @@ export function runEngine(): Promise<void> {
 
   let config: AppConfig;
   try {
-    config = Effect.runSync(
-      Effect.gen(function* () {
-        return yield* ConfigService;
-      }).pipe(Effect.provide(ConfigLive)),
-    );
+    config = await loadEngineConfig();
   } catch (err) {
     // Config defects (e.g. malformed WATCHLIST_POOLS) die here as raw
     // Effect stacks; name the value, the file to fix, and the checker.
