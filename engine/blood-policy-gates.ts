@@ -219,7 +219,9 @@ export async function activeDepthCapUsdKernel(
   if (!Number.isSafeInteger(outcome.value) || outcome.value < 0) return null;
   if (outcome.value === 0) return 0;
   const capUsd = outcome.value / 100;
-  return Number.isFinite(capUsd) && capUsd > 0 ? capUsd : null;
+  const exactCap = activeBandDepthUsd * fraction;
+  const clamped = Math.min(capUsd, exactCap);
+  return Number.isFinite(clamped) && clamped >= 0 ? clamped : null;
 }
 
 const entryRangeRowSchema = z

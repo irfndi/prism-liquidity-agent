@@ -1155,7 +1155,9 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // untouched; a cap below the minimum ticket is then skipped by
       // [min-ticket] below (capacity-style, never raised to meet the floor).
       function capEntrySizeToActiveBandDepth(): Effect.Effect<
-        { readonly preCapSizeUsd: number; readonly cappedSizeUsd: number } | null,
+        | { readonly done: true }
+        | { readonly preCapSizeUsd: number; readonly cappedSizeUsd: number }
+        | null,
         never
       > {
         return Effect.gen(function* () {
@@ -1181,6 +1183,39 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             () => null,
           );
           if (capUsd === null || !(capUsd < sizeUsd)) return null;
+          if (capUsd === 0) {
+            const reason = `[active-depth] active-band depth cap $0.00 = ${(fraction * 100).toFixed(1)}% of active-band depth $${depthUsd.toFixed(2)} — ENTER skipped (capacity-style; zero-capable ticket not raised)`;
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
+                poolAddress: frame.poolAddress,
+                action: "ENTER",
+                confidence: decision.confidence,
+                reasoning: reason,
+                metrics: frame.metrics,
+                riskResult: { approved: false, reason },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* rt.memory
+              .upsert({
+                category: "warning",
+                content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+                poolAddress: frame.poolAddress,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* finalizeAppliedProposalOrBlock(
+              rt.db,
+              unconsumedBlockedProposalSet(rt),
+              appliedQueuedProposalId,
+              false,
+              decision.action,
+            );
+            frame.finalDecisions.push(decision);
+            return { done: true };
+          }
           decision.positionSizeUsd = capUsd;
           decision.reasoning += ` ([active-depth] size capped to $${capUsd.toFixed(2)} = ${(fraction * 100).toFixed(1)}% of active-band depth $${depthUsd.toFixed(2)})`;
           logger.info("[active-depth] entry size capped to active-band depth share", {
@@ -1195,6 +1230,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       }
 
       const activeDepthCap = yield* capEntrySizeToActiveBandDepth();
+      if (activeDepthCap !== null && "done" in activeDepthCap) return activeDepthCap;
 
       // Thin-stage size throttle: reduce the finalized ENTER size by the
       // configured multiplier; never raised to meet the min ticket (a
@@ -1242,6 +1278,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         return Effect.gen(function* () {
           if (
             activeDepthCap === null ||
+            !("cappedSizeUsd" in activeDepthCap) ||
             !(activeDepthCap.cappedSizeUsd < activeDepthCap.preCapSizeUsd)
           ) {
             return null;

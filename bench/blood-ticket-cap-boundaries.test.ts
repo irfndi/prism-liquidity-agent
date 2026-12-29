@@ -83,6 +83,13 @@ describe("Blood sync-seam boundary projections", () => {
     expect(worker.calls).toBe(0);
   });
 
+  it("never exceeds the configured share of measured depth", async () => {
+    const worker = new SingleResponseWorker(
+      JSON.stringify([{ family: "depth_cap", name: "policy-depth-cap", cents: 1501 }]),
+    );
+    await expect(activeDepthCapUsdKernel(100.066, 0.15, { worker })).resolves.toBe(15.0099);
+  });
+
   it("returns zero for valid zero-cent depth caps instead of uncapped null", async () => {
     const worker = new ScriptedWorker(() => {
       throw new Error("worker must not be called for sub-cent depth");
