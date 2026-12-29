@@ -41,7 +41,6 @@ function parsedInfoFromJson(value: JsonValue | undefined): SimulatedParsedInfoLi
     delegate: isStringValue(value.delegate) ? value.delegate : undefined,
     owner: isStringValue(value.owner) ? value.owner : undefined,
     base: isStringValue(value.base) ? value.base : undefined,
-    seed: isStringValue(value.seed) ? value.seed : undefined,
     amount: isStringValue(value.amount) ? value.amount : undefined,
     lamports: isNumberValue(lamportsRaw) || isStringValue(lamportsRaw) ? lamportsRaw : undefined,
     space: isNumberValue(spaceRaw) || isStringValue(spaceRaw) ? spaceRaw : undefined,

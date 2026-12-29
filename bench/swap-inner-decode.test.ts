@@ -63,6 +63,34 @@ describe("normalizeSimulatedInnerGroups", () => {
     expect(normalized?.[0]?.instructions[0]?.accounts).toEqual([WALLET, NEW_ATA]);
   });
 
+  it("projects parsed createAccount space and drops the unused seed field", () => {
+    const normalized = normalizeSimulatedInnerGroups(
+      group([
+        {
+          program: "system",
+          programId: new PublicKey(SYSTEM_PROGRAM),
+          parsed: {
+            type: "createAccount",
+            info: {
+              source: WALLET,
+              newAccount: NEW_ATA,
+              lamports: 682_375,
+              space: 137,
+              seed: "ignored",
+              owner: SYSTEM_PROGRAM,
+            },
+          },
+        },
+      ]),
+      ACCOUNT_KEYS,
+    );
+
+    const info = normalized?.[0]?.instructions[0]?.parsed?.info;
+    expect(info?.space).toBe(137);
+    expect(info?.lamports).toBe(682_375);
+    expect(info).not.toHaveProperty("seed");
+  });
+
   it("fails closed when an index cannot be resolved", () => {
     // No account keys supplied: the program index itself is unresolvable.
     expect(normalizeSimulatedInnerGroups(group([{ programIdIndex: 9, accounts: [2] }]))).toBeNull();

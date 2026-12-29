@@ -1335,7 +1335,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances,
     });
     expect(inner.ok).toBe(true);
-    expect(inner.verifiedRentLamports).toBe(754_475n);
+    expect(inner.verifiedRentCredit.lamports).toBe(754_475n);
     const delta = verifySimulatedSwapDeltas({
       walletAddress: WALLET_ADDRESS,
       inputMint: INPUT_MINT.toBase58(),
@@ -1343,7 +1343,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       expectedInputAtomic: 1_000_000n,
       minimumOutAmountAtomic: 213_415n,
       metadata: { preBalances: [preWallet, 0], postBalances, fee: 0 },
-      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+      verifiedRentCredit: inner.verifiedRentCredit,
     });
     expect(delta.ok).toBe(true);
   });
@@ -1377,7 +1377,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances,
     });
     expect(inner.ok).toBe(true);
-    expect(inner.verifiedRentLamports).toBe(1_508_950n);
+    expect(inner.verifiedRentCredit.lamports).toBe(1_508_950n);
     const delta = verifySimulatedSwapDeltas({
       walletAddress: WALLET_ADDRESS,
       inputMint: INPUT_MINT.toBase58(),
@@ -1385,7 +1385,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       expectedInputAtomic: 1_000_000n,
       minimumOutAmountAtomic: 2_710_012n,
       metadata: { preBalances: [preWallet, 0, 0], postBalances, fee: 0 },
-      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+      verifiedRentCredit: inner.verifiedRentCredit,
     });
     expect(delta.ok).toBe(true);
   });
@@ -1417,7 +1417,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances: [1_000_000, 754_475],
     });
     expect(raw.ok).toBe(true);
-    expect(raw.verifiedRentLamports).toBe(754_475n);
+    expect(raw.verifiedRentCredit.lamports).toBe(754_475n);
 
     const parsed = verifySimulatedInnerInstructions({
       walletAddress: WALLET_ADDRESS,
@@ -1434,7 +1434,6 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
               source: WALLET_ADDRESS,
               newAccount: walletWsolAta.toBase58(),
               base: WALLET_ADDRESS,
-              seed: "rent",
               lamports: 754_475,
               space: 165,
               owner: TOKEN_PROGRAM_ID.toBase58(),
@@ -1446,7 +1445,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances: [1_000_000, 754_475],
     });
     expect(parsed.ok).toBe(true);
-    expect(parsed.verifiedRentLamports).toBe(754_475n);
+    expect(parsed.verifiedRentCredit.lamports).toBe(754_475n);
   });
 
   it("rejects a hostile System::Transfer of 754,475 lamports to a non-wallet account", () => {
@@ -1473,7 +1472,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances: [1_000_000 - 754_475, 754_475],
     });
     expect(result.ok).toBe(false);
-    expect(result.verifiedRentLamports).toBe(0n);
+    expect(result.verifiedRentCredit.lamports).toBe(0n);
   });
 
   it("never credits an arbitrary System::Transfer as account-creation rent", () => {
@@ -1500,7 +1499,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances: [1_000_000 - 754_475, 754_475],
     });
     expect(result.ok).toBe(false);
-    expect(result.verifiedRentLamports).toBe(0n);
+    expect(result.verifiedRentCredit.lamports).toBe(0n);
   });
 
   it("fails closed on under-delivery even with a legitimate 754,475 ATA create", () => {
@@ -1526,7 +1525,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances,
     });
     expect(inner.ok).toBe(true);
-    expect(inner.verifiedRentLamports).toBe(754_475n);
+    expect(inner.verifiedRentCredit.lamports).toBe(754_475n);
     const delta = verifySimulatedSwapDeltas({
       walletAddress: WALLET_ADDRESS,
       inputMint: INPUT_MINT.toBase58(),
@@ -1534,13 +1533,13 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       expectedInputAtomic: 1_000_000n,
       minimumOutAmountAtomic: 214_488n,
       metadata: { preBalances: [preWallet, 0], postBalances, fee: 0 },
-      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+      verifiedRentCredit: inner.verifiedRentCredit,
     });
     expect(delta.ok).toBe(false);
     expect(delta.reasons.join(" ").toLowerCase()).toContain("minimumoutamountatomic");
   });
 
-  it("rejects negative or over-bound direct verifiedRentLamports", () => {
+  it("rejects forged, negative, or over-bound verified rent credits", () => {
     const metadata = {
       preBalances: [1_000_000],
       postBalances: [1_000_000 + 100],
@@ -1554,12 +1553,65 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       minimumOutAmountAtomic: 100n,
       metadata,
     };
-    const negative = verifySimulatedSwapDeltas({ ...base, verifiedRentLamports: -1n });
+    const forged = verifySimulatedSwapDeltas({
+      ...base,
+      verifiedRentCredit: asNever({ lamports: 100n }),
+    });
+    expect(forged.ok).toBe(false);
+    expect(forged.reasons.join(" ").toLowerCase()).toContain("rent credit");
+
+    // A genuine credit from the inner verifier, mutated at runtime, must still
+    // fail closed on the credit bounds.
+    const genuine = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        parsedCreateAccountInstruction({
+          account: walletWsolAta,
+          lamports: 754_475,
+          owner: TOKEN_PROGRAM_ID,
+          space: 165,
+        }),
+      ]),
+      accountKeys: [WALLET_ADDRESS, walletWsolAta.toBase58()],
+      postBalances: [1_000_000, 754_475],
+    });
+    expect(genuine.ok).toBe(true);
+    expect(genuine.verifiedRentCredit.lamports).toBe(754_475n);
+
+    const negative = verifySimulatedSwapDeltas({
+      ...base,
+      verifiedRentCredit: { ...genuine.verifiedRentCredit, lamports: -1n },
+    });
     expect(negative.ok).toBe(false);
     expect(negative.reasons.join(" ").toLowerCase()).toContain("negative");
-    const oversized = verifySimulatedSwapDeltas({ ...base, verifiedRentLamports: 10_000_001n });
+    const oversized = verifySimulatedSwapDeltas({
+      ...base,
+      verifiedRentCredit: { ...genuine.verifiedRentCredit, lamports: 10_000_001n },
+    });
     expect(oversized.ok).toBe(false);
     expect(oversized.reasons.join(" ").toLowerCase()).toContain("exceeds bound");
+
+    const exactInner = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        parsedCreateAccountInstruction({
+          account: walletWsolAta,
+          lamports: 10_000_000,
+          owner: TOKEN_PROGRAM_ID,
+          space: 165,
+        }),
+      ]),
+      accountKeys: [WALLET_ADDRESS, walletWsolAta.toBase58()],
+      postBalances: [1_000_000, 10_000_000],
+    });
+    expect(exactInner.ok).toBe(true);
+    expect(exactInner.verifiedRentCredit.lamports).toBe(10_000_000n);
     const exactBound = verifySimulatedSwapDeltas({
       ...base,
       metadata: {
@@ -1567,7 +1619,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
         postBalances: [20_000_000 + 100 - 10_000_000],
         fee: 0,
       },
-      verifiedRentLamports: 10_000_000n,
+      verifiedRentCredit: exactInner.verifiedRentCredit,
     });
     expect(exactBound.ok).toBe(true);
   });
@@ -1598,7 +1650,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances,
     });
     expect(inner.ok).toBe(true);
-    expect(inner.verifiedRentLamports).toBe(rent);
+    expect(inner.verifiedRentCredit.lamports).toBe(rent);
     const metadata = {
       preBalances: [preWallet, 0],
       postBalances,
@@ -1626,7 +1678,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       outputMint: OUTPUT_MINT.toBase58(),
       minimumOutAmountAtomic: 980_000n,
       metadata,
-      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+      verifiedRentCredit: inner.verifiedRentCredit,
     };
     expect(verifySimulatedSwapDeltas({ ...base, expectedInputAtomic: swapInput }).ok).toBe(true);
     const excess = verifySimulatedSwapDeltas({
@@ -1663,7 +1715,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
         postBalances,
       });
       expect(inner.ok, programId.toBase58()).toBe(true);
-      expect(inner.verifiedRentLamports, programId.toBase58()).toBe(682_375n);
+      expect(inner.verifiedRentCredit.lamports, programId.toBase58()).toBe(682_375n);
       const delta = verifySimulatedSwapDeltas({
         walletAddress: WALLET_ADDRESS,
         inputMint: INPUT_MINT.toBase58(),
@@ -1671,7 +1723,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
         expectedInputAtomic: 1_000_000n,
         minimumOutAmountAtomic: 500_000n,
         metadata: { preBalances: [preWallet, 0], postBalances, fee: 0 },
-        verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+        verifiedRentCredit: inner.verifiedRentCredit,
       });
       expect(delta.ok, programId.toBase58()).toBe(true);
     }
@@ -1697,7 +1749,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
         postBalances: [4_000_000, 682_375],
       });
       expect(wrongOwnerResult.ok, wrongOwner.toBase58()).toBe(false);
-      expect(wrongOwnerResult.verifiedRentLamports, wrongOwner.toBase58()).toBe(0n);
+      expect(wrongOwnerResult.verifiedRentCredit.lamports, wrongOwner.toBase58()).toBe(0n);
     }
     const arbitrary = Keypair.generate().publicKey;
     const arbitraryResult = verifySimulatedInnerInstructions({
@@ -1717,7 +1769,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances: [4_000_000, 682_375],
     });
     expect(arbitraryResult.ok).toBe(false);
-    expect(arbitraryResult.verifiedRentLamports).toBe(0n);
+    expect(arbitraryResult.verifiedRentCredit.lamports).toBe(0n);
     const oversizedResult = verifySimulatedInnerInstructions({
       walletAddress: WALLET_ADDRESS,
       inputMint: INPUT_MINT.toBase58(),
@@ -1735,7 +1787,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances: [4_000_000, 10_000_001],
     });
     expect(oversizedResult.ok).toBe(false);
-    expect(oversizedResult.verifiedRentLamports).toBe(0n);
+    expect(oversizedResult.verifiedRentCredit.lamports).toBe(0n);
   });
 
   it("does not credit a closed WSOL ATA but credits an open Pump accumulator at the exact boundary", () => {
@@ -1769,7 +1821,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances: postBalancesExact,
     });
     expect(inner.ok).toBe(true);
-    expect(inner.verifiedRentLamports).toBe(682_375n);
+    expect(inner.verifiedRentCredit.lamports).toBe(682_375n);
     const delta = verifySimulatedSwapDeltas({
       walletAddress: WALLET_ADDRESS,
       inputMint: INPUT_MINT.toBase58(),
@@ -1777,7 +1829,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       expectedInputAtomic: 1_000_000n,
       minimumOutAmountAtomic: minOut,
       metadata: { preBalances: [preWallet, 0, 0], postBalances: postBalancesExact, fee: 0 },
-      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+      verifiedRentCredit: inner.verifiedRentCredit,
     });
     expect(delta.ok).toBe(true);
 
@@ -1792,7 +1844,7 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       postBalances: postBalancesShort,
     });
     expect(shortInner.ok).toBe(true);
-    expect(shortInner.verifiedRentLamports).toBe(682_375n);
+    expect(shortInner.verifiedRentCredit.lamports).toBe(682_375n);
     const shortDelta = verifySimulatedSwapDeltas({
       walletAddress: WALLET_ADDRESS,
       inputMint: INPUT_MINT.toBase58(),
@@ -1800,10 +1852,107 @@ describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)
       expectedInputAtomic: 1_000_000n,
       minimumOutAmountAtomic: minOut,
       metadata: { preBalances: [preWallet, 0, 0], postBalances: postBalancesShort, fee: 0 },
-      verifiedRentLamports: shortInner.verifiedRentLamports ?? 0n,
+      verifiedRentCredit: shortInner.verifiedRentCredit,
     });
     expect(shortDelta.ok).toBe(false);
     expect(shortDelta.reasons.join(" ").toLowerCase()).toContain("minimumoutamountatomic");
+  });
+
+  it("rejects aggregate verified rent above the shared bound and returns zero credit", () => {
+    const groups = innerGroup([
+      parsedCreateAccountInstruction({
+        account: walletInputAta,
+        lamports: 6_000_000,
+        owner: TOKEN_PROGRAM_ID,
+        space: 165,
+      }),
+      parsedCreateAccountInstruction({
+        account: walletWsolAta,
+        lamports: 6_000_000,
+        owner: TOKEN_PROGRAM_ID,
+        space: 165,
+      }),
+    ]);
+    const result = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups,
+      accountKeys: [WALLET_ADDRESS, walletInputAta.toBase58(), walletWsolAta.toBase58()],
+      postBalances: [1_000_000, 6_000_000, 6_000_000],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("aggregate bound");
+    expect(result.verifiedRentCredit.lamports).toBe(0n);
+  });
+
+  it("validates the Pump volume accumulator account space (137) when present", () => {
+    const pda = pumpUserVolumeAccumulator(WALLET, PUMPSWAP_PROGRAM_ID);
+    const parsedWrongSpace = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        parsedCreateAccountInstruction({
+          account: pda,
+          lamports: 682_375,
+          owner: PUMPSWAP_PROGRAM_ID,
+          space: 138,
+        }),
+      ]),
+      accountKeys: [WALLET_ADDRESS, pda.toBase58()],
+      postBalances: [4_000_000, 682_375],
+    });
+    expect(parsedWrongSpace.ok).toBe(false);
+    expect(parsedWrongSpace.reasons.join(" ").toLowerCase()).toContain("space");
+    expect(parsedWrongSpace.verifiedRentCredit.lamports).toBe(0n);
+
+    const rawCreateData = (space: bigint) => {
+      const data = Buffer.alloc(52);
+      data.writeUInt32LE(0, 0);
+      data.writeBigUInt64LE(682_375n, 4);
+      data.writeBigUInt64LE(space, 12);
+      PUMPSWAP_PROGRAM_ID.toBuffer().copy(data, 20);
+      return bs58.encode(data);
+    };
+    const rawWrongSpace = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [WALLET_ADDRESS, pda.toBase58()],
+          data: rawCreateData(100n),
+        },
+      ]),
+      accountKeys: [WALLET_ADDRESS, pda.toBase58()],
+      postBalances: [4_000_000, 682_375],
+    });
+    expect(rawWrongSpace.ok).toBe(false);
+    expect(rawWrongSpace.reasons.join(" ").toLowerCase()).toContain("space");
+    expect(rawWrongSpace.verifiedRentCredit.lamports).toBe(0n);
+
+    const rawRightSpace = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [WALLET_ADDRESS, pda.toBase58()],
+          data: rawCreateData(137n),
+        },
+      ]),
+      accountKeys: [WALLET_ADDRESS, pda.toBase58()],
+      postBalances: [4_000_000, 682_375],
+    });
+    expect(rawRightSpace.ok).toBe(true);
+    expect(rawRightSpace.verifiedRentCredit.lamports).toBe(682_375n);
   });
 });
 

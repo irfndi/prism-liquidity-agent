@@ -60,9 +60,15 @@ const MAX_CREATE_ACCOUNT_SEED_LENGTH = 32;
  *  account is wallet-owned and recoverable, but a hostile transaction must not
  *  be able to funnel arbitrary SOL into a CPI-created account. */
 const MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS = 10_000_000n;
+/** Aggregate bound on verified account-creation rent credited to the native
+ *  SOL leg. Shared by the producer (`verifySimulatedInnerInstructions`) and
+ *  the consumer (`verifySimulatedSwapDeltas`) so they can never disagree:
+ *  enough for 10+ current 754k ATAs or 4 legacy 2.04M ATAs. */
+const MAX_TOTAL_VERIFIED_SWAP_RENT_LAMPORTS = MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS;
 const PUMP_FUN_PROGRAM_ID = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
 const PUMP_AMM_PROGRAM_ID = new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
 const PUMP_USER_VOLUME_ACCUMULATOR_SEED = "user_volume_accumulator";
+const PUMP_USER_VOLUME_ACCUMULATOR_SPACE = 137n;
 
 const COMPUTE_BUDGET_REQUEST_UNITS_DEPRECATED = 0;
 const COMPUTE_BUDGET_REQUEST_HEAP_FRAME = 1;
@@ -755,17 +761,33 @@ interface VerifySimulatedSwapDeltasInput {
   /** When true, missing/partial simulation metadata (and a run where no delta
    *  could be evaluated) fails closed instead of acting as a no-op. */
   readonly requireComplete?: boolean | undefined;
-  /** Verified wallet-funded rent for ATA/PDA account creation proven by
-   *  `verifySimulatedInnerInstructions`. Applied to the native SOL leg so
-   *  creation rent is not mistaken for swap output or input. Bounded and
-   *  fail-closed on negative or oversized values. */
-  readonly verifiedRentLamports?: bigint | undefined;
+  /** Opaque proof from `verifySimulatedInnerInstructions` carrying the
+   *  verified wallet-funded rent for ATA/PDA account creations that remain
+   *  open after the simulation. Applied to the native SOL leg so creation rent
+   *  is not mistaken for swap output or input. Re-validated fail-closed here. */
+  readonly verifiedRentCredit?: VerifiedSwapRentCredit | undefined;
+}
+
+const VERIFIED_SWAP_RENT_BRAND = Symbol("VerifiedSwapRentCredit");
+
+/** Nominal proof produced only by `verifySimulatedInnerInstructions`: callers
+ *  cannot construct a valid credit without the module-private brand. */
+export interface VerifiedSwapRentCredit {
+  readonly [VERIFIED_SWAP_RENT_BRAND]: true;
+  readonly lamports: bigint;
+}
+
+function createVerifiedSwapRentCredit(lamports: bigint): VerifiedSwapRentCredit {
+  return { [VERIFIED_SWAP_RENT_BRAND]: true, lamports };
 }
 
 interface SimulatedSwapDeltaVerification {
   readonly ok: boolean;
   readonly reasons: ReadonlyArray<string>;
-  readonly verifiedRentLamports?: bigint | undefined;
+}
+
+interface SimulatedInnerInstructionVerification extends SimulatedSwapDeltaVerification {
+  readonly verifiedRentCredit: VerifiedSwapRentCredit;
 }
 
 function parseTokenAmount(entry: SimulatedTokenBalanceLike): bigint | null {
@@ -890,17 +912,10 @@ export function verifySimulatedSwapDeltas(
   const { metadata } = input;
   const requireComplete = input.requireComplete === true;
   const walletIndex = input.walletAccountIndex ?? 0;
-  const requestedVerifiedRent = input.verifiedRentLamports ?? 0n;
-  let verifiedRentLamports = 0n;
-  if (requestedVerifiedRent < 0n) {
-    reasons.push("simulated verified rent lamports must not be negative");
-  } else if (requestedVerifiedRent > MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS) {
-    reasons.push(
-      `simulated verified rent lamports ${requestedVerifiedRent.toString()} exceeds bound ${MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS.toString()}`,
-    );
-  } else {
-    verifiedRentLamports = requestedVerifiedRent;
-  }
+  const verifiedRentLamports = validatedVerifiedRentCreditLamports(
+    input.verifiedRentCredit,
+    reasons,
+  );
   const solInvolved = input.inputMint === SOL_MINT || input.outputMint === SOL_MINT;
   const hasNativeBalances =
     Array.isArray(metadata.preBalances) &&
@@ -1011,6 +1026,42 @@ export function verifySimulatedSwapDeltas(
   return { ok: reasons.length === 0, reasons };
 }
 
+function isBigIntValue(value: unknown): value is bigint {
+  return Object.prototype.toString.call(value) === "[object BigInt]";
+}
+
+/** Re-validate a nominal rent credit fail-closed against forged/corrupted
+ *  runtime values before crediting it to the native SOL leg. */
+function validatedVerifiedRentCreditLamports(
+  credit: VerifiedSwapRentCredit | undefined,
+  reasons: string[],
+): bigint {
+  if (credit === undefined) return 0n;
+  if (
+    Object.prototype.toString.call(credit) !== "[object Object]" ||
+    credit[VERIFIED_SWAP_RENT_BRAND] !== true
+  ) {
+    reasons.push("simulated verified rent credit is invalid");
+    return 0n;
+  }
+  const lamports = credit.lamports;
+  if (!isBigIntValue(lamports)) {
+    reasons.push("simulated verified rent credit is invalid");
+    return 0n;
+  }
+  if (lamports < 0n) {
+    reasons.push("simulated verified rent credit must not be negative");
+    return 0n;
+  }
+  if (lamports > MAX_TOTAL_VERIFIED_SWAP_RENT_LAMPORTS) {
+    reasons.push(
+      `simulated verified rent credit ${lamports.toString()} exceeds bound ${MAX_TOTAL_VERIFIED_SWAP_RENT_LAMPORTS.toString()}`,
+    );
+    return 0n;
+  }
+  return lamports;
+}
+
 /** The parsed-info fields the inner verifier consumes, projected at the
  *  simulation boundary by the caller (RPC parsed-info shapes vary by
  *  program; only these named fields are trusted). */
@@ -1026,7 +1077,6 @@ export interface SimulatedParsedInfoLike {
   readonly delegate?: string | undefined;
   readonly owner?: string | undefined;
   readonly base?: string | undefined;
-  readonly seed?: string | undefined;
   readonly lamports?: number | string | undefined;
   readonly space?: number | string | undefined;
   readonly tokenAmount?: { readonly amount?: string | undefined } | undefined;
@@ -1093,7 +1143,7 @@ function parseAtomicStringValue(raw: string | undefined): bigint | null {
   }
 }
 
-function lamportsToBigInt(value: number | string | undefined): bigint | null {
+function nonNegativeParsedBigInt(value: number | string | undefined): bigint | null {
   if (value === undefined) return null;
   if (Object.prototype.toString.call(value) === "[object String]") {
     // SAFETY: the String tag guard establishes the string branch of the union.
@@ -1397,7 +1447,7 @@ function isVerifiedPumpUserVolumeAccumulator(args: {
 
 function decodeCreateAccountWithSeedData(
   data: Uint8Array,
-): { readonly owner: PublicKey; readonly lamports: bigint } | null {
+): { readonly owner: PublicKey; readonly lamports: bigint; readonly space: bigint } | null {
   if (data.length < SYSTEM_CREATE_ACCOUNT_WITH_SEED_FIXED_LENGTH) return null;
   if (readU32LE(data) !== SYSTEM_CREATE_ACCOUNT_WITH_SEED_INSTRUCTION) return null;
   const seedLength = readU64LE(data, 36);
@@ -1406,9 +1456,10 @@ function decodeCreateAccountWithSeedData(
   if (data.length !== SYSTEM_CREATE_ACCOUNT_WITH_SEED_FIXED_LENGTH + seedLengthNumber) return null;
   const lamportsOffset = 44 + seedLengthNumber;
   const lamports = readU64LE(data, lamportsOffset);
+  const space = readU64LE(data, lamportsOffset + 8);
   const owner = pubkeyFromBytes(data, lamportsOffset + 16);
-  if (lamports === null || owner === null) return null;
-  return { owner, lamports };
+  if (lamports === null || space === null || owner === null) return null;
+  return { owner, lamports, space };
 }
 
 /**
@@ -1462,6 +1513,7 @@ function inspectInnerSystemCreateAccount(args: {
   const kindLabel = withSeed ? "createAccountWithSeed" : "createAccount";
   let dataOwner: PublicKey | null = null;
   let dataLamports: bigint | null = null;
+  let dataSpace: bigint | null = null;
   if (data !== null) {
     if (withSeed) {
       if (parsedType !== undefined && parsedType !== "createAccountWithSeed") {
@@ -1475,6 +1527,7 @@ function inspectInnerSystemCreateAccount(args: {
       }
       dataOwner = decoded.owner;
       dataLamports = decoded.lamports;
+      dataSpace = decoded.space;
     } else {
       if (
         data.length !== SYSTEM_CREATE_ACCOUNT_DATA_LENGTH ||
@@ -1486,12 +1539,21 @@ function inspectInnerSystemCreateAccount(args: {
       }
       dataOwner = pubkeyFromBytes(data, 20);
       dataLamports = readU64LE(data, 4);
+      dataSpace = readU64LE(data, 12);
     }
   }
   const source = pubkeyOrNull(info?.source ?? null) ?? accounts[0] ?? null;
   const created = pubkeyOrNull(info?.account ?? info?.newAccount ?? null) ?? accounts[1] ?? null;
   const owner = info?.owner !== undefined ? pubkeyOrNull(info.owner) : dataOwner;
-  const lamports = lamportsToBigInt(info?.lamports) ?? dataLamports;
+  const lamports = nonNegativeParsedBigInt(info?.lamports) ?? dataLamports;
+  let space = dataSpace;
+  if (info?.space !== undefined) {
+    space = nonNegativeParsedBigInt(info.space);
+    if (space === null) {
+      reasons.push(`${label}: inner SystemProgram createAccount space is malformed`);
+      return null;
+    }
+  }
   if (source === null || created === null || owner === null || lamports === null) {
     reasons.push(`${label}: inner SystemProgram createAccount accounts could not be resolved`);
     return null;
@@ -1519,6 +1581,12 @@ function inspectInnerSystemCreateAccount(args: {
     return { createdKey, lamports };
   }
   if (isVerifiedPumpUserVolumeAccumulator({ created, owner, wallet: policy.wallet })) {
+    if (space !== null && space !== PUMP_USER_VOLUME_ACCUMULATOR_SPACE) {
+      reasons.push(
+        `${label}: inner SystemProgram createAccount Pump volume accumulator space ${space.toString()} does not match expected ${PUMP_USER_VOLUME_ACCUMULATOR_SPACE.toString()}`,
+      );
+      return null;
+    }
     return { createdKey, lamports };
   }
   reasons.push(
@@ -1547,7 +1615,7 @@ function inspectInnerSystemCreateAccount(args: {
 // oxlint-disable-next-line complexity -- per-program inner instruction decode (parsed + partially-decoded) with drain accounting.
 export function verifySimulatedInnerInstructions(
   input: VerifySimulatedInnerInstructionsInput,
-): SimulatedSwapDeltaVerification {
+): SimulatedInnerInstructionVerification {
   const reasons: string[] = [];
   let wallet: PublicKey | null = null;
   try {
@@ -1555,7 +1623,9 @@ export function verifySimulatedInnerInstructions(
   } catch {
     reasons.push("inner-instruction wallet address is not a valid public key");
   }
-  if (wallet === null) return { ok: false, reasons, verifiedRentLamports: 0n };
+  if (wallet === null) {
+    return { ok: false, reasons, verifiedRentCredit: createVerifiedSwapRentCredit(0n) };
+  }
   // The swap's own endpoints are never route intermediates: a direct caller
   // that passes inputMint/outputMint in `routeIntermediateMints` must not
   // reclassify them into the intermediate hop branch, where the quoted
@@ -1580,7 +1650,9 @@ export function verifySimulatedInnerInstructions(
     recipient: parseOptionalPolicyPubkey(input.recipient, "recipient", reasons),
     routeIntermediateMints,
   });
-  if (reasons.length > 0) return { ok: false, reasons, verifiedRentLamports: 0n };
+  if (reasons.length > 0) {
+    return { ok: false, reasons, verifiedRentCredit: createVerifiedSwapRentCredit(0n) };
+  }
   const context: InnerTransferContext = {
     policy,
     inputMint: input.inputMint,
@@ -1767,7 +1839,7 @@ export function verifySimulatedInnerInstructions(
           source !== null &&
           source.equals(policy.wallet)
         ) {
-          let lamports: bigint | null = lamportsToBigInt(info?.lamports);
+          let lamports: bigint | null = nonNegativeParsedBigInt(info?.lamports);
           if (lamports === null)
             lamports = readU64LE(synthData, 4) ?? readU64LE(data ?? synthData, 4);
           if (lamports !== null) {
@@ -1786,7 +1858,8 @@ export function verifySimulatedInnerInstructions(
           const systemDestination = pubkeyOrNull(info?.destination ?? null) ?? accounts[1] ?? null;
           if (systemDestination !== null && systemDestination.equals(policy.wallet)) {
             const arrivalLamports =
-              lamportsToBigInt(info?.lamports) ?? (data !== null ? readU64LE(data, 4) : null);
+              nonNegativeParsedBigInt(info?.lamports) ??
+              (data !== null ? readU64LE(data, 4) : null);
             if (arrivalLamports === null) {
               outputArrivalUnverifiable = true;
             } else {
@@ -1819,11 +1892,17 @@ export function verifySimulatedInnerInstructions(
       // drain checks above (any wallet-token movement needs a token CPI).
     }
   }
-  const verifiedRentLamports = verifiedRentOutflowLamports({
+  let verifiedRentLamports = verifiedRentOutflowLamports({
     createdAccounts: verifiedCreatedAccounts,
     accountKeys: input.accountKeys,
     postBalances: input.postBalances,
   });
+  if (verifiedRentLamports > MAX_TOTAL_VERIFIED_SWAP_RENT_LAMPORTS) {
+    reasons.push(
+      `inner SystemProgram createAccount verified rent ${verifiedRentLamports.toString()} exceeds aggregate bound ${MAX_TOTAL_VERIFIED_SWAP_RENT_LAMPORTS.toString()}`,
+    );
+    verifiedRentLamports = 0n;
+  }
   const minimumOut = input.minimumOutAmountAtomic;
   if (minimumOut !== undefined && minimumOut > 0n && innerInstructionCount > 0) {
     if (outputArrivalUnverifiable) {
@@ -1836,5 +1915,10 @@ export function verifySimulatedInnerInstructions(
       );
     }
   }
-  return { ok: reasons.length === 0, reasons, verifiedRentLamports };
+  const ok = reasons.length === 0;
+  return {
+    ok,
+    reasons,
+    verifiedRentCredit: createVerifiedSwapRentCredit(ok ? verifiedRentLamports : 0n),
+  };
 }

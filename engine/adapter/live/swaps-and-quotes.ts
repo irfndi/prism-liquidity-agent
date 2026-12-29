@@ -23,6 +23,7 @@ import {
   verifyRemoteSwapTransaction,
   verifySimulatedInnerInstructions,
   verifySimulatedSwapDeltas,
+  type VerifiedSwapRentCredit,
 } from "../../swap-tx-verify.js";
 import {
   AdapterError,
@@ -1136,7 +1137,7 @@ export function createSwaps(
         simulation.value.innerInstructions ?? null,
         accountKeys,
       );
-      let verifiedRentLamports = 0n;
+      let verifiedRentCredit: VerifiedSwapRentCredit | undefined;
       if (innerGroups !== null) {
         const innerCheck = verifySimulatedInnerInstructions({
           walletAddress: activeWallet.publicKey.toBase58(),
@@ -1159,7 +1160,7 @@ export function createSwaps(
             ),
           );
         }
-        verifiedRentLamports = innerCheck.verifiedRentLamports ?? 0n;
+        verifiedRentCredit = innerCheck.verifiedRentCredit;
       }
       const deltaCheck = verifySimulatedSwapDeltas({
         walletAddress: activeWallet.publicKey.toBase58(),
@@ -1174,7 +1175,7 @@ export function createSwaps(
           postTokenBalances: simulatedValue.postTokenBalances ?? null,
           fee: simulatedValue.fee ?? null,
         },
-        verifiedRentLamports,
+        verifiedRentCredit,
       });
       if (!deltaCheck.ok) {
         return yield* Effect.fail(
