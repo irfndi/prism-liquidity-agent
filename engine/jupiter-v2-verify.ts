@@ -13,6 +13,7 @@ import { parseJupiterV2ExpireAtMs } from "./jupiter-v2-schemas.js";
 import { MAX_TRANSACTION_COMPUTE_UNITS } from "./tx-priority.js";
 import {
   ALLOWED_SWAP_PROGRAM_IDS,
+  collectClosedTokenAccounts,
   verifyRemoteSwapTransaction,
   verifySimulatedInnerInstructions,
   verifySimulatedSwapDeltas,
@@ -756,9 +757,10 @@ function checkSimulation(args: {
   readonly input: VerifyJupiterV2TransactionInput;
   readonly wallet: PublicKey;
   readonly maxPriorityFeeLamports: bigint;
+  readonly closedTokenAccounts: ReadonlyArray<string>;
   readonly violations: JupiterV2Violation[];
 }): void {
-  const { input, wallet, maxPriorityFeeLamports, violations } = args;
+  const { input, wallet, maxPriorityFeeLamports, closedTokenAccounts, violations } = args;
   const metadata = input.simulation;
   const inner =
     input.innerInstructions !== undefined
@@ -777,6 +779,7 @@ function checkSimulation(args: {
             input.recipient !== null && input.recipient !== undefined ? input.recipient : undefined,
           routeIntermediateMints: input.routeIntermediateMints,
           routeIntermediateAtomicBudget: input.routeIntermediateAtomicBudget,
+          closedTokenAccounts,
         })
       : null;
   if (metadata === undefined || metadata === null) {
@@ -1056,6 +1059,7 @@ export function verifyJupiterV2Transaction(
       input,
       wallet,
       maxPriorityFeeLamports: caps.maxPriorityFeeLamports,
+      closedTokenAccounts: collectClosedTokenAccounts(instructions),
       violations,
     });
     return { ok: violations.length === 0, violations };

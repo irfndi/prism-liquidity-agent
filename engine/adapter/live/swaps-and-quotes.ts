@@ -20,6 +20,7 @@ import {
   signedTransactionSignature,
 } from "../../swap-output.js";
 import {
+  collectClosedTokenAccounts,
   verifyRemoteSwapTransaction,
   verifySimulatedInnerInstructions,
   verifySimulatedSwapDeltas,
@@ -1131,6 +1132,20 @@ export function createSwaps(
         simulation.value.innerInstructions ?? null,
         accountKeys,
       );
+      const closedTokenAccounts = collectClosedTokenAccounts(
+        simulationTransaction.message.compiledInstructions.map((instruction) => ({
+          programId:
+            accountKeys[instruction.programIdIndex] === undefined
+              ? null
+              : new PublicKey(accountKeys[instruction.programIdIndex]!),
+          accounts: instruction.accountKeyIndexes.map((accountIndex) =>
+            accountKeys[accountIndex] === undefined
+              ? null
+              : new PublicKey(accountKeys[accountIndex]!),
+          ),
+          data: instruction.data,
+        })),
+      );
       const innerCheck =
         innerGroups === null
           ? null
@@ -1143,6 +1158,7 @@ export function createSwaps(
               groups: innerGroups,
               routeIntermediateMints: prepared.quote.routeIntermediateMints,
               routeIntermediateAtomicBudget: prepared.quote.routeIntermediateSpendAtomic,
+              closedTokenAccounts,
             });
       const deltaCheck = verifySimulatedSwapDeltas({
         walletAddress: activeWallet.publicKey.toBase58(),

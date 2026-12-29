@@ -1047,6 +1047,38 @@ export interface SimulatedInnerGroupLike {
   readonly instructions: ReadonlyArray<SimulatedInnerInstructionLike>;
 }
 
+/** Top-level resolved instruction view used to spot token accounts closed by
+ *  the transaction itself (rent refunded into the wallet balance delta). */
+export interface TopLevelSwapInstructionLike {
+  readonly programId: PublicKey | null;
+  readonly accounts: ReadonlyArray<PublicKey | null>;
+  readonly data: Uint8Array;
+}
+
+/** Token accounts closed by top-level SPL Token/Token-2022 CloseAccount
+ *  instructions. Their refund is already in the wallet balance delta, so any
+ *  rent paid to create the same account must not also be credited. */
+export function collectClosedTokenAccounts(
+  instructions: ReadonlyArray<TopLevelSwapInstructionLike>,
+): ReadonlyArray<string> {
+  const closed = new Set<string>();
+  for (const instruction of instructions) {
+    if (instruction.programId === null) continue;
+    if (
+      !instruction.programId.equals(TOKEN_PROGRAM_ID) &&
+      !instruction.programId.equals(TOKEN_2022_PROGRAM_ID)
+    ) {
+      continue;
+    }
+    if (instruction.data.length === 0 || instruction.data[0] !== TOKEN_CLOSE_ACCOUNT_INSTRUCTION) {
+      continue;
+    }
+    const account = instruction.accounts[0] ?? null;
+    if (account !== null) closed.add(account.toBase58());
+  }
+  return [...closed];
+}
+
 export interface VerifySimulatedInnerInstructionsInput {
   readonly walletAddress: string;
   readonly inputMint: string;
@@ -1069,6 +1101,10 @@ export interface VerifySimulatedInnerInstructionsInput {
    *  step input amounts. A route intermediate mint without a ceiling may be
    *  set up but never moved out of the wallet (fail-closed). */
   readonly routeIntermediateAtomicBudget?: ReadonlyMap<string, bigint> | undefined;
+  /** Wallet token accounts closed by top-level instructions in the same
+   *  transaction. Rent refunded from a closed ATA is already present in the
+   *  wallet balance delta, so it must not also be credited as a rent outlay. */
+  readonly closedTokenAccounts?: ReadonlyArray<string> | undefined;
 }
 
 function parseAtomicStringValue(raw: string | undefined): bigint | null {
@@ -1361,7 +1397,7 @@ function inspectInnerSystemCreateAccount(args: {
   readonly data: Uint8Array | null;
   readonly policy: TokenTransferPolicy;
   readonly reasons: string[];
-}): bigint {
+}): { readonly accountKey: string; readonly lamports: bigint } | null {
   const { label, accounts, info, data, policy, reasons } = args;
   if (
     data !== null &&
@@ -1369,7 +1405,7 @@ function inspectInnerSystemCreateAccount(args: {
       readU32LE(data) !== SYSTEM_CREATE_ACCOUNT_INSTRUCTION)
   ) {
     reasons.push(`${label}: malformed inner SystemProgram createAccount data`);
-    return 0n;
+    return null;
   }
   const source = pubkeyOrNull(info?.source ?? null) ?? accounts[0] ?? null;
   const created = pubkeyOrNull(info?.account ?? info?.newAccount ?? null) ?? accounts[1] ?? null;
@@ -1382,36 +1418,36 @@ function inspectInnerSystemCreateAccount(args: {
   const lamports = lamportsToBigInt(info?.lamports) ?? (data !== null ? readU64LE(data, 4) : null);
   if (source === null || created === null || owner === null || lamports === null) {
     reasons.push(`${label}: inner SystemProgram createAccount accounts could not be resolved`);
-    return 0n;
+    return null;
   }
   if (!source.equals(policy.wallet)) {
     reasons.push(
       `${label}: inner SystemProgram createAccount payer ${source.toBase58()} is not the wallet`,
     );
-    return 0n;
+    return null;
   }
   const createdKey = created.toBase58();
   if (!policy.walletAtas.has(createdKey) && !policy.recipientAtas.has(createdKey)) {
     reasons.push(
       `${label}: inner SystemProgram createAccount account ${createdKey} is not a wallet/recipient ATA`,
     );
-    return 0n;
+    return null;
   }
   if (!owner.equals(TOKEN_PROGRAM_ID) && !owner.equals(TOKEN_2022_PROGRAM_ID)) {
     reasons.push(
       `${label}: inner SystemProgram createAccount owner ${owner.toBase58()} is not SPL Token/Token-2022`,
     );
-    return 0n;
+    return null;
   }
   if (lamports > MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS) {
     reasons.push(
       `${label}: inner SystemProgram createAccount lamports ${lamports.toString()} exceeds bound ${MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS.toString()}`,
     );
-    return 0n;
+    return null;
   }
   // Only a wallet-owned ATA is recoverable by the wallet's empty-ATA reclaim
   // sweep; recipient-owned setup rent is not credited against swap output.
-  return policy.walletAtas.has(createdKey) ? lamports : 0n;
+  return policy.walletAtas.has(createdKey) ? { accountKey: createdKey, lamports } : null;
 }
 
 /**
@@ -1436,6 +1472,8 @@ export function verifySimulatedInnerInstructions(
   input: VerifySimulatedInnerInstructionsInput,
 ): SimulatedInnerInstructionsVerification {
   const reasons: string[] = [];
+  const closedTokenAccounts = new Set(input.closedTokenAccounts ?? []);
+  const createdWalletAtaRent = new Map<string, bigint>();
   let verifiedRentOutlayLamports = 0n;
   let wallet: PublicKey | null = null;
   try {
@@ -1522,6 +1560,10 @@ export function verifySimulatedInnerInstructions(
           reasons.push(`${label}: inner SPL token instruction could not be decoded`);
           continue;
         }
+        if (tag === TOKEN_CLOSE_ACCOUNT_INSTRUCTION) {
+          const closedAccount = pubkeyOrNull(info?.account ?? null) ?? accounts[0] ?? null;
+          if (closedAccount !== null) closedTokenAccounts.add(closedAccount.toBase58());
+        }
         if (tag === TOKEN_TRANSFER_INSTRUCTION || tag === TOKEN_TRANSFER_CHECKED_INSTRUCTION) {
           const checkedTransfer = tag === TOKEN_TRANSFER_CHECKED_INSTRUCTION;
           // Output-arrival accounting for the minimum-out bound: only
@@ -1595,7 +1637,7 @@ export function verifySimulatedInnerInstructions(
             data !== null &&
             readU32LE(data) === SYSTEM_CREATE_ACCOUNT_INSTRUCTION);
         if (isCreateAccount) {
-          verifiedRentOutlayLamports += inspectInnerSystemCreateAccount({
+          const created = inspectInnerSystemCreateAccount({
             label,
             accounts,
             info,
@@ -1603,6 +1645,12 @@ export function verifySimulatedInnerInstructions(
             policy,
             reasons,
           });
+          if (created !== null) {
+            createdWalletAtaRent.set(
+              created.accountKey,
+              (createdWalletAtaRent.get(created.accountKey) ?? 0n) + created.lamports,
+            );
+          }
           continue;
         }
         const synthData =
@@ -1708,6 +1756,9 @@ export function verifySimulatedInnerInstructions(
         `inner instructions deliver ${outputReceivedAtomic.toString()} of output mint ${input.outputMint} to the wallet, below quoted minimum ${minimumOut.toString()}`,
       );
     }
+  }
+  for (const [accountKey, lamports] of createdWalletAtaRent) {
+    if (!closedTokenAccounts.has(accountKey)) verifiedRentOutlayLamports += lamports;
   }
   return { ok: reasons.length === 0, reasons, verifiedRentOutlayLamports };
 }

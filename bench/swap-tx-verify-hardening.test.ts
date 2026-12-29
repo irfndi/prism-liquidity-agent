@@ -2119,6 +2119,64 @@ describe("Token->SOL swap rent outlay accounting (#1239)", () => {
     expect(delta.ok).toBe(false);
   });
 
+  it("does not credit rent for an ATA created and closed in the same transaction", () => {
+    const closePump = {
+      programId: TOKEN_2022_PROGRAM_ID.toBase58(),
+      accounts: [pumpAta, WALLET, WALLET].map((key) => key.toBase58()),
+      parsed: {
+        type: "closeAccount",
+        info: {
+          account: pumpAta.toBase58(),
+          destination: WALLET_ADDRESS,
+          owner: WALLET_ADDRESS,
+        },
+      },
+    };
+    const innerClose = verifySimulatedInnerInstructions({
+      ...route,
+      groups: swapInner([
+        parsedCreateAccount({ account: pumpAta, lamports: ATA_RENT_LAMPORTS }),
+        closePump,
+      ]),
+    });
+    expect(innerClose.ok, innerClose.reasons.join("; ")).toBe(true);
+    expect(innerClose.verifiedRentOutlayLamports).toBe(0n);
+
+    const topLevelClose = verifySimulatedInnerInstructions({
+      ...route,
+      closedTokenAccounts: [pumpAta.toBase58()],
+      groups: swapInner([parsedCreateAccount({ account: pumpAta, lamports: ATA_RENT_LAMPORTS })]),
+    });
+    expect(topLevelClose.ok).toBe(true);
+    expect(topLevelClose.verifiedRentOutlayLamports).toBe(0n);
+
+    const partiallyClosed = verifySimulatedInnerInstructions({
+      ...route,
+      closedTokenAccounts: [pumpAta.toBase58()],
+      groups: swapInner([
+        parsedCreateAccount({ account: pumpAta, lamports: ATA_RENT_LAMPORTS }),
+        parsedCreateAccount({ account: sharedAta, lamports: ATA_RENT_LAMPORTS }),
+      ]),
+    });
+    expect(partiallyClosed.ok).toBe(true);
+    expect(partiallyClosed.verifiedRentOutlayLamports).toBe(ATA_RENT_LAMPORTS);
+
+    // Refunded rent is already in the post balance, so a permitted 500k SOL
+    // debit cannot be hidden behind a phantom rent credit.
+    const post = pre + 1_000_000 - 500_000 - fee;
+    const delta = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000n,
+      minimumOutAmountAtomic: 1_000_000n,
+      metadata: { preBalances: [pre], postBalances: [post], fee },
+      verifiedRentOutlayLamports: innerClose.verifiedRentOutlayLamports,
+    });
+    expect(delta.ok).toBe(false);
+    expect(delta.reasons.join(" ").toLowerCase()).toContain("minimumoutamountatomic");
+  });
+
   it("wires verified rent through the Jupiter V2 simulation check", () => {
     const created = createIntermediateAta(WALLET, PUMP_MINT, TOKEN_2022_PROGRAM_ID);
     const groups = swapInner([
