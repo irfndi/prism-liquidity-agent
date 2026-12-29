@@ -814,6 +814,146 @@ describe("position risk watchdog — loss-cap fresh-observation confirmation", (
   });
 });
 
+describe("position risk watchdog — fresh mark on drawdown", () => {
+  const bypassConfig = {
+    maxPositionLossPct: 0.1,
+    tremorExitMinDrops: 0,
+    takeProfitEnabled: false,
+    ilProtectionEnabled: false,
+  } as const;
+
+  interface MarkReadCall {
+    readonly poolAddress: string;
+    readonly positionPubKey: string;
+    readonly options: { readonly bypassCache?: boolean } | undefined;
+    readonly argCount: number;
+  }
+
+  async function makeMarkHarness(
+    initialMarkUsd: number,
+    opts: { readonly confirmPolls?: number; readonly pool?: PoolState } = {},
+  ): Promise<{
+    readonly h: WatchdogHarness;
+    readonly calls: MarkReadCall[];
+    readonly setMark: (markUsd: number) => void;
+  }> {
+    let markUsd = initialMarkUsd;
+    const calls: MarkReadCall[] = [];
+    const h = await makeHarness({
+      pools: { [POOL]: opts.pool ?? makePool({ address: POOL, currentPrice: 150 }) },
+      config: {
+        ...bypassConfig,
+        positionLossCapConfirmPolls: opts.confirmPolls ?? 1,
+        paperTrading: false,
+        autonomousTokenMode: "live",
+      },
+      adapterOverrides: {
+        hasWallet: () => true,
+        getWalletAddress: () => "wallet-live",
+        getPositionValueUsd: (...args) => {
+          const [poolAddress, positionPubKey, options] = args;
+          calls.push({ poolAddress, positionPubKey, options, argCount: args.length });
+          return Effect.succeed(markUsd);
+        },
+      },
+    });
+    return { h, calls, setMark: (next) => (markUsd = next) };
+  }
+
+  function livePosition(overrides: Partial<PositionRecord> = {}): PositionRecord {
+    return paperPosition({
+      positionId: POSITION_ID,
+      positionPubKey: "live-drawdown-bypass-pubkey",
+      valueMarkKnown: true,
+      depositedUsd: 1_000,
+      currentValueUsd: 1_000,
+      highestValueUsd: 1_000,
+      ...overrides,
+    });
+  }
+
+  it("keeps the default cached mark read for a healthy in-range position", async () => {
+    const { h, calls } = await makeMarkHarness(1_000);
+    await seedPosition(h, livePosition());
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.options).toBeUndefined();
+    expect(calls[0]?.argCount).toBe(2);
+  });
+
+  it("bypasses cache when mark drawdown reaches half the effective loss cap", async () => {
+    // −5% on a −10% cap is exactly half the cap threshold.
+    const { h, calls } = await makeMarkHarness(950);
+    await seedPosition(h, livePosition({ currentValueUsd: 950 }));
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.options).toEqual({ bypassCache: true });
+  });
+
+  it("keeps the cached path just above half the effective loss cap", async () => {
+    // −4.9% on a −10% cap stays below the half-cap bypass threshold.
+    const { h, calls } = await makeMarkHarness(951);
+    await seedPosition(h, livePosition({ currentValueUsd: 951 }));
+
+    await poll(h);
+
+    expect(h.decisions).toHaveLength(0);
+    expect(calls[0]?.options).toBeUndefined();
+  });
+
+  it("bypasses cache when the active bin is below the position range", async () => {
+    const pool = makePool({ address: POOL, activeBinId: 4_799, currentPrice: 150 });
+    const { h, calls } = await makeMarkHarness(1_000, { pool });
+    await seedPosition(h, livePosition());
+
+    await poll(h);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.options).toEqual({ bypassCache: true });
+  });
+
+  it("bypasses cache when the position is flagged out of range", async () => {
+    const { h, calls } = await makeMarkHarness(1_000);
+    await seedPosition(h, livePosition({ outOfRangeSince: Date.now() - 60_000 }));
+
+    await poll(h);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.options).toEqual({ bypassCache: true });
+  });
+
+  it("bypasses cache while a loss-cap breach confirmation streak is pending", async () => {
+    const { h, calls, setMark } = await makeMarkHarness(884, { confirmPolls: 2 });
+    await seedPosition(h, livePosition());
+
+    // Poll 1: healthy seeded mark → cached default read; the fresh breached
+    // mark (−11.6% on a −10% cap) leaves a pending streak without exiting.
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(calls[0]?.options).toBeUndefined();
+
+    // Poll 2: even with a healthy-looking row mark, the pending streak forces
+    // a fresh read instead of replaying the cached mark.
+    const tracked = h.rt.trackedPositions.get(POSITION_ID);
+    expect(tracked).toBeDefined();
+    if (tracked !== undefined) tracked.currentValueUsd = 990;
+    setMark(990);
+    await poll(h);
+    expect(h.decisions).toHaveLength(0);
+    expect(calls[1]?.options).toEqual({ bypassCache: true });
+
+    // Poll 3: the healthy fresh read cleared the streak → default cached path.
+    await poll(h);
+    expect(calls[2]?.options).toBeUndefined();
+  });
+});
+
 describe("position risk watchdog — implausible mark spike guard", () => {
   const SPIKE = 78_750.28;
 

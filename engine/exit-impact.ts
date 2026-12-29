@@ -49,7 +49,7 @@
  */
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
-import { SwapValidationError } from "./errors.js";
+import { isPriceImpactExceededError } from "./errors.js";
 import { positivePriceOrNull } from "./types.js";
 import { routeProbeAmountAtomic } from "./route-probe.js";
 import type { AdapterApi } from "./services.js";
@@ -473,11 +473,7 @@ function carriesPriceImpactRefusal(error: Error): boolean {
 function isPriceImpactCapRefusal(error: Error): boolean {
   const chain = errorChain(error);
   if (chain.some(carriesInfraFailure)) return false;
-  return chain.some(
-    (current) =>
-      (current instanceof SwapValidationError && current.reason === "price_impact_exceeded") ||
-      carriesPriceImpactRefusal(current),
-  );
+  return isPriceImpactExceededError(error) || chain.some(carriesPriceImpactRefusal);
 }
 
 function describeCause(cause: unknown): string {

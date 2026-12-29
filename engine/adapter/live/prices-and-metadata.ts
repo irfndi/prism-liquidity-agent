@@ -77,11 +77,12 @@ export interface PricesRuntime {
     opts?: {
       readonly useFallback?: boolean;
       readonly provenanceOut?: Map<string, string>;
+      readonly bypassCache?: boolean;
     },
   ) => Effect.Effect<Record<string, number>, Error>;
   readonly getTokenPrices: (
     mints: ReadonlyArray<string>,
-    opts?: { readonly useFallback?: boolean },
+    opts?: { readonly useFallback?: boolean; readonly bypassCache?: boolean },
   ) => Effect.Effect<Record<string, number>, Error>;
   readonly getTokenPriceEvidence: (
     mints: ReadonlyArray<string>,
@@ -497,13 +498,19 @@ export function createPricesAndMetadata(
       });
     }
 
-    function fetchHeliusAsset(mint: string): Effect.Effect<HeliusAssetResponse | null, Error> {
+    function fetchHeliusAsset(
+      mint: string,
+      bypassCache = false,
+    ): Effect.Effect<HeliusAssetResponse | null, Error> {
       // HeliusDAS switch: skip the keyed getAsset entirely when the operator
       // disabled it (an exhausted free-tier key returns 429 and the exponential
       // backoff stalls cycles). The keyless standard RPC path still resolves
       // decimals for the vast majority of SPL mints, so this only loses the
       // last-resort DAS edge.
       if (!config.heliusApiKey || (config.heliusDasDisabled ?? false)) return Effect.succeed(null);
+      if (bypassCache) {
+        return loadHeliusAsset(mint).pipe(Effect.tap((asset) => seedHeliusAssetCache(mint, asset)));
+      }
       return Effect.gen(function* () {
         const [cached, invalidate] = yield* fetchHeliusAssetCached(mint);
         return yield* cached.pipe(Effect.tapError(() => invalidate));
@@ -858,6 +865,7 @@ export function createPricesAndMetadata(
 
     function fetchHeliusPrices(
       missing: ReadonlyArray<string>,
+      bypassCache: boolean,
     ): Effect.Effect<Record<string, number>, never> {
       if (missing.length === 0 || !config.heliusApiKey || (config.heliusDasDisabled ?? false)) {
         return Effect.succeed({});
@@ -886,7 +894,7 @@ export function createPricesAndMetadata(
           yield* Effect.forEach(
             chunk,
             (mint) =>
-              fetchHeliusAsset(mint).pipe(
+              fetchHeliusAsset(mint, bypassCache).pipe(
                 Effect.catch((err) => {
                   logger.debug("Helius asset price unavailable", {
                     mint,
@@ -956,11 +964,15 @@ export function createPricesAndMetadata(
 
     function fetchDefillamaPrices(
       missing: ReadonlyArray<string>,
+      bypassCache: boolean,
     ): Effect.Effect<Record<string, number>, never> {
       if (missing.length === 0 || config.defillamaEnabled === false) return Effect.succeed({});
       return Effect.gen(function* () {
         const coins = yield* Effect.tryPromise(() =>
-          fetchDefillamaCoins(missing, { baseUrl: config.defillamaCoinsApiUrl }),
+          fetchDefillamaCoins(missing, {
+            baseUrl: config.defillamaCoinsApiUrl,
+            bypassCache,
+          }),
         );
         const result: Record<string, number> = {};
         for (const mint of missing) {
@@ -1065,15 +1077,21 @@ export function createPricesAndMetadata(
 
     /** Resolves the cached price layers (price cache, token metadata price,
      * negative cache) for the requested mints; returns the populated map and
-     * the mints that still need a provider fetch. */
+     * the mints that still need a provider fetch. A cache bypass skips every
+     * cache layer so the caller gets fresh live quotes only. */
     function resolveCachedPrices(
       mints: ReadonlyArray<string>,
       useFallback: boolean,
       provenanceOut: Map<string, string> | undefined,
+      bypassCache: boolean,
     ) {
       const prices: Record<string, number> = {};
       const missing: string[] = [];
       for (const mint of new Set(mints)) {
+        if (bypassCache) {
+          missing.push(mint);
+          continue;
+        }
         const cached = getCachedPrice(mint);
         if (cached !== undefined) {
           prices[mint] = cached;
@@ -1167,12 +1185,25 @@ export function createPricesAndMetadata(
          * report which pricing sources were actually attempted vs. short-
          * circuited by the negative cache. */
         readonly provenanceOut?: Map<string, string>;
+        /**
+         * Skip every token-price cache layer (60 s price cache, metadata price
+         * layer, negative cache, DefiLlama/Helius provider caches), fetch fresh
+         * live quotes, and refresh the caches with the fresh results. Default
+         * false: normal calls keep the cached fast path.
+         */
+        readonly bypassCache?: boolean;
       },
     ): Effect.Effect<Record<string, number>, Error> {
       const useFallback = opts?.useFallback ?? true;
       const provenanceOut = opts?.provenanceOut;
+      const bypassCache = opts?.bypassCache === true;
       return Effect.gen(function* () {
-        const { prices, missing } = resolveCachedPrices(mints, useFallback, provenanceOut);
+        const { prices, missing } = resolveCachedPrices(
+          mints,
+          useFallback,
+          provenanceOut,
+          bypassCache,
+        );
         if (missing.length === 0) return prices;
 
         const sourcesAttempted: string[] = [];
@@ -1197,7 +1228,7 @@ export function createPricesAndMetadata(
         if (defillamaMissing.length === 0) return prices;
 
         sourcesAttempted.push("defillama");
-        const defillamaPrices = yield* fetchDefillamaPrices(defillamaMissing);
+        const defillamaPrices = yield* fetchDefillamaPrices(defillamaMissing, bypassCache);
         const dexscreenerMissing = mergeProviderPrices(
           defillamaMissing,
           defillamaPrices,
@@ -1235,7 +1266,7 @@ export function createPricesAndMetadata(
         // Helius is the last-resort price source: only for mints neither
         // keyless provider resolved. Never attempted when no key is configured.
         if (config.heliusApiKey) sourcesAttempted.push("helius");
-        const heliusPrices = yield* fetchHeliusPrices(heliusMissing);
+        const heliusPrices = yield* fetchHeliusPrices(heliusMissing, bypassCache);
         const majorMissing = mergeProviderPrices(
           heliusMissing,
           heliusPrices,

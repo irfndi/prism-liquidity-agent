@@ -266,6 +266,15 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     default: 0.05,
   },
   {
+    envKey: "EXIT_SETTLEMENT_MAX_IMPACT_BPS",
+    kind: "number",
+    field: "exitSettlementMaxImpactBps",
+    min: 100,
+    max: 500,
+    default: 100,
+    integer: true,
+  },
+  {
     envKey: "SOL_MIN_ENTRY_LAMPORTS",
     kind: "number",
     field: "solMinEntryLamports",

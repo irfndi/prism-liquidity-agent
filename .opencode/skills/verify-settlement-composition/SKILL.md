@@ -114,13 +114,16 @@ leg and booked −$8.99 against −$0.85 chain truth. Both inverted the ledger.
 - Real-code companion tests (not proof):
   `bench/program-autonomous-token.test.ts` (settlement composition, v39
   direct-leg, actualization, overhead gates, both-legs-or-NULL, orphan-sweep
-  ledger-read failure) `bench/pnl-accounting.test.ts`, and
+  ledger-read failure), `bench/orphan-settlement-revival.test.ts` (real-SQLite
+  orphan revival persistence + guarded terminal-only UPDATE + finalized-field
+  reset + single/multi-job finalized-terminal recovery + duplicate-create
+  handling), `bench/pnl-accounting.test.ts`, and
   `bench/ax-x-sale-impact-guard.test.ts`.
 
 ## Run the check
 
 ```bash
-bun run verify:tla && bun run test -- bench/program-autonomous-token.test.ts bench/pnl-accounting.test.ts bench/ax-x-sale-impact-guard.test.ts
+bun run verify:tla && bun run test -- bench/program-autonomous-token.test.ts bench/orphan-settlement-revival.test.ts bench/pnl-accounting.test.ts bench/ax-x-sale-impact-guard.test.ts
 ```
 
 Pass: `LedgerFixed`, `LedgerSettlementFixed`, `SettlementFixed`,
@@ -246,12 +249,12 @@ writes the reachable state graph projected on a variable (for example
 | `native/tla/Settlement.tla`, `SettlementFixed.cfg`, `SettlementDoubleCountBuggy.cfg`, `SettlementSiblingBuggy.cfg`, `SettlementChunkBuggy.cfg`, `SettlementClaimBuggy.cfg`, `SettlementPauseBuggy.cfg`, `SettlementUnconfirmedJobBuggy.cfg`, `SettlementOverheadCoverBuggy.cfg`, `SettlementActualizationDriftBuggy.cfg`, `SettlementActualizationGateBuggy.cfg`, `SettlementNegativeResidualBuggy.cfg` | v39/v35 + overhead-cover composition, sibling-wait + confirmed-jobs, claim-lease and pause-latch lanes, actualization gate/residual/negative-flag, dyadic chunk invariants and negative controls |
 | `native/tla/SettlementLedger.tla`, `SettlementLedgerFixed.cfg`, `SettlementLedgerBuggy.cfg` | orphan-sweep closed-ledger gate (`ReadEmpty`, `ReadActive`, `ReadFailure`, `Classify`; invariants `NoJobOnUnreadableLedger`, `ReadableEmptyLedgerPermitsJobs`, `ReadableActiveLedgerPermitsJobs`) and negative control |
 | `scripts/tla-verify.sh` | ledger/settlement/settlement-ledger fixed-pass and buggy-must-fail entries + .cfg registry completeness check |
-| `engine/autonomous/settlement-actualization.ts` | reviewed invariants target: `settlementDirectProceedsUsd`, `settlementGroupRealizedUsd`, `settlementJobsFullyPriced`, `settlementGroupReady`/`completeConfirmedJobs`, `effectiveSettlementRealized`, `planSettlementActualization`, `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`, `finalizeOneSettlementGroup` (v39/v35 + overhead composition, confirmed/sibling guards, actualization gate/residual/flag modeled; fill arbitration, SOL denomination, DB persistence are not) |
-| `engine/autonomous/settlement-execution.ts` | reviewed invariants target: `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder` (chunk conservation and dyadic probe floor modeled), `dyadicSaleProbe` (selection fold now Blood primary via `resolveDyadicSaleProbeKernel`; frozen replay `ops/backtest/replay/ops-market-guards.ts`) |
-| `engine/autonomous/orphan-settlement.ts` | reviewed invariants target: `sweepOrphanSettlements`, `loadPositionBackedMints` (failed closed-ledger read defers the sweep; readable empty/active permits) |
-| `engine/db/settlements.ts` | `finalizeSettlementGroup` persistence (not modeled) |
+| `engine/autonomous/settlement-actualization.ts` | reviewed invariants target: `settlementDirectProceedsUsd`, `settlementGroupRealizedUsd`, `settlementJobsFullyPriced`, `settlementGroupReady`/`completeConfirmedJobs`, `effectiveSettlementRealized`, `planSettlementActualization`, `settlementActualizationResidualUsd`, `hasUnconfirmedSettlementSibling`, `finalizeOneSettlementGroup` (v39/v35 + overhead composition, confirmed/sibling guards, actualization gate/residual/flag modeled; fill arbitration, SOL denomination, DB persistence are not). Refinalizes a group when a previously finalized sibling coexists with a newly confirmed job (revived terminal recovery; not modeled, covered by `bench/orphan-settlement-revival.test.ts`) |
+| `engine/autonomous/settlement-execution.ts` | reviewed invariants target: `settlementQuoteShortfallPct`, `settlementProbeChunk`/`settlementProbeRemainder` (chunk conservation and dyadic probe floor modeled), `dyadicSaleProbe` (selection fold now Blood primary via `resolveDyadicSaleProbeKernel`; frozen replay `ops/backtest/replay/ops-market-guards.ts`); fallback-only bounded exit unwind (`resolveSettlementSaleChunkWithUnwind`, Issue #1232) retries quote resolution once under `EXIT_SETTLEMENT_MAX_IMPACT_BPS` (100–500, default 100 = off) only after every standard 100 bps full + dyadic attempt fails with `price_impact_exceeded` — probe divisors/selection fold and composition identities unchanged |
+| `engine/autonomous/orphan-settlement.ts` | reviewed invariants target: `sweepOrphanSettlements`, `loadPositionBackedMints` (failed closed-ledger read defers the sweep; readable empty/active permits), `sweepOrphanSettlementPlans` (explicit create/revive plans; no attempts inference), `persistSweptSettlementJobs` (honors actual boolean write result; revived jobs use terminal-only guarded update), `reviveOrphanJob` (clears finalized_at/realized_pnl_usd) and `mergePersistedOrphanJobs` (id-dedup in-memory list) — revival persistence not modeled, covered by `bench/orphan-settlement-revival.test.ts` |
+| `engine/db/settlements.ts` | `finalizeSettlementGroup` persistence and `reviveTerminalSettlementJob` terminal-only guarded revival (resets finalized_at, realized_pnl_usd, and claim lease; not modeled; revival covered by `bench/orphan-settlement-revival.test.ts`) |
 | `engine/pnl.ts` | `computeNetRealizedPnlUsd` (ledger identity) |
-| `bench/program-autonomous-token.test.ts`, `bench/pnl-accounting.test.ts`, `bench/ax-x-sale-impact-guard.test.ts` | real-code companion tests (not formal) |
+| `bench/program-autonomous-token.test.ts`, `bench/orphan-settlement-revival.test.ts`, `bench/pnl-accounting.test.ts`, `bench/ax-x-sale-impact-guard.test.ts` | real-code companion tests (not formal) |
 | `native/blood/ops_market_guard_kernels.blood`, `scripts/blood/gen-ops-market-guard-fixtures.ts`, `native/blood/fixtures/ops-market-guard-cases.json`, `scripts/blood/parity-ops-market-guards.ts` | Blood-primary (W9, wired Phase 4 batch 23): `resolve_probe_aux` vs the frozen replay selection fold (126 rows) and `settlement_retry_state` vs `retryableJob`/`isTransientSettlementError` (14 rows) in the `ops-market-guards` family + Lean law replays |
 
 Last confirmed in sync at commit: `f65eac5` (Ledger/SettlementLedger lanes);
@@ -262,6 +265,13 @@ Blood W9 recheck (2026-12-25): the `ops-market-guards` family ports
 frames, and `blood test` passed 188 tests. `Ledger/Settlement` TLA and Lean
 sources were unchanged by W9; only the pure probe-selection fold was extracted
 for the Blood oracle without changing production behavior.
+Bounded exit unwind recheck (2026-12-30, Issue #1232): `settlement-execution.ts`
+adds the fallback-only `EXIT_SETTLEMENT_MAX_IMPACT_BPS` unwind retry and
+`settlement-retry.ts` classifies `price_impact_exceeded` transient within job
+expiry; `settlement_probe_divisors` / Blood `resolve_probe_aux` and the
+composition/accounting models are unchanged. Re-ran `verify:tla` (176 configs),
+`verify:lean`, the settlement companion suites, `bench/exit-settlement-impact-unwind.test.ts`
+and both settlement tear models — all green.
 the Settlement.tla strengthening (confirmed-jobs input, overhead-cover gate,
 actualization plan gate/residual/flag) was rechecked against current main on
 the rebase (targeted everystate: fixed holds, each buggy control violates

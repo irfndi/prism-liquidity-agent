@@ -36,6 +36,11 @@ interface DefillamaChunkOutcome {
   readonly cacheable: boolean;
 }
 
+interface DefillamaCachedLookup {
+  readonly result: Map<string, DefillamaCoinData>;
+  readonly missing: string[];
+}
+
 const coinCache = new BoundedTtlCache<DefillamaCoinData>(MAX_CACHE_ENTRIES);
 const coinRequestCache = new BoundedTtlCache<DefillamaChunkOutcome>(128);
 const requestPacer = new RequestPacer(DEFAULT_REQUEST_INTERVAL_MS);
@@ -178,18 +183,17 @@ async function fetchDefillamaChunk(
   }
 }
 
-export async function fetchDefillamaCoins(
-  mints: ReadonlyArray<string>,
-  options: {
-    readonly baseUrl?: string | undefined;
-    readonly timeoutMs?: number;
-    readonly fetchImpl?: DefillamaFetchLike;
-  } = {},
-): Promise<ReadonlyMap<string, DefillamaCoinData>> {
-  const uniqueMints = [...new Set(mints)];
-  const nowMs = Date.now();
+function resolveCachedDefillamaCoins(
+  uniqueMints: ReadonlyArray<string>,
+  bypassCache: boolean,
+  nowMs: number,
+): DefillamaCachedLookup {
   const result = new Map<string, DefillamaCoinData>();
   const missing: string[] = [];
+  if (bypassCache) {
+    missing.push(...uniqueMints);
+    return { result, missing };
+  }
   for (const mint of uniqueMints) {
     const cached = coinCache.get(mint, nowMs);
     if (cached !== undefined) {
@@ -198,6 +202,48 @@ export async function fetchDefillamaCoins(
       missing.push(mint);
     }
   }
+  return { result, missing };
+}
+
+async function fetchDefillamaChunkCached(
+  chunk: ReadonlyArray<string>,
+  request: {
+    readonly baseUrl: string;
+    readonly timeoutMs: number;
+    readonly fetchImpl: DefillamaFetchLike;
+  },
+  bypassCache: boolean,
+): Promise<DefillamaChunkOutcome> {
+  const requestKey = `${request.baseUrl}|${chunk.map((mint) => `solana:${mint}`).join(",")}`;
+  if (!bypassCache) {
+    return coinRequestCache.getOrFetch(
+      requestKey,
+      5_000,
+      () => fetchDefillamaChunk(chunk, request),
+      Date.now(),
+      (value) => value.cacheable,
+    );
+  }
+  const outcome = await fetchDefillamaChunk(chunk, request);
+  if (outcome.cacheable) {
+    coinRequestCache.set(requestKey, outcome, 5_000);
+  }
+  return outcome;
+}
+
+export async function fetchDefillamaCoins(
+  mints: ReadonlyArray<string>,
+  options: {
+    readonly baseUrl?: string | undefined;
+    readonly timeoutMs?: number;
+    readonly fetchImpl?: DefillamaFetchLike;
+    /** Skip the coin/request TTL caches and fetch fresh live quotes. */
+    readonly bypassCache?: boolean;
+  } = {},
+): Promise<ReadonlyMap<string, DefillamaCoinData>> {
+  const uniqueMints = [...new Set(mints)];
+  const bypassCache = options.bypassCache === true;
+  const { result, missing } = resolveCachedDefillamaCoins(uniqueMints, bypassCache, Date.now());
   if (missing.length === 0) return result;
 
   const request = {
@@ -207,14 +253,7 @@ export async function fetchDefillamaCoins(
   };
   for (let start = 0; start < missing.length; start += MINTS_PER_REQUEST) {
     const chunk = missing.slice(start, start + MINTS_PER_REQUEST);
-    const requestKey = `${request.baseUrl}|${chunk.map((mint) => `solana:${mint}`).join(",")}`;
-    const outcome = await coinRequestCache.getOrFetch(
-      requestKey,
-      5_000,
-      () => fetchDefillamaChunk(chunk, request),
-      Date.now(),
-      (value) => value.cacheable,
-    );
+    const outcome = await fetchDefillamaChunkCached(chunk, request, bypassCache);
     for (const [mint, data] of outcome.data) {
       coinCache.set(mint, data, CACHE_TTL_MS);
       result.set(mint, data);

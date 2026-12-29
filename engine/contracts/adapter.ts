@@ -184,6 +184,7 @@ export interface AdapterWalletPositionsApi {
   readonly getPositionValueUsd?: (
     poolAddress: string,
     positionPubKey: string,
+    options?: { readonly bypassCache?: boolean },
   ) => Effect.Effect<number | null, never>;
 
   /**
@@ -794,7 +795,7 @@ export interface AdapterMetadataApi {
 
   readonly getTokenPrices: (
     mints: ReadonlyArray<string>,
-    opts?: { readonly useFallback?: boolean },
+    opts?: { readonly useFallback?: boolean; readonly bypassCache?: boolean },
   ) => Effect.Effect<Record<string, number>, Error>;
 
   readonly getTokenPriceEvidence?: (
