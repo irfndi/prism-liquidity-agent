@@ -127,14 +127,14 @@ import type { RunnerNetBleed } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 function resolveRebalanceForwardDailyFeesUsd(frame: LivePoolFrame): number {
+  if (!feesMeasuredOf(frame.metrics)) return 0;
   const stable = resolveEnterDailyFeesUsd(
     frame.datapiStats,
     frame.pool.tvlUsd,
     frame.pool.statsSource,
     frame.pool.fees24hUsd,
   );
-  if (stable !== null) return stable;
-  return feesMeasuredOf(frame.metrics) ? frame.pool.fees24hUsd : 0;
+  return stable !== null ? stable : frame.pool.fees24hUsd;
 }
 
 function shouldWithholdForceRebalance(

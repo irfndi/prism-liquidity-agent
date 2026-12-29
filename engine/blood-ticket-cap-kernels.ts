@@ -10,6 +10,7 @@ import {
   type BloodEntryKernelRequest,
 } from "./blood-entry-kernels.js";
 import { ENTRY_SIZE_CAP_USD } from "./entry-sizing.js";
+import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "./entry-sizing-replay.js";
 
 // ─── ticket-sizing (entry_cap_micro / lane_cap_micro outputs) ───────────────
 
@@ -32,6 +33,26 @@ function microOrZero(value: number | null | undefined): number {
 function ppmOf(value: number | null | undefined): number {
   if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return 0;
   return Math.round(value * 1_000_000);
+}
+
+function positiveValueUnrepresentable(value: number, projected: number): boolean {
+  return value > 0 && projected === 0;
+}
+
+function offPpmGrid(value: number): boolean {
+  if (!(value > 0)) return false;
+  const ppm = value * 1_000_000;
+  const rounded = Math.round(ppm);
+  return !Number.isSafeInteger(rounded) || Math.abs(ppm - rounded) > 1e-6;
+}
+
+function needsFrozenReplay(input: { readonly equityUsd: number; readonly pct: number }): boolean {
+  if (!(input.pct > 0) || !(input.equityUsd > 0)) return false;
+  return (
+    positiveValueUnrepresentable(input.equityUsd, microOrZero(input.equityUsd)) ||
+    positiveValueUnrepresentable(input.pct, ppmOf(input.pct)) ||
+    offPpmGrid(input.pct)
+  );
 }
 
 interface EntryCapDecision {
@@ -130,16 +151,25 @@ export async function maxEntrySizeUsdKernel(
     Number.isFinite(input.maxEntrySizeUsd) && input.maxEntrySizeUsd > 0
       ? input.maxEntrySizeUsd
       : ENTRY_SIZE_CAP_USD;
+  const equityUsd = nonNegativeFiniteCap(input.equityUsd);
+  const maxEntrySizePct = nonNegativeFiniteCap(input.maxEntrySizePct);
+  if (needsFrozenReplay({ equityUsd, pct: maxEntrySizePct })) {
+    return dynamicMaxEntrySizeUsd({
+      equityUsd,
+      maxEntrySizeUsd: input.maxEntrySizeUsd,
+      maxEntrySizePct,
+    });
+  }
   const request = entryCapRequest("entry-cap", {
     staticMaxUsd: staticMax,
-    equityUsd: nonNegativeFiniteCap(input.equityUsd),
-    maxEntrySizePct: nonNegativeFiniteCap(input.maxEntrySizePct),
+    equityUsd,
+    maxEntrySizePct,
     laneStaticUsd: 0,
     lanePct: 0,
   });
   const result = await runBloodEntryBatch([request], deps);
   const cap = capUsdFromMicro(request.read(result).maxCapMicro);
-  return cap ?? staticMax;
+  return cap === null ? staticMax : Math.min(cap, staticMax);
 }
 
 /**
@@ -157,14 +187,19 @@ export async function laneMaxSizeUsdKernel(
   deps: BloodEntryBatchDeps = {},
 ): Promise<number> {
   const staticUsd = nonNegativeFiniteCap(input.staticUsd);
+  const equityUsd = nonNegativeFiniteCap(input.equityUsd);
+  const pct = nonNegativeFiniteCap(input.pct);
+  if (needsFrozenReplay({ equityUsd, pct })) {
+    return dynamicLaneMaxUsd({ equityUsd, staticUsd: input.staticUsd, pct });
+  }
   const request = entryCapRequest("lane-cap", {
     staticMaxUsd: 0,
-    equityUsd: nonNegativeFiniteCap(input.equityUsd),
+    equityUsd,
     maxEntrySizePct: 0,
     laneStaticUsd: staticUsd,
-    lanePct: nonNegativeFiniteCap(input.pct),
+    lanePct: pct,
   });
   const result = await runBloodEntryBatch([request], deps);
   const cap = capUsdFromMicro(request.read(result).laneCapMicro);
-  return cap ?? staticUsd;
+  return cap === null ? staticUsd : Math.min(cap, staticUsd);
 }

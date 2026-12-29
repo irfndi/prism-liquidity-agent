@@ -1177,7 +1177,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           if (depthUsd === null) return null;
           const capUsd = yield* failOpenPromise(
             "cycle.active-depth-cap-blood",
-            () => activeDepthCapUsdKernel(depthUsd, Math.round(fraction * 10_000)),
+            () => activeDepthCapUsdKernel(depthUsd, fraction),
             () => null,
           );
           if (capUsd === null || !(capUsd < sizeUsd)) return null;

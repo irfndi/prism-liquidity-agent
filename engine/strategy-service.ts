@@ -379,9 +379,10 @@ export const DLMMStrategy: StrategyApi = {
     // base-rate MODEL, so the fee-rate-band component of volume authenticity
     // must be skipped for gecko (feesMeasured=false); the real volume/TVL
     // components stay.
+    const feesMeasuredVerdict = resolveFeesMeasured(feesMeasured, pool.statsSource);
     const volumeAuthenticity = DLMMStrategy.checkVolumeAuthenticity(
       pool,
-      pool.statsSource === "datapi",
+      feesMeasuredVerdict,
       feeRateBand,
     );
     // Capture-time scalar (v30) counts as measured utilization for replay
@@ -430,7 +431,7 @@ export const DLMMStrategy: StrategyApi = {
       // - Heuristic/unknown knows nothing — fabricated values would
       //   just re-validate their own assumptions, so no gate touches them.
       provenance: pool.statsSource ?? "unknown",
-      feesMeasured: resolveFeesMeasured(feesMeasured, pool.statsSource),
+      feesMeasured: feesMeasuredVerdict,
       // Known requires STOCKED bins, not just reservesKnown: with no stocked
       // bin the concentration multiplier falls back to its minimum (1×),
       // understating IL and inflating fee/IL — the exact failure the

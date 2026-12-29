@@ -4,6 +4,7 @@
  * does not pull the companion-guard/config graph into the DB module cycle.
  */
 import { z } from "zod";
+import { activeBandDepthCapUsd } from "./entry-sizing-replay.js";
 import { runBloodKernelPrimary, type BloodKernelWorker } from "./blood-kernels-worker.js";
 import { createLogger } from "./logger.js";
 import type { JsonValue } from "./types.js";
@@ -169,19 +170,29 @@ const DEPTH_CAP_RAW_SENTINEL_CENTS = 9_000_000_000_000_000;
 // oxlint-disable-next-line complexity -- kernel projection + validation guards.
 export async function activeDepthCapUsdKernel(
   activeBandDepthUsd: number,
-  fractionBps: number,
+  fraction: number,
   deps: PolicyGateKernelDeps = {},
 ): Promise<number | null> {
   if (
     !Number.isFinite(activeBandDepthUsd) ||
     activeBandDepthUsd <= 0 ||
-    !safeNonNegInt(fractionBps) ||
-    fractionBps <= 0
+    !Number.isFinite(fraction) ||
+    fraction <= 0
   ) {
     return null;
   }
+  const bpsRaw = fraction * 10_000;
+  const bps = Math.round(bpsRaw);
   const depthCents = Math.round(activeBandDepthUsd * 100);
-  if (!Number.isSafeInteger(depthCents) || depthCents <= 0) return null;
+  if (
+    !Number.isSafeInteger(bps) ||
+    bps <= 0 ||
+    Math.abs(bpsRaw - bps) > 1e-6 ||
+    !Number.isSafeInteger(depthCents)
+  ) {
+    return activeBandDepthCapUsd(activeBandDepthUsd, fraction);
+  }
+  if (depthCents <= 0) return 0;
   const outcome = await runBloodKernelPrimary<number>({
     family: KERNEL_FAMILY,
     args: policyGuardArgs({
@@ -190,7 +201,7 @@ export async function activeDepthCapUsdKernel(
           name: "policy-depth-cap",
           raw_cents: DEPTH_CAP_RAW_SENTINEL_CENTS,
           depth_cents: depthCents,
-          cap_bps: fractionBps,
+          cap_bps: bps,
           expected_cents: 0,
         },
       ],
@@ -205,7 +216,8 @@ export async function activeDepthCapUsdKernel(
     );
     return null;
   }
-  if (!Number.isSafeInteger(outcome.value) || outcome.value <= 0) return null;
+  if (!Number.isSafeInteger(outcome.value) || outcome.value < 0) return null;
+  if (outcome.value === 0) return 0;
   const capUsd = outcome.value / 100;
   return Number.isFinite(capUsd) && capUsd > 0 ? capUsd : null;
 }

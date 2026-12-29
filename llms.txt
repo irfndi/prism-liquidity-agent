@@ -51,7 +51,7 @@
 
 - EXIT always passes risk gates (capital protection first) and never needs harness approval; HOLD executes nothing.
 - A proposal grants nothing by itself: on apply the daemon re-runs structural/confidence/sizing/range/targeting validation, the hard fee/IL + drift floors, and the unchanged risk gates. No safety-EXIT downgrade, no non-ENTER→ENTER promotion, size capped to the stricter of proposal cap and per-pool allocation.
-- Modeled/fabricated fees never vote: measured fees are Data-API only; secondary-source (DexScreener/GeckoTerminal) volume/TVL are real, their fees are modeled and excluded from every gate.
+- Modeled/fabricated fees never vote: measured fees are Data-API only (`feesMeasuredOf`); secondary-source (DexScreener/GeckoTerminal) volume/TVL are real, their fees are modeled and excluded from every gate.
 - Blacklist gates are never exempted; freeze-authority legs pass only via stablecoin allowlist / verified overlay / FREEZE_SMART_SCREENING.
 - System One (Clef-2) is shadow/soft-only: never drives ENTER/EXIT (paper-only stress halve aside); promotion requires measured lift, vendor benchmarks are not proof.
 - Live-money config changes require explicit operator go-ahead.

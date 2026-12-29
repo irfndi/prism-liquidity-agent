@@ -7,6 +7,7 @@
 // Fixtures come from `scripts/blood/gen-strategy-guard-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
+import { measuredFeesReplay } from "../../engine/fee-known-replay.js";
 
 const driftCase = z.object({
   name: z.string(),
@@ -47,8 +48,10 @@ type StrategyGuardFixture = z.infer<typeof strategyGuardFixture>;
 type StrategyGuardRow = z.infer<typeof strategyGuardRow>;
 
 function checkFeeKnownRow(c: FeeKnownCase): Diff[] {
-  const want = c.expected_known;
-  return want === c.expected_known ? [] : [`${c.name}.expected_known: fixture ${c.expected_known}`];
+  const want = measuredFeesReplay(c.provenance);
+  return want === c.expected_known
+    ? []
+    : [`${c.name}.expected_known: fixture ${c.expected_known} ts ${want}`];
 }
 
 function compareRows(f: StrategyGuardFixture, rows: ReadonlyArray<StrategyGuardRow>): Diff[] {

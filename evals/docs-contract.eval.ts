@@ -60,7 +60,7 @@ const GUARDED_INVARIANTS: ReadonlyArray<{
   {
     id: "measured-fees",
     docs: ["AGENTS.md", "skills/prism/SKILL.md", "llms.txt"],
-    docPattern: /hasMeasuredFees|measured fees are (?:datapi|data-api)[- ]only/i,
+    docPattern: /feesMeasuredOf/,
     source: "engine/fee-known-replay.ts",
     sourcePattern: /export function feesMeasuredOf\b/,
   },

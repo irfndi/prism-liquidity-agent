@@ -851,11 +851,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         activeBandDepthUsd !== null && entrySizeActiveBinDepthFraction > 0
           ? yield* failOpenPromise(
               "cycle.active-depth-cap-blood",
-              () =>
-                activeDepthCapUsdKernel(
-                  activeBandDepthUsd,
-                  Math.round(entrySizeActiveBinDepthFraction * 10_000),
-                ),
+              () => activeDepthCapUsdKernel(activeBandDepthUsd, entrySizeActiveBinDepthFraction),
               () => null,
             )
           : null;
