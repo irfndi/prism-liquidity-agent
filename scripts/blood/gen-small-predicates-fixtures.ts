@@ -9,20 +9,30 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   consecLossOracle,
+  confirmLossCapOracle,
   feeStarvedOracle,
   maxPositionAgeBreachedOracle,
   perTokenCapOracle,
+  quoteImpactOracle,
+  riskRewardOracle,
   sessionHourMs,
+  severeLossCapOracle,
   singleSidedOorExitOracle,
   singleSidedOorAboveOracle,
   utcSessionWindowContainsOracle,
+  watchdogCacheOracle,
   type ConsecLossCase,
   type ConsecObservationCase,
+  type ConfirmLossCapCase,
   type FeeStarvedCase,
   type MaxAgeCase,
   type PerTokenCapCase,
+  type QuoteImpactCase,
+  type RiskRewardCase,
   type SessionWindowCase,
+  type SevereLossCapCase,
   type SingleSidedOorCase,
+  type WatchdogCacheCase,
 } from "./oracle-small-predicates.js";
 
 const FIXTURE_PATH = join(
@@ -426,6 +436,352 @@ function consecCases(): ConsecLossCase[] {
   });
 }
 
+function riskRewardCases(): RiskRewardCase[] {
+  const base = {
+    name: "",
+    expected_net_micro: 1_000_000,
+    position_size_micro: 50_000_000,
+    loss_cap_ppm: 100_000,
+    min_ratio_ppm: 500_000,
+  };
+  const raw: Array<
+    Omit<
+      RiskRewardCase,
+      "expected_blocked" | "expected_stop_risk_micro" | "expected_required_net_micro"
+    >
+  > = [
+    { ...base, name: "blocks-negative-asymmetry" },
+    { ...base, name: "equality-passes", expected_net_micro: 2_500_000 },
+    { ...base, name: "just-below-equality-blocks", expected_net_micro: 2_499_999 },
+    { ...base, name: "negative-net-blocks", expected_net_micro: -3_000_000 },
+    { ...base, name: "inert-ratio-zero", min_ratio_ppm: 0, expected_net_micro: -3_000_000 },
+    { ...base, name: "inert-cap-zero", loss_cap_ppm: 0, expected_net_micro: -3_000_000 },
+    { ...base, name: "inert-ticket-zero", position_size_micro: 0, expected_net_micro: -3_000_000 },
+    {
+      ...base,
+      name: "cap-clamped-at-full-loss",
+      position_size_micro: 10_000_000,
+      loss_cap_ppm: 1_500_000,
+      min_ratio_ppm: 1_000_000,
+      expected_net_micro: 0,
+    },
+    {
+      ...base,
+      name: "full-loss-equality-passes",
+      position_size_micro: 10_000_000,
+      loss_cap_ppm: 1_500_000,
+      min_ratio_ppm: 1_000_000,
+      expected_net_micro: 10_000_000,
+    },
+    {
+      ...base,
+      name: "high-ratio-just-below",
+      position_size_micro: 20_000_000,
+      loss_cap_ppm: 100_000,
+      min_ratio_ppm: 2_000_000,
+      expected_net_micro: 3_999_999,
+    },
+    {
+      ...base,
+      name: "high-ratio-at",
+      position_size_micro: 20_000_000,
+      loss_cap_ppm: 100_000,
+      min_ratio_ppm: 2_000_000,
+      expected_net_micro: 4_000_000,
+    },
+    {
+      ...base,
+      name: "wide-product-just-below",
+      position_size_micro: 2_000_000_000,
+      loss_cap_ppm: 100_000,
+      min_ratio_ppm: 1_500_000,
+      expected_net_micro: 299_999_999,
+    },
+    {
+      ...base,
+      name: "wide-product-at",
+      position_size_micro: 2_000_000_000,
+      loss_cap_ppm: 100_000,
+      min_ratio_ppm: 1_500_000,
+      expected_net_micro: 300_000_000,
+    },
+  ];
+  return raw.map((c) => {
+    // SAFETY: raw entries carry every input field of RiskRewardCase.
+    const v = riskRewardOracle(c as RiskRewardCase);
+    return {
+      ...c,
+      expected_blocked: v.blocked,
+      expected_stop_risk_micro: v.stopRiskMicro,
+      expected_required_net_micro: v.requiredNetMicro,
+    };
+  });
+}
+
+function severeLossCapCases(): SevereLossCapCase[] {
+  const base = { name: "", loss_ppb: 150_000_000, max_loss_ppb: 100_000_000 };
+  const raw: Array<Omit<SevereLossCapCase, "expected_severe">> = [
+    { ...base, name: "at-1-5x" },
+    { ...base, name: "just-below-1-5x", loss_ppb: 149_999_998 },
+    { ...base, name: "within-tolerance", loss_ppb: 149_999_999 },
+    { ...base, name: "below-threshold", loss_ppb: 149_000_000 },
+    { ...base, name: "huge-loss", loss_ppb: 500_000_000 },
+    { ...base, name: "disabled-cap-zero", max_loss_ppb: 0, loss_ppb: 999_999_999 },
+    { ...base, name: "negative-loss", loss_ppb: -50_000_000 },
+    {
+      ...base,
+      name: "cap-clamped-full-loss",
+      max_loss_ppb: 1_500_000_000,
+      loss_ppb: 1_000_000_000,
+    },
+    {
+      ...base,
+      name: "wide-cap-total-writeoff",
+      max_loss_ppb: 900_000_000,
+      loss_ppb: 1_000_000_000,
+    },
+    { ...base, name: "half-cap-severe-at", max_loss_ppb: 500_000_000, loss_ppb: 750_000_000 },
+    { ...base, name: "half-cap-just-below", max_loss_ppb: 500_000_000, loss_ppb: 749_999_998 },
+    { ...base, name: "half-cap-tolerance", max_loss_ppb: 500_000_000, loss_ppb: 749_999_999 },
+  ];
+  return raw.map((c) => ({
+    ...c,
+    expected_severe: severeLossCapOracle({ ...c, expected_severe: false }),
+  }));
+}
+
+function confirmLossCapCases(): ConfirmLossCapCase[] {
+  const base = {
+    name: "",
+    breached: true,
+    severe_breach: false,
+    required_polls: 2,
+    prior_known: false,
+    prior_streak: 0,
+    prior_last_counted_ms: 0,
+    now_ms: 0,
+    min_interval_ms: 61_000,
+  };
+  const raw: Array<
+    Omit<
+      ConfirmLossCapCase,
+      | "expected_fire"
+      | "expected_streak"
+      | "expected_pending"
+      | "expected_next_known"
+      | "expected_next_last_counted_ms"
+    >
+  > = [
+    { ...base, name: "immediate-single-poll", required_polls: 1 },
+    {
+      ...base,
+      name: "healthy-clears",
+      breached: false,
+      prior_known: true,
+      prior_streak: 1,
+      now_ms: 30_000,
+    },
+    { ...base, name: "first-breach-pending" },
+    {
+      ...base,
+      name: "cached-replay-keeps-anchor",
+      prior_known: true,
+      prior_streak: 1,
+      now_ms: 30_000,
+    },
+    {
+      ...base,
+      name: "fresh-at-61s-confirms",
+      prior_known: true,
+      prior_streak: 1,
+      now_ms: 61_000,
+    },
+    {
+      ...base,
+      name: "cached-at-60-999ms",
+      prior_known: true,
+      prior_streak: 1,
+      now_ms: 60_999,
+    },
+    {
+      ...base,
+      name: "required-3-progresses",
+      required_polls: 3,
+      prior_known: true,
+      prior_streak: 2,
+      prior_last_counted_ms: 61_000,
+      now_ms: 122_000,
+    },
+    {
+      ...base,
+      name: "streak-capped-at-required",
+      required_polls: 3,
+      prior_known: true,
+      prior_streak: 3,
+      now_ms: 61_000,
+    },
+    {
+      ...base,
+      name: "severe-bypass",
+      required_polls: 5,
+      severe_breach: true,
+    },
+    {
+      ...base,
+      name: "severe-without-breach",
+      breached: false,
+      required_polls: 5,
+      severe_breach: true,
+    },
+    {
+      ...base,
+      name: "injected-zero-interval",
+      prior_known: true,
+      prior_streak: 1,
+      min_interval_ms: 0,
+    },
+    {
+      ...base,
+      name: "clock-anomaly-keeps-anchor",
+      prior_known: true,
+      prior_streak: 1,
+      prior_last_counted_ms: 1_000,
+      now_ms: 500,
+      min_interval_ms: 0,
+    },
+    { ...base, name: "required-zero-is-immediate", required_polls: 0 },
+  ];
+  return raw.map((c) => {
+    // SAFETY: raw entries carry every input field of ConfirmLossCapCase.
+    const v = confirmLossCapOracle(c as ConfirmLossCapCase);
+    return {
+      ...c,
+      expected_fire: v.fire,
+      expected_streak: v.streak,
+      expected_pending: v.pending,
+      expected_next_known: v.nextKnown,
+      expected_next_last_counted_ms: v.nextLastCountedMs,
+    };
+  });
+}
+
+function watchdogCacheCases(): WatchdogCacheCase[] {
+  const base = {
+    name: "",
+    pending_streak: 0,
+    oor: false,
+    loss_known: true,
+    loss_ppb: 50_000_000,
+    cap_ppb: 100_000_000,
+  };
+  const raw: Array<Omit<WatchdogCacheCase, "expected_bypass">> = [
+    { ...base, name: "half-cap-bypasses" },
+    { ...base, name: "just-below-half", loss_ppb: 49_999_998 },
+    { ...base, name: "within-tolerance", loss_ppb: 49_999_999 },
+    { ...base, name: "above-half", loss_ppb: 60_000_000 },
+    { ...base, name: "pending-streak-forces", pending_streak: 1, loss_ppb: 0 },
+    { ...base, name: "oor-forces", oor: true, loss_ppb: 0 },
+    { ...base, name: "pending-and-oor", pending_streak: 2, oor: true, loss_ppb: 0 },
+    { ...base, name: "cap-zero", cap_ppb: 0, loss_ppb: 900_000_000 },
+    { ...base, name: "loss-unknown", loss_known: false },
+    { ...base, name: "negative-loss", loss_ppb: -10_000_000 },
+    { ...base, name: "tiny-odd-cap-at-zero", cap_ppb: 1, loss_ppb: 0 },
+    { ...base, name: "tiny-odd-cap-negative", cap_ppb: 1, loss_ppb: -1 },
+    { ...base, name: "large-drawdown", loss_ppb: 900_000_000 },
+  ];
+  return raw.map((c) => ({
+    ...c,
+    expected_bypass: watchdogCacheOracle({ ...c, expected_bypass: false }),
+  }));
+}
+
+function quoteImpactCases(): QuoteImpactCase[] {
+  const base = {
+    name: "",
+    configured_bps: 100,
+    hard_max_bps: 100,
+    exit_settlement_max_bps: 0,
+    exit_hard_max_bps: 500,
+    price_impact_bps: 100,
+  };
+  const raw: Array<
+    Omit<
+      QuoteImpactCase,
+      | "expected_base_cap_bps"
+      | "expected_exit_cap_bps"
+      | "expected_rejects"
+      | "expected_exit_rejects"
+    >
+  > = [
+    { ...base, name: "at-hard-cap-passes" },
+    { ...base, name: "above-hard-cap-rejects", price_impact_bps: 101 },
+    { ...base, name: "configured-lower-cap", configured_bps: 50, price_impact_bps: 51 },
+    { ...base, name: "configured-lower-at-cap", configured_bps: 50, price_impact_bps: 50 },
+    {
+      ...base,
+      name: "exit-ceiling-raises-exit-only",
+      exit_settlement_max_bps: 300,
+      price_impact_bps: 101,
+    },
+    {
+      ...base,
+      name: "exit-ceiling-at-ceiling",
+      exit_settlement_max_bps: 300,
+      price_impact_bps: 300,
+    },
+    {
+      ...base,
+      name: "exit-ceiling-above-ceiling",
+      exit_settlement_max_bps: 300,
+      price_impact_bps: 301,
+    },
+    {
+      ...base,
+      name: "exit-ceiling-clamped-at-500",
+      exit_settlement_max_bps: 600,
+      price_impact_bps: 501,
+    },
+    {
+      ...base,
+      name: "exit-ceiling-clamped-at-500-edge",
+      exit_settlement_max_bps: 600,
+      price_impact_bps: 500,
+    },
+    {
+      ...base,
+      name: "exit-below-configured-keeps-base",
+      exit_settlement_max_bps: 50,
+      price_impact_bps: 101,
+    },
+    {
+      ...base,
+      name: "configured-above-hard-max",
+      configured_bps: 150,
+      hard_max_bps: 100,
+      price_impact_bps: 101,
+    },
+    {
+      ...base,
+      name: "exit-matches-base-when-hard-cap-lower",
+      configured_bps: 150,
+      hard_max_bps: 100,
+      exit_settlement_max_bps: 350,
+      price_impact_bps: 351,
+    },
+  ];
+  return raw.map((c) => {
+    // SAFETY: raw entries carry every input field of QuoteImpactCase.
+    const v = quoteImpactOracle(c as QuoteImpactCase);
+    return {
+      ...c,
+      expected_base_cap_bps: v.baseCapBps,
+      expected_exit_cap_bps: v.exitCapBps,
+      expected_rejects: v.rejects,
+      expected_exit_rejects: v.exitRejects,
+    };
+  });
+}
+
 const fixture = {
   max_age: maxAgeCases(),
   fee_starved: feeStarvedCases(),
@@ -433,6 +789,11 @@ const fixture = {
   per_token_cap: perTokenCases(),
   session_window: sessionCases(),
   consec_loss: consecCases(),
+  risk_reward: riskRewardCases(),
+  severe_loss_cap: severeLossCapCases(),
+  confirm_loss_cap: confirmLossCapCases(),
+  watchdog_cache: watchdogCacheCases(),
+  quote_impact: quoteImpactCases(),
 };
 
 writeFileSync(FIXTURE_PATH, `${JSON.stringify(fixture, null, 2)}\n`);

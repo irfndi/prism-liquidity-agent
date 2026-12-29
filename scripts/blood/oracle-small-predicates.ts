@@ -91,6 +91,11 @@ export interface SmallPredicatesFixture {
   readonly per_token_cap: ReadonlyArray<PerTokenCapCase>;
   readonly session_window: ReadonlyArray<SessionWindowCase>;
   readonly consec_loss: ReadonlyArray<ConsecLossCase>;
+  readonly risk_reward: ReadonlyArray<RiskRewardCase>;
+  readonly severe_loss_cap: ReadonlyArray<SevereLossCapCase>;
+  readonly confirm_loss_cap: ReadonlyArray<ConfirmLossCapCase>;
+  readonly watchdog_cache: ReadonlyArray<WatchdogCacheCase>;
+  readonly quote_impact: ReadonlyArray<QuoteImpactCase>;
 }
 
 const MIN_GRACE_MS = 300_000n;
@@ -256,4 +261,148 @@ export function frozenConsecCodes(
     expected_counted_indices: [],
   });
   return { streak: result.streak, trip: result.trip };
+}
+
+export interface RiskRewardCase {
+  readonly name: string;
+  readonly expected_net_micro: number;
+  readonly position_size_micro: number;
+  readonly loss_cap_ppm: number;
+  readonly min_ratio_ppm: number;
+  readonly expected_blocked: boolean;
+  readonly expected_stop_risk_micro: number;
+  readonly expected_required_net_micro: number;
+}
+
+export interface RiskRewardOracleResult {
+  readonly blocked: boolean;
+  readonly stopRiskMicro: number;
+  readonly requiredNetMicro: number;
+}
+
+export function riskRewardOracle(c: RiskRewardCase): RiskRewardOracleResult {
+  if (c.min_ratio_ppm === 0 || c.loss_cap_ppm === 0 || c.position_size_micro === 0) {
+    return { blocked: false, stopRiskMicro: 0, requiredNetMicro: 0 };
+  }
+  const cap = Math.min(c.loss_cap_ppm, 1_000_000);
+  const position = BigInt(c.position_size_micro);
+  const ratio = BigInt(c.min_ratio_ppm);
+  const stop = (position * BigInt(cap)) / 1_000_000n;
+  const required = (stop * ratio) / 1_000_000n;
+  const blocked =
+    BigInt(c.expected_net_micro) * 1_000_000_000_000n < position * BigInt(cap) * ratio;
+  return {
+    blocked,
+    stopRiskMicro: Number(stop),
+    requiredNetMicro: Number(required),
+  };
+}
+
+export interface SevereLossCapCase {
+  readonly name: string;
+  readonly loss_ppb: number;
+  readonly max_loss_ppb: number;
+  readonly expected_severe: boolean;
+}
+
+export function severeLossCapOracle(c: SevereLossCapCase): boolean {
+  if (c.max_loss_ppb === 0) return false;
+  const cap = Math.min(c.max_loss_ppb, 1_000_000_000);
+  const threshold2 = Math.min(cap * 3, 2_000_000_000);
+  return BigInt(c.loss_ppb) * 2n + 2n >= BigInt(threshold2);
+}
+
+export interface ConfirmLossCapCase {
+  readonly name: string;
+  readonly breached: boolean;
+  readonly severe_breach: boolean;
+  readonly required_polls: number;
+  readonly prior_known: boolean;
+  readonly prior_streak: number;
+  readonly prior_last_counted_ms: number;
+  readonly now_ms: number;
+  readonly min_interval_ms: number;
+  readonly expected_fire: boolean;
+  readonly expected_streak: number;
+  readonly expected_pending: boolean;
+  readonly expected_next_known: boolean;
+  readonly expected_next_last_counted_ms: number;
+}
+
+export interface ConfirmLossCapOracleResult {
+  readonly fire: boolean;
+  readonly streak: number;
+  readonly pending: boolean;
+  readonly nextKnown: boolean;
+  readonly nextLastCountedMs: number;
+}
+
+// oxlint-disable-next-line complexity -- frozen integer projection of the confirm state step.
+export function confirmLossCapOracle(c: ConfirmLossCapCase): ConfirmLossCapOracleResult {
+  if (!c.breached && !c.severe_breach) {
+    return { fire: false, streak: 0, pending: false, nextKnown: false, nextLastCountedMs: 0 };
+  }
+  const required = c.required_polls === 0 ? 1 : c.required_polls;
+  const now = BigInt(c.now_ms);
+  const priorLast = BigInt(c.prior_last_counted_ms);
+  const fresh = !c.prior_known
+    ? true
+    : now < priorLast
+      ? false
+      : now - priorLast >= BigInt(c.min_interval_ms);
+  const priorCount = c.prior_known ? c.prior_streak : 0;
+  const streak = fresh ? Math.min(required, priorCount + 1) : Math.max(1, priorCount);
+  const nextLast = fresh ? c.now_ms : c.prior_known ? c.prior_last_counted_ms : c.now_ms;
+  const fire = c.severe_breach || required <= 1 || streak >= required;
+  return { fire, streak, pending: !fire, nextKnown: true, nextLastCountedMs: nextLast };
+}
+
+export interface WatchdogCacheCase {
+  readonly name: string;
+  readonly pending_streak: number;
+  readonly oor: boolean;
+  readonly loss_known: boolean;
+  readonly loss_ppb: number;
+  readonly cap_ppb: number;
+  readonly expected_bypass: boolean;
+}
+
+export function watchdogCacheOracle(c: WatchdogCacheCase): boolean {
+  if (c.pending_streak > 0 || c.oor) return true;
+  if (c.cap_ppb === 0 || !c.loss_known) return false;
+  return BigInt(c.loss_ppb) * 2n + 2n >= BigInt(c.cap_ppb);
+}
+
+export interface QuoteImpactCase {
+  readonly name: string;
+  readonly configured_bps: number;
+  readonly hard_max_bps: number;
+  readonly exit_settlement_max_bps: number;
+  readonly exit_hard_max_bps: number;
+  readonly price_impact_bps: number;
+  readonly expected_base_cap_bps: number;
+  readonly expected_exit_cap_bps: number;
+  readonly expected_rejects: boolean;
+  readonly expected_exit_rejects: boolean;
+}
+
+export interface QuoteImpactOracleResult {
+  readonly baseCapBps: number;
+  readonly exitCapBps: number;
+  readonly rejects: boolean;
+  readonly exitRejects: boolean;
+}
+
+export function quoteImpactOracle(c: QuoteImpactCase): QuoteImpactOracleResult {
+  const base = Math.min(c.configured_bps, c.hard_max_bps);
+  const exitCap =
+    c.exit_settlement_max_bps === 0
+      ? base
+      : Math.max(base, Math.min(c.exit_settlement_max_bps, c.exit_hard_max_bps));
+  return {
+    baseCapBps: base,
+    exitCapBps: exitCap,
+    rejects: c.price_impact_bps > base,
+    exitRejects: c.price_impact_bps > exitCap,
+  };
 }

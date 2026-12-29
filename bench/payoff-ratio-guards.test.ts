@@ -73,9 +73,9 @@ afterEach(() => {
 });
 
 describe("evaluateRiskRewardPayoff (pure)", () => {
-  it("is inert at ratio 0 even when the expected net is negative", () => {
+  it("is inert at ratio 0 even when the expected net is negative", async () => {
     expect(
-      evaluateRiskRewardPayoff({
+      await evaluateRiskRewardPayoff({
         expectedNetUsd: -3,
         positionSizeUsd: 50,
         effectiveLossCapPct: 0.1,
@@ -84,9 +84,9 @@ describe("evaluateRiskRewardPayoff (pure)", () => {
     ).toEqual({ blocked: false });
   });
 
-  it("is inert with a zero loss cap, a zero ticket, or an unmeasurable expected net", () => {
+  it("is inert with a zero loss cap, a zero ticket, or an unmeasurable expected net", async () => {
     expect(
-      evaluateRiskRewardPayoff({
+      await evaluateRiskRewardPayoff({
         expectedNetUsd: -1,
         positionSizeUsd: 50,
         effectiveLossCapPct: 0,
@@ -94,7 +94,7 @@ describe("evaluateRiskRewardPayoff (pure)", () => {
       }),
     ).toEqual({ blocked: false });
     expect(
-      evaluateRiskRewardPayoff({
+      await evaluateRiskRewardPayoff({
         expectedNetUsd: -1,
         positionSizeUsd: 0,
         effectiveLossCapPct: 0.1,
@@ -102,7 +102,7 @@ describe("evaluateRiskRewardPayoff (pure)", () => {
       }),
     ).toEqual({ blocked: false });
     expect(
-      evaluateRiskRewardPayoff({
+      await evaluateRiskRewardPayoff({
         expectedNetUsd: Number.NaN,
         positionSizeUsd: 50,
         effectiveLossCapPct: 0.1,
@@ -111,9 +111,9 @@ describe("evaluateRiskRewardPayoff (pure)", () => {
     ).toEqual({ blocked: false });
   });
 
-  it("blocks negative asymmetry and reports stop risk + required net", () => {
+  it("blocks negative asymmetry and reports stop risk + required net", async () => {
     // $50 ticket at a 10% stop risks $5; a 0.5 ratio requires $2.50.
-    const verdict = evaluateRiskRewardPayoff({
+    const verdict = await evaluateRiskRewardPayoff({
       expectedNetUsd: 1,
       positionSizeUsd: 50,
       effectiveLossCapPct: 0.1,
@@ -122,9 +122,9 @@ describe("evaluateRiskRewardPayoff (pure)", () => {
     expect(verdict).toEqual({ blocked: true, stopRiskUsd: 5, requiredNetUsd: 2.5 });
   });
 
-  it("passes at equality (blocks only strictly below the required net)", () => {
+  it("passes at equality (blocks only strictly below the required net)", async () => {
     expect(
-      evaluateRiskRewardPayoff({
+      await evaluateRiskRewardPayoff({
         expectedNetUsd: 2.5,
         positionSizeUsd: 50,
         effectiveLossCapPct: 0.1,
@@ -133,8 +133,8 @@ describe("evaluateRiskRewardPayoff (pure)", () => {
     ).toEqual({ blocked: false });
   });
 
-  it("clamps the loss cap at a full loss", () => {
-    const verdict = evaluateRiskRewardPayoff({
+  it("clamps the loss cap at a full loss", async () => {
+    const verdict = await evaluateRiskRewardPayoff({
       expectedNetUsd: 0,
       positionSizeUsd: 10,
       effectiveLossCapPct: 1.5,
@@ -147,60 +147,68 @@ describe("evaluateRiskRewardPayoff (pure)", () => {
 describe("confirmLossCapBreach (fresh-observation tracker)", () => {
   const MIN_FRESH_MS = 61_000;
 
-  it("fires immediately at confirmPolls <= 1 and clears on a healthy poll", () => {
+  it("fires immediately at confirmPolls <= 1 and clears on a healthy poll", async () => {
     const streaks = new Map<string, LossCapBreachState>();
     expect(
-      confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 1, nowMs: 0 }),
+      await confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 1, nowMs: 0 }),
     ).toEqual({ fire: true, streak: 1, pending: false });
     expect(
-      confirmLossCapBreach(streaks, "p", { breached: false, confirmPolls: 1, nowMs: 30_000 }),
+      await confirmLossCapBreach(streaks, "p", { breached: false, confirmPolls: 1, nowMs: 30_000 }),
     ).toEqual({ fire: false, streak: 0, pending: false });
     expect(streaks.has("p")).toBe(false);
   });
 
-  it("never confirms two breached polls inside the 60 s mark-cache window", () => {
+  it("never confirms two breached polls inside the 60 s mark-cache window", async () => {
     const streaks = new Map<string, LossCapBreachState>();
     expect(
-      confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 0 }),
+      await confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 0 }),
     ).toEqual({ fire: false, streak: 1, pending: true });
     // t=30 s: the adapter may replay the SAME cached mark, so this is not a
     // second observation — the streak and the first-counted anchor both stay.
     expect(
-      confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 30_000 }),
+      await confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 30_000 }),
     ).toEqual({ fire: false, streak: 1, pending: true });
     expect(streaks.get("p")).toEqual({ streak: 1, lastCountedAtMs: 0 });
     // t=61 s: past the 60 s cache, a genuinely fresh breached read confirms.
     expect(
-      confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: MIN_FRESH_MS }),
+      await confirmLossCapBreach(streaks, "p", {
+        breached: true,
+        confirmPolls: 2,
+        nowMs: MIN_FRESH_MS,
+      }),
     ).toEqual({ fire: true, streak: 2, pending: false });
   });
 
-  it("resets the streak when a recovery poll arrives inside the cache window", () => {
+  it("resets the streak when a recovery poll arrives inside the cache window", async () => {
     const streaks = new Map<string, LossCapBreachState>();
-    confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 0 });
+    await confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 0 });
     expect(
-      confirmLossCapBreach(streaks, "p", { breached: false, confirmPolls: 2, nowMs: 30_000 }),
+      await confirmLossCapBreach(streaks, "p", { breached: false, confirmPolls: 2, nowMs: 30_000 }),
     ).toEqual({ fire: false, streak: 0, pending: false });
     expect(streaks.has("p")).toBe(false);
     // The next breach is a NEW episode needing its own fresh confirmation.
     expect(
-      confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: MIN_FRESH_MS }),
+      await confirmLossCapBreach(streaks, "p", {
+        breached: true,
+        confirmPolls: 2,
+        nowMs: MIN_FRESH_MS,
+      }),
     ).toEqual({ fire: false, streak: 1, pending: true });
   });
 
-  it("counts every observation spaced past the interval (confirmPolls 3)", () => {
+  it("counts every observation spaced past the interval (confirmPolls 3)", async () => {
     const streaks = new Map<string, LossCapBreachState>();
-    const at = (nowMs: number) =>
-      confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 3, nowMs });
-    expect(at(0)).toEqual({ fire: false, streak: 1, pending: true });
-    expect(at(MIN_FRESH_MS)).toEqual({ fire: false, streak: 2, pending: true });
-    expect(at(MIN_FRESH_MS * 2)).toEqual({ fire: true, streak: 3, pending: false });
+    const at = async (nowMs: number) =>
+      await confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 3, nowMs });
+    expect(await at(0)).toEqual({ fire: false, streak: 1, pending: true });
+    expect(await at(MIN_FRESH_MS)).toEqual({ fire: false, streak: 2, pending: true });
+    expect(await at(MIN_FRESH_MS * 2)).toEqual({ fire: true, streak: 3, pending: false });
   });
 
-  it("caps the tracked streak at the required poll count", () => {
+  it("caps the tracked streak at the required poll count", async () => {
     const streaks = new Map<string, LossCapBreachState>();
     for (let i = 0; i < 5; i += 1) {
-      confirmLossCapBreach(streaks, "p", {
+      await confirmLossCapBreach(streaks, "p", {
         breached: true,
         confirmPolls: 3,
         nowMs: i * MIN_FRESH_MS,
@@ -209,18 +217,20 @@ describe("confirmLossCapBreach (fresh-observation tracker)", () => {
     expect(streaks.get("p")?.streak).toBe(3);
   });
 
-  it("accepts an injected confirm interval for tests (fresh every poll at 0)", () => {
+  it("accepts an injected confirm interval for tests (fresh every poll at 0)", async () => {
     const streaks = new Map<string, LossCapBreachState>();
     expect(
-      confirmLossCapBreach(streaks, "p", {
-        breached: true,
-        confirmPolls: 2,
-        nowMs: 0,
-        minConfirmIntervalMs: 0,
-      }).streak,
+      (
+        await confirmLossCapBreach(streaks, "p", {
+          breached: true,
+          confirmPolls: 2,
+          nowMs: 0,
+          minConfirmIntervalMs: 0,
+        })
+      ).streak,
     ).toBe(1);
     expect(
-      confirmLossCapBreach(streaks, "p", {
+      await confirmLossCapBreach(streaks, "p", {
         breached: true,
         confirmPolls: 2,
         nowMs: 30_000,
@@ -229,10 +239,10 @@ describe("confirmLossCapBreach (fresh-observation tracker)", () => {
     ).toEqual({ fire: true, streak: 2, pending: false });
   });
 
-  it("bypasses confirmation on a severe breach at any confirmPolls", () => {
+  it("bypasses confirmation on a severe breach at any confirmPolls", async () => {
     const streaks = new Map<string, LossCapBreachState>();
     expect(
-      confirmLossCapBreach(streaks, "p", {
+      await confirmLossCapBreach(streaks, "p", {
         breached: true,
         confirmPolls: 5,
         nowMs: 0,
@@ -241,22 +251,26 @@ describe("confirmLossCapBreach (fresh-observation tracker)", () => {
     ).toEqual({ fire: true, streak: 1, pending: false });
     // Defensive: an independently severe observation fires without `breached`.
     expect(
-      confirmLossCapBreach(streaks, "q", {
-        breached: false,
-        confirmPolls: 5,
-        nowMs: 0,
-        severeBreach: true,
-      }).fire,
+      (
+        await confirmLossCapBreach(streaks, "q", {
+          breached: false,
+          confirmPolls: 5,
+          nowMs: 0,
+          severeBreach: true,
+        })
+      ).fire,
     ).toBe(true);
   });
 
-  it("treats a non-finite poll count as immediate (fail-safe to today's behavior)", () => {
+  it("treats a non-finite poll count as immediate (fail-safe to today's behavior)", async () => {
     expect(
-      confirmLossCapBreach(new Map(), "p", {
-        breached: true,
-        confirmPolls: Number.NaN,
-        nowMs: 0,
-      }).fire,
+      (
+        await confirmLossCapBreach(new Map(), "p", {
+          breached: true,
+          confirmPolls: Number.NaN,
+          nowMs: 0,
+        })
+      ).fire,
     ).toBe(true);
   });
 });
@@ -269,16 +283,18 @@ describe("isSeverePositionLossCapBreach", () => {
     maxLossPct: 0.1,
   } as const;
 
-  it("requires 1.5× the configured cap (−15% on a −10% cap)", () => {
-    expect(isSeverePositionLossCapBreach({ ...base, currentValueUsd: 851 })).toBe(false);
-    expect(isSeverePositionLossCapBreach({ ...base, currentValueUsd: 850 })).toBe(true);
+  it("requires 1.5× the configured cap (−15% on a −10% cap)", async () => {
+    expect(await isSeverePositionLossCapBreach({ ...base, currentValueUsd: 851 })).toBe(false);
+    expect(await isSeverePositionLossCapBreach({ ...base, currentValueUsd: 850 })).toBe(true);
   });
 
-  it("never fabricates severity from an unpriceable basis or a disabled cap", () => {
-    expect(isSeverePositionLossCapBreach({ ...base, currentValueUsd: Number.NaN })).toBe(false);
-    expect(isSeverePositionLossCapBreach({ ...base, currentValueUsd: 0, maxLossPct: 0 })).toBe(
+  it("never fabricates severity from an unpriceable basis or a disabled cap", async () => {
+    expect(await isSeverePositionLossCapBreach({ ...base, currentValueUsd: Number.NaN })).toBe(
       false,
     );
+    expect(
+      await isSeverePositionLossCapBreach({ ...base, currentValueUsd: 0, maxLossPct: 0 }),
+    ).toBe(false);
   });
 });
 

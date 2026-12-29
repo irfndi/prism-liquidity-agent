@@ -6407,6 +6407,52 @@ test "small predicates consecutive-loss streak pins" {
     assert !small_predicates_kernels.consec_loss_trip(2, 500_000, 10_000, scratch)
 }
 
+test "small predicates risk reward and loss-cap guard pins" {
+    assert small_predicates_kernels.risk_reward_blocked(1_000_000, 50_000_000, 100_000, 500_000)
+    assert !small_predicates_kernels.risk_reward_blocked(2_500_000, 50_000_000, 100_000, 500_000)
+    assert !small_predicates_kernels.risk_reward_blocked(-3_000_000, 50_000_000, 100_000, 0)
+    assert small_predicates_kernels.risk_reward_stop_risk_micro(50_000_000, 100_000, 500_000) == 5_000_000
+    assert small_predicates_kernels.risk_reward_required_net_micro(50_000_000, 100_000, 500_000) == 2_500_000
+    assert small_predicates_kernels.risk_reward_blocked(299_999_999, 2_000_000_000, 100_000, 1_500_000)
+    assert !small_predicates_kernels.risk_reward_blocked(300_000_000, 2_000_000_000, 100_000, 1_500_000)
+    assert small_predicates_kernels.severe_loss_cap_breach(150_000_000, 100_000_000)
+    assert !small_predicates_kernels.severe_loss_cap_breach(149_999_998, 100_000_000)
+    assert small_predicates_kernels.severe_loss_cap_breach(149_999_999, 100_000_000)
+    assert !small_predicates_kernels.severe_loss_cap_breach(500_000_000, 0)
+    let first = small_predicates_kernels.confirm_loss_cap(
+        true, false, 2, false, 0, 0, 0, 61_000,
+    )
+    assert !first.fire && first.streak == 1 && first.pending && first.next_known
+    let cached = small_predicates_kernels.confirm_loss_cap(
+        true, false, 2, true, 1, 0, 30_000, 61_000,
+    )
+    assert !cached.fire && cached.streak == 1 && cached.next_last_counted_ms == 0
+    let fresh = small_predicates_kernels.confirm_loss_cap(
+        true, false, 2, true, 1, 0, 61_000, 61_000,
+    )
+    assert fresh.fire && fresh.streak == 2 && !fresh.pending
+    let healthy = small_predicates_kernels.confirm_loss_cap(
+        false, false, 2, true, 1, 0, 30_000, 61_000,
+    )
+    assert !healthy.fire && healthy.streak == 0 && !healthy.next_known
+    assert small_predicates_kernels.watchdog_cache_bypass(0, false, true, 50_000_000, 100_000_000)
+    assert !small_predicates_kernels.watchdog_cache_bypass(0, false, true, 49_999_998, 100_000_000)
+    assert small_predicates_kernels.watchdog_cache_bypass(1, false, true, 0, 100_000_000)
+    assert small_predicates_kernels.watchdog_cache_bypass(0, true, false, 0, 0)
+}
+
+test "small predicates quote impact cap clamp and comparison pins" {
+    assert small_predicates_kernels.quote_impact_base_cap_bps(100, 100) == 100
+    assert small_predicates_kernels.quote_impact_base_cap_bps(150, 100) == 100
+    assert small_predicates_kernels.quote_impact_base_cap_bps(50, 100) == 50
+    assert small_predicates_kernels.quote_impact_cap_bps(100, 100, 0, 500) == 100
+    assert small_predicates_kernels.quote_impact_cap_bps(100, 100, 300, 500) == 300
+    assert small_predicates_kernels.quote_impact_cap_bps(100, 100, 600, 500) == 500
+    assert small_predicates_kernels.quote_impact_cap_bps(100, 100, 50, 500) == 100
+    assert small_predicates_kernels.quote_impact_exceeds(101, 100)
+    assert !small_predicates_kernels.quote_impact_exceeds(100, 100)
+}
+
 test "small predicates malformed payload decodes to none" {
     match small_predicates_kernels.run("{") {
         .None => assert true,

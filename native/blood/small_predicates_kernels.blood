@@ -4,11 +4,16 @@
 // - frozen integer oracle: `scripts/blood/oracle-small-predicates.ts`
 //   (integer projections of `engine/max-position-age.ts`,
 //   `engine/single-sided-oor-exit.ts`, `engine/per-token-position-cap.ts`,
-//   `engine/entry-session-gate.ts`, `engine/pool-pnl-kill-switch.ts`)
+//   `engine/entry-session-gate.ts`, `engine/pool-pnl-kill-switch.ts`,
+//   `engine/position-loss-cap.ts`, `engine/cycle/position-risk-watchdog.ts`,
+//   `engine/adapter/live/swaps-and-quotes.ts`)
 // - Lean twins in `native/lean/PrismFormal/Kernels.lean`: `max_position_age_breached`,
 //   `fee_starved`, `single_sided_oor_above_shape`, `single_sided_oor_above_exit`,
 //   `per_token_cap_allows`, `per_token_cap_blocked_id`,
-//   `utc_session_window_contains`, `consec_loss_streak`, `consec_loss_trip`
+//   `utc_session_window_contains`, `consec_loss_streak`, `consec_loss_trip`,
+//   `risk_reward_blocked`, `severe_loss_cap_breach`, `confirm_loss_cap`,
+//   `watchdog_cache_bypass`, `quote_impact_base_cap_bps`,
+//   `quote_impact_cap_bps`, `quote_impact_exceeds`
 // - this file
 //
 // Host projections (documented float/string edges that stay TypeScript):
@@ -24,6 +29,15 @@
 //   config values to the 0/8 defaults.
 // - consecutive-loss observations project realized/deposited USD to micro-USD
 //   and loss materiality percentages to integer ppm (0..1e6).
+// - payoff-ratio guard USD amounts project to micro-USD, the loss cap and the
+//   minimum risk/reward ratio to ppm; equality passes and the cap clamps at 1.
+// - severe loss-cap breach and watchdog cache bypass project the mark loss
+//   fraction and the effective cap to ppb (x1e9); the 1e-9 float tolerance is
+//   one ppb. Non-finite/negative bases stay host-side (never severe / no loss).
+// - loss-cap confirmation takes the already-ceiled required poll count and
+//   integer millisecond timestamps; the host owns the per-position map.
+// - quote-impact bps are integers: base cap is min(configured, hard max) and
+//   the exit-settlement ceiling clamps to [base, exit hard max] (0 = off).
 namespace small_predicates_kernels
 
 const MIN_GRACE_MS: u64 = 300_000
@@ -58,6 +72,54 @@ fn mul_wide(a: u64, b: u64) -> Wide {
 
 fn wide_leq(left: Wide, right: Wide) -> bool {
     left.hi < right.hi || (left.hi == right.hi && left.lo <= right.lo)
+}
+
+@derive(Copy)
+struct Wide3 {
+    pub hi: u64,
+    pub mid: u64,
+    pub lo: u64,
+}
+
+fn wide_mul_u64(x: Wide, k: u64) -> Wide3 {
+    let low = mul_wide(x.lo, k)
+    let high = mul_wide(x.hi, k)
+    let mid_sum = low.hi + high.lo
+    let carry = if mid_sum < low.hi { 1 } else { 0 }
+    Wide3 { hi: high.hi + carry, mid: mid_sum, lo: low.lo }
+}
+
+fn wide3_gt_wide(right: Wide3, left: Wide) -> bool {
+    if right.hi > 0 {
+        return true
+    }
+    if right.mid > left.hi {
+        return true
+    }
+    if right.mid < left.hi {
+        return false
+    }
+    right.lo > left.lo
+}
+
+/// floor((a * b) / c) for bounded operands (result must fit u64).
+fn mul_div(a: u64, b: u64, c: u64) -> u64 {
+    if c == 0 {
+        return 0
+    }
+    let q = a / c
+    let r = a % c
+    let acc: u64 = 0
+    let rem: u64 = 0
+    for i in 0..64 {
+        let shift = 63 - i
+        let bit = (b >> shift) & 1
+        let add = if bit == 1 { r } else { 0 }
+        let t = rem * 2 + add
+        acc = acc * 2 + t / c
+        rem = t % c
+    }
+    q * b + acc
 }
 
 /// Hard age backstop: enabled positive max age, non-launch, age at/over max.
@@ -278,6 +340,180 @@ pub fn consec_loss_trip(
     max_losses > 0 && consec_loss_streak(min_loss_micro, min_loss_pct_ppm, observations) >= max_losses
 }
 
+const PPM: u64 = 1_000_000
+const PPB: u64 = 1_000_000_000
+const RATIO_SCALE_12: u64 = 1_000_000_000_000
+
+/// Asymmetric payoff gate: active ratio/cap/ticket, blocked when the expected
+/// net cannot cover `ratio × positionSize × min(cap, 1)`. Cross-multiplied in
+/// 192-bit so the comparison is exact; inactive inputs fail open.
+pub fn risk_reward_blocked(
+    expected_net_micro: i64,
+    position_size_micro: u64,
+    loss_cap_ppm: u64,
+    min_ratio_ppm: u64,
+) -> bool {
+    if min_ratio_ppm == 0 || loss_cap_ppm == 0 || position_size_micro == 0 {
+        return false
+    }
+    let cap = if loss_cap_ppm > PPM { PPM } else { loss_cap_ppm }
+    if expected_net_micro < 0 {
+        return true
+    }
+    let lhs = mul_wide(expected_net_micro.to_u64(), RATIO_SCALE_12)
+    let rhs = wide_mul_u64(mul_wide(position_size_micro, cap), min_ratio_ppm)
+    wide3_gt_wide(rhs, lhs)
+}
+
+/// Stop risk in micro-USD for an ACTIVE payoff gate (0 when inactive).
+pub fn risk_reward_stop_risk_micro(
+    position_size_micro: u64,
+    loss_cap_ppm: u64,
+    min_ratio_ppm: u64,
+) -> u64 {
+    if min_ratio_ppm == 0 || loss_cap_ppm == 0 || position_size_micro == 0 {
+        return 0
+    }
+    let cap = if loss_cap_ppm > PPM { PPM } else { loss_cap_ppm }
+    mul_div(position_size_micro, cap, PPM)
+}
+
+/// Required expected net in micro-USD for an ACTIVE payoff gate (0 inactive).
+pub fn risk_reward_required_net_micro(
+    position_size_micro: u64,
+    loss_cap_ppm: u64,
+    min_ratio_ppm: u64,
+) -> u64 {
+    let stop = risk_reward_stop_risk_micro(position_size_micro, loss_cap_ppm, min_ratio_ppm)
+    if stop == 0 {
+        return 0
+    }
+    mul_div(stop, min_ratio_ppm, PPM)
+}
+
+/// Extreme-crash bypass: mark loss at/over 1.5× the effective cap (clamped to
+/// a full loss), with the 1 ppb float tolerance. `max_loss_ppb` 0 disables.
+pub fn severe_loss_cap_breach(loss_ppb: i64, max_loss_ppb: u64) -> bool {
+    if max_loss_ppb == 0 {
+        return false
+    }
+    let cap = if max_loss_ppb > PPB { PPB } else { max_loss_ppb }
+    let tripled = cap * 3
+    let threshold2 = if tripled > 2_000_000_000 { 2_000_000_000 } else { tripled }
+    loss_ppb * 2 + 2 >= threshold2.to_i64()
+}
+
+@derive(Copy)
+pub struct LossCapConfirmation {
+    pub fire: bool,
+    pub streak: u64,
+    pub pending: bool,
+    pub next_known: bool,
+    pub next_last_counted_ms: i64,
+}
+
+/// Fresh-observation loss-cap confirmation state step. Healthy polls clear the
+/// state; a breached poll counts only when at least `min_interval_ms` has
+/// elapsed since the anchored observation (a clock anomaly is not fresh).
+pub fn confirm_loss_cap(
+    breached: bool,
+    severe_breach: bool,
+    required_polls: u64,
+    prior_known: bool,
+    prior_streak: u64,
+    prior_last_counted_ms: i64,
+    now_ms: i64,
+    min_interval_ms: i64,
+) -> LossCapConfirmation {
+    if !breached && !severe_breach {
+        return LossCapConfirmation {
+            fire: false,
+            streak: 0,
+            pending: false,
+            next_known: false,
+            next_last_counted_ms: 0,
+        }
+    }
+    let required = if required_polls == 0 { 1 } else { required_polls }
+    let fresh = if !prior_known {
+        true
+    } else if now_ms < prior_last_counted_ms {
+        false
+    } else {
+        now_ms - prior_last_counted_ms >= min_interval_ms
+    }
+    let prior_count = if prior_known { prior_streak } else { 0 }
+    let streak = if fresh {
+        let next = prior_count + 1
+        if next > required { required } else { next }
+    } else {
+        if prior_count > 1 { prior_count } else { 1 }
+    }
+    let next_last = if fresh {
+        now_ms
+    } else if prior_known {
+        prior_last_counted_ms
+    } else {
+        now_ms
+    }
+    let fire = severe_breach || required <= 1 || streak >= required
+    LossCapConfirmation {
+        fire: fire,
+        streak: streak,
+        pending: !fire,
+        next_known: true,
+        next_last_counted_ms: next_last,
+    }
+}
+
+/// Watchdog mark-cache bypass: pending confirmation, out-of-range, or a mark
+/// loss at/over half the effective cap (1 ppb tolerance). `cap_ppb` 0 disables.
+pub fn watchdog_cache_bypass(
+    pending_streak: u64,
+    oor: bool,
+    loss_known: bool,
+    loss_ppb: i64,
+    cap_ppb: u64,
+) -> bool {
+    if pending_streak > 0 || oor {
+        return true
+    }
+    if cap_ppb == 0 || !loss_known {
+        return false
+    }
+    loss_ppb * 2 + 2 >= cap_ppb.to_i64()
+}
+
+/// Effective base execution impact cap: configured bounded by the hard max.
+pub fn quote_impact_base_cap_bps(configured_bps: u64, hard_max_bps: u64) -> u64 {
+    if configured_bps > hard_max_bps { hard_max_bps } else { configured_bps }
+}
+
+/// Effective impact cap: the base cap, or the bounded exit-settlement ceiling
+/// (0 = off; clamped up to the exit hard max and never below the base cap).
+pub fn quote_impact_cap_bps(
+    configured_bps: u64,
+    hard_max_bps: u64,
+    exit_settlement_max_bps: u64,
+    exit_hard_max_bps: u64,
+) -> u64 {
+    let base = quote_impact_base_cap_bps(configured_bps, hard_max_bps)
+    if exit_settlement_max_bps == 0 {
+        return base
+    }
+    let bounded = if exit_settlement_max_bps > exit_hard_max_bps {
+        exit_hard_max_bps
+    } else {
+        exit_settlement_max_bps
+    }
+    if bounded > base { bounded } else { base }
+}
+
+/// Quote impact refusal is strictly above the effective cap (equality passes).
+pub fn quote_impact_exceeds(price_impact_bps: u64, cap_bps: u64) -> bool {
+    price_impact_bps > cap_bps
+}
+
 @derive(std.Json)
 pub struct MaxAgeCase {
     pub name: str,
@@ -349,6 +585,69 @@ pub struct ConsecLossCase {
 }
 
 @derive(std.Json)
+pub struct RiskRewardCase {
+    pub name: str,
+    pub expected_net_micro: i64,
+    pub position_size_micro: u64,
+    pub loss_cap_ppm: u64,
+    pub min_ratio_ppm: u64,
+    pub expected_blocked: bool,
+    pub expected_stop_risk_micro: u64,
+    pub expected_required_net_micro: u64,
+}
+
+@derive(std.Json)
+pub struct SevereLossCapCase {
+    pub name: str,
+    pub loss_ppb: i64,
+    pub max_loss_ppb: u64,
+    pub expected_severe: bool,
+}
+
+@derive(std.Json)
+pub struct ConfirmLossCapCase {
+    pub name: str,
+    pub breached: bool,
+    pub severe_breach: bool,
+    pub required_polls: u64,
+    pub prior_known: bool,
+    pub prior_streak: u64,
+    pub prior_last_counted_ms: i64,
+    pub now_ms: i64,
+    pub min_interval_ms: i64,
+    pub expected_fire: bool,
+    pub expected_streak: u64,
+    pub expected_pending: bool,
+    pub expected_next_known: bool,
+    pub expected_next_last_counted_ms: i64,
+}
+
+@derive(std.Json)
+pub struct WatchdogCacheCase {
+    pub name: str,
+    pub pending_streak: u64,
+    pub oor: bool,
+    pub loss_known: bool,
+    pub loss_ppb: i64,
+    pub cap_ppb: u64,
+    pub expected_bypass: bool,
+}
+
+@derive(std.Json)
+pub struct QuoteImpactCase {
+    pub name: str,
+    pub configured_bps: u64,
+    pub hard_max_bps: u64,
+    pub exit_settlement_max_bps: u64,
+    pub exit_hard_max_bps: u64,
+    pub price_impact_bps: u64,
+    pub expected_base_cap_bps: u64,
+    pub expected_exit_cap_bps: u64,
+    pub expected_rejects: bool,
+    pub expected_exit_rejects: bool,
+}
+
+@derive(std.Json)
 pub struct SmallPredicatesFile {
     pub max_age: Vec<MaxAgeCase>,
     pub fee_starved: Vec<FeeStarvedCase>,
@@ -356,6 +655,11 @@ pub struct SmallPredicatesFile {
     pub per_token_cap: Vec<PerTokenCapCase>,
     pub session_window: Vec<SessionWindowCase>,
     pub consec_loss: Vec<ConsecLossCase>,
+    pub risk_reward: Vec<RiskRewardCase>,
+    pub severe_loss_cap: Vec<SevereLossCapCase>,
+    pub confirm_loss_cap: Vec<ConfirmLossCapCase>,
+    pub watchdog_cache: Vec<WatchdogCacheCase>,
+    pub quote_impact: Vec<QuoteImpactCase>,
 }
 
 priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
@@ -523,6 +827,96 @@ priv fn emit_consec_loss_row(
     next
 }
 
+priv fn emit_risk_reward_row(c: RiskRewardCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "risk_reward", c.name)
+    out.push_str(",\"blocked\":")
+    push_bool(
+        mut out,
+        risk_reward_blocked(
+            c.expected_net_micro,
+            c.position_size_micro,
+            c.loss_cap_ppm,
+            c.min_ratio_ppm,
+        ),
+    )
+    out.push_str(",\"stop_risk_micro\":")
+    out.push_u64(
+        risk_reward_stop_risk_micro(c.position_size_micro, c.loss_cap_ppm, c.min_ratio_ppm),
+    )
+    out.push_str(",\"required_net_micro\":")
+    out.push_u64(
+        risk_reward_required_net_micro(c.position_size_micro, c.loss_cap_ppm, c.min_ratio_ppm),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_severe_loss_cap_row(c: SevereLossCapCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "severe_loss_cap", c.name)
+    out.push_str(",\"severe\":")
+    push_bool(mut out, severe_loss_cap_breach(c.loss_ppb, c.max_loss_ppb))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_confirm_loss_cap_row(c: ConfirmLossCapCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "confirm_loss_cap", c.name)
+    let result = confirm_loss_cap(
+        c.breached,
+        c.severe_breach,
+        c.required_polls,
+        c.prior_known,
+        c.prior_streak,
+        c.prior_last_counted_ms,
+        c.now_ms,
+        c.min_interval_ms,
+    )
+    out.push_str(",\"fire\":")
+    push_bool(mut out, result.fire)
+    out.push_str(",\"streak\":")
+    out.push_u64(result.streak)
+    out.push_str(",\"pending\":")
+    push_bool(mut out, result.pending)
+    out.push_str(",\"next_known\":")
+    push_bool(mut out, result.next_known)
+    out.push_str(",\"next_last_counted_ms\":")
+    out.push_i64(result.next_last_counted_ms)
+    out.push_str("}")
+    next
+}
+
+priv fn emit_watchdog_cache_row(c: WatchdogCacheCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "watchdog_cache", c.name)
+    out.push_str(",\"bypass\":")
+    push_bool(
+        mut out,
+        watchdog_cache_bypass(c.pending_streak, c.oor, c.loss_known, c.loss_ppb, c.cap_ppb),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_quote_impact_row(c: QuoteImpactCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "quote_impact", c.name)
+    let base = quote_impact_base_cap_bps(c.configured_bps, c.hard_max_bps)
+    let exit_cap = quote_impact_cap_bps(
+        c.configured_bps,
+        c.hard_max_bps,
+        c.exit_settlement_max_bps,
+        c.exit_hard_max_bps,
+    )
+    out.push_str(",\"base_cap_bps\":")
+    out.push_u64(base)
+    out.push_str(",\"exit_cap_bps\":")
+    out.push_u64(exit_cap)
+    out.push_str(",\"rejects\":")
+    push_bool(mut out, quote_impact_exceeds(c.price_impact_bps, base))
+    out.push_str(",\"exit_rejects\":")
+    push_bool(mut out, quote_impact_exceeds(c.price_impact_bps, exit_cap))
+    out.push_str("}")
+    next
+}
+
 pub fn run(text: str) -> Option<str> {
     let file = try {
         std.json.decode<SmallPredicatesFile>(text)?
@@ -547,6 +941,21 @@ pub fn run(text: str) -> Option<str> {
     }
     for i in 0..file.consec_loss.len() {
         first = emit_consec_loss_row(file.consec_loss[i], mut out, first)
+    }
+    for i in 0..file.risk_reward.len() {
+        first = emit_risk_reward_row(file.risk_reward[i], mut out, first)
+    }
+    for i in 0..file.severe_loss_cap.len() {
+        first = emit_severe_loss_cap_row(file.severe_loss_cap[i], mut out, first)
+    }
+    for i in 0..file.confirm_loss_cap.len() {
+        first = emit_confirm_loss_cap_row(file.confirm_loss_cap[i], mut out, first)
+    }
+    for i in 0..file.watchdog_cache.len() {
+        first = emit_watchdog_cache_row(file.watchdog_cache[i], mut out, first)
+    }
+    for i in 0..file.quote_impact.len() {
+        first = emit_quote_impact_row(file.quote_impact[i], mut out, first)
     }
     out.push_str("]")
     let bytes = std.bytes.Bytes.into_vec(move out)

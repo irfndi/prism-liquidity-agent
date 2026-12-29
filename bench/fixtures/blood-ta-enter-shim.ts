@@ -18,18 +18,28 @@ import type { JsonValue } from "../../engine/types.js";
 import { oraclePrimaryKernelOutputText } from "../../scripts/blood/oracle-primary-kernels.js";
 import {
   consecLossOracle,
+  confirmLossCapOracle,
   feeStarvedOracle,
   maxPositionAgeBreachedOracle,
   perTokenCapOracle,
+  quoteImpactOracle,
+  riskRewardOracle,
+  severeLossCapOracle,
   singleSidedOorAboveOracle,
   singleSidedOorExitOracle,
   utcSessionWindowContainsOracle,
+  watchdogCacheOracle,
   type ConsecLossCase,
+  type ConfirmLossCapCase,
   type FeeStarvedCase,
   type MaxAgeCase,
   type PerTokenCapCase,
+  type QuoteImpactCase,
+  type RiskRewardCase,
   type SessionWindowCase,
+  type SevereLossCapCase,
   type SingleSidedOorCase,
+  type WatchdogCacheCase,
 } from "../../scripts/blood/oracle-small-predicates.js";
 
 interface TaEnterCase {
@@ -1644,9 +1654,14 @@ interface SmallPredicatesArgs {
   readonly per_token_cap?: ReadonlyArray<PerTokenCapCase>;
   readonly session_window?: ReadonlyArray<SessionWindowCase>;
   readonly consec_loss?: ReadonlyArray<ConsecLossCase>;
+  readonly risk_reward?: ReadonlyArray<RiskRewardCase>;
+  readonly severe_loss_cap?: ReadonlyArray<SevereLossCapCase>;
+  readonly confirm_loss_cap?: ReadonlyArray<ConfirmLossCapCase>;
+  readonly watchdog_cache?: ReadonlyArray<WatchdogCacheCase>;
+  readonly quote_impact?: ReadonlyArray<QuoteImpactCase>;
 }
 
-// oxlint-disable-next-line complexity -- test-only serve shim mirrors the six kernel groups.
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen kernel groups.
 function smallPredicatesAnswer(family: string, rawArgs: string | undefined): ServeResult {
   const args = parseArgs<SmallPredicatesArgs>(rawArgs);
   const rows: Array<Record<string, string | number | boolean | ReadonlyArray<number>>> = [];
@@ -1691,6 +1706,45 @@ function smallPredicatesAnswer(family: string, rawArgs: string | undefined): Ser
       counted_indices: v.countedIndices,
       sum_loss_micro: v.sumLossMicro,
       latest_loss_closed_at_ms: v.latestLossClosedAtMs,
+    });
+  }
+  for (const c of args.risk_reward ?? []) {
+    const v = riskRewardOracle(c);
+    rows.push({
+      family: "risk_reward",
+      name: c.name,
+      blocked: v.blocked,
+      stop_risk_micro: v.stopRiskMicro,
+      required_net_micro: v.requiredNetMicro,
+    });
+  }
+  for (const c of args.severe_loss_cap ?? []) {
+    rows.push({ family: "severe_loss_cap", name: c.name, severe: severeLossCapOracle(c) });
+  }
+  for (const c of args.confirm_loss_cap ?? []) {
+    const v = confirmLossCapOracle(c);
+    rows.push({
+      family: "confirm_loss_cap",
+      name: c.name,
+      fire: v.fire,
+      streak: v.streak,
+      pending: v.pending,
+      next_known: v.nextKnown,
+      next_last_counted_ms: v.nextLastCountedMs,
+    });
+  }
+  for (const c of args.watchdog_cache ?? []) {
+    rows.push({ family: "watchdog_cache", name: c.name, bypass: watchdogCacheOracle(c) });
+  }
+  for (const c of args.quote_impact ?? []) {
+    const v = quoteImpactOracle(c);
+    rows.push({
+      family: "quote_impact",
+      name: c.name,
+      base_cap_bps: v.baseCapBps,
+      exit_cap_bps: v.exitCapBps,
+      rejects: v.rejects,
+      exit_rejects: v.exitRejects,
     });
   }
   return { family, ok: true, result: JSON.stringify(rows) };

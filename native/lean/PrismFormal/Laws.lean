@@ -7136,6 +7136,37 @@ theorem small_predicates_consec_zero_max_quiet (obs : List ConsecObservation) :
     consec_loss_trip 0 0 0 obs = false := by
   simp [consec_loss_trip]
 
+theorem small_predicates_guard_pins :
+    risk_reward_blocked 1000000 50000000 100000 500000 = true ∧
+    risk_reward_blocked 2500000 50000000 100000 500000 = false ∧
+    risk_reward_blocked (-3000000) 50000000 100000 0 = false ∧
+    risk_reward_stop_risk_micro 50000000 100000 500000 = 5000000 ∧
+    risk_reward_required_net_micro 50000000 100000 500000 = 2500000 ∧
+    severe_loss_cap_breach 150000000 100000000 = true ∧
+    severe_loss_cap_breach 149999998 100000000 = false ∧
+    severe_loss_cap_breach 149999999 100000000 = true ∧
+    severe_loss_cap_breach 500000000 0 = false ∧
+    (confirm_loss_cap true false 2 0 false 0 0 61000).fire = false ∧
+    (confirm_loss_cap true false 2 0 false 0 0 61000).streak = 1 ∧
+    (confirm_loss_cap true false 2 1 true 0 61000 61000).fire = true ∧
+    (confirm_loss_cap true false 2 1 true 0 30000 61000).streak = 1 ∧
+    (confirm_loss_cap false false 2 1 true 0 30000 61000).next_known = false ∧
+    watchdog_cache_bypass 0 false true 50000000 100000000 = true ∧
+    watchdog_cache_bypass 0 false true 49999998 100000000 = false ∧
+    watchdog_cache_bypass 1 false true 0 100000000 = true ∧
+    quote_impact_base_cap_bps 100 100 = 100 ∧
+    quote_impact_cap_bps 100 100 300 500 = 300 ∧
+    quote_impact_cap_bps 100 100 600 500 = 500 ∧
+    quote_impact_cap_bps 100 100 50 500 = 100 ∧
+    quote_impact_exceeds 101 100 = true ∧
+    quote_impact_exceeds 100 100 = false := by
+  decide
+
+theorem small_predicates_confirm_healthy_clears (required prior_streak : Nat)
+    (prior_known : Bool) (prior_last now min_interval : Int) :
+    (confirm_loss_cap false false required prior_streak prior_known prior_last now min_interval).streak = 0 := by
+  simp [confirm_loss_cap]
+
 /-! ## Route intermediate spend authorization (cumulative) -/
 
 /-- A missing/zero quote budget always rejects — the host projects an absent

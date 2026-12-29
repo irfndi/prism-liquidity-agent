@@ -8,6 +8,7 @@
  */
 import { feesMeasuredOf } from "../fee-known-replay.js";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
 import {
   expectedEnterProfitUsd,
   rangeActiveShare,
@@ -356,12 +357,17 @@ function evaluateExpectedProfitFloor(
     // Opt-in asymmetric payoff floor: the expected net must cover a multiple of
     // the dollars the stop can actually lose. Inert at ratio 0 (shipped default)
     // or with a disabled/zero loss cap, so the default path is byte-identical.
-    const payoff = evaluateRiskRewardPayoff({
-      expectedNetUsd,
-      positionSizeUsd,
-      effectiveLossCapPct,
-      minRiskRewardRatio,
-    });
+    const payoff = yield* failOpenPromise(
+      "entry.risk-reward",
+      () =>
+        evaluateRiskRewardPayoff({
+          expectedNetUsd,
+          positionSizeUsd,
+          effectiveLossCapPct,
+          minRiskRewardRatio,
+        }),
+      () => ({ blocked: false as const }),
+    );
     if (payoff.blocked) {
       const reason = `[expected-profit] [risk-reward] expected net $${expectedNetUsd.toFixed(2)} < required $${payoff.requiredNetUsd.toFixed(2)} (${minRiskRewardRatio.toFixed(2)} × stop risk $${payoff.stopRiskUsd.toFixed(2)} on $${positionSizeUsd.toFixed(0)} at ${(effectiveLossCapPct * 100).toFixed(0)}% loss cap)${slippageNote}`;
       yield* recordExpectedProfitReject(
