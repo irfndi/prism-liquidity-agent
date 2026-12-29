@@ -89,7 +89,10 @@ function exitSettlementCapMicroBps(exitSettlementMaxImpactBps: number | undefine
 
 function priceImpactMicroBps(priceImpactBps: number): number {
   const scaled = Math.round(priceImpactBps * MICRO_BPS);
-  if (!Number.isFinite(scaled) || scaled <= 0) return 0;
+  // Positive overflow (a finite bps value scaled past Infinity) saturates to
+  // the largest representable impact so it still exceeds every cap; only NaN
+  // and non-positive values collapse to zero.
+  if (Number.isNaN(scaled) || scaled <= 0) return 0;
   return Math.min(scaled, Number.MAX_SAFE_INTEGER);
 }
 
