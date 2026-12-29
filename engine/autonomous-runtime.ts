@@ -49,6 +49,7 @@ export {
   mergePersistedOrphanJobs,
   ORPHAN_SETTLEMENT_ATTRIBUTION_WINDOW_MS,
   persistSweptSettlementJobs,
+  sweepOrphanSettlementPlans,
   sweepOrphanSettlements,
   type OrphanAttributionPosition,
   type OrphanAttributionTarget,

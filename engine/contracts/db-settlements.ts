@@ -104,10 +104,11 @@ export interface DbSettlementsApi {
   readonly createSettlementJob?: (job: SettlementJobRecord) => Effect.Effect<boolean, Error>;
   /**
    * Atomic guarded revival of an orphan terminal row: succeeds (true) only
-   * while the row is still `terminal`, signature-less, and has no confirmed
-   * output; clears any stale claim lease. A concurrent transition to an
-   * active/confirmed/credited state makes the conditional UPDATE match zero
-   * rows (false), so revival can never clobber live or booked work.
+   * while the row is still `terminal`, signature-less (`tx_signature IS NULL`),
+   * and has no confirmed output (`confirmed_output_atomic IS NULL`) — never
+   * overwrites active, confirmed, signed, or already-settled/output-credited
+   * rows. Resets `finalized_at`, `realized_pnl_usd`, and the claim lease so the
+   * revived generation can re-finalize and update realized PnL when it sells.
    * Optional on the DbApi surface (mirrors claimSettlementJob/createSettlementJob):
    * partial test doubles may omit it; DbLive always provides it.
    */

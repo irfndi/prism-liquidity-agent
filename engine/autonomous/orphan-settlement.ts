@@ -232,6 +232,12 @@ function reviveOrphanJob(
     // work that just started. `attempts` still carries over, so backoff keeps
     // escalating across generations.
     createdAt: now,
+    // A revival is a new settlement generation: the prior generation's
+    // finalization latch and realized figure belong to its old outcome (which
+    // may have finalized without a sale — confirmed_output_atomic IS NULL).
+    // Clearing them lets the recovered sale re-finalize and actualize PnL.
+    finalizedAt: null,
+    realizedPnlUsd: null,
     error: null,
     updatedAt: now,
   };
@@ -281,7 +287,13 @@ function newOrphanJob(input: {
   };
 }
 
-function nextOrphanSweepJob(
+/** One swept orphan job plus the explicit DB write it requires (never inferred from attempts). */
+interface OrphanSettlementPlan {
+  readonly job: SettlementJobRecord;
+  readonly mode: "create" | "revive";
+}
+
+function nextOrphanSweepPlan(
   mint: string,
   holding: { readonly amountAtomic: bigint; readonly decimals: number },
   activeJobMints: ReadonlySet<string>,
@@ -295,7 +307,7 @@ function nextOrphanSweepJob(
   now: number,
   stablecoinMints: ReadonlySet<string> | undefined,
   attribution: OrphanAttributionTarget | null,
-): SettlementJobRecord | null {
+): OrphanSettlementPlan | null {
   const sweepable = orphanHoldingSweepable(
     mint,
     holding,
@@ -309,28 +321,29 @@ function nextOrphanSweepJob(
   if (!sweepable) return null;
   const terminal = terminalByMint.get(mint);
   if (terminal) {
-    return reviveOrphanJob(terminal, holding, now, settlementMaxPendingMs, attribution);
+    return {
+      mode: "revive",
+      job: reviveOrphanJob(terminal, holding, now, settlementMaxPendingMs, attribution),
+    };
   }
-  return newOrphanJob({
-    mint,
-    holding,
-    walletAddress,
-    agentInstanceId,
-    settlementMaxPendingMs,
-    now,
-    attribution,
-  });
+  return {
+    mode: "create",
+    job: newOrphanJob({
+      mint,
+      holding,
+      walletAddress,
+      agentInstanceId,
+      settlementMaxPendingMs,
+      now,
+      attribution,
+    }),
+  };
 }
 
-/**
- * A swept job is a revival when it carries prior attempts: `newOrphanJob`
- * always starts at attempts 0, while `reviveOrphanJob` increments the terminal
- * row's attempts (>= 1). New and revived rows need different guarded writes
- * (INSERT OR IGNORE vs conditional terminal-only UPDATE), so the distinction
- * must stay exact.
- */
-function isRevivedOrphanSettlementJob(job: SettlementJobRecord): boolean {
-  return job.attempts > 0;
+function isOrphanSettlementPlan(
+  entry: OrphanSettlementPlan | SettlementJobRecord,
+): entry is OrphanSettlementPlan {
+  return "mode" in entry;
 }
 
 /**
@@ -342,35 +355,42 @@ function isRevivedOrphanSettlementJob(job: SettlementJobRecord): boolean {
  * only in chain history. Skipping leaves the balance untouched for a clean
  * retry on the next cycle.
  *
- * New jobs use the idempotent `createSettlementJob` (INSERT OR IGNORE) and
- * revivals use the terminal-only guarded `reviveTerminalSettlementJob`; both
- * honor the actual boolean outcome, so an ignored duplicate or a revival
- * rejected by a concurrent state transition is never reported as persisted.
+ * `sweepOrphanSettlementPlans` supplies an explicit `mode`: new jobs use the
+ * idempotent `createSettlementJob` (INSERT OR IGNORE) and revivals use the
+ * terminal-only guarded `reviveTerminalSettlementJob`. Bare job records from
+ * legacy callers are treated as `create` (no hidden attempts inference); both
+ * writes honor the actual boolean outcome, so an ignored duplicate or a
+ * revival rejected by a concurrent state transition is never reported as
+ * persisted.
  */
 export function persistSweptSettlementJobs(
   db: Pick<DbApi, "saveSettlementJob" | "createSettlementJob" | "reviveTerminalSettlementJob">,
-  jobs: ReadonlyArray<SettlementJobRecord>,
+  entries: ReadonlyArray<OrphanSettlementPlan | SettlementJobRecord>,
 ): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
   return Effect.gen(function* () {
     const persisted: SettlementJobRecord[] = [];
-    for (const job of jobs) {
-      const revived = isRevivedOrphanSettlementJob(job);
+    for (const entry of entries) {
+      const plan: OrphanSettlementPlan = isOrphanSettlementPlan(entry)
+        ? entry
+        : { job: entry, mode: "create" };
+      const { job, mode } = plan;
       const reviveJob = db.reviveTerminalSettlementJob;
       const createJob = db.createSettlementJob;
-      const write = revived
-        ? reviveJob
-          ? reviveJob(job)
-          : db.saveSettlementJob(job).pipe(Effect.as(true))
-        : createJob
-          ? createJob(job)
-          : db.saveSettlementJob(job).pipe(Effect.as(true));
+      const write =
+        mode === "revive"
+          ? reviveJob
+            ? reviveJob(job)
+            : db.saveSettlementJob(job).pipe(Effect.as(true))
+          : createJob
+            ? createJob(job)
+            : db.saveSettlementJob(job).pipe(Effect.as(true));
       const saved = yield* write.pipe(Effect.catch(() => Effect.succeed(false)));
       if (saved) {
         persisted.push(job);
         continue;
       }
       logger.warn(
-        revived
+        mode === "revive"
           ? "Settlement job revival not persisted — not processing, sweep retries next cycle"
           : "Settlement job not persisted — not processing, sweep retries next cycle",
         {
@@ -468,10 +488,13 @@ function sweepAttributionClosedPositions(
  * its own contribution and never blocks the cycle. RPC cost is gated —
  * position legs are only fetched when candidate mints actually exist, and
  * holdings come from the wallet balance's existing 30s cached snapshot.
+ *
+ * Returns explicit create/revive plans so persistence never infers the write
+ * mode from job fields.
  */
-export function sweepOrphanSettlements(
+export function sweepOrphanSettlementPlans(
   input: OrphanSettlementSweepInput,
-): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
+): Effect.Effect<ReadonlyArray<OrphanSettlementPlan>, never> {
   return Effect.gen(function* () {
     if (!input.adapter.hasWallet()) return [];
     const holdings = yield* input.adapter
@@ -540,10 +563,10 @@ export function sweepOrphanSettlements(
     const closedLedger = yield* sweepAttributionClosedPositions(input);
     if (!closedLedger.available) return [];
     const closedPositions = closedLedger.rows;
-    const jobs: SettlementJobRecord[] = [];
+    const plans: OrphanSettlementPlan[] = [];
     for (const [mint, holding] of holdings) {
       const attribution = matchOrphanMintToClosedPosition(closedPositions, mint, input.now);
-      const swept = nextOrphanSweepJob(
+      const swept = nextOrphanSweepPlan(
         mint,
         holding,
         activeJobMints,
@@ -558,8 +581,17 @@ export function sweepOrphanSettlements(
         input.stablecoinMints,
         attribution,
       );
-      if (swept) jobs.push(swept);
+      if (swept) plans.push(swept);
     }
-    return jobs;
+    return plans;
   });
+}
+
+/** Compatibility wrapper returning only the swept job records. */
+export function sweepOrphanSettlements(
+  input: OrphanSettlementSweepInput,
+): Effect.Effect<ReadonlyArray<SettlementJobRecord>, never> {
+  return sweepOrphanSettlementPlans(input).pipe(
+    Effect.map((plans) => plans.map((plan) => plan.job)),
+  );
 }

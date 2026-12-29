@@ -1,5 +1,6 @@
 /**
- * Real-SQLite regression guard for orphan-settlement revival persistence.
+ * Real-SQLite regression guard for orphan-settlement revival persistence and
+ * finalized-terminal recovery.
  *
  * Ways this can fail:
  *  - a signature-less terminal row swept for revival is never updated in
@@ -7,6 +8,11 @@
  *    masks the false result with Effect.as(true) — the PR #1100 zombie loop;
  *  - the revived row keeps a stale createdAt/expiresAt or error, so the next
  *    cycle re-sweeps the same mint forever;
+ *  - the revived row keeps the prior generation's finalized_at /
+ *    realized_pnl_usd, so the recovered sale can never re-finalize or update
+ *    positions.realized_pnl_usd (live 2027/PCT/Pilly/LEAN rows);
+ *  - a multi-job group with an already-finalized sibling + a revived confirmed
+ *    remainder trips the unfinalized-only latch instead of re-finalizing;
  *  - a revival overwrites a row that is signed, already credited, or
  *    concurrently transitioned to active/confirmed;
  *  - a duplicate brand-new orphan job (INSERT OR IGNORE false) is falsely
@@ -20,23 +26,32 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DbLive } from "../engine/db-service.js";
-import { DbService } from "../engine/services.js";
+import { DbService, type AdapterApi, type DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
 import {
   mergePersistedOrphanJobs,
   persistSweptSettlementJobs,
-  sweepOrphanSettlements,
+  processSettlementJobs,
+  sweepOrphanSettlementPlans,
 } from "../engine/autonomous-runtime.js";
-import { makeAdapter, makeDb } from "./helpers.js";
+import { SOL_MINT } from "../engine/constants.js";
+import { makeAdapter, makeDb, makePosition } from "./helpers.js";
 
 const WALLET = "wallet-orphan-revival";
 const AGENT = "primary";
 const MINT = "MintOrphanRevival111111111111111111111111111";
+const MINT_REMAINDER = "MintOrphanRemainder11111111111111111111111";
+const POOL = "PoolOrphanRevival111111111111111111111111111";
+const POSITION_ID = "pos-recovery";
 const AMOUNT = "1000000";
 const AMOUNT_ATOMIC = 1_000_000n;
 const NOW = 10_000;
+const PROCESS_NOW = 20_000;
 const MAX_PENDING_MS = 60_000;
 const DUST_USD = 0.1;
+const SOL_PRICE = 100;
+const MEME_PRICE = 1;
+const DECIMALS = 6;
 
 function job(overrides: Partial<SettlementJobRecord> = {}): SettlementJobRecord {
   return {
@@ -75,7 +90,11 @@ function makeSweepAdapter(
       getWalletHoldings: () => Effect.succeed(holdings),
       getPoolState: () => Effect.fail(new Error("pool unavailable")),
       getTokenPrices: (mints: readonly string[]) =>
-        Effect.succeed(Object.fromEntries(mints.map((mint) => [mint, 1]))),
+        Effect.succeed(
+          Object.fromEntries(
+            mints.map((mint) => [mint, mint === SOL_MINT ? SOL_PRICE : MEME_PRICE]),
+          ),
+        ),
     },
   );
 }
@@ -85,6 +104,131 @@ function holdingMap(): ReadonlyMap<
   { readonly amountAtomic: bigint; readonly decimals: number }
 > {
   return new Map([[MINT, { amountAtomic: AMOUNT_ATOMIC, decimals: 6 }]]);
+}
+
+/** Real-shape swap adapter for settlement processing: quotes 90% of spot. */
+function makeProcessingAdapter(
+  holdings: Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>,
+) {
+  let nativeSolLamports = 0n;
+  let submits = 0;
+  return makeAdapter(
+    {},
+    {
+      hasWallet: () => true,
+      getWalletHoldings: () => Effect.succeed(holdings),
+      getPoolState: () => Effect.fail(new Error("pool unavailable")),
+      getTokenPrices: (mints: readonly string[]) =>
+        Effect.succeed(
+          Object.fromEntries(
+            mints.map((mint) => [mint, mint === SOL_MINT ? SOL_PRICE : MEME_PRICE]),
+          ),
+        ),
+      getTokenDecimals: () => Effect.succeed(DECIMALS),
+      getTokenBalance: (mint: string) => Effect.succeed(holdings.get(mint)?.amountAtomic ?? 0n),
+      getNativeSolBalance: () => Effect.sync(() => nativeSolLamports),
+      quoteSwap: (request) =>
+        Effect.sync(() => {
+          const spotUsd =
+            (Number(request.amountAtomic) / 10 ** DECIMALS) *
+            (request.inputMint === SOL_MINT ? SOL_PRICE : MEME_PRICE);
+          const outAmountAtomic = BigInt(Math.round(((spotUsd * 0.9) / SOL_PRICE) * 1e9));
+          return {
+            request,
+            outAmountAtomic,
+            minimumOutAmountAtomic: outAmountAtomic,
+            priceImpactBps: 0,
+            quotedAt: 1,
+            route: [{ inputMint: request.inputMint, outputMint: request.outputMint }],
+            rawQuote: {},
+          };
+        }),
+      prepareSwap: (quote) =>
+        Effect.succeed({
+          quote,
+          transactionBase64: "prepared",
+          transactionFormat: "legacy" as const,
+          preparedAt: 1,
+        }),
+      simulateSwap: () =>
+        Effect.succeed({ successful: true as const, logs: [], unitsConsumed: null }),
+      submitSwap: (prepared, onBroadcast) =>
+        Effect.gen(function* () {
+          const signature = `sig-${submits + 1}`;
+          if (onBroadcast) yield* onBroadcast(signature);
+          const amount = prepared.quote.request.amountAtomic;
+          const current = holdings.get(prepared.quote.request.inputMint)?.amountAtomic ?? 0n;
+          holdings.set(prepared.quote.request.inputMint, {
+            amountAtomic: current - amount,
+            decimals: DECIMALS,
+          });
+          nativeSolLamports += prepared.quote.outAmountAtomic;
+          submits += 1;
+          return signature;
+        }),
+    },
+  );
+}
+
+function recoveryPosition(overrides: Parameters<typeof makePosition>[0] = {}) {
+  return makePosition({
+    positionId: POSITION_ID,
+    positionPubKey: "pos-recovery-pubkey",
+    poolAddress: POOL,
+    depositedUsd: 100,
+    currentValueUsd: 100,
+    cumulativeFeesClaimedUsd: 0,
+    cumulativeRewardsClaimedUsd: 0,
+    entryOverheadUsd: 3,
+    entrySolPriceUsd: SOL_PRICE,
+    realizedPnlUsd: -5,
+    realizedPnlSol: -0.05,
+    settlementCloseSolProceedsUsd: null,
+    settlementDirectLegProceedsUsd: 0,
+    timestamp: 1_000,
+    lastFeeClaimAt: 0,
+    ...overrides,
+  });
+}
+
+function seedExitEvent(db: DbApi) {
+  return db.savePositionEvent({
+    id: "exit-recovery",
+    poolAddress: POOL,
+    positionPubKey: "pos-recovery-pubkey",
+    positionId: POSITION_ID,
+    event: "EXIT",
+    valueUsd: 95,
+    feesUsd: 0,
+    price: SOL_PRICE,
+    metadata: { modeledCostsUsd: 0, realizedPnlUsd: -5 },
+    createdAt: 1_500,
+  });
+}
+
+function processJobs(
+  adapter: AdapterApi,
+  db: DbApi,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+  now = PROCESS_NOW,
+) {
+  return processSettlementJobs({
+    adapter,
+    db,
+    jobs,
+    mode: "live",
+    now,
+    maxSwapSlippageBps: 50,
+    liveCloseTxCostUsd: 0,
+    liveClaimTxCostUsd: 0,
+    solPriceUsd: SOL_PRICE,
+  });
+}
+
+function adjustmentsFor(events: ReadonlyArray<{ readonly metadata: string | null }>) {
+  return events.filter(
+    (event) => event.metadata !== null && event.metadata.includes("settlement_actualized"),
+  );
 }
 
 describe("orphan settlement revival persistence (real SQLite)", () => {
@@ -103,13 +247,15 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
               attempts: 1,
               txSignature: null,
               confirmedOutputAtomic: null,
+              finalizedAt: 5_000,
+              realizedPnlUsd: -5,
               expiresAt: 1_000,
               error: "Jupiter quote failed: 400",
               createdAt: 1,
               updatedAt: 1,
             }),
           );
-          const swept = yield* sweepOrphanSettlements({
+          const swept = yield* sweepOrphanSettlementPlans({
             adapter: makeSweepAdapter(holdingMap()),
             db,
             walletAddress: WALLET,
@@ -119,17 +265,20 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
             now: NOW,
           });
           expect(swept).toHaveLength(1);
-          expect(swept[0]).toMatchObject({
+          expect(swept[0]!.mode).toBe("revive");
+          expect(swept[0]!.job).toMatchObject({
             id: terminalId,
             status: "pending",
             attempts: 2,
             amountAtomic: AMOUNT,
+            finalizedAt: null,
+            realizedPnlUsd: null,
             error: null,
             createdAt: NOW,
             updatedAt: NOW,
             expiresAt: NOW + MAX_PENDING_MS,
           });
-          expect(swept[0]!.nextRetryAt).toBeGreaterThan(NOW);
+          expect(swept[0]!.job.nextRetryAt).toBeGreaterThan(NOW);
           const persisted = yield* persistSweptSettlementJobs(db, swept);
           const stored = yield* db.getSettlementJob(terminalId);
           const listed = yield* db.listSettlementJobs(WALLET, AGENT);
@@ -143,6 +292,8 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
         id: terminalId,
         status: "pending",
         attempts: 2,
+        finalizedAt: null,
+        realizedPnlUsd: null,
         error: null,
         createdAt: NOW,
         updatedAt: NOW,
@@ -156,6 +307,8 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
         id: terminalId,
         status: "pending",
         attempts: 2,
+        finalizedAt: null,
+        realizedPnlUsd: null,
       });
 
       // Reopen the SQLite file for the next cycle: the revived pending row is
@@ -165,7 +318,7 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
         Effect.gen(function* () {
           const db = yield* DbService;
           const before = yield* db.listSettlementJobs(WALLET, AGENT);
-          const swept = yield* sweepOrphanSettlements({
+          const swept = yield* sweepOrphanSettlementPlans({
             adapter: makeSweepAdapter(holdingMap()),
             db,
             walletAddress: WALLET,
@@ -303,7 +456,7 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
           updatedAt: 1,
           error: "old error",
         });
-        const swept = yield* sweepOrphanSettlements({
+        const swept = yield* sweepOrphanSettlementPlans({
           adapter: makeSweepAdapter(holdingMap()),
           db,
           walletAddress: WALLET,
@@ -314,7 +467,8 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
           existingJobs: [staleTerminal],
         });
         expect(swept).toHaveLength(1);
-        expect(swept[0]).toMatchObject({ id, status: "pending", attempts: 2 });
+        expect(swept[0]!.mode).toBe("revive");
+        expect(swept[0]!.job).toMatchObject({ id, status: "pending", attempts: 2 });
         const persisted = yield* persistSweptSettlementJobs(db, swept);
         const stored = yield* db.getSettlementJob(id);
         return { persistedIds: persisted.map((row) => row.id), stored };
@@ -409,6 +563,232 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]).toMatchObject({ id, status: "pending", attempts: 0 });
   });
+  it("recovers a finalized terminal job, re-finalizes it, and actualizes position realized PnL", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-orphan-recovery-single-"));
+    const dbPath = join(dir, "prism.db");
+    const jobId = `exit:${POSITION_ID}:${MINT}:100000000`;
+    const amountAtomic = 100_000_000n;
+    try {
+      const phase = await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* db.savePosition(recoveryPosition());
+          yield* seedExitEvent(db);
+          yield* db.saveSettlementJob(
+            job({
+              id: jobId,
+              positionId: POSITION_ID,
+              poolAddress: POOL,
+              tokenMint: MINT,
+              amountAtomic: amountAtomic.toString(),
+              status: "terminal",
+              attempts: 1,
+              txSignature: null,
+              confirmedOutputAtomic: null,
+              outputUsd: null,
+              executionCostUsd: null,
+              finalizedAt: 5_000,
+              realizedPnlUsd: -5,
+              error: "old failure",
+              createdAt: 1,
+              updatedAt: 1,
+              expiresAt: 1_000,
+            }),
+          );
+          const holdings = new Map([[MINT, { amountAtomic, decimals: DECIMALS }]]);
+          const plans = yield* sweepOrphanSettlementPlans({
+            adapter: makeSweepAdapter(holdings),
+            db,
+            walletAddress: WALLET,
+            agentInstanceId: AGENT,
+            settlementMaxPendingMs: MAX_PENDING_MS,
+            settlementDustUsd: DUST_USD,
+            now: NOW,
+          });
+          expect(plans).toHaveLength(1);
+          expect(plans[0]!.mode).toBe("revive");
+          expect(plans[0]!.job).toMatchObject({
+            id: jobId,
+            status: "pending",
+            attempts: 2,
+            finalizedAt: null,
+            realizedPnlUsd: null,
+          });
+          const persisted = yield* persistSweptSettlementJobs(db, plans);
+          expect(persisted.map((row) => row.id)).toEqual([jobId]);
+          const revived = yield* db.getSettlementJob(jobId);
+          expect(revived).toMatchObject({
+            id: jobId,
+            status: "pending",
+            attempts: 2,
+            finalizedAt: null,
+            realizedPnlUsd: null,
+          });
+          const processed = yield* processJobs(makeProcessingAdapter(holdings), db, [revived!]);
+          const position = yield* db.getPosition(POSITION_ID);
+          const confirmed = yield* db.getSettlementJob(jobId);
+          const events = yield* db.getPositionEventsByPosition(POSITION_ID);
+          const adjustments = adjustmentsFor(events);
+          yield* db.closeCleanly?.() ?? Effect.void;
+          return { processed, position, confirmed, adjustments };
+        }).pipe(Effect.provide(DbLive(dbPath))),
+      );
+
+      // Sold 100 tokens at 90% of $1 spot = $90; deposit $100, overhead $3 →
+      // real recovered realized PnL = 90 − 100 − 3 = −$13 (booked was −$5).
+      expect(phase.position?.realizedPnlUsd).toBeCloseTo(-13, 8);
+      expect(phase.position?.realizedPnlSol).toBeCloseTo(-0.13, 8);
+      expect(phase.confirmed).toMatchObject({
+        id: jobId,
+        status: "confirmed",
+        txSignature: "sig-1",
+        confirmedOutputAtomic: "900000000",
+        finalizedAt: PROCESS_NOW,
+      });
+      expect(phase.confirmed?.outputUsd).toBeCloseTo(90, 8);
+      expect(phase.confirmed?.executionCostUsd).toBeCloseTo(10, 8);
+      expect(phase.confirmed?.realizedPnlUsd).toBeCloseTo(-13, 8);
+      expect(phase.adjustments).toHaveLength(1);
+      expect(phase.processed.map((row) => row.id)).toEqual([jobId]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("re-finalizes a multi-job group with a finalized sibling and a revived remainder without double counting", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-orphan-recovery-multi-"));
+    const dbPath = join(dir, "prism.db");
+    const job1Id = `exit:${POSITION_ID}:${MINT}:65000000`;
+    const job2Id = `exit:${POSITION_ID}:${MINT_REMAINDER}:35000000`;
+    const remainderAtomic = 35_000_000n;
+    try {
+      const phase = await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* db.savePosition(recoveryPosition());
+          yield* seedExitEvent(db);
+          // First chunk already confirmed and finalized before the remainder died.
+          yield* db.saveSettlementJob(
+            job({
+              id: job1Id,
+              positionId: POSITION_ID,
+              poolAddress: POOL,
+              tokenMint: MINT,
+              amountAtomic: "65000000",
+              status: "confirmed",
+              attempts: 1,
+              txSignature: "sig-confirmed-1",
+              confirmedOutputAtomic: "600000000",
+              outputUsd: 60,
+              executionCostUsd: 5,
+              finalizedAt: 5_000,
+              realizedPnlUsd: -5,
+              error: null,
+              createdAt: 1,
+              updatedAt: 5_000,
+              expiresAt: 1_000_000,
+            }),
+          );
+          // Remainder terminal row was finalized too (confirmed_output_atomic NULL).
+          yield* db.saveSettlementJob(
+            job({
+              id: job2Id,
+              positionId: POSITION_ID,
+              poolAddress: POOL,
+              tokenMint: MINT_REMAINDER,
+              amountAtomic: remainderAtomic.toString(),
+              status: "terminal",
+              attempts: 1,
+              txSignature: null,
+              confirmedOutputAtomic: null,
+              outputUsd: null,
+              executionCostUsd: null,
+              finalizedAt: 5_000,
+              realizedPnlUsd: -5,
+              error: "old failure",
+              createdAt: 2,
+              updatedAt: 2,
+              expiresAt: 1_000,
+            }),
+          );
+          const holdings = new Map([
+            [MINT_REMAINDER, { amountAtomic: remainderAtomic, decimals: DECIMALS }],
+          ]);
+          const plans = yield* sweepOrphanSettlementPlans({
+            adapter: makeSweepAdapter(holdings),
+            db,
+            walletAddress: WALLET,
+            agentInstanceId: AGENT,
+            settlementMaxPendingMs: MAX_PENDING_MS,
+            settlementDustUsd: DUST_USD,
+            now: NOW,
+          });
+          expect(plans).toHaveLength(1);
+          expect(plans[0]!.mode).toBe("revive");
+          expect(plans[0]!.job).toMatchObject({
+            id: job2Id,
+            status: "pending",
+            attempts: 2,
+            finalizedAt: null,
+            realizedPnlUsd: null,
+          });
+          const persisted = yield* persistSweptSettlementJobs(db, plans);
+          expect(persisted.map((row) => row.id)).toEqual([job2Id]);
+          const revived = yield* db.getSettlementJob(job2Id);
+          expect(revived).toMatchObject({
+            id: job2Id,
+            status: "pending",
+            attempts: 2,
+            finalizedAt: null,
+            realizedPnlUsd: null,
+          });
+          const processed = yield* processJobs(makeProcessingAdapter(holdings), db, [revived!]);
+          const position = yield* db.getPosition(POSITION_ID);
+          const job1 = yield* db.getSettlementJob(job1Id);
+          const job2 = yield* db.getSettlementJob(job2Id);
+          const events = yield* db.getPositionEventsByPosition(POSITION_ID);
+          const adjustments = adjustmentsFor(events);
+          yield* db.closeCleanly?.() ?? Effect.void;
+          return { processed, position, job1, job2, adjustments };
+        }).pipe(Effect.provide(DbLive(dbPath))),
+      );
+
+      // job1 $60 (exec $5) + job2 $31.50 (exec $3.50) = $91.50 output;
+      // 91.50 − deposit 100 − overhead 3 = −$11.50 (no double counting).
+      const position = phase.position;
+      const job1 = phase.job1;
+      const job2 = phase.job2;
+      expect(position).not.toBeNull();
+      expect(job1).not.toBeNull();
+      expect(job2).not.toBeNull();
+      expect(position!.realizedPnlUsd).toBeCloseTo(-11.5, 8);
+      expect(position!.realizedPnlSol).toBeCloseTo(-0.115, 8);
+      expect(job1).toMatchObject({
+        id: job1Id,
+        status: "confirmed",
+        finalizedAt: PROCESS_NOW,
+      });
+      expect(job1!.outputUsd).toBeCloseTo(60, 8);
+      expect(job1!.executionCostUsd).toBeCloseTo(5, 8);
+      expect(job1!.realizedPnlUsd).toBeCloseTo(-11.5, 8);
+      expect(job2).toMatchObject({
+        id: job2Id,
+        status: "confirmed",
+        txSignature: "sig-1",
+        confirmedOutputAtomic: "315000000",
+        finalizedAt: PROCESS_NOW,
+      });
+      expect(job2!.outputUsd).toBeCloseTo(31.5, 8);
+      expect(job2!.executionCostUsd).toBeCloseTo(3.5, 8);
+      expect(job2!.realizedPnlUsd).toBeCloseTo(-11.5, 8);
+      expect(phase.adjustments).toHaveLength(1);
+      expect(phase.adjustments[0]!.metadata).toContain(job1Id);
+      expect(phase.adjustments[0]!.metadata).toContain(job2Id);
+      expect(phase.processed.map((row) => row.id)).toEqual([job2Id]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("persistSweptSettlementJobs dispatch", () => {
@@ -422,7 +802,10 @@ describe("persistSweptSettlementJobs dispatch", () => {
     });
     const persisted = await Effect.runPromise(
       persistSweptSettlementJobs(db, [
-        job({ id: "revived-fallback", status: "pending", attempts: 2 }),
+        {
+          job: job({ id: "revived-fallback", status: "pending", attempts: 2 }),
+          mode: "revive",
+        },
       ]),
     );
 
@@ -441,12 +824,39 @@ describe("persistSweptSettlementJobs dispatch", () => {
     });
     const persisted = await Effect.runPromise(
       persistSweptSettlementJobs(db, [
-        job({ id: "revived-rejected", status: "pending", attempts: 2 }),
-        job({ id: "revived-error", status: "pending", attempts: 2 }),
+        {
+          job: job({ id: "revived-rejected", status: "pending", attempts: 2 }),
+          mode: "revive",
+        },
+        {
+          job: job({ id: "revived-error", status: "pending", attempts: 2 }),
+          mode: "revive",
+        },
       ]),
     );
 
     expect(persisted).toEqual([]);
+  });
+
+  it("treats bare records as create with no hidden attempts inference", async () => {
+    const created: string[] = [];
+    const db = makeDb({
+      createSettlementJob: (entry) =>
+        Effect.sync(() => {
+          created.push(entry.id);
+          return true;
+        }),
+      reviveTerminalSettlementJob: () =>
+        Effect.die(new Error("bare records must never infer revive from attempts")),
+    });
+    const persisted = await Effect.runPromise(
+      persistSweptSettlementJobs(db, [
+        job({ id: "raw-high-attempts", status: "pending", attempts: 7 }),
+      ]),
+    );
+
+    expect(persisted.map((entry) => entry.id)).toEqual(["raw-high-attempts"]);
+    expect(created).toEqual(["raw-high-attempts"]);
   });
 });
 

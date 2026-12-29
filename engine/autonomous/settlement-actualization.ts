@@ -967,9 +967,10 @@ function finalizeOneSettlementGroup(
   return Effect.gen(function* () {
     const jobs = yield* collectSettlementGroupJobs(input, positionId, processedJobs);
     const ready = settlementGroupReady(jobs);
-    // A once-finalized confirmed group can be revisited ONLY when its direct
-    // leg was unpriced and persisted atomics can now reprice it; otherwise
-    // the finalized latch stands (legacy/overhead-unknown rows).
+    // A once-finalized confirmed group can be revisited when its direct leg
+    // was unpriced and persisted atomics can now reprice it, or when a
+    // previously finalized sibling coexists with a newly confirmed job (a
+    // revived terminal row). Otherwise the finalized latch stands.
     if (!ready && !settlementGroupAllConfirmed(jobs)) return;
     if (yield* hasUnconfirmedSettlementSibling(input, jobs)) return;
     const completeJobs = completeConfirmedJobs(jobs);
@@ -982,7 +983,12 @@ function finalizeOneSettlementGroup(
       const repricedDirectLegUsd = yield* repriceDirectLegFromAtomics(input, position);
       if (repricedDirectLegUsd === undefined || repricedDirectLegUsd === null) return;
     }
-    yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position, !ready);
+    // Refinalize when the group is not first-time-ready (direct-leg reprice)
+    // or when any member already carries a finalization latch (a revived
+    // sibling now confirmed alongside it): stampFinalizedSettlementJobs then
+    // updates every member instead of throwing on the already-finalized one.
+    const refinalize = !ready || jobs.some((job) => job.finalizedAt !== null);
+    yield* finalizeSettlementPosition(input, positionId, jobs, completeJobs, position, refinalize);
   });
 }
 

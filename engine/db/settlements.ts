@@ -553,8 +553,9 @@ export function createSettlementStore(
       // Strictly conditional UPDATE: only a still-terminal, signature-less row
       // with no confirmed output can be revived. A row that concurrently
       // transitioned to active/confirmed/credited matches zero rows, so a
-      // stale in-memory sweep can never clobber it. Clearing the claim lease
-      // hands the revived generation a clean claim.
+      // stale in-memory sweep can never clobber it. Clearing finalized_at,
+      // realized_pnl_usd, and the claim lease gives the revived generation a
+      // clean re-finalization path.
       Effect.try({
         try: () =>
           runOne(
@@ -563,6 +564,7 @@ export function createSettlementStore(
                 SET position_id = ?, pool_address = ?, amount_atomic = ?, status = ?,
                     attempts = ?, next_retry_at = ?, expires_at = ?, error = ?,
                     created_at = ?, updated_at = ?,
+                    finalized_at = NULL, realized_pnl_usd = NULL,
                     claim_owner = NULL, claim_expires_at = NULL
               WHERE id = ?
                 AND status = 'terminal'

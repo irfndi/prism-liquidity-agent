@@ -18,7 +18,7 @@ import {
   shouldAutoResolveCoreDataPause,
   shouldAutoResolveExecutionFailuresPause,
   shouldTriggerSafetyPause,
-  sweepOrphanSettlements,
+  sweepOrphanSettlementPlans,
 } from "../autonomous-runtime.js";
 import { diagnoseEntryCapConflicts } from "../config-conflicts.js";
 import { EPOCH_REGRESSION_CHECK_CYCLES, watchCurrentEpochRegression } from "../epoch-regression.js";
@@ -819,7 +819,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
       // Issue #166: sweep unbacked wallet tokens into fresh sell jobs so a
       // stranded token is re-queued automatically; new jobs process this cycle.
       if (autonomousExecution.mode !== "shadow") {
-        const orphanJobs = yield* sweepOrphanSettlements({
+        const orphanPlans = yield* sweepOrphanSettlementPlans({
           adapter: rt.adapter,
           db: rt.db,
           walletAddress: autonomousExecution.walletAddress,
@@ -832,7 +832,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             ? { existingJobs: listedSettlementJobs.jobs }
             : undefined),
         });
-        const persistedOrphanJobs = yield* persistSweptSettlementJobs(rt.db, orphanJobs);
+        const persistedOrphanJobs = yield* persistSweptSettlementJobs(rt.db, orphanPlans);
         settlementJobs = mergePersistedOrphanJobs(settlementJobs, persistedOrphanJobs);
       }
       const processedJobs = yield* processSettlementJobsWithAlerts({
