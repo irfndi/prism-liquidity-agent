@@ -503,6 +503,28 @@ export function createWalletAndPositions(
     // invalidation cleared the cache. Bumped in invalidateBalanceCaches.
     let positionDataGeneration = 0;
 
+    function readPositionTotals(
+      dlmm: MeteoraDlmmClient,
+      poolAddress: string,
+      positionPubKey: string,
+      slicedTotals: { readonly totalX: bigint; readonly totalY: bigint } | null,
+      bypassCache: boolean,
+    ): Effect.Effect<{ readonly totalXAmount: string; readonly totalYAmount: string }, Error> {
+      if (slicedTotals !== null) {
+        return Effect.succeed({
+          totalXAmount: slicedTotals.totalX.toString(),
+          totalYAmount: slicedTotals.totalY.toString(),
+        });
+      }
+      const positionEffect = bypassCache
+        ? Effect.tryPromise(() => dlmm.getPosition(new PublicKey(positionPubKey)))
+        : getPositionCached(dlmm, poolAddress, positionPubKey);
+      return Effect.map(positionEffect, (position) => ({
+        totalXAmount: position.positionData.totalXAmount.toString(),
+        totalYAmount: position.positionData.totalYAmount.toString(),
+      }));
+    }
+
     function getPositionCached(
       dlmm: MeteoraDlmmClient,
       poolAddress: string,
@@ -1693,32 +1715,35 @@ export function createWalletAndPositions(
           return rows.map((row) => ({ id: row.pubkey.toBase58() }));
         }),
 
-      getPositionValueUsd: (poolAddress, positionPubKey) => {
+      getPositionValueUsd: (poolAddress, positionPubKey, options) => {
+        const bypassCache = options?.bypassCache === true;
         const cacheKey = `posval:${poolAddress}:${positionPubKey}`;
-        const cached = positionValueCache.get(cacheKey);
-        if (cached !== undefined && Date.now() - cached.fetchedAt < POSITION_VALUE_CACHE_TTL_MS) {
-          return Effect.succeed(cached.value);
+        if (!bypassCache) {
+          const cached = positionValueCache.get(cacheKey);
+          if (cached !== undefined && Date.now() - cached.fetchedAt < POSITION_VALUE_CACHE_TTL_MS) {
+            return Effect.succeed(cached.value);
+          }
         }
         return Effect.gen(function* () {
           const dlmm = yield* getDlmm(poolAddress);
           const tokenXMint = dlmm.lbPair.tokenXMint.toBase58();
           const tokenYMint = dlmm.lbPair.tokenYMint.toBase58();
           // BR23: sliced mark read first; any anomaly/missing slice falls
-          // back to the full SDK getPosition read (fail-closed).
-          const slicedTotals = yield* fetchPositionMarkSlices(poolAddress, positionPubKey).pipe(
-            Effect.catch(() => Effect.succeed(null)),
+          // back to the full SDK getPosition read (fail-closed). A cache
+          // bypass also skips the cached ±20-bin window and the shared
+          // position-account cache so the mark reflects current chain state.
+          const slicedTotals = yield* fetchPositionMarkSlices(
+            poolAddress,
+            positionPubKey,
+            options,
+          ).pipe(Effect.catch(() => Effect.succeed(null)));
+          const { totalXAmount, totalYAmount } = yield* readPositionTotals(
+            dlmm,
+            poolAddress,
+            positionPubKey,
+            slicedTotals,
+            bypassCache,
           );
-          let totalXAmount: string;
-          let totalYAmount: string;
-          if (slicedTotals !== null) {
-            totalXAmount = slicedTotals.totalX.toString();
-            totalYAmount = slicedTotals.totalY.toString();
-          } else {
-            const position = yield* getPositionCached(dlmm, poolAddress, positionPubKey);
-            const positionData = position.positionData;
-            totalXAmount = positionData.totalXAmount.toString();
-            totalYAmount = positionData.totalYAmount.toString();
-          }
           // No static fallback prices: a fabricated mark would skip the
           // HODL-anchored fallback in the decision loop and could drive
           // trailing-stop / IL / dust decisions on made-up numbers. Live

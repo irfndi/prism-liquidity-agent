@@ -208,10 +208,11 @@ function readPositionValueUsd(
   adapter: AdapterApi,
   poolAddress: string,
   positionPubKey: string,
+  options?: { readonly bypassCache?: boolean },
 ): Effect.Effect<number | null, never, never> {
   const read = adapter.getPositionValueUsd;
   if (read == null) return Effect.succeed(null);
-  return read(poolAddress, positionPubKey);
+  return read(poolAddress, positionPubKey, options);
 }
 
 function mockTokenPrices(prices: Record<string, number>): () => void {
@@ -307,6 +308,40 @@ describe("adapter.getPositionValueUsd (real on-chain mark)", () => {
       expect(first).toBeCloseTo(700, 5);
       expect(second).toBeCloseTo(700, 5);
       expect(fake.getPosition).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("bypassCache skips the cached mark, reads fresh chain state, and refreshes the cache", async () => {
+    const positionData = makePositionData(); // 2 SOL + 300 USDC → $700
+    const fake = makeFakeDlmm({ positionData });
+    dlmmState.current = fake;
+    const restore = mockTokenPrices({ [TOKEN_X.toBase58()]: 200, [TOKEN_Y.toBase58()]: 1 });
+
+    try {
+      const [first, cached, bypassed, refreshed] = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          const a = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+          // The on-chain holdings shrink (what a drawdown/arb would do) while
+          // the 60 s mark cache still holds the pre-move $700 mark.
+          positionData.totalXAmount = "1000000000"; // 1 SOL + 300 USDC → $500
+          positionData.totalYAmount = "300000000";
+          const b = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+          const c = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS, {
+            bypassCache: true,
+          });
+          const d = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+          return [a, b, c, d] as const;
+        }),
+      );
+      expect(first).toBeCloseTo(700, 5);
+      expect(cached).toBeCloseTo(700, 5); // default still serves the 60 s cache
+      expect(bypassed).toBeCloseTo(500, 5); // bypass reads fresh chain state
+      expect(refreshed).toBeCloseTo(500, 5); // fresh value replaced the cached mark
+      // One read for first, one fresh bypass read; neither default read hit RPC.
+      expect(fake.getPosition).toHaveBeenCalledTimes(2);
     } finally {
       restore();
     }

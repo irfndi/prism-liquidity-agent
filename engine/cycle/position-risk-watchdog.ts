@@ -126,6 +126,39 @@ async function effectiveBounds(pos: PositionRecord): Promise<{
     : { lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId };
 }
 
+/**
+ * Decide whether a watchdog mark read must bypass the adapter's 60 s
+ * `getPositionValueUsd` cache. Calm in-range positions keep the cached mark
+ * (no extra RPC); a position that is confirming a loss-cap breach, already
+ * near half the effective loss cap, or out of range pays for a fresh on-chain
+ * read so a cached mark cannot hide a live drawdown.
+ */
+function shouldBypassWatchdogMarkCache(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+  pool: PoolState,
+  bounds: { readonly lowerBinId: number; readonly upperBinId: number },
+): boolean {
+  const pendingStreak = lossCapStreaksFor(rt).get(pos.positionId)?.streak ?? 0;
+  if (pendingStreak > 0) return true;
+  if (
+    pos.outOfRangeSince != null ||
+    pool.activeBinId < bounds.lowerBinId ||
+    pool.activeBinId > bounds.upperBinId
+  ) {
+    return true;
+  }
+  const maxLossPct = resolveEffectiveMaxPositionLossPct(rt.config, pos);
+  if (!Number.isFinite(maxLossPct) || maxLossPct <= 0) return false;
+  const lossFraction = positionLossFraction({
+    depositedUsd: pos.depositedUsd,
+    currentValueUsd: pos.currentValueUsd,
+    cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+    cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+  });
+  return lossFraction !== null && lossFraction >= maxLossPct * 0.5 - 1e-9;
+}
+
 function computePositionHodlUsd(pos: PositionRecord, pool: PoolState): number | null {
   if (pos.entryAmountXUsd == null || pos.entryAmountYUsd == null || pos.entryPriceUsd == null) {
     return null;
@@ -238,11 +271,16 @@ function refreshWatchdogMark(
       () => effectiveBounds(pos),
       () => ({ lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId }),
     );
+    const bypassCache = shouldBypassWatchdogMarkCache(rt, pos, pool, bounds);
     const realMark =
       pos.positionPubKey != null && rt.adapter.getPositionValueUsd != null
-        ? yield* rt.adapter
-            .getPositionValueUsd(pool.address, pos.positionPubKey)
-            .pipe(Effect.catch(() => Effect.succeed(null)))
+        ? yield* (
+            bypassCache
+              ? rt.adapter.getPositionValueUsd(pool.address, pos.positionPubKey, {
+                  bypassCache: true,
+                })
+              : rt.adapter.getPositionValueUsd(pool.address, pos.positionPubKey)
+          ).pipe(Effect.catch(() => Effect.succeed(null)))
         : null;
     const paperMarkDetails =
       pos.positionPubKey == null

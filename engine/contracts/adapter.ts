@@ -184,6 +184,7 @@ export interface AdapterWalletPositionsApi {
   readonly getPositionValueUsd?: (
     poolAddress: string,
     positionPubKey: string,
+    options?: { readonly bypassCache?: boolean },
   ) => Effect.Effect<number | null, never>;
 
   /**

@@ -180,6 +180,7 @@ export interface BinSlicesRuntime {
   readonly fetchPositionMarkSlices: (
     poolAddress: string,
     positionPubKey: string,
+    options?: { readonly bypassCache?: boolean },
   ) => Effect.Effect<{ readonly totalX: bigint; readonly totalY: bigint } | null, Error>;
 }
 
@@ -1181,7 +1182,9 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
   function fetchPositionMarkSlices(
     poolAddress: string,
     positionPubKey: string,
+    options?: { readonly bypassCache?: boolean },
   ): Effect.Effect<{ readonly totalX: bigint; readonly totalY: bigint } | null, Error> {
+    const useCachedBins = options?.bypassCache !== true;
     return Effect.gen(function* () {
       const poolPk = new PublicKey(poolAddress);
       const positionPk = new PublicKey(positionPubKey);
@@ -1218,7 +1221,7 @@ export function createBinSlices(ctx: AdapterRuntimeContext): BinSlicesRuntime {
       const decoded = decodePositionMarkSlices(sharesBytes, tailBytes);
       if (decoded === null || !decoded.lbPair.equals(poolPk)) return null;
 
-      const first = yield* fetchMarkTotalsAttempt(poolPk, poolAddress, decoded, true);
+      const first = yield* fetchMarkTotalsAttempt(poolPk, poolAddress, decoded, useCachedBins);
       if (first.totals !== null) {
         return { totalX: first.totals.totalX, totalY: first.totals.totalY };
       }
