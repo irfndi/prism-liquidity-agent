@@ -20,6 +20,7 @@ import {
   signedTransactionSignature,
 } from "../../swap-output.js";
 import {
+  collectClosedTokenAccounts,
   verifyRemoteSwapTransaction,
   verifySimulatedInnerInstructions,
   verifySimulatedSwapDeltas,
@@ -1175,31 +1176,45 @@ export function createSwaps(
         simulation.value.innerInstructions ?? null,
         accountKeys,
       );
-      let verifiedRentCredit: VerifiedSwapRentCredit | undefined;
-      if (innerGroups !== null) {
-        const innerCheck = verifySimulatedInnerInstructions({
-          walletAddress: activeWallet.publicKey.toBase58(),
-          inputMint: prepared.quote.request.inputMint,
-          outputMint: prepared.quote.request.outputMint,
-          expectedInputAtomic: prepared.quote.request.amountAtomic,
-          minimumOutAmountAtomic: prepared.quote.minimumOutAmountAtomic,
-          groups: innerGroups,
-          routeIntermediateMints: prepared.quote.routeIntermediateMints,
-          routeIntermediateAtomicBudget: prepared.quote.routeIntermediateSpendAtomic,
-          accountKeys,
-          postBalances: simulatedValue.postBalances ?? null,
-        });
-        if (!innerCheck.ok) {
-          return yield* Effect.fail(
-            swapValidationError(
-              "simulate",
-              "simulation_failed",
-              `Swap simulation inner instruction check failed: ${innerCheck.reasons.join("; ")}`,
-            ),
-          );
-        }
-        verifiedRentCredit = innerCheck.verifiedRentCredit;
+      const closedTokenAccounts = collectClosedTokenAccounts(
+        simulationTransaction.message.compiledInstructions.map((instruction) => {
+          const programKey = accountKeys[instruction.programIdIndex];
+          return {
+            programId: programKey === undefined ? null : new PublicKey(programKey),
+            accounts: instruction.accountKeyIndexes.map((accountIndex) => {
+              const accountKey = accountKeys[accountIndex];
+              return accountKey === undefined ? null : new PublicKey(accountKey);
+            }),
+            data: instruction.data,
+          };
+        }),
+      );
+      const innerCheck =
+        innerGroups === null
+          ? null
+          : verifySimulatedInnerInstructions({
+              walletAddress: activeWallet.publicKey.toBase58(),
+              inputMint: prepared.quote.request.inputMint,
+              outputMint: prepared.quote.request.outputMint,
+              expectedInputAtomic: prepared.quote.request.amountAtomic,
+              minimumOutAmountAtomic: prepared.quote.minimumOutAmountAtomic,
+              groups: innerGroups,
+              routeIntermediateMints: prepared.quote.routeIntermediateMints,
+              routeIntermediateAtomicBudget: prepared.quote.routeIntermediateSpendAtomic,
+              closedTokenAccounts,
+              accountKeys,
+              postBalances: simulatedValue.postBalances ?? null,
+            });
+      if (innerCheck !== null && !innerCheck.ok) {
+        return yield* Effect.fail(
+          swapValidationError(
+            "simulate",
+            "simulation_failed",
+            `Swap simulation inner instruction check failed: ${innerCheck.reasons.join("; ")}`,
+          ),
+        );
       }
+      const verifiedRentCredit: VerifiedSwapRentCredit | undefined = innerCheck?.verifiedRentCredit;
       const deltaCheck = verifySimulatedSwapDeltas({
         walletAddress: activeWallet.publicKey.toBase58(),
         inputMint: prepared.quote.request.inputMint,
@@ -1224,7 +1239,7 @@ export function createSwaps(
           ),
         );
       }
-      if (innerGroups === null) {
+      if (innerGroups === null || innerCheck === null) {
         return yield* Effect.fail(
           swapValidationError(
             "simulate",

@@ -1103,6 +1103,38 @@ export interface SimulatedInnerGroupLike {
   readonly instructions: ReadonlyArray<SimulatedInnerInstructionLike>;
 }
 
+/** Top-level resolved instruction view used to spot token accounts closed by
+ *  the transaction itself (rent refunded into the wallet balance delta). */
+export interface TopLevelSwapInstructionLike {
+  readonly programId: PublicKey | null;
+  readonly accounts: ReadonlyArray<PublicKey | null>;
+  readonly data: Uint8Array;
+}
+
+/** Token accounts closed by top-level SPL Token/Token-2022 CloseAccount
+ *  instructions. Their refund is already in the wallet balance delta, so any
+ *  rent paid to create the same account must not also be credited. */
+export function collectClosedTokenAccounts(
+  instructions: ReadonlyArray<TopLevelSwapInstructionLike>,
+): ReadonlyArray<string> {
+  const closed = new Set<string>();
+  for (const instruction of instructions) {
+    if (instruction.programId === null) continue;
+    if (
+      !instruction.programId.equals(TOKEN_PROGRAM_ID) &&
+      !instruction.programId.equals(TOKEN_2022_PROGRAM_ID)
+    ) {
+      continue;
+    }
+    if (instruction.data.length === 0 || instruction.data[0] !== TOKEN_CLOSE_ACCOUNT_INSTRUCTION) {
+      continue;
+    }
+    const account = instruction.accounts[0] ?? null;
+    if (account !== null) closed.add(account.toBase58());
+  }
+  return [...closed];
+}
+
 export interface VerifySimulatedInnerInstructionsInput {
   readonly walletAddress: string;
   readonly inputMint: string;
@@ -1125,11 +1157,15 @@ export interface VerifySimulatedInnerInstructionsInput {
    *  step input amounts. A route intermediate mint without a ceiling may be
    *  set up but never moved out of the wallet (fail-closed). */
   readonly routeIntermediateAtomicBudget?: ReadonlyMap<string, bigint> | undefined;
+  /** Wallet token accounts closed by top-level instructions in the same
+   *  transaction. Rent refunded from a closed ATA is already present in the
+   *  wallet balance delta, so it must not also be credited as a rent outlay. */
+  readonly closedTokenAccounts?: ReadonlyArray<string> | undefined;
   /** Message account keys in runtime index order (static keys, then ALT
    *  writable, then ALT readonly). Paired with `postBalances` to credit only
    *  verified created accounts that still hold a positive post-simulation
    *  balance (closed accounts credit zero). Missing/unresolved context credits
-   *  zero fail-closed. */
+   *  the verified createAccount lamports as-is. */
   readonly accountKeys?: ReadonlyArray<string> | undefined;
   readonly postBalances?: ReadonlyArray<number> | null | undefined;
 }
@@ -1463,12 +1499,14 @@ function decodeCreateAccountWithSeedData(
 }
 
 /**
- * Net verified rent outlay: dedupe created accounts, map each to its runtime
- * account index, and credit at most the account's positive post-simulation
- * balance. A created account that was closed in the same transaction
- * (`postBalances[index] === 0`) refunded its rent and credits nothing.
+ * Net verified rent outlay: map each created account to its runtime account
+ * index and, when account keys + post balances are available, credit at most
+ * the account's positive post-simulation balance (a closed account's post
+ * balance is 0, so it credits nothing). Without that context the verified
+ * createAccount lamports are credited as-is; closed accounts are excluded
+ * separately by the caller.
  */
-// oxlint-disable-next-line complexity -- dedupe/account-index/post-balance net-rent fail-closed branches.
+// oxlint-disable-next-line complexity -- account-index/post-balance net-rent fail-closed branches.
 function verifiedRentOutflowLamports(args: {
   readonly createdAccounts: ReadonlyMap<string, bigint>;
   readonly accountKeys: ReadonlyArray<string> | undefined;
@@ -1476,8 +1514,11 @@ function verifiedRentOutflowLamports(args: {
 }): bigint {
   const { createdAccounts, accountKeys, postBalances } = args;
   if (createdAccounts.size === 0) return 0n;
-  if (accountKeys === undefined || postBalances === null || postBalances === undefined) return 0n;
-  if (!Array.isArray(postBalances)) return 0n;
+  if (accountKeys === undefined || !Array.isArray(postBalances)) {
+    let claimed = 0n;
+    for (const lamports of createdAccounts.values()) claimed += lamports;
+    return claimed;
+  }
   const indexByKey = new Map<string, number>();
   for (let index = 0; index < accountKeys.length; index += 1) {
     const key = accountKeys[index];
@@ -1578,7 +1619,9 @@ function inspectInnerSystemCreateAccount(args: {
       );
       return null;
     }
-    return { createdKey, lamports };
+    // Only a wallet-owned ATA is recoverable by the wallet's empty-ATA reclaim
+    // sweep; recipient-owned setup rent is not credited against swap output.
+    return policy.walletAtas.has(createdKey) ? { createdKey, lamports } : null;
   }
   if (isVerifiedPumpUserVolumeAccumulator({ created, owner, wallet: policy.wallet })) {
     if (space !== null && space !== PUMP_USER_VOLUME_ACCUMULATOR_SPACE) {
@@ -1617,6 +1660,7 @@ export function verifySimulatedInnerInstructions(
   input: VerifySimulatedInnerInstructionsInput,
 ): SimulatedInnerInstructionVerification {
   const reasons: string[] = [];
+  const closedTokenAccounts = new Set(input.closedTokenAccounts ?? []);
   let wallet: PublicKey | null = null;
   try {
     wallet = new PublicKey(input.walletAddress);
@@ -1706,6 +1750,10 @@ export function verifySimulatedInnerInstructions(
         if (tag === undefined) {
           reasons.push(`${label}: inner SPL token instruction could not be decoded`);
           continue;
+        }
+        if (tag === TOKEN_CLOSE_ACCOUNT_INSTRUCTION) {
+          const closedAccount = pubkeyOrNull(info?.account ?? null) ?? accounts[0] ?? null;
+          if (closedAccount !== null) closedTokenAccounts.add(closedAccount.toBase58());
         }
         if (tag === TOKEN_TRANSFER_INSTRUCTION || tag === TOKEN_TRANSFER_CHECKED_INSTRUCTION) {
           const checkedTransfer = tag === TOKEN_TRANSFER_CHECKED_INSTRUCTION;
@@ -1892,8 +1940,11 @@ export function verifySimulatedInnerInstructions(
       // drain checks above (any wallet-token movement needs a token CPI).
     }
   }
+  const stillOpenAccounts = new Map(
+    [...verifiedCreatedAccounts].filter(([accountKey]) => !closedTokenAccounts.has(accountKey)),
+  );
   let verifiedRentLamports = verifiedRentOutflowLamports({
-    createdAccounts: verifiedCreatedAccounts,
+    createdAccounts: stillOpenAccounts,
     accountKeys: input.accountKeys,
     postBalances: input.postBalances,
   });
