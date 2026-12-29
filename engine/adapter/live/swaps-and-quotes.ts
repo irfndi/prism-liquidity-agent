@@ -68,7 +68,27 @@ import type { WalletAndPositionsRuntime } from "./wallet-and-positions.js";
 
 const logger = createLogger("adapter-service");
 
-type QuoteRouteStep = { readonly inputMint: string; readonly outputMint: string };
+type QuoteSwapMintPolicy = {
+  readonly inputMint: string;
+  readonly outputMint: string;
+  /** Quote-declared intermediate mints for a multi-hop route; absent for a
+   *  direct swap (the verifier then allows only the quoted/SOL mints). */
+  readonly routeIntermediateMints?: ReadonlyArray<string> | undefined;
+};
+
+type QuoteRouteStep = {
+  readonly inputMint: string;
+  readonly outputMint: string;
+  readonly inAmountAtomic: bigint;
+  readonly outAmountAtomic: bigint;
+};
+
+type ParsedQuoteRoute = {
+  readonly steps: ReadonlyArray<QuoteRouteStep>;
+  /** Jupiter-declared intermediate tokens that may appear outside the
+   *  `routePlan` hops (e.g. a shared temporary-account mint). */
+  readonly additionalIntermediateTokens: ReadonlyArray<string>;
+};
 
 export type SwapsRuntime = Pick<
   AdapterApi,
@@ -322,29 +342,146 @@ export function createSwaps(
     return Effect.void;
   }
 
-  function parseQuoteRoute(payload: JsonObject) {
-    if (!Array.isArray(payload.routePlan) || payload.routePlan.length === 0) {
+  function parseRouteMint(
+    raw: JsonValue | undefined,
+    reason: string,
+  ): Effect.Effect<string, SwapValidationError> {
+    if (!isStringValue(raw)) {
+      return Effect.fail(swapValidationError("quote", "malformed_payload", reason));
+    }
+    try {
+      // A route mint becomes part of the swap's token policy, so it must
+      // parse as a real public key before it is trusted.
+      new PublicKey(raw);
+    } catch {
+      return Effect.fail(swapValidationError("quote", "malformed_payload", reason));
+    }
+    return Effect.succeed(raw);
+  }
+
+  function parseRouteAmount(
+    raw: JsonValue | undefined,
+    reason: string,
+  ): Effect.Effect<bigint, SwapValidationError> {
+    const amount = parseAtomicString(raw);
+    if (amount === null || amount <= 0n) {
+      return Effect.fail(swapValidationError("quote", "malformed_payload", reason));
+    }
+    return Effect.succeed(amount);
+  }
+
+  function parseAdditionalIntermediateTokens(
+    payload: JsonObject,
+  ): Effect.Effect<ReadonlyArray<string>, SwapValidationError> {
+    const raw = payload.additionalIntermediateTokens;
+    if (raw === undefined || raw === null) return Effect.succeed([]);
+    if (!Array.isArray(raw)) {
       return Effect.fail(
-        swapValidationError("quote", "route_mismatch", "Jupiter quote returned no usable route"),
+        swapValidationError(
+          "quote",
+          "malformed_payload",
+          "Jupiter additional intermediate tokens are malformed",
+        ),
       );
     }
-    const route: QuoteRouteStep[] = [];
-    for (const step of payload.routePlan) {
-      if (!isObject(step) || !isObject(step.swapInfo)) {
+    const tokens: string[] = [];
+    for (const entry of raw) {
+      if (!isStringValue(entry)) {
         return Effect.fail(
-          swapValidationError("quote", "malformed_payload", "Jupiter route step is malformed"),
+          swapValidationError(
+            "quote",
+            "malformed_payload",
+            "Jupiter additional intermediate tokens are malformed",
+          ),
         );
       }
-      const routeInputMint = step.swapInfo.inputMint;
-      const routeOutputMint = step.swapInfo.outputMint;
-      if (!isStringValue(routeInputMint) || !isStringValue(routeOutputMint)) {
+      try {
+        new PublicKey(entry);
+      } catch {
         return Effect.fail(
-          swapValidationError("quote", "malformed_payload", "Jupiter route mints are malformed"),
+          swapValidationError(
+            "quote",
+            "malformed_payload",
+            "Jupiter additional intermediate token is not a valid public key",
+          ),
         );
       }
-      route.push({ inputMint: routeInputMint, outputMint: routeOutputMint });
+      tokens.push(entry);
     }
-    return Effect.succeed(route);
+    return Effect.succeed(tokens);
+  }
+
+  function parseQuoteRoute(
+    payload: JsonObject,
+  ): Effect.Effect<ParsedQuoteRoute, SwapValidationError> {
+    return Effect.gen(function* () {
+      if (!Array.isArray(payload.routePlan) || payload.routePlan.length === 0) {
+        return yield* Effect.fail(
+          swapValidationError("quote", "route_mismatch", "Jupiter quote returned no usable route"),
+        );
+      }
+      const steps: QuoteRouteStep[] = [];
+      for (const step of payload.routePlan) {
+        if (!isObject(step) || !isObject(step.swapInfo)) {
+          return yield* Effect.fail(
+            swapValidationError("quote", "malformed_payload", "Jupiter route step is malformed"),
+          );
+        }
+        const inputMint = yield* parseRouteMint(
+          step.swapInfo.inputMint,
+          "Jupiter route mints are malformed",
+        );
+        const outputMint = yield* parseRouteMint(
+          step.swapInfo.outputMint,
+          "Jupiter route mints are malformed",
+        );
+        const inAmountAtomic = yield* parseRouteAmount(
+          step.swapInfo.inAmount,
+          "Jupiter route step input amount is malformed",
+        );
+        const outAmountAtomic = yield* parseRouteAmount(
+          step.swapInfo.outAmount,
+          "Jupiter route step output amount is malformed",
+        );
+        steps.push({ inputMint, outputMint, inAmountAtomic, outAmountAtomic });
+      }
+      const additionalIntermediateTokens = yield* parseAdditionalIntermediateTokens(payload);
+      return { steps, additionalIntermediateTokens };
+    });
+  }
+
+  /**
+   * The quote-declared intermediate mints (route hops + Jupiter's
+   * `additionalIntermediateTokens`) minus the swap's own input/output. These
+   * are the only non-quoted mints a swap may set up wallet ATAs for; amounts
+   * for their hop spends come from the `routePlan` step input amounts.
+   */
+  function collectRouteIntermediateMints(
+    request: SwapRequest,
+    route: ParsedQuoteRoute,
+  ): ReadonlyArray<string> {
+    const mints = new Set<string>();
+    for (const step of route.steps) {
+      mints.add(step.inputMint);
+      mints.add(step.outputMint);
+    }
+    for (const mint of route.additionalIntermediateTokens) mints.add(mint);
+    mints.delete(request.inputMint);
+    mints.delete(request.outputMint);
+    return [...mints];
+  }
+
+  function collectRouteIntermediateSpendAtomic(
+    routeIntermediateMints: ReadonlyArray<string>,
+    route: ParsedQuoteRoute,
+  ): ReadonlyMap<string, bigint> {
+    const intermediates = new Set(routeIntermediateMints);
+    const budgets = new Map<string, bigint>();
+    for (const step of route.steps) {
+      if (!intermediates.has(step.inputMint)) continue;
+      budgets.set(step.inputMint, (budgets.get(step.inputMint) ?? 0n) + step.inAmountAtomic);
+    }
+    return budgets;
   }
 
   function validateQuoteRouteContinuity(
@@ -398,15 +535,25 @@ export function createSwaps(
         );
       }
       const route = yield* parseQuoteRoute(payload);
-      yield* validateQuoteRouteContinuity(request, route);
+      yield* validateQuoteRouteContinuity(request, route.steps);
+      const routeIntermediateMints = collectRouteIntermediateMints(request, route);
+      const routeIntermediateSpendAtomic = collectRouteIntermediateSpendAtomic(
+        routeIntermediateMints,
+        route,
+      );
       return {
         request,
         outAmountAtomic,
         minimumOutAmountAtomic,
         priceImpactBps,
         quotedAt,
-        route,
+        route: route.steps.map((step) => ({
+          inputMint: step.inputMint,
+          outputMint: step.outputMint,
+        })),
         rawQuote: payload,
+        routeIntermediateMints,
+        routeIntermediateSpendAtomic,
       };
     });
   }
@@ -573,7 +720,7 @@ export function createSwaps(
 
   function decodeAndSignSwapTransaction(
     transactionBase64: string,
-    swapMints: { readonly inputMint: string; readonly outputMint: string },
+    swapMints: QuoteSwapMintPolicy,
   ): Effect.Effect<
     {
       readonly transactionBase64: string;
@@ -823,10 +970,22 @@ export function createSwaps(
           ),
         );
       }
-      const signed = yield* decodeAndSignSwapTransaction(payload.swapTransaction, {
-        inputMint: quote.request.inputMint,
-        outputMint: quote.request.outputMint,
-      });
+      // The verifier accepts exactly the mints this quote declared. No
+      // `onlyDirectRoutes` re-quote on a verification miss: a settlement sale
+      // must not silently swap to a different economic route mid-flight, so a
+      // transaction that sets up or moves an unquoted mint still fails closed.
+      const swapMints: QuoteSwapMintPolicy =
+        revalidatedQuote.routeIntermediateMints !== undefined
+          ? {
+              inputMint: revalidatedQuote.request.inputMint,
+              outputMint: revalidatedQuote.request.outputMint,
+              routeIntermediateMints: revalidatedQuote.routeIntermediateMints,
+            }
+          : {
+              inputMint: revalidatedQuote.request.inputMint,
+              outputMint: revalidatedQuote.request.outputMint,
+            };
+      const signed = yield* decodeAndSignSwapTransaction(payload.swapTransaction, swapMints);
       const lastValidBlockHeight = parsePositiveIntegerField(payload.lastValidBlockHeight);
       const preparedAt = Date.now();
       prunePreparedState(preparedAt);
@@ -1011,6 +1170,8 @@ export function createSwaps(
         expectedInputAtomic: prepared.quote.request.amountAtomic,
         minimumOutAmountAtomic: prepared.quote.minimumOutAmountAtomic,
         groups: innerGroups,
+        routeIntermediateMints: prepared.quote.routeIntermediateMints,
+        routeIntermediateAtomicBudget: prepared.quote.routeIntermediateSpendAtomic,
       });
       if (!innerCheck.ok) {
         return yield* Effect.fail(

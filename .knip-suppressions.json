@@ -657,8 +657,7 @@
         "ResolvedSwapInstruction": {},
         "SimulatedInnerInstructionLike": {},
         "SimulatedParsedInstructionLike": {},
-        "SwapLookupTablesInput": {},
-        "TokenTransferPolicy": {}
+        "SwapLookupTablesInput": {}
       }
     },
     "engine/systemone-report.ts": {
