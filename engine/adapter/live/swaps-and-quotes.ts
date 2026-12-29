@@ -1261,10 +1261,12 @@ export function createSwaps(
     onBroadcast?: (signature: string) => Effect.Effect<void, Error>,
   ): Effect.Effect<string, Error> {
     return Effect.gen(function* () {
-      yield* ensureFreshQuote(prepared.quote, "submit");
       yield* validateQuotePriceImpact(prepared.quote.priceImpactBps, {
         exitSettlementMaxImpactBps: requestExitUnwindCapBps(prepared.quote.request),
       });
+      // Re-check freshness after the kernel await: the gate can take up to
+      // the worker request timeout, and the send happens below.
+      yield* ensureFreshQuote(prepared.quote, "submit");
       prunePreparedState(Date.now());
       if (!simulatedTransactions.delete(prepared.transactionBase64)) {
         return yield* Effect.fail(

@@ -200,6 +200,12 @@ describe("small-predicates Blood primary", () => {
       }),
     ).toMatchObject({ available: true, rejects: true, exitRejects: true });
     expect(
+      await evaluateQuoteImpact({ configuredMaxImpactBps: 100, priceImpactBps: 100.00000001 }),
+    ).toMatchObject({ available: true, rejects: true, exitRejects: true });
+    expect(
+      await evaluateQuoteImpact({ configuredMaxImpactBps: 0, priceImpactBps: 1e-8 }),
+    ).toMatchObject({ available: true, rejects: true, exitRejects: true });
+    expect(
       await evaluateQuoteImpact(
         { configuredMaxImpactBps: 100, priceImpactBps: 10 },
         { env: MISSING_BIN_ENV },

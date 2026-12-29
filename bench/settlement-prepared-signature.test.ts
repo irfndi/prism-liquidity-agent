@@ -108,6 +108,59 @@ describe("settlement prepared row signature", () => {
     );
   });
 
+  it("clears the unsent prepared signature when submit fails before broadcast", async () => {
+    const adapter: AdapterApi = makeAdapter(
+      {},
+      {
+        getTokenPrices: () => Effect.succeed({ [MEME_MINT]: 1, [SOL_MINT]: 100 }),
+        getTokenDecimals: () => Effect.succeed(6),
+        getTokenBalance: () => Effect.succeed(1_000_000n),
+        getNativeSolBalance: () => Effect.succeed(0n),
+        quoteSwap: ({ inputMint, outputMint, amountAtomic, slippageBps }) =>
+          Effect.succeed({
+            request: { inputMint, outputMint, amountAtomic, slippageBps },
+            outAmountAtomic: 500_000_000n,
+            minimumOutAmountAtomic: 1n,
+            priceImpactBps: 1,
+            quotedAt: 1,
+            route: [{ inputMint, outputMint }],
+            rawQuote: {},
+          }),
+        prepareSwap: (quote) =>
+          Effect.succeed({
+            quote,
+            transactionBase64: "prepared",
+            transactionFormat: "versioned" as const,
+            preparedAt: 1,
+            preparedSignature: "prepared-sig-1",
+          }),
+        simulateSwap: () =>
+          Effect.succeed({ successful: true as const, logs: [], unitsConsumed: null }),
+        submitSwap: () =>
+          Effect.fail(new Error("Swap price impact kernel unavailable (unavailable): missing")),
+      },
+    );
+    const result = await withDb((db) =>
+      Effect.gen(function* () {
+        const base = job();
+        yield* db.saveSettlementJob(base);
+        const processed = yield* processSettlementJobs({
+          adapter,
+          db,
+          jobs: [base],
+          mode: "live",
+          now: NOW,
+          maxSwapSlippageBps: 50,
+          solPriceUsd: 100,
+        });
+        return { processed, stored: yield* db.getSettlementJob(base.id) };
+      }),
+    );
+    expect(result.processed[0]?.status).toBe("retryable");
+    expect(result.stored?.status).toBe("retryable");
+    expect(result.stored?.txSignature).toBeNull();
+  });
+
   it("resolves a crashed prepared row on-chain via its persisted signature", async () => {
     const adapter: AdapterApi = makeAdapter(
       {},

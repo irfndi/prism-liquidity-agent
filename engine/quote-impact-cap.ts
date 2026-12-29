@@ -88,12 +88,17 @@ function exitSettlementCapMicroBps(exitSettlementMaxImpactBps: number | undefine
 }
 
 function priceImpactMicroBps(priceImpactBps: number): number {
-  const scaled = Math.round(priceImpactBps * MICRO_BPS);
+  const scaled = priceImpactBps * MICRO_BPS;
   // Positive overflow (a finite bps value scaled past Infinity) saturates to
   // the largest representable impact so it still exceeds every cap; only NaN
   // and non-positive values collapse to zero.
   if (Number.isNaN(scaled) || scaled <= 0) return 0;
-  return Math.min(scaled, Number.MAX_SAFE_INTEGER);
+  if (!Number.isFinite(scaled)) return Number.MAX_SAFE_INTEGER;
+  // Conservative ceiling: positive excess over an integer-bps cap must never
+  // round down to equality, while floating-point noise on an exactly-at-cap
+  // value must not fabricate a refusal.
+  const slack = Math.max(1e-6, Math.abs(scaled) * 1e-12);
+  return Math.min(Math.ceil(scaled - slack), Number.MAX_SAFE_INTEGER);
 }
 
 /**
