@@ -1277,6 +1277,536 @@ describe("simulated inner instruction verification (#612/#624)", () => {
   });
 });
 
+// ─── #1239/#1241: verified account-creation rent + Pump volume accumulator ───
+
+const PUMPSWAP_PROGRAM_ID = new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
+const PUMP_FUN_PROGRAM_ID = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+
+function pumpUserVolumeAccumulator(wallet: PublicKey, programId: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("user_volume_accumulator"), wallet.toBuffer()],
+    programId,
+  )[0];
+}
+
+function parsedCreateAccountInstruction(args: {
+  readonly account: PublicKey;
+  readonly lamports: number | string;
+  readonly owner: PublicKey;
+  readonly space?: number;
+}): SimulatedInnerGroupLike["instructions"][number] {
+  return {
+    programId: SystemProgram.programId.toBase58(),
+    accounts: [WALLET_ADDRESS, args.account.toBase58()],
+    parsed: {
+      type: "createAccount",
+      info: {
+        source: WALLET_ADDRESS,
+        account: args.account.toBase58(),
+        lamports: args.lamports,
+        space: args.space,
+        owner: args.owner.toBase58(),
+      },
+    },
+  };
+}
+
+describe("verified account-creation rent + Pump volume accumulator (#1239/#1241)", () => {
+  it("credits a verified wallet ATA CreateAccount rent on Token -> SOL (live 2027: 754,475)", () => {
+    const groups = innerGroup([
+      parsedCreateAccountInstruction({
+        account: walletWsolAta,
+        lamports: 754_475,
+        owner: TOKEN_PROGRAM_ID,
+        space: 165,
+      }),
+    ]);
+    const accountKeys = [WALLET_ADDRESS, walletWsolAta.toBase58()];
+    const preWallet = 1_000_000;
+    const postWallet = preWallet - 539_988;
+    const postBalances = [postWallet, 754_475];
+    const inner = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups,
+      accountKeys,
+      postBalances,
+    });
+    expect(inner.ok).toBe(true);
+    expect(inner.verifiedRentLamports).toBe(754_475n);
+    const delta = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      minimumOutAmountAtomic: 213_415n,
+      metadata: { preBalances: [preWallet, 0], postBalances, fee: 0 },
+      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+    });
+    expect(delta.ok).toBe(true);
+  });
+
+  it("credits two verified wallet ATA CreateAccount rents on Token -> SOL (live 2027: 1,508,950)", () => {
+    const groups = innerGroup([
+      parsedCreateAccountInstruction({
+        account: walletInputAta,
+        lamports: 754_475,
+        owner: TOKEN_PROGRAM_ID,
+        space: 165,
+      }),
+      parsedCreateAccountInstruction({
+        account: walletWsolAta,
+        lamports: 754_475,
+        owner: TOKEN_PROGRAM_ID,
+        space: 165,
+      }),
+    ]);
+    const accountKeys = [WALLET_ADDRESS, walletInputAta.toBase58(), walletWsolAta.toBase58()];
+    const preWallet = 5_000_000;
+    const postWallet = preWallet + 1_203_677;
+    const postBalances = [postWallet, 754_475, 754_475];
+    const inner = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups,
+      accountKeys,
+      postBalances,
+    });
+    expect(inner.ok).toBe(true);
+    expect(inner.verifiedRentLamports).toBe(1_508_950n);
+    const delta = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      minimumOutAmountAtomic: 2_710_012n,
+      metadata: { preBalances: [preWallet, 0, 0], postBalances, fee: 0 },
+      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+    });
+    expect(delta.ok).toBe(true);
+  });
+
+  it("credits verified CreateAccountWithSeed rent for a wallet ATA (raw and parsed)", () => {
+    const seedIx = SystemProgram.createAccountWithSeed({
+      fromPubkey: WALLET,
+      newAccountPubkey: walletWsolAta,
+      basePubkey: WALLET,
+      seed: "rent",
+      lamports: 754_475,
+      space: 165,
+      programId: TOKEN_PROGRAM_ID,
+    });
+    const accountKeys = [WALLET_ADDRESS, walletWsolAta.toBase58()];
+    const raw = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: seedIx.keys.map((k) => k.pubkey.toBase58()),
+          data: bs58.encode(seedIx.data),
+        },
+      ]),
+      accountKeys,
+      postBalances: [1_000_000, 754_475],
+    });
+    expect(raw.ok).toBe(true);
+    expect(raw.verifiedRentLamports).toBe(754_475n);
+
+    const parsed = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [WALLET_ADDRESS, walletWsolAta.toBase58(), WALLET_ADDRESS],
+          parsed: {
+            type: "createAccountWithSeed",
+            info: {
+              source: WALLET_ADDRESS,
+              newAccount: walletWsolAta.toBase58(),
+              base: WALLET_ADDRESS,
+              seed: "rent",
+              lamports: 754_475,
+              space: 165,
+              owner: TOKEN_PROGRAM_ID.toBase58(),
+            },
+          },
+        },
+      ]),
+      accountKeys,
+      postBalances: [1_000_000, 754_475],
+    });
+    expect(parsed.ok).toBe(true);
+    expect(parsed.verifiedRentLamports).toBe(754_475n);
+  });
+
+  it("rejects a hostile System::Transfer of 754,475 lamports to a non-wallet account", () => {
+    const result = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [WALLET_ADDRESS, ATTACKER.toBase58()],
+          parsed: {
+            type: "transfer",
+            info: {
+              source: WALLET_ADDRESS,
+              destination: ATTACKER.toBase58(),
+              lamports: 754_475,
+            },
+          },
+        },
+      ]),
+      accountKeys: [WALLET_ADDRESS, ATTACKER.toBase58()],
+      postBalances: [1_000_000 - 754_475, 754_475],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.verifiedRentLamports).toBe(0n);
+  });
+
+  it("never credits an arbitrary System::Transfer as account-creation rent", () => {
+    const result = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [WALLET_ADDRESS, walletWsolAta.toBase58()],
+          parsed: {
+            type: "transfer",
+            info: {
+              source: WALLET_ADDRESS,
+              destination: walletWsolAta.toBase58(),
+              lamports: 754_475,
+            },
+          },
+        },
+      ]),
+      accountKeys: [WALLET_ADDRESS, walletWsolAta.toBase58()],
+      postBalances: [1_000_000 - 754_475, 754_475],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.verifiedRentLamports).toBe(0n);
+  });
+
+  it("fails closed on under-delivery even with a legitimate 754,475 ATA create", () => {
+    const groups = innerGroup([
+      parsedCreateAccountInstruction({
+        account: walletWsolAta,
+        lamports: 754_475,
+        owner: TOKEN_PROGRAM_ID,
+        space: 165,
+      }),
+    ]);
+    const accountKeys = [WALLET_ADDRESS, walletWsolAta.toBase58()];
+    const preWallet = 1_000_000;
+    const postWallet = preWallet - 539_988;
+    const postBalances = [postWallet, 754_475];
+    const inner = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups,
+      accountKeys,
+      postBalances,
+    });
+    expect(inner.ok).toBe(true);
+    expect(inner.verifiedRentLamports).toBe(754_475n);
+    const delta = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      minimumOutAmountAtomic: 214_488n,
+      metadata: { preBalances: [preWallet, 0], postBalances, fee: 0 },
+      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+    });
+    expect(delta.ok).toBe(false);
+    expect(delta.reasons.join(" ").toLowerCase()).toContain("minimumoutamountatomic");
+  });
+
+  it("rejects negative or over-bound direct verifiedRentLamports", () => {
+    const metadata = {
+      preBalances: [1_000_000],
+      postBalances: [1_000_000 + 100],
+      fee: 0,
+    };
+    const base = {
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      minimumOutAmountAtomic: 100n,
+      metadata,
+    };
+    const negative = verifySimulatedSwapDeltas({ ...base, verifiedRentLamports: -1n });
+    expect(negative.ok).toBe(false);
+    expect(negative.reasons.join(" ").toLowerCase()).toContain("negative");
+    const oversized = verifySimulatedSwapDeltas({ ...base, verifiedRentLamports: 10_000_001n });
+    expect(oversized.ok).toBe(false);
+    expect(oversized.reasons.join(" ").toLowerCase()).toContain("exceeds bound");
+    const exactBound = verifySimulatedSwapDeltas({
+      ...base,
+      metadata: {
+        preBalances: [20_000_000],
+        postBalances: [20_000_000 + 100 - 10_000_000],
+        fee: 0,
+      },
+      verifiedRentLamports: 10_000_000n,
+    });
+    expect(exactBound.ok).toBe(true);
+  });
+
+  it("credits a verified output-ATA create on SOL -> Token and rejects excess SOL outflow", () => {
+    const groups = innerGroup([
+      parsedCreateAccountInstruction({
+        account: walletOutputAta,
+        lamports: 754_475,
+        owner: TOKEN_PROGRAM_ID,
+        space: 165,
+      }),
+    ]);
+    const accountKeys = [WALLET_ADDRESS, walletOutputAta.toBase58()];
+    const preWallet = 10_000_000;
+    const fee = 5_000;
+    const swapInput = 1_000_000n;
+    const rent = 754_475n;
+    const postWallet = preWallet - Number(swapInput) - Number(rent) - fee;
+    const postBalances = [postWallet, Number(rent)];
+    const inner = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: SOL_MINT,
+      outputMint: OUTPUT_MINT.toBase58(),
+      expectedInputAtomic: swapInput,
+      groups,
+      accountKeys,
+      postBalances,
+    });
+    expect(inner.ok).toBe(true);
+    expect(inner.verifiedRentLamports).toBe(rent);
+    const metadata = {
+      preBalances: [preWallet, 0],
+      postBalances,
+      fee,
+      preTokenBalances: [
+        {
+          accountIndex: 1,
+          mint: OUTPUT_MINT.toBase58(),
+          owner: WALLET_ADDRESS,
+          uiTokenAmount: { amount: "0" },
+        },
+      ],
+      postTokenBalances: [
+        {
+          accountIndex: 1,
+          mint: OUTPUT_MINT.toBase58(),
+          owner: WALLET_ADDRESS,
+          uiTokenAmount: { amount: "990000" },
+        },
+      ],
+    };
+    const base = {
+      walletAddress: WALLET_ADDRESS,
+      inputMint: SOL_MINT,
+      outputMint: OUTPUT_MINT.toBase58(),
+      minimumOutAmountAtomic: 980_000n,
+      metadata,
+      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+    };
+    expect(verifySimulatedSwapDeltas({ ...base, expectedInputAtomic: swapInput }).ok).toBe(true);
+    const excess = verifySimulatedSwapDeltas({
+      ...base,
+      expectedInputAtomic: swapInput - 1n,
+      metadata: { ...metadata, postBalances: [postWallet - 1, Number(rent)] },
+    });
+    expect(excess.ok).toBe(false);
+    expect(excess.reasons.join(" ").toLowerCase()).toContain("exceeds quoted input cap");
+  });
+
+  it("allows the exact wallet-derived Pump/PumpSwap user_volume_accumulator PDA with matching owner", () => {
+    for (const programId of [PUMPSWAP_PROGRAM_ID, PUMP_FUN_PROGRAM_ID]) {
+      const pda = pumpUserVolumeAccumulator(WALLET, programId);
+      const groups = innerGroup([
+        parsedCreateAccountInstruction({
+          account: pda,
+          lamports: 682_375,
+          owner: programId,
+          space: 137,
+        }),
+      ]);
+      const accountKeys = [WALLET_ADDRESS, pda.toBase58()];
+      const preWallet = 5_000_000;
+      const postWallet = preWallet - 682_375 + 500_000;
+      const postBalances = [postWallet, 682_375];
+      const inner = verifySimulatedInnerInstructions({
+        walletAddress: WALLET_ADDRESS,
+        inputMint: INPUT_MINT.toBase58(),
+        outputMint: SOL_MINT,
+        expectedInputAtomic: 1_000_000n,
+        groups,
+        accountKeys,
+        postBalances,
+      });
+      expect(inner.ok, programId.toBase58()).toBe(true);
+      expect(inner.verifiedRentLamports, programId.toBase58()).toBe(682_375n);
+      const delta = verifySimulatedSwapDeltas({
+        walletAddress: WALLET_ADDRESS,
+        inputMint: INPUT_MINT.toBase58(),
+        outputMint: SOL_MINT,
+        expectedInputAtomic: 1_000_000n,
+        minimumOutAmountAtomic: 500_000n,
+        metadata: { preBalances: [preWallet, 0], postBalances, fee: 0 },
+        verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+      });
+      expect(delta.ok, programId.toBase58()).toBe(true);
+    }
+  });
+
+  it("rejects the Pump PDA with a mismatched owner or non-matching account", () => {
+    const pda = pumpUserVolumeAccumulator(WALLET, PUMPSWAP_PROGRAM_ID);
+    for (const wrongOwner of [PUMP_FUN_PROGRAM_ID, ATTACKER, TOKEN_PROGRAM_ID]) {
+      const wrongOwnerResult = verifySimulatedInnerInstructions({
+        walletAddress: WALLET_ADDRESS,
+        inputMint: INPUT_MINT.toBase58(),
+        outputMint: SOL_MINT,
+        expectedInputAtomic: 1_000_000n,
+        groups: innerGroup([
+          parsedCreateAccountInstruction({
+            account: pda,
+            lamports: 682_375,
+            owner: wrongOwner,
+            space: 137,
+          }),
+        ]),
+        accountKeys: [WALLET_ADDRESS, pda.toBase58()],
+        postBalances: [4_000_000, 682_375],
+      });
+      expect(wrongOwnerResult.ok, wrongOwner.toBase58()).toBe(false);
+      expect(wrongOwnerResult.verifiedRentLamports, wrongOwner.toBase58()).toBe(0n);
+    }
+    const arbitrary = Keypair.generate().publicKey;
+    const arbitraryResult = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        parsedCreateAccountInstruction({
+          account: arbitrary,
+          lamports: 682_375,
+          owner: PUMPSWAP_PROGRAM_ID,
+          space: 137,
+        }),
+      ]),
+      accountKeys: [WALLET_ADDRESS, arbitrary.toBase58()],
+      postBalances: [4_000_000, 682_375],
+    });
+    expect(arbitraryResult.ok).toBe(false);
+    expect(arbitraryResult.verifiedRentLamports).toBe(0n);
+    const oversizedResult = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups: innerGroup([
+        parsedCreateAccountInstruction({
+          account: pda,
+          lamports: 10_000_001,
+          owner: PUMPSWAP_PROGRAM_ID,
+          space: 137,
+        }),
+      ]),
+      accountKeys: [WALLET_ADDRESS, pda.toBase58()],
+      postBalances: [4_000_000, 10_000_001],
+    });
+    expect(oversizedResult.ok).toBe(false);
+    expect(oversizedResult.verifiedRentLamports).toBe(0n);
+  });
+
+  it("does not credit a closed WSOL ATA but credits an open Pump accumulator at the exact boundary", () => {
+    const pda = pumpUserVolumeAccumulator(WALLET, PUMPSWAP_PROGRAM_ID);
+    const groups = innerGroup([
+      parsedCreateAccountInstruction({
+        account: walletWsolAta,
+        lamports: 754_475,
+        owner: TOKEN_PROGRAM_ID,
+        space: 165,
+      }),
+      parsedCreateAccountInstruction({
+        account: pda,
+        lamports: 682_375,
+        owner: PUMPSWAP_PROGRAM_ID,
+        space: 137,
+      }),
+    ]);
+    const accountKeys = [WALLET_ADDRESS, walletWsolAta.toBase58(), pda.toBase58()];
+    const minOut = 1_000_000n;
+    const preWallet = 5_000_000;
+    const postWalletAtExact = preWallet + Number(minOut) - 682_375;
+    const postBalancesExact = [postWalletAtExact, 0, 682_375];
+    const inner = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups,
+      accountKeys,
+      postBalances: postBalancesExact,
+    });
+    expect(inner.ok).toBe(true);
+    expect(inner.verifiedRentLamports).toBe(682_375n);
+    const delta = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      minimumOutAmountAtomic: minOut,
+      metadata: { preBalances: [preWallet, 0, 0], postBalances: postBalancesExact, fee: 0 },
+      verifiedRentLamports: inner.verifiedRentLamports ?? 0n,
+    });
+    expect(delta.ok).toBe(true);
+
+    const postBalancesShort = [postWalletAtExact - 1, 0, 682_375];
+    const shortInner = verifySimulatedInnerInstructions({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      groups,
+      accountKeys,
+      postBalances: postBalancesShort,
+    });
+    expect(shortInner.ok).toBe(true);
+    expect(shortInner.verifiedRentLamports).toBe(682_375n);
+    const shortDelta = verifySimulatedSwapDeltas({
+      walletAddress: WALLET_ADDRESS,
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      expectedInputAtomic: 1_000_000n,
+      minimumOutAmountAtomic: minOut,
+      metadata: { preBalances: [preWallet, 0, 0], postBalances: postBalancesShort, fee: 0 },
+      verifiedRentLamports: shortInner.verifiedRentLamports ?? 0n,
+    });
+    expect(shortDelta.ok).toBe(false);
+    expect(shortDelta.reasons.join(" ").toLowerCase()).toContain("minimumoutamountatomic");
+  });
+});
+
 // ─── Adapter wiring: ALT fetch at prepare, inner instructions at simulate ────
 
 function makeAdapterLayer(): Layer.Layer<AdapterService, never, never> {
@@ -1635,6 +2165,129 @@ describe("adapter ALT resolution + simulation inner instructions (#612)", () => 
     try {
       const result = await runGenericSwap(makeAdapterLayer());
       expect(result._tag === "Success" ? result.success : result.failure.message).toBe("sig-setup");
+    } finally {
+      restore();
+    }
+  });
+
+  it("passes verified inner ATA CreateAccount rent into the Token -> SOL balance check", async () => {
+    const jupiterIx = new TransactionInstruction({
+      programId: new PublicKey(JUPITER_PROGRAM_ID),
+      keys: [{ pubkey: walletWsolAta, isSigner: false, isWritable: true }],
+      data: Buffer.from([1]),
+    });
+    const message = new TransactionMessage({
+      payerKey: WALLET,
+      recentBlockhash: BLOCKHASH,
+      instructions: [jupiterIx],
+    }).compileToV0Message();
+    const txBase64 = Buffer.from(new VersionedTransaction(message).serialize()).toString("base64");
+    const quoteFixture = {
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      inAmount: "1000000",
+      outAmount: "213415",
+      otherAmountThreshold: "213415",
+      slippageBps: 50,
+      priceImpactPct: "0.001",
+      routePlan: [
+        {
+          swapInfo: {
+            inputMint: INPUT_MINT.toBase58(),
+            outputMint: SOL_MINT,
+            inAmount: "1000000",
+            outAmount: "213415",
+          },
+          percent: 100,
+        },
+      ],
+    };
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      const target = url instanceof URL ? url.toString() : url instanceof Request ? url.url : url;
+      if (target.includes("/swap/v1/quote")) {
+        return new Response(JSON.stringify(quoteFixture));
+      }
+      return new Response(JSON.stringify({ swapTransaction: txBase64 }));
+    });
+    vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
+      asNever({
+        context: { slot: 1 },
+        value: {
+          err: null,
+          logs: [],
+          unitsConsumed: 1,
+          preBalances: [1_000_000, 0, 0],
+          postBalances: [460_012, 754_475, 0],
+          fee: 0,
+          innerInstructions: [
+            {
+              index: 0,
+              instructions: [
+                {
+                  programId: SystemProgram.programId,
+                  program: "system",
+                  parsed: {
+                    type: "createAccount",
+                    info: {
+                      source: WALLET_ADDRESS,
+                      newAccount: walletWsolAta.toBase58(),
+                      lamports: 754_475,
+                      space: 165,
+                      owner: TOKEN_PROGRAM_ID.toBase58(),
+                    },
+                  },
+                },
+                {
+                  programId: TOKEN_PROGRAM_ID,
+                  program: "spl-token",
+                  parsed: {
+                    type: "transferChecked",
+                    info: {
+                      source: VAULT.toBase58(),
+                      mint: SOL_MINT,
+                      destination: walletWsolAta.toBase58(),
+                      authority: VAULT.toBase58(),
+                      tokenAmount: { amount: "214487", decimals: 9 },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("sig-rent");
+    vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue(
+      asNever({
+        context: { slot: 2 },
+        value: [{ slot: 2, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+      }),
+    );
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (
+            !adapter.quoteSwap ||
+            !adapter.prepareSwap ||
+            !adapter.simulateSwap ||
+            !adapter.submitSwap
+          ) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          const quote = yield* adapter.quoteSwap({
+            inputMint: INPUT_MINT.toBase58(),
+            outputMint: SOL_MINT,
+            amountAtomic: 1_000_000n,
+            slippageBps: 50,
+          });
+          const prepared = yield* adapter.prepareSwap(quote);
+          yield* adapter.simulateSwap(prepared);
+          return yield* adapter.submitSwap(prepared);
+        }).pipe(Effect.provide(makeAdapterLayer()), Effect.result),
+      );
+      expect(result._tag === "Success" ? result.success : result.failure.message).toBe("sig-rent");
     } finally {
       restore();
     }

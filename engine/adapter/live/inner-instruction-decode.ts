@@ -26,6 +26,7 @@ function parsedInfoFromJson(value: JsonValue | undefined): SimulatedParsedInfoLi
   if (!isObject(value)) return undefined;
   const tokenAmountRaw = value.tokenAmount;
   const lamportsRaw = value.lamports;
+  const spaceRaw = value.space;
   return {
     source: isStringValue(value.source) ? value.source : undefined,
     destination: isStringValue(value.destination) ? value.destination : undefined,
@@ -39,8 +40,11 @@ function parsedInfoFromJson(value: JsonValue | undefined): SimulatedParsedInfoLi
     newAccount: isStringValue(value.newAccount) ? value.newAccount : undefined,
     delegate: isStringValue(value.delegate) ? value.delegate : undefined,
     owner: isStringValue(value.owner) ? value.owner : undefined,
+    base: isStringValue(value.base) ? value.base : undefined,
+    seed: isStringValue(value.seed) ? value.seed : undefined,
     amount: isStringValue(value.amount) ? value.amount : undefined,
     lamports: isNumberValue(lamportsRaw) || isStringValue(lamportsRaw) ? lamportsRaw : undefined,
+    space: isNumberValue(spaceRaw) || isStringValue(spaceRaw) ? spaceRaw : undefined,
     tokenAmount:
       isObject(tokenAmountRaw) && isStringValue(tokenAmountRaw.amount)
         ? { amount: tokenAmountRaw.amount }
@@ -64,6 +68,7 @@ function accountsFromParsedInfo(
       | "newAccount"
       | "delegate"
       | "owner"
+      | "base"
     >
   ): string[] => {
     for (const key of keys) {
@@ -100,6 +105,8 @@ function accountsFromParsedInfo(
       return [...one("account"), ...one("mint"), ...one("owner", "authority")];
     case "createAccount":
       return [...one("source"), ...one("account", "newAccount")];
+    case "createAccountWithSeed":
+      return [...one("source"), ...one("account", "newAccount"), ...one("base")];
     default:
       return [
         ...one("account"),
