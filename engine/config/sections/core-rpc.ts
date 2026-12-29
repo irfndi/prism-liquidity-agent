@@ -270,6 +270,17 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.settlementMaxImpactPct,
       100,
     );
+    // Bounded post-close exit/orphan settlement unwind ceiling (integer bps,
+    // 100..500; 100 = off). Values <= 100 clamp to 100 (disabled), above 500
+    // clamp to the adapter's HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS.
+    const exitSettlementMaxImpactBps = Math.ceil(
+      yield* validatedNumber(
+        "EXIT_SETTLEMENT_MAX_IMPACT_BPS",
+        100,
+        AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.exitSettlementMaxImpactBps,
+        500,
+      ),
+    );
     const settlementDustUsd = yield* validatedNumber(
       "SETTLEMENT_DUST_USD",
       0,
@@ -514,6 +525,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         maxSwapSlippageBps,
         maxSwapPriceImpactBps,
         settlementMaxImpactPct,
+        exitSettlementMaxImpactBps,
         settlementDustUsd,
         settlementMaxPendingMs,
         maxDailyDrawdownPct,

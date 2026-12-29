@@ -843,6 +843,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         now: settlementNow,
         maxSwapSlippageBps: rt.config.maxSwapSlippageBps,
         settlementMaxImpactPct: rt.config.settlementMaxImpactPct,
+        exitSettlementMaxImpactBps: rt.config.exitSettlementMaxImpactBps,
         settlementDustUsd: autonomousExecution.settlementDustUsd,
         // AX-R / #620: exit SOL price for the settlement-fill realized twin —
         // the full validated live cycle price, never the budget-capped

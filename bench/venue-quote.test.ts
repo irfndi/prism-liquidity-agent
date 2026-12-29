@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect";
 import {
   VENUE_CAPABILITIES,
   venueById,
+  type VenueExitQuoteRequest,
+  type VenueQuoteRequest,
   type VenueSwapQuote,
   type VenueSwapRequest,
 } from "../engine/venue.js";
@@ -81,6 +83,32 @@ describe("venue descriptor quoting (quoteEnter / quoteExit per venue)", () => {
       expect(quote.impactPct).not.toBeNull();
     });
   }
+
+  it("quoteEnter never forwards exitSettlementMaxImpactBps even if a runtime object carries it", async () => {
+    const descriptor = venueById("meteora-dlmm");
+    const enterSwap = fakeSwap(() => 1_000_000n);
+    // Runtime-only field a non-TypeScript caller could still attach; the
+    // enter request type (VenueQuoteRequest) has no such property and the
+    // descriptor must not forward it.
+    // SAFETY: runtime object carries an extra field; the type contract has no
+    // exitSettlementMaxImpactBps, proving a non-TypeScript caller cannot make
+    // quoteEnter forward it.
+    const smuggled = { ...REQUEST, exitSettlementMaxImpactBps: 350 } as VenueQuoteRequest;
+    const enterQuote = await Effect.runPromise(
+      descriptor.quoteEnter({ quoteSwap: enterSwap.quoteSwap }, smuggled),
+    );
+    expect(enterQuote.direction).toBe("enter");
+    expect(enterSwap.calls[0]).toBeDefined();
+    expect(enterSwap.calls[0] && "exitSettlementMaxImpactBps" in enterSwap.calls[0]).toBe(false);
+
+    const exitSwap = fakeSwap(() => 1_000_000n);
+    const exitRequest: VenueExitQuoteRequest = { ...REQUEST, exitSettlementMaxImpactBps: 350 };
+    const exitQuote = await Effect.runPromise(
+      descriptor.quoteExit({ quoteSwap: exitSwap.quoteSwap }, exitRequest),
+    );
+    expect(exitQuote.direction).toBe("exit");
+    expect(exitSwap.calls[0]?.exitSettlementMaxImpactBps).toBe(350);
+  });
 
   it("leaves impact null when a leg is unpriceable and propagates quote errors", async () => {
     const descriptor = venueById("meteora-dlmm");
