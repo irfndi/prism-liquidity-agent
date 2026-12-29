@@ -6,7 +6,7 @@ import {
   HARD_MAX_SWAP_PRICE_IMPACT_BPS,
   SOL_MINT,
 } from "../constants.js";
-import { isPriceImpactExceededError } from "../errors.js";
+import { isPriceImpactExceededError, TxUnresolvedError } from "../errors.js";
 import { createLogger } from "../logger.js";
 import type { SwapQuote } from "../services.js";
 import { venueById, type VenueDescriptor, type VenueQuote } from "../venue.js";
@@ -784,7 +784,14 @@ function quoteAndSubmitSettlement(
                 error,
               ),
             )
-          : Effect.fail(error),
+          : error instanceof TxUnresolvedError
+            ? // Ambiguous send: the transaction may still land, so preserve
+              // the prepared signature for on-chain reconciliation instead of
+              // letting a pre-broadcast retry clear it.
+              Effect.succeed(
+                reconciliationJob({ ...job, txSignature: error.signature }, input.now, error),
+              )
+            : Effect.fail(error),
       ),
     );
   });
