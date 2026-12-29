@@ -305,7 +305,13 @@ export function createSwaps(
   }
 
   function requestExitUnwindCapBps(request: SwapRequest): number | undefined {
-    return request.forMeasurementOnly === true ? undefined : request.exitSettlementMaxImpactBps;
+    if (request.forMeasurementOnly === true) return undefined;
+    // The bounded unwind ceiling is ONLY valid for post-close Token -> SOL
+    // exit settlements. Entries (SOL -> Token), SOL wraps, and any non-SOL
+    // swap stay hard-capped at HARD_MAX_SWAP_PRICE_IMPACT_BPS even if a caller
+    // passes the field.
+    if (request.outputMint !== SOL_MINT || request.inputMint === SOL_MINT) return undefined;
+    return request.exitSettlementMaxImpactBps;
   }
 
   function effectiveImpactCapBps(exitSettlementMaxImpactBps?: number): number {

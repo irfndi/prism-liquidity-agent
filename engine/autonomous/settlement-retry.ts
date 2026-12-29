@@ -1,7 +1,7 @@
 import type { VenueId } from "../venue.js";
 import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../constants.js";
-import { SwapValidationError } from "../errors.js";
+import { SwapValidationError, isPriceImpactExceededError } from "../errors.js";
 import { createLogger } from "../logger.js";
 import type { AdapterApi, DbApi } from "../services.js";
 import type { AutonomousTokenMode, SettlementJobRecord } from "../types.js";
@@ -73,31 +73,6 @@ const TRANSIENT_HTTP_STATUS =
   /(?:failed|HTTP):?\s*(408|425|429|5\d{2})\b|HTTP\/\d(?:\.\d)?\s+(408|425|429|5\d{2})\b|status code (408|425|429|5\d{2})\b/i;
 const TRANSIENT_NETWORK =
   /fetch failed|timeout|timed out|timedout|aborted|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|connection refused|connection reset|network error|too many requests|stale_quote|quote age \d+ms is invalid|circuit breaker (?:is )?open|all rpc provider circuits are open|no (?:eligible|available) rpc endpoint|all rpc endpoints (?:are )?(?:open|parked|unavailable)|sol price unavailable|token prices? unavailable|price read (?:failed|unavailable)|settlement probe kernel unavailable/i;
-const PRICE_IMPACT_EXCEEDED_MESSAGE = /Swap price impact exceeds \d+bps/i;
-
-/**
- * True when `error` (or a wrapped cause) is the adapter's confirmed
- * price-impact ceiling refusal (`SwapValidationError` with reason
- * `price_impact_exceeded`, or the adapter's exact `Swap price impact exceeds
- * <N>bps` message). Used by both the settlement bounded-unwind fallback —
- * never relax the cap for RPC/malformed/verification failures — and the
- * transient settlement retry classifier (a temporary post-exit liquidity
- * spike clears on a later attempt within the job's expiry).
- */
-export function isPriceImpactExceededError<T>(error: T): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4; depth += 1) {
-    if (current instanceof SwapValidationError && current.reason === "price_impact_exceeded") {
-      return true;
-    }
-    if (current instanceof Error && PRICE_IMPACT_EXCEEDED_MESSAGE.test(current.message)) {
-      return true;
-    }
-    if (!(current instanceof Error) || current.cause === undefined) break;
-    current = current.cause;
-  }
-  return false;
-}
 
 /**
  * Nested `cause` messages. Effect wraps a rejected `tryPromise` in an

@@ -816,12 +816,19 @@ describe("AdapterService bounded exit settlement impact cap", () => {
     };
   }
 
-  function mockQuoteImpact(priceImpactPct: string) {
+  function mockQuoteImpact(
+    priceImpactPct: string,
+    mints: { readonly inputMint?: string; readonly outputMint?: string } = {},
+  ) {
+    const quoteInputMint = mints.inputMint ?? inputMint;
+    const quoteOutputMint = mints.outputMint ?? outputMint;
     const fetchImpl = vi.fn(async (url: string | URL | Request) => {
       // SAFETY: the URL is produced by the Jupiter client under test.
       if (String(url as unknown).includes("/swap/v1/quote")) {
         return new Response(
-          JSON.stringify(jupiterQuote(inputMint, outputMint, amountAtomic, { priceImpactPct })),
+          JSON.stringify(
+            jupiterQuote(quoteInputMint, quoteOutputMint, amountAtomic, { priceImpactPct }),
+          ),
           { status: 200 },
         );
       }
@@ -871,6 +878,64 @@ describe("AdapterService bounded exit settlement impact cap", () => {
       }
     } finally {
       restore();
+    }
+  });
+
+  it("ignores the exit settlement override on SOL -> Token entries and non-SOL swaps at 101 bps", async () => {
+    const layer = makeAdapterLayer();
+    const tokenA = Keypair.generate().publicKey.toBase58();
+    const cases = [
+      // SOL -> Token (entry direction) is never a settlement unwind.
+      request({ inputMint: SOL_MINT, outputMint: USDC_MINT, exitSettlementMaxImpactBps: 350 }),
+      // TokenA -> USDC (non-SOL output) is not a Token -> SOL settlement sale.
+      request({ inputMint: tokenA, outputMint: USDC_MINT, exitSettlementMaxImpactBps: 350 }),
+    ];
+    for (const req of cases) {
+      const { restore } = mockQuoteImpact("0.0101", {
+        inputMint: req.inputMint,
+        outputMint: req.outputMint,
+      });
+      try {
+        const result = await Effect.runPromise(runQuote(layer, req).pipe(Effect.result));
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") {
+          expect(result.failure).toBeInstanceOf(SwapValidationError);
+          if (result.failure instanceof SwapValidationError) {
+            expect(result.failure.reason).toBe("price_impact_exceeded");
+            expect(result.failure.message).toBe("Swap price impact exceeds 100bps");
+          }
+        }
+      } finally {
+        restore();
+      }
+    }
+
+    // prepareSwap revalidates the raw payload: a smuggled override on an
+    // entry-direction quote still fails at the 100 bps hard cap.
+    const entryQuote: SwapQuote = {
+      request: request({
+        inputMint: SOL_MINT,
+        outputMint: USDC_MINT,
+        exitSettlementMaxImpactBps: 350,
+      }),
+      outAmountAtomic: 990_000n,
+      minimumOutAmountAtomic: 980_000n,
+      priceImpactBps: 220,
+      quotedAt: Date.now(),
+      route: [{ inputMint: SOL_MINT, outputMint: USDC_MINT }],
+      rawQuote: jupiterQuote(SOL_MINT, USDC_MINT, amountAtomic, { priceImpactPct: "0.022" }),
+    };
+    const prep = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        if (!adapter.prepareSwap) return yield* Effect.fail(new Error("missing prepareSwap"));
+        return yield* adapter.prepareSwap(entryQuote);
+      }).pipe(Effect.provide(layer), Effect.result),
+    );
+    expect(prep._tag).toBe("Failure");
+    if (prep._tag === "Failure" && prep.failure instanceof SwapValidationError) {
+      expect(prep.failure.reason).toBe("price_impact_exceeded");
+      expect(prep.failure.message).toBe("Swap price impact exceeds 100bps");
     }
   });
 

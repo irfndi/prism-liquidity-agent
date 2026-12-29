@@ -216,6 +216,41 @@ export class SwapValidationError extends Schema.TaggedError<
   cause: Schema.optionalKey(Schema.Unknown),
 }) {}
 
+/**
+ * Narrow message fallback for the adapter's price-impact ceiling refusal.
+ *
+ * The typed contract is `SwapValidationError` with reason
+ * `price_impact_exceeded`; a few legacy/test fixtures construct a bare Error
+ * carrying the adapter's exact `Swap price impact exceeds <N>bps` message, so
+ * this single regex keeps those classified without duplicating the predicate
+ * across modules.
+ */
+const PRICE_IMPACT_EXCEEDED_MESSAGE = /Swap price impact exceeds \d+bps/i;
+
+/**
+ * True when `error` (or a wrapped `cause`) is the adapter's confirmed
+ * price-impact ceiling refusal (`SwapValidationError` with reason
+ * `price_impact_exceeded`, or the adapter's exact message shape). Shared by
+ * the exit-impact probe, settlement unwind fallback and settlement retry
+ * classification. Walks the cause chain with a cycle guard.
+ */
+export function isPriceImpactExceededError<T>(error: T): boolean {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  while (current !== null && current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof SwapValidationError && current.reason === "price_impact_exceeded") {
+      return true;
+    }
+    if (current instanceof Error && PRICE_IMPACT_EXCEEDED_MESSAGE.test(current.message)) {
+      return true;
+    }
+    if (!(current instanceof Object) || current instanceof Function) break;
+    current = "cause" in current ? (current as { readonly cause: unknown }).cause : undefined;
+  }
+  return false;
+}
+
 export class BlacklistError extends Schema.TaggedError<
   BlacklistError,
   { readonly brand: unique symbol }

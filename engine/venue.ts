@@ -74,7 +74,7 @@ interface VenueQuoteDeps<S extends VenueSwapQuote = VenueSwapQuote> {
   readonly quoteSwap: (request: VenueSwapRequest) => Effect.Effect<S, Error, never>;
 }
 
-interface VenueQuoteRequest {
+export interface VenueQuoteRequest {
   readonly inputMint: string;
   readonly outputMint: string;
   readonly inputAmountAtomic: bigint;
@@ -84,6 +84,14 @@ interface VenueQuoteRequest {
   readonly outputPriceUsd: number | null;
   readonly slippageBps: number;
   readonly forMeasurementOnly?: boolean | undefined;
+}
+
+/**
+ * Exit-quote request. The bounded post-close exit settlement unwind ceiling
+ * (`exitSettlementMaxImpactBps`) exists ONLY on exit quotes: `quoteEnter`
+ * accepts `VenueQuoteRequest` and cannot carry the field at the type level.
+ */
+export interface VenueExitQuoteRequest extends VenueQuoteRequest {
   /** Bounded post-close exit settlement unwind ceiling (bps); forwarded only on settlement unwinds. */
   readonly exitSettlementMaxImpactBps?: number | undefined;
 }
@@ -121,7 +129,7 @@ interface VenueQuoting {
   ): Effect.Effect<VenueQuote<S>, Error>;
   quoteExit<S extends VenueSwapQuote>(
     deps: VenueQuoteDeps<S>,
-    request: VenueQuoteRequest,
+    request: VenueExitQuoteRequest,
   ): Effect.Effect<VenueQuote<S>, Error>;
 }
 
@@ -153,6 +161,7 @@ function buildVenueQuote<S extends VenueSwapQuote>(
   direction: VenueQuoteDirection,
   deps: VenueQuoteDeps<S>,
   request: VenueQuoteRequest,
+  exitSettlementMaxImpactBps?: number | undefined,
 ): Effect.Effect<VenueQuote<S>, Error> {
   const swapRequest: VenueSwapRequest = {
     inputMint: request.inputMint,
@@ -162,9 +171,7 @@ function buildVenueQuote<S extends VenueSwapQuote>(
     ...(request.forMeasurementOnly === undefined
       ? undefined
       : { forMeasurementOnly: request.forMeasurementOnly }),
-    ...(request.exitSettlementMaxImpactBps === undefined
-      ? undefined
-      : { exitSettlementMaxImpactBps: request.exitSettlementMaxImpactBps }),
+    ...(exitSettlementMaxImpactBps === undefined ? undefined : { exitSettlementMaxImpactBps }),
   };
   return Effect.map(deps.quoteSwap(swapRequest), (swap) => {
     const spotValueUsd = atomicUsdValue(
@@ -204,7 +211,8 @@ function makeVenueQuoting(
 ): VenueQuoting {
   return {
     quoteEnter: (deps, request) => buildVenueQuote(identity, "enter", deps, request),
-    quoteExit: (deps, request) => buildVenueQuote(identity, "exit", deps, request),
+    quoteExit: (deps, request) =>
+      buildVenueQuote(identity, "exit", deps, request, request.exitSettlementMaxImpactBps),
   };
 }
 

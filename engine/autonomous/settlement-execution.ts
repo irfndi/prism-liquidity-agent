@@ -6,6 +6,7 @@ import {
   HARD_MAX_SWAP_PRICE_IMPACT_BPS,
   SOL_MINT,
 } from "../constants.js";
+import { isPriceImpactExceededError } from "../errors.js";
 import { createLogger } from "../logger.js";
 import type { SwapQuote } from "../services.js";
 import { venueById, type VenueDescriptor, type VenueQuote } from "../venue.js";
@@ -18,7 +19,6 @@ import {
   clampSettlementToWalletBalance,
   dustSettlementRecord,
   earlySettlementResult,
-  isPriceImpactExceededError,
   isSkippableSettlementJob,
   persistenceFailedJob,
   reconciliationJob,
@@ -289,16 +289,28 @@ interface DyadicProbeAttempt<T> {
 }
 
 /**
- * Full-size resolution: the sale settles at full amount when the guard is
- * off, the spot leg is unpriceable (guard blind — fail open to today's
- * sale), or the full quote is within the cap. Returns null when a full
- * quote exists only as a breaching/failing attempt and dyadic probes must
- * run; `initialError` carries the full attempt's error for that path.
+ * Full-size resolution: the sale settles at full amount when the spot guard
+ * is off/blind and the full quote succeeds, or when the guard is active and
+ * the full quote is within the cap. Returns null when a full quote exists only
+ * as a breaching/failing attempt and dyadic probes must run; `initialError`
+ * carries the full attempt's error for that path.
+ *
+ * Even with the spot guard off/blind, a full-size quote refused by the
+ * adapter's 100 bps price-impact cap steps down to the standard dyadic
+ * prefixes (1/2, 1/4, 1/8) before failing or escalating to a bounded unwind
+ * cap — a smaller quotable chunk within 100 bps is strictly better than
+ * failing or paying a wider impact on the full size. Non-impact failures
+ * (RPC/malformed/verification) keep fail-fast semantics when the guard is
+ * off/blind.
  */
 interface FullSizeProbeResolution {
   readonly probe: SettlementSaleProbe | null;
   readonly initialError: Error | null;
   readonly mustFail: boolean;
+}
+
+function spotGuardActive(threshold: number | null, inputPriceUsd: number): boolean {
+  return threshold !== null && threshold < 100 && inputPriceUsd > 0;
 }
 
 function fullSizeSaleProbe(
@@ -309,8 +321,14 @@ function fullSizeSaleProbe(
   blocks: (chunkAtomic: bigint, quote: VenueQuote<SwapQuote>) => Effect.Effect<boolean, never>,
 ): Effect.Effect<FullSizeProbeResolution, never> {
   return Effect.gen(function* () {
-    if (threshold === null || threshold >= 100 || inputPriceUsd <= 0) {
-      if ("error" in full) return { probe: null, initialError: full.error, mustFail: true };
+    if (!spotGuardActive(threshold, inputPriceUsd)) {
+      if ("error" in full) {
+        return {
+          probe: null,
+          initialError: full.error,
+          mustFail: !isPriceImpactExceededError(full.error),
+        };
+      }
       return {
         probe: {
           chunkAtomic: amountAtomic,
@@ -460,6 +478,7 @@ function resolveSettlementSaleChunk(
 ): Effect.Effect<SettlementSaleAttemptOutcome, never> {
   return Effect.gen(function* () {
     const threshold = settlementImpactThresholdPct(input);
+    const guardActive = spotGuardActive(threshold, inputPriceUsd);
     const maxBps = Math.round((threshold ?? 0) * 100);
     const venue = venueById(input.venue ?? "meteora-dlmm");
     const stats: SettlementQuoteStats = { errors: [], successCount: 0 };
@@ -477,6 +496,8 @@ function resolveSettlementSaleChunk(
       chunkAtomic: bigint,
       quote: VenueQuote<SwapQuote>,
     ): Effect.Effect<boolean, never> => {
+      // Spot guard off/blind: any quotable prefix within the 100 bps cap wins.
+      if (!guardActive) return Effect.succeed(false);
       const legs = settlementVenueQuoteLegs({
         amountAtomic: chunkAtomic,
         decimals: inputDecimals,

@@ -18,11 +18,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
-import {
-  isPriceImpactExceededError,
-  isTransientSettlementError,
-  retryableJob,
-} from "../engine/autonomous/settlement-retry.js";
+import { isTransientSettlementError, retryableJob } from "../engine/autonomous/settlement-retry.js";
 import {
   ConfigLive,
   ConfigService,
@@ -39,7 +35,7 @@ import {
   findDbConfigSpec,
   parseDbConfigValue,
 } from "../engine/db-config.js";
-import { SwapValidationError } from "../engine/errors.js";
+import { SwapValidationError, isPriceImpactExceededError } from "../engine/errors.js";
 import {
   HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS,
   HARD_MAX_SWAP_PRICE_IMPACT_BPS,
@@ -99,6 +95,8 @@ interface UnwindRigOptions {
   readonly shortfall?: (chunkAtomic: bigint) => number;
   /** Optional explicit quote failure (RPC/malformed/verification models). */
   readonly quoteError?: (chunkAtomic: bigint, request: SwapRequest) => Error | null;
+  /** Token spot price (0 models an unpriceable/blind guard). Default $1. */
+  readonly tokenPrice?: number;
 }
 
 interface UnwindRig {
@@ -113,12 +111,13 @@ function makeUnwindRig(options: UnwindRigOptions): UnwindRig {
   const saved = new Map<string, SettlementJobRecord>();
   const submits: Array<{ readonly amountAtomic: bigint; readonly priceImpactBps: number }> = [];
   const quoteRequests: SwapRequest[] = [];
+  const tokenPrice = options.tokenPrice ?? TOKEN_PRICE_USD;
   let walletTokens = FULL;
   let solBalance = 1_000_000_000_000n;
 
   const quoteOutAtomic = (amountAtomic: bigint): bigint => {
     const shortfall = options.shortfall?.(amountAtomic) ?? 0.01;
-    const spotUsd = (Number(amountAtomic) / 10 ** DECIMALS) * TOKEN_PRICE_USD;
+    const spotUsd = (Number(amountAtomic) / 10 ** DECIMALS) * tokenPrice;
     const quotedUsd = spotUsd * (1 - shortfall);
     return BigInt(Math.max(1, Math.floor((quotedUsd / SOL_PRICE_USD) * 1e9)));
   };
@@ -126,7 +125,7 @@ function makeUnwindRig(options: UnwindRigOptions): UnwindRig {
   const adapter = makeAdapter(
     {},
     {
-      getTokenPrices: () => Effect.succeed({ [TOKEN]: TOKEN_PRICE_USD, [SOL_MINT]: SOL_PRICE_USD }),
+      getTokenPrices: () => Effect.succeed({ [TOKEN]: tokenPrice, [SOL_MINT]: SOL_PRICE_USD }),
       getTokenDecimals: () => Effect.succeed(DECIMALS),
       getTokenBalance: () => Effect.sync(() => walletTokens),
       getNativeSolBalance: () => Effect.sync(() => solBalance),
@@ -220,10 +219,13 @@ async function runCycle(
   overrides: {
     readonly now?: number;
     readonly exitSettlementMaxImpactBps?: number;
-    readonly settlementMaxImpactPct?: number;
+    /** `null` omits the guard (legacy caller); absent defaults to 5. */
+    readonly settlementMaxImpactPct?: number | null;
   } = {},
 ): Promise<ReadonlyArray<SettlementJobRecord>> {
   const now = overrides.now ?? BASE_NOW;
+  const settlementMaxImpactPct =
+    overrides.settlementMaxImpactPct === null ? undefined : (overrides.settlementMaxImpactPct ?? 5);
   return Effect.runPromise(
     processSettlementJobs({
       adapter: rig.adapter,
@@ -232,7 +234,7 @@ async function runCycle(
       mode: "live",
       now,
       maxSwapSlippageBps: 50,
-      settlementMaxImpactPct: overrides.settlementMaxImpactPct ?? 5,
+      ...(settlementMaxImpactPct !== undefined ? { settlementMaxImpactPct } : undefined),
       ...(overrides.exitSettlementMaxImpactBps !== undefined
         ? { exitSettlementMaxImpactBps: overrides.exitSettlementMaxImpactBps }
         : undefined),
@@ -325,6 +327,96 @@ describe("settlement bounded exit impact unwind", () => {
     expect(remainder).toMatchObject({ status: "pending", amountAtomic: (FULL / 2n).toString() });
     expect(warnings.filter((line) => line.includes("[settlement-exit-impact-unwind]"))).toEqual([]);
   });
+
+  it.each([
+    { name: "disabled (100%)", settlementMaxImpactPct: 100 as number | null },
+    { name: "omitted (undefined)", settlementMaxImpactPct: null },
+  ])(
+    "standard-cap dyadic probe runs before the unwind cap when the spot guard is $name",
+    async ({ settlementMaxImpactPct }) => {
+      const warnings = captureWarnings();
+      const impactByChunk = (chunkAtomic: bigint): number => {
+        if (chunkAtomic === FULL) return 220;
+        if (chunkAtomic === FULL / 2n) return 80;
+        if (chunkAtomic === FULL / 4n) return 60;
+        return 40;
+      };
+      const rig = makeUnwindRig({ impactBps: impactByChunk });
+      rig.saved.set("settlement-1", settlementJob());
+
+      const processed = await runCycle(rig, {
+        exitSettlementMaxImpactBps: 350,
+        settlementMaxImpactPct,
+      });
+
+      expect(processed[0]).toMatchObject({ status: "confirmed", attempts: 1 });
+      expect(rig.submits).toEqual([{ amountAtomic: FULL / 2n, priceImpactBps: 80 }]);
+      expect(rig.quoteRequests).toHaveLength(2);
+      expect(
+        rig.quoteRequests.every((request) => request.exitSettlementMaxImpactBps === undefined),
+      ).toBe(true);
+      expect(warnings.filter((line) => line.includes("[settlement-exit-impact-unwind]"))).toEqual(
+        [],
+      );
+    },
+  );
+
+  it("standard-cap dyadic probe runs before the unwind cap when the token is unpriced (guard blind)", async () => {
+    const warnings = captureWarnings();
+    const impactByChunk = (chunkAtomic: bigint): number => {
+      if (chunkAtomic === FULL) return 220;
+      if (chunkAtomic === FULL / 2n) return 80;
+      if (chunkAtomic === FULL / 4n) return 60;
+      return 40;
+    };
+    const rig = makeUnwindRig({ impactBps: impactByChunk, tokenPrice: 0 });
+    rig.saved.set("settlement-1", settlementJob());
+
+    const processed = await runCycle(rig, {
+      exitSettlementMaxImpactBps: 350,
+      settlementMaxImpactPct: 5,
+    });
+
+    expect(processed[0]).toMatchObject({ status: "confirmed", attempts: 1 });
+    expect(rig.submits).toEqual([{ amountAtomic: FULL / 2n, priceImpactBps: 80 }]);
+    expect(rig.quoteRequests).toHaveLength(2);
+    expect(
+      rig.quoteRequests.every((request) => request.exitSettlementMaxImpactBps === undefined),
+    ).toBe(true);
+    expect(warnings.filter((line) => line.includes("[settlement-exit-impact-unwind]"))).toEqual([]);
+  });
+
+  it.each([
+    { name: "disabled (100%)", settlementMaxImpactPct: 100, tokenPrice: 1 },
+    { name: "unpriced (guard blind)", settlementMaxImpactPct: 5, tokenPrice: 0 },
+  ])(
+    "unwinds under the bounded cap only after all standard dyadic probes fail ($name)",
+    async ({ settlementMaxImpactPct, tokenPrice }) => {
+      const warnings = captureWarnings();
+      const rig = makeUnwindRig({ impactBps: LEAN_IMPACT_BPS, tokenPrice });
+      rig.saved.set("settlement-1", settlementJob());
+
+      const processed = await runCycle(rig, {
+        exitSettlementMaxImpactBps: 350,
+        settlementMaxImpactPct,
+      });
+
+      expect(processed[0]).toMatchObject({ status: "confirmed", attempts: 1 });
+      expect(rig.submits).toEqual([{ amountAtomic: FULL, priceImpactBps: 220.9 }]);
+      expect(rig.quoteRequests).toHaveLength(5);
+      expect(
+        rig.quoteRequests.slice(0, 4).every((r) => r.exitSettlementMaxImpactBps === undefined),
+      ).toBe(true);
+      expect(rig.quoteRequests[4]?.exitSettlementMaxImpactBps).toBe(350);
+      expectUnwindLog(warnings, {
+        jobId: "settlement-1",
+        mint: TOKEN,
+        unwindCapBps: 350,
+        chunkAtomic: FULL.toString(),
+        reportedImpactBps: 220.9,
+      });
+    },
+  );
 
   it("LEAN-like 211–221 bps pool: retries once under 350 bps after all 100 bps attempts fail", async () => {
     const warnings = captureWarnings();

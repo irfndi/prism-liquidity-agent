@@ -123,9 +123,11 @@ export interface SwapRequest {
    *
    * Set ONLY by the autonomous settlement execution path after the standard
    * `HARD_MAX_SWAP_PRICE_IMPACT_BPS` (100 bps) full + dyadic (1/2, 1/4, 1/8)
-   * chunk attempts all fail with `price_impact_exceeded`. Entries, rebalances,
-   * fee conversions, and every normal swap never set it, so the 100 bps hard
-   * cap remains strict for them. The adapter clamps it to
+   * chunk attempts all fail with `price_impact_exceeded`. The adapter honors
+   * it ONLY on a non-measurement `Token -> SOL` request; entries
+   * (`SOL -> Token`), SOL wraps, rebalances, fee conversions and every other
+   * swap stay at the 100 bps hard cap even if a caller passes the field. The
+   * adapter clamps it to
    * `[configuredImpactCap, HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS (500)]`
    * (non-finite/negative ignored) and re-enforces that bounded cap across
    * quote, prepare, simulate and submit.
