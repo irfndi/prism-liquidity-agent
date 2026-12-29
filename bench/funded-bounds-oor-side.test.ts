@@ -7,10 +7,10 @@ import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import {
   MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS,
-  resolveEntryRangeSupport,
   resolveFundedBinBounds,
   resolveLegacyPositionFundedBounds,
 } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 import { frozenClassifyOorSide as classifyOorSide } from "../scripts/blood/oracle-entry-band.js";
 import { resolveEntryFundedBounds } from "../engine/adapter/entry-planning.js";
 import { MAX_SINGLE_POSITION_WIDTH_BINS } from "../engine/strategy-service.js";

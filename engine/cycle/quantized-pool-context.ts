@@ -31,11 +31,11 @@
  * `withQuantizedPolicy` return new frozen contexts and never mutate the
  * receiver.
  */
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { usdFieldToMicroUsd, usdToMicroUsd, usdToMicroUsdScaled } from "../fixed-usd.js";
 import { usdFixed } from "../capital-exit-guards.js";
 import { volumeAuthFloorMilli, volumeAuthMilliOf } from "../volume-auth-floor.js";
 import {
-  hasMeasuredFees,
   hasMeasuredVolume,
   type PoolMetrics,
   type PoolState,
@@ -599,7 +599,7 @@ export function buildQuantizedPoolFacts(input: QuantizedPoolFactsInput): Quantiz
       feeAprPctBps = 0;
     }
   }
-  const feesMeasured = hasMeasuredFees(metrics);
+  const feesMeasured = feesMeasuredOf(metrics);
   const volumeMeasured = hasMeasuredVolume(metrics);
   const facts = projectPoolFacts({
     venue,

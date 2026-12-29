@@ -19,8 +19,8 @@ import {
   MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS,
   MIN_ENTRY_EMPTY_BIN_MARGIN,
   minDipOffsetBins,
-  resolveEntryRangeSupport,
 } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 import { KNOWN_BIN_GEOMETRY } from "./fixtures/synthetic-universe.js";
 
 const NUM_RUNS = 200;

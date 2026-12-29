@@ -18,12 +18,8 @@ import {
   resolvePolicyEntryCeilingUsd,
 } from "../capital-policy.js";
 import { PositionRecord } from "../db-service.js";
-import {
-  dynamicLaneMaxUsd,
-  dynamicMaxEntrySizeUsd,
-  dynamicMinEntrySizeUsd,
-  effectiveMinEntrySizeUsd,
-} from "../entry-sizing.js";
+import { dynamicMinEntrySizeUsd, effectiveMinEntrySizeUsd } from "../entry-sizing.js";
+import { laneMaxSizeUsdKernel, maxEntrySizeUsdKernel } from "../blood-ticket-cap-kernels.js";
 import { SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "../constants.js";
 import { classifyMarketStage } from "../market-stage.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
@@ -260,10 +256,10 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // static percentage ceiling is a fixed fraction that falls below that floor on
   // a small book and then refuses every entry. Off/refused keeps the percentage
   // ceiling exactly as before.
-  rt.maxEntrySizeUsdFor = (equityUsd: number): number =>
+  rt.maxEntrySizeUsdFor = async (equityUsd: number): Promise<number> =>
     resolvePolicyEntryCeilingUsd({
       policy: rt.capitalPolicyFor(equityUsd),
-      percentageCeilingUsd: dynamicMaxEntrySizeUsd({
+      percentageCeilingUsd: await maxEntrySizeUsdKernel({
         equityUsd,
         maxEntrySizeUsd: rt.config.maxEntrySizeUsd,
         maxEntrySizePct: rt.config.maxEntrySizePct,
@@ -291,17 +287,17 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     equityUsd: number,
     staticUsd: number | null | undefined,
     pct: number | null | undefined,
-  ): number => dynamicLaneMaxUsd({ equityUsd, staticUsd, pct });
+  ): Promise<number> => laneMaxSizeUsdKernel({ equityUsd, staticUsd, pct });
   // The `?? default` terms are the exact fallbacks each lane used at its own
   // call site before, kept here so an unset optional key still means "the
   // documented default" and never "a zero cap".
-  rt.launchPositionMaxSizeUsdFor = (equityUsd: number): number =>
+  rt.launchPositionMaxSizeUsdFor = (equityUsd: number): Promise<number> =>
     laneCeiling(
       equityUsd,
       rt.config.launchPositionMaxSizeUsd ?? 100,
       rt.config.launchPositionMaxSizePct,
     );
-  rt.runnerMaxSizeUsdFor = (equityUsd: number): number =>
+  rt.runnerMaxSizeUsdFor = (equityUsd: number): Promise<number> =>
     laneCeiling(
       equityUsd,
       rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25,

@@ -4,6 +4,7 @@
  * program.ts.
  */
 
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { evaluateBidaskFlip } from "../bidask-flip.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { SOL_MINT } from "../constants.js";
@@ -66,7 +67,7 @@ import {
   shouldHoldForRecovery,
   type LaneId,
 } from "../strategy-service.js";
-import { AgentDecision, hasMeasuredFees } from "../types.js";
+import { AgentDecision } from "../types.js";
 import { binVolatilityPriceBps, DEFAULT_VOLATILITY_EXIT_PRICE_BPS } from "../volatility-units.js";
 import {
   booleanOrNull,
@@ -126,14 +127,14 @@ import type { RunnerNetBleed } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 function resolveRebalanceForwardDailyFeesUsd(frame: LivePoolFrame): number {
+  if (!feesMeasuredOf(frame.metrics)) return 0;
   const stable = resolveEnterDailyFeesUsd(
     frame.datapiStats,
     frame.pool.tvlUsd,
     frame.pool.statsSource,
     frame.pool.fees24hUsd,
   );
-  if (stable !== null) return stable;
-  return hasMeasuredFees(frame.metrics) ? frame.pool.fees24hUsd : 0;
+  return stable !== null ? stable : frame.pool.fees24hUsd;
 }
 
 function shouldWithholdForceRebalance(
@@ -653,7 +654,7 @@ export function installRebalanceEvaluationHelpers(
         DEFAULT_NET_BLEED_MIN_AGE_MS,
       );
       const positionAgeMs = Date.now() - pos.timestamp;
-      const measured = hasMeasuredFees(frame.metrics);
+      const measured = feesMeasuredOf(frame.metrics);
       const candidate = isNetBleedCandidate(
         pos.launchRunner,
         pos.positionMode,
@@ -1122,7 +1123,7 @@ export function installRebalanceEvaluationHelpers(
       const positionSharePct = resolvePositionSharePct(frame.pool.tvlUsd, pos.currentValueUsd);
       const positionDailyFeesUsd = rebalanceDailyFeesUsd({
         paperTrading: rt.config.paperTrading,
-        feesMeasured: hasMeasuredFees(frame.metrics),
+        feesMeasured: feesMeasuredOf(frame.metrics),
         fees24hUsd: frame.pool.fees24hUsd,
         positionSharePct,
       });

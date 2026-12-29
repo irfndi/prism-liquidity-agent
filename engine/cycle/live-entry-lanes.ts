@@ -3,14 +3,15 @@
  * copy-trading, support-range and normal lanes extracted from program.ts.
  */
 
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
 import {
-  activeBandDepthCapUsd,
   computeEntrySizeUsd,
   computeSlotAwareEntrySizeUsd,
   resolveEntrySizeActiveBinDepthFraction,
 } from "../entry-sizing.js";
+import { activeDepthCapUsdKernel } from "../blood-policy-gates.js";
 import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
 import { taggedExitReason } from "../exit-reason.js";
@@ -65,7 +66,7 @@ import {
   type TokenRiskSignal,
 } from "../token-risk-service.js";
 import { planTpRearm } from "../tp-rearm.js";
-import { AgentDecision, hasMeasuredFees, type BelowSpotBidAskPlan } from "../types.js";
+import { AgentDecision, type BelowSpotBidAskPlan } from "../types.js";
 import { logger, numberOrDefault } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
@@ -148,13 +149,9 @@ interface ActiveDepthCappedSize {
 /** Apply the measured active-band depth share cap to a launch/runner ticket. */
 function capLaunchSizeToActiveDepth(args: {
   readonly rawSizeUsd: number;
-  readonly activeBandDepthUsd: number | null;
-  readonly entrySizeActiveBinDepthFraction: number;
+  readonly depthCapUsd: number | null;
 }): ActiveDepthCappedSize {
-  const capUsd = activeBandDepthCapUsd(
-    args.activeBandDepthUsd,
-    args.entrySizeActiveBinDepthFraction,
-  );
+  const capUsd = args.depthCapUsd;
   if (capUsd === null || !(capUsd < args.rawSizeUsd)) {
     return { sizeUsd: args.rawSizeUsd, tag: "" };
   }
@@ -198,6 +195,14 @@ export function runEnterSlotPhase(
       entrySizeActiveBinDepthFraction > 0
         ? yield* resolveActiveBandDepthUsd(rt, frame, frame.rangeHalfWidth)
         : null;
+    const depthCapUsd =
+      activeBandDepthUsd !== null && entrySizeActiveBinDepthFraction > 0
+        ? yield* failOpenPromise(
+            "cycle.active-depth-cap-blood",
+            () => activeDepthCapUsdKernel(activeBandDepthUsd, entrySizeActiveBinDepthFraction),
+            () => null,
+          )
+        : null;
     // oxlint-disable-next-line complexity -- extracted live ENTER dispatch keeps the ordered lane chain.
     if (frame.enterCandidate.qualified) {
       // ── Launch ENTER (Launch Mode v2) ─────────────────────────────
@@ -225,21 +230,19 @@ export function runEnterSlotPhase(
             const rawRunnerSizeUsd = resolveRotationRunnerSizeUsd({
               walletBalanceUsd: frame.walletBalanceUsd,
               poolTvlUsd: frame.pool.tvlUsd,
-              maxSizeUsd: rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
+              maxSizeUsd: yield* failOpenPromise(
+                "cycle.launch-lane-cap-blood",
+                () => rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
+                () => rt.config.launchPositionMaxSizeUsd ?? 100,
+              ),
               portfolioValueUsd: frame.portfolioValueUsd,
               poolExposureUsd: runnerPoolExposureUsd,
               maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
               walletFraction: rt.config.entrySizeWalletFraction,
               tvlFraction: rt.config.entrySizeTvlFraction,
             });
-            const runnerDepthCapUsd = activeBandDepthCapUsd(
-              activeBandDepthUsd,
-              entrySizeActiveBinDepthFraction,
-            );
             const runnerSizeUsd =
-              runnerDepthCapUsd === null
-                ? rawRunnerSizeUsd
-                : Math.min(rawRunnerSizeUsd, runnerDepthCapUsd);
+              depthCapUsd === null ? rawRunnerSizeUsd : Math.min(rawRunnerSizeUsd, depthCapUsd);
             if (!(yield* runnerRotationSizeAllowed(rt, frame, runnerSizeUsd))) return;
             const harvestCostUsd = rotationCosts.harvestCostUsd;
             const conversionCostPct = rotationCosts.conversionCostPct;
@@ -544,14 +547,17 @@ export function runEnterSlotPhase(
           const rawLaunchSizeUsd = launchEntrySizeUsd({
             walletUsd: frame.walletBalanceUsd,
             poolTvlUsd: frame.pool.tvlUsd,
-            maxSizeUsd: rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
+            maxSizeUsd: yield* failOpenPromise(
+              "cycle.launch-lane-cap-blood",
+              () => rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
+              () => rt.config.launchPositionMaxSizeUsd ?? 100,
+            ),
             walletFraction: rt.config.entrySizeWalletFraction,
             tvlFraction: rt.config.entrySizeTvlFraction,
           });
           const launchDepth = capLaunchSizeToActiveDepth({
             rawSizeUsd: rawLaunchSizeUsd,
-            activeBandDepthUsd,
-            entrySizeActiveBinDepthFraction,
+            depthCapUsd,
           });
           const depthCappedLaunchSizeUsd = launchDepth.sizeUsd;
           const activeDepthTag = launchDepth.tag;
@@ -564,7 +570,11 @@ export function runEnterSlotPhase(
             rawSizeUsd: number,
           ): Effect.Effect<{ sizeUsd: number; tag: string } | null, never> {
             return Effect.gen(function* () {
-              const capUsd = rt.runnerMaxSizeUsdFor(frame.portfolioValueUsd);
+              const capUsd = yield* failOpenPromise(
+                "cycle.runner-lane-cap-blood",
+                () => rt.runnerMaxSizeUsdFor(frame.portfolioValueUsd),
+                () => rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25,
+              );
               const mintCap = applyMintAuthorityRunnerCap(
                 rawSizeUsd,
                 frame.mintAuthorityRunnerExempt,
@@ -958,64 +968,70 @@ export function runEnterSlotPhase(
           frame.rawDecisions.push(decision);
         }
 
-        function normalEntrySizeUsdForSlots(remainingSlots: number): number {
-          if (rt.config.entrySizingMode !== "slot-aware") {
-            return computeEntrySizeUsd({
+        function normalEntrySizeUsdForSlots(remainingSlots: number): Effect.Effect<number, never> {
+          return Effect.gen(function* () {
+            const ticketCapUsd = yield* failOpenPromise(
+              "cycle.entry-cap-blood",
+              () => rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
+              () => rt.config.maxEntrySizeUsd,
+            );
+            const maxSizeUsd =
+              depthCapUsd === null ? ticketCapUsd : Math.min(ticketCapUsd, depthCapUsd);
+            if (rt.config.entrySizingMode !== "slot-aware") {
+              return computeEntrySizeUsd({
+                walletBalanceUsd: frame.walletBalanceUsd,
+                tvlUsd: frame.pool.tvlUsd,
+                maxSizeUsd,
+                floorUsd: rt.entryFloorUsd(),
+                walletFraction: rt.config.entrySizeWalletFraction,
+                tvlFraction: rt.config.entrySizeTvlFraction,
+                riskBudget: lpSizingCaps.riskBudget,
+                fractionalKelly: lpSizingCaps.fractionalKelly,
+              });
+            }
+            const currentPoolExposureUsd = frame.openPositions
+              .filter((p) => p.poolAddress === frame.poolAddress)
+              .reduce((sum, p) => sum + p.currentValueUsd, 0);
+            const dynamicSolPriceUsd = resolveCycleSolPriceUsd({
+              paperTrading: rt.config.paperTrading,
+              entrySolPriceUsd: rt.entrySolPriceUsd,
+              liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
+              paperFallbackSolPriceUsd: rt.config.solPriceUsd,
+            });
+            // Live sizing fail-closed: without a dynamic SOL price the gas
+            // reserve cannot be valued, so reserve the whole wallet (spendable
+            // 0 → size 0 → entry skipped) instead of sizing at a static price.
+            const gasReserveUsd = rt.config.paperTrading
+              ? 0
+              : dynamicSolPriceUsd > 0
+                ? (Number(rt.solGasReserveLamports) / 1e9) * dynamicSolPriceUsd
+                : frame.walletBalanceUsd;
+            return computeSlotAwareEntrySizeUsd({
               walletBalanceUsd: frame.walletBalanceUsd,
-              tvlUsd: frame.pool.tvlUsd,
-              maxSizeUsd: rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
-              floorUsd: rt.entryFloorUsd(),
-              walletFraction: rt.config.entrySizeWalletFraction,
+              gasReserveUsd,
+              remainingSlots,
+              minTicketUsd: rt.minEntrySizeUsdFor(frame.portfolioValueUsd),
+              maxEntryUsd: maxSizeUsd,
+              maxPoolAllocationUsd: Math.max(
+                0,
+                frame.portfolioValueUsd * rt.config.maxPerPoolAllocationPct -
+                  currentPoolExposureUsd,
+              ),
+              poolTvlUsd: frame.pool.tvlUsd,
               tvlFraction: rt.config.entrySizeTvlFraction,
-              activeBandDepthUsd,
-              entrySizeActiveBinDepthFraction,
               riskBudget: lpSizingCaps.riskBudget,
               fractionalKelly: lpSizingCaps.fractionalKelly,
             });
-          }
-          const currentPoolExposureUsd = frame.openPositions
-            .filter((p) => p.poolAddress === frame.poolAddress)
-            .reduce((sum, p) => sum + p.currentValueUsd, 0);
-          const dynamicSolPriceUsd = resolveCycleSolPriceUsd({
-            paperTrading: rt.config.paperTrading,
-            entrySolPriceUsd: rt.entrySolPriceUsd,
-            liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
-            paperFallbackSolPriceUsd: rt.config.solPriceUsd,
-          });
-          // Live sizing fail-closed: without a dynamic SOL price the gas
-          // reserve cannot be valued, so reserve the whole wallet (spendable
-          // 0 → size 0 → entry skipped) instead of sizing at a static price.
-          const gasReserveUsd = rt.config.paperTrading
-            ? 0
-            : dynamicSolPriceUsd > 0
-              ? (Number(rt.solGasReserveLamports) / 1e9) * dynamicSolPriceUsd
-              : frame.walletBalanceUsd;
-          return computeSlotAwareEntrySizeUsd({
-            walletBalanceUsd: frame.walletBalanceUsd,
-            gasReserveUsd,
-            remainingSlots,
-            minTicketUsd: rt.minEntrySizeUsdFor(frame.portfolioValueUsd),
-            maxEntryUsd: rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
-            maxPoolAllocationUsd: Math.max(
-              0,
-              frame.portfolioValueUsd * rt.config.maxPerPoolAllocationPct - currentPoolExposureUsd,
-            ),
-            poolTvlUsd: frame.pool.tvlUsd,
-            tvlFraction: rt.config.entrySizeTvlFraction,
-            activeBandDepthUsd,
-            entrySizeActiveBinDepthFraction,
-            riskBudget: lpSizingCaps.riskBudget,
-            fractionalKelly: lpSizingCaps.fractionalKelly,
           });
         }
 
-        function proposedNormalEntrySizeUsd(): number {
+        function proposedNormalEntrySizeUsd(): Effect.Effect<number, never> {
           return normalEntrySizeUsdForSlots(
             Math.max(0, rt.effectiveMaxOpenPositions() - rt.trackedPositions.size),
           );
         }
 
-        function proposedNormalRotationSizeUsd(): number {
+        function proposedNormalRotationSizeUsd(): Effect.Effect<number, never> {
           // The incumbent EXIT frees exactly one slot, so a globally-full book
           // sizes the replacement against that freed slot (slot-aware mode
           // returns 0 when remainingSlots = 0 and would otherwise block rotation).
@@ -1287,8 +1303,10 @@ export function runEnterSlotPhase(
         function maybeRotateNormalAtLaneCap(): Effect.Effect<void, never> {
           if (rt.config.normalLaneRotationEnabled !== true) return Effect.void;
           if (rt.trackedPositions.size < rt.effectiveMaxOpenPositions()) return Effect.void;
-          const rotationProposedSizeUsd = proposedNormalRotationSizeUsd();
-          return maybeRotateForNormalCandidate(true, rotationProposedSizeUsd);
+          return Effect.gen(function* () {
+            const rotationProposedSizeUsd = yield* proposedNormalRotationSizeUsd();
+            yield* maybeRotateForNormalCandidate(true, rotationProposedSizeUsd);
+          });
         }
 
         function maybeRotateNormalOnAllocationRejection(
@@ -1297,9 +1315,11 @@ export function runEnterSlotPhase(
         ): Effect.Effect<void, never> {
           if (rt.config.normalLaneRotationEnabled !== true) return Effect.void;
           if (!allocationReason.startsWith("Max open positions reached")) return Effect.void;
-          const rotationSizeUsd =
-            proposedSizeUsd > 0 ? proposedSizeUsd : proposedNormalRotationSizeUsd();
-          return maybeRotateForNormalCandidate(true, rotationSizeUsd);
+          return Effect.gen(function* () {
+            const rotationSizeUsd =
+              proposedSizeUsd > 0 ? proposedSizeUsd : yield* proposedNormalRotationSizeUsd();
+            yield* maybeRotateForNormalCandidate(true, rotationSizeUsd);
+          });
         }
 
         function checkNormalRangeWidthGate(halfWidthBins: number): Effect.Effect<boolean, never> {
@@ -1489,7 +1509,7 @@ export function runEnterSlotPhase(
           );
           if (yield* checkRunnerSlotClaim()) return true;
           if (yield* checkNormalLaneCap()) return true;
-          const proposedSizeUsd = proposedNormalEntrySizeUsd();
+          const proposedSizeUsd = yield* proposedNormalEntrySizeUsd();
           // Dust-floor early skip: sizing returned below the entry floor
           // (wallet/TVL shares too small) — name THIS reason instead of
           // letting allocation mislabel it "proposed $0 rounds to zero",
@@ -1739,7 +1759,7 @@ export function runEnterSlotPhase(
                   cycleId: frame.cycleId,
                   poolAddress: frame.poolAddress,
                   statsSource: frame.pool.statsSource ?? null,
-                  feesMeasured: hasMeasuredFees(frame.metrics),
+                  feesMeasured: feesMeasuredOf(frame.metrics),
                   fromCache: false,
                   cacheAgeMs: null,
                   judgments: enterSize.failedRefreshJudgments,
@@ -1759,7 +1779,7 @@ export function runEnterSlotPhase(
                     cycleId: frame.cycleId,
                     poolAddress: frame.poolAddress,
                     statsSource: frame.pool.statsSource ?? null,
-                    feesMeasured: hasMeasuredFees(frame.metrics),
+                    feesMeasured: feesMeasuredOf(frame.metrics),
                     fromCache: false,
                     cacheAgeMs: null,
                     judgments: enterSize.judgments,
@@ -1776,7 +1796,7 @@ export function runEnterSlotPhase(
                     cycleId: frame.cycleId,
                     poolAddress: frame.poolAddress,
                     statsSource: frame.pool.statsSource ?? null,
-                    feesMeasured: hasMeasuredFees(frame.metrics),
+                    feesMeasured: feesMeasuredOf(frame.metrics),
                     fromCache: true,
                     cacheAgeMs: frame.advisory.consult.cacheAgeMs,
                     judgments: enterSize.judgments,

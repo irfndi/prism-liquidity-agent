@@ -51,9 +51,9 @@ import {
 import {
   ENTRY_SIZE_CAP_USD,
   computeEntrySizeUsd,
-  dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
 } from "../../../engine/entry-sizing.js";
+import { dynamicMaxEntrySizeUsd } from "../../../engine/entry-sizing-replay.js";
 import { expectedEnterProfitUsd } from "../../../engine/fee-capture.js";
 import { positionLossCapReasoning } from "../../../engine/position-loss-cap.js";
 import {

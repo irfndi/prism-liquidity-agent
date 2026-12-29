@@ -15,10 +15,8 @@ import {
 import { evaluateHotWindowExit, type HotWindowConfig } from "../engine/hot-window.js";
 import { planHotWindowSolBid, resolveEntryGatePlan } from "../engine/cycle/entry-geometry.js";
 import { resolveEntryDeposit, resolveEntryMaxBalances } from "../engine/adapter/entry-planning.js";
-import {
-  MIN_ENTRY_EMPTY_BIN_MARGIN,
-  resolveEntryRangeSupport,
-} from "../engine/entry-range-guard.js";
+import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 import { resolvePaperEntryReality } from "../engine/paper-ledger.js";
 import { prepareLiveEntryTokens } from "../engine/cycle/live-entry.js";
 import type { LiveExecDeps } from "../engine/cycle/execution-context.js";

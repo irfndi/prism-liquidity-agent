@@ -13,9 +13,9 @@ import { GAS_RESERVE_LAMPORTS, SOL_MINT } from "./constants.js";
 import {
   computeEntrySizeUsd,
   computeSlotAwareEntrySizeUsd,
-  dynamicMaxEntrySizeUsd,
   effectiveEntryMinTicketUsd,
 } from "./entry-sizing.js";
+import { dynamicMaxEntrySizeUsd } from "./entry-sizing-replay.js";
 import { usdBelowUsdThreshold } from "./fixed-usd.js";
 import {
   DEFAULT_PAPER_RENT_LOCK_LAMPORTS,

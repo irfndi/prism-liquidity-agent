@@ -304,10 +304,6 @@ export function poolQuotePriceUsd(pool: Pick<PoolState, "tokenYPriceUsd">): numb
 }
 
 /** Fees are measured ONLY by the Data API; modeled secondary/heuristic fees never count. */
-export function hasMeasuredFees(metrics: Pick<PoolMetrics, "provenance">): boolean {
-  return metrics.provenance === "datapi";
-}
-
 /** Volume/TVL are real for datapi and the measured secondary sources. */
 export function hasMeasuredVolume(metrics: Pick<PoolMetrics, "provenance">): boolean {
   return metrics.provenance === "datapi" || metrics.provenance === "geckoterminal";
@@ -616,6 +612,12 @@ export interface PoolMetrics {
    * nothing and every auth gate skips.
    */
   readonly provenance: StatsProvenance;
+  /**
+   * Blood `strategy-guards` `fee_known` verdict for this observation's
+   * provenance (datapi-only measured fees). Live callers pass the kernel
+   * result; absent on synthetic/offline metrics (treated as unmeasured).
+   */
+  readonly feesMeasured?: boolean | undefined;
   /** False when real per-bin reserves were unavailable — util gates must skip. */
   readonly binUtilizationKnown: boolean;
   /**

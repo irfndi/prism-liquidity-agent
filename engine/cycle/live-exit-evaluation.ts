@@ -1,3 +1,4 @@
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { scaleInBandKernel, scaleInTopUpLegUsdKernel } from "../blood-entry-kernels.js";
 /**
  * Per-position EXIT evaluation helpers (deterministic exits, fee death, IL,
@@ -77,7 +78,7 @@ import { maybeTaExhaustionExitKernel } from "./ta-profit-floor-kernels.js";
 import { assessTaSignal, isTaProfitLock } from "../ta-signals.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
 import { isTvlDropContradictedByOnChain } from "../tvl-drop-guard.js";
-import { AgentDecision, hasMeasuredFees } from "../types.js";
+import { AgentDecision } from "../types.js";
 import {
   EMPTY_TOKEN_PRICES,
   MAX_TRACKED_POOL_STATE,
@@ -450,7 +451,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     };
   }
   async function launchExitEvaluation(pos: PositionRecord, fees: LaunchFees1h) {
-    const feesMeasuredFresh = frame.poolStateFresh && hasMeasuredFees(frame.metrics);
+    const feesMeasuredFresh = frame.poolStateFresh && feesMeasuredOf(frame.metrics);
     const feeIlExitFires = await evaluateLaunchFeeIlExit(frame.metrics, feesMeasuredFresh);
     return launchPositionExit({
       createdAtMs: pos.timestamp,
@@ -491,7 +492,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       outOfRangeSinceMs: pos.outOfRangeSince,
       // Fresh + datapi-measured only: a degraded/cached or non-datapi
       // zero-fee print can never fire the stale-no-fee exit.
-      feesMeasuredFresh: frame.poolStateFresh && hasMeasuredFees(frame.metrics),
+      feesMeasuredFresh: frame.poolStateFresh && feesMeasuredOf(frame.metrics),
     });
   }
   function evaluateLaunchExit(
@@ -625,7 +626,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     )) {
       return Effect.succeed(null);
     }
-    function sizeRunnerTopUp(): number {
+    async function sizeRunnerTopUp(): Promise<number> {
       // Per-pool allocation headroom: a scale-in ADDS new capital to
       // the pool's aggregate exposure — the same cap the risk tail
       // applies to entries. Paper reads the live cash ledger, not the
@@ -648,7 +649,7 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         walletUsd: cashUsd,
         sizePct: rt.config.launchRunnerScaleInSizePct ?? 0.25,
         poolCapUsd,
-        maxTopUpUsd: rt.launchPositionMaxSizeUsdFor(portfolioValueUsd),
+        maxTopUpUsd: await rt.launchPositionMaxSizeUsdFor(portfolioValueUsd),
       });
     }
 
@@ -697,7 +698,11 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
     return Effect.gen(function* () {
       const { decision: scaleInDecision, winner } = pickScaleInDecision();
       if (scaleInDecision.scale && pos.positionPubKey !== null) {
-        const topUpUsd = sizeRunnerTopUp();
+        const topUpUsd = yield* failOpenPromise(
+          "cycle.scale-in-topup-blood",
+          () => sizeRunnerTopUp(),
+          () => 0,
+        );
         // Size the top-up in the leg(s) that fund the TARGET band — the
         // same band emitScaleInDecision builds below: a wholly
         // below-market dip band takes token Y only, an above-market band

@@ -3,11 +3,13 @@
  * preparation for the per-decision tail extracted from program.ts.
  */
 
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { safetyPauseBlockReason } from "../autonomous-runtime.js";
 import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import { PositionRecord } from "../db-service.js";
 import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
-import { activeBandDepthCapUsd, resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
+import { resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
+import { activeDepthCapUsdKernel } from "../blood-policy-gates.js";
 import { resolveCycleSolPriceUsd, hasNativeSolLeg } from "../entry-sol-budget.js";
 import { positionsForPool, proposalConsumedState } from "../execution-helpers.js";
 import { valueBinsUsd } from "../fee-capture.js";
@@ -27,13 +29,7 @@ import {
 import { resolveMarketStageEntryPolicyKernel } from "../blood-market-stage-kernels.js";
 import { estimateRecoveryProbability } from "../strategy-service.js";
 import { resolveStoredVersionPolicy } from "../version-policy.js";
-import {
-  AgentDecision,
-  AgentProposal,
-  hasMeasuredFees,
-  poolQuotePriceUsd,
-  positivePriceOrNull,
-} from "../types.js";
+import { AgentDecision, AgentProposal, poolQuotePriceUsd, positivePriceOrNull } from "../types.js";
 import { resolveRangeBandDepthUsd } from "./active-band-depth.js";
 import { logger } from "./cycle-support.js";
 import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
@@ -327,7 +323,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           const hardRejectReason =
             feeIlHardFloorReason(
               rt.config.ilProtectionEnabled,
-              hasMeasuredFees(frame.metrics),
+              feesMeasuredOf(frame.metrics),
               frame.feeIlRatio,
               rt.config.minFeeIlRatio,
             ) ??
@@ -472,7 +468,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           );
           const positionDailyFeesUsd = rebalanceDailyFeesUsd({
             paperTrading: rt.config.paperTrading,
-            feesMeasured: hasMeasuredFees(frame.metrics),
+            feesMeasured: feesMeasuredOf(frame.metrics),
             fees24hUsd: frame.pool.fees24hUsd,
             positionSharePct,
           });
@@ -928,7 +924,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
           const policy = yield* currentMarketStagePolicyEffect();
           if (policy.action !== "throttle" || policy.feeFloorMult <= 1) return null;
           // Measured datapi fees only — modeled/heuristic fees fail open here.
-          if (!hasMeasuredFees(frame.metrics) || !Number.isFinite(frame.poolFeeAprPct)) {
+          if (!feesMeasuredOf(frame.metrics) || !Number.isFinite(frame.poolFeeAprPct)) {
             return null;
           }
           const baseFloor = effectiveMarketMinFeeApr(frame.pool, {
@@ -1106,7 +1102,11 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             return null;
           }
           const sizeUsd = decision.positionSizeUsd ?? 0;
-          const capDetail = minTicketCapDetail(rt.config, frame.portfolioValueUsd);
+          const capDetail = yield* failOpenPromise(
+            "cycle.min-ticket-cap-detail",
+            () => minTicketCapDetail(rt.config, frame.portfolioValueUsd),
+            () => "",
+          );
           const reason = `[min-ticket] finalized entry size $${sizeUsd.toFixed(2)} below MIN_ENTRY_SIZE_USD $${minEntrySizeUsd} — ENTER skipped (sub-minimum tickets ran PF < 1 on-chain; size not raised)${capDetail}`;
           yield* rt.audit
             .recordDecision({
@@ -1155,7 +1155,9 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       // untouched; a cap below the minimum ticket is then skipped by
       // [min-ticket] below (capacity-style, never raised to meet the floor).
       function capEntrySizeToActiveBandDepth(): Effect.Effect<
-        { readonly preCapSizeUsd: number; readonly cappedSizeUsd: number } | null,
+        | { readonly done: true }
+        | { readonly preCapSizeUsd: number; readonly cappedSizeUsd: number }
+        | null,
         never
       > {
         return Effect.gen(function* () {
@@ -1175,8 +1177,45 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
             planResult.plan.upperBinId,
           );
           if (depthUsd === null) return null;
-          const capUsd = activeBandDepthCapUsd(depthUsd, fraction);
+          const capUsd = yield* failOpenPromise(
+            "cycle.active-depth-cap-blood",
+            () => activeDepthCapUsdKernel(depthUsd, fraction),
+            () => null,
+          );
           if (capUsd === null || !(capUsd < sizeUsd)) return null;
+          if (capUsd === 0) {
+            const reason = `[active-depth] active-band depth cap $0.00 = ${(fraction * 100).toFixed(1)}% of active-band depth $${depthUsd.toFixed(2)} — ENTER skipped (capacity-style; zero-capable ticket not raised)`;
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
+                poolAddress: frame.poolAddress,
+                action: "ENTER",
+                confidence: decision.confidence,
+                reasoning: reason,
+                metrics: frame.metrics,
+                riskResult: { approved: false, reason },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* rt.memory
+              .upsert({
+                category: "warning",
+                content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+                poolAddress: frame.poolAddress,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* finalizeAppliedProposalOrBlock(
+              rt.db,
+              unconsumedBlockedProposalSet(rt),
+              appliedQueuedProposalId,
+              false,
+              decision.action,
+            );
+            frame.finalDecisions.push(decision);
+            return { done: true };
+          }
           decision.positionSizeUsd = capUsd;
           decision.reasoning += ` ([active-depth] size capped to $${capUsd.toFixed(2)} = ${(fraction * 100).toFixed(1)}% of active-band depth $${depthUsd.toFixed(2)})`;
           logger.info("[active-depth] entry size capped to active-band depth share", {
@@ -1191,6 +1230,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       }
 
       const activeDepthCap = yield* capEntrySizeToActiveBandDepth();
+      if (activeDepthCap !== null && "done" in activeDepthCap) return activeDepthCap;
 
       // Thin-stage size throttle: reduce the finalized ENTER size by the
       // configured multiplier; never raised to meet the min ticket (a
@@ -1238,6 +1278,7 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
         return Effect.gen(function* () {
           if (
             activeDepthCap === null ||
+            !("cappedSizeUsd" in activeDepthCap) ||
             !(activeDepthCap.cappedSizeUsd < activeDepthCap.preCapSizeUsd)
           ) {
             return null;

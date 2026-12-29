@@ -67,6 +67,7 @@ export interface StrategyApi {
     priceDrift?: PriceDriftContext,
     previousStatsComparable?: boolean,
     feeRateBand?: { readonly ceilingBps: number; readonly outlier: boolean },
+    feesMeasured?: boolean,
   ) => PoolMetrics;
   readonly checkVolumeAuthenticity: (
     pool: PoolState,

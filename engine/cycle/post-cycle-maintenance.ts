@@ -1151,7 +1151,11 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
         equityUsd: cycleEquityUsd,
         minTicketOverrideUsd: rt.minEntrySizeUsdFor(cycleEquityUsd),
-        maxEntryOverrideUsd: rt.maxEntrySizeUsdFor(cycleEquityUsd),
+        maxEntryOverrideUsd: yield* failOpenPromise(
+          "cycle.entry-cap-blood",
+          () => rt.maxEntrySizeUsdFor(cycleEquityUsd),
+          () => rt.config.maxEntrySizeUsd,
+        ),
         hotWindowEnabled: rt.config.hotWindowEnabled,
         hotWindowEntrySizeUsd: rt.config.hotWindowEntrySizeUsd,
         hotWindowMinSharePct: rt.config.hotWindowMinSharePct,

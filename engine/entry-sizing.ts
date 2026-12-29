@@ -63,29 +63,12 @@ export function resolveEntrySizeActiveBinDepthFraction(value: number | null | un
 }
 
 /**
- * USD ticket cap from measured active-band depth:
- * `activeBandDepthUsd × fraction`. Null (no cap) unless BOTH the measured
- * depth and the configured fraction are positive finite — unmeasured depth
- * never fabricates a cap, and fraction 0 disables the knob. Lean twin:
- * `active_depth_cap_cents` in Kernels.lean (cents + bps quantization).
+ * USD ticket cap from measured active-band depth (`activeBandDepthUsd ×
+ * fraction`): the live cap is the Blood `policy-guards` `active_depth_cap_cents`
+ * kernel (`engine/blood-policy-gates.ts` `activeDepthCapUsdKernel`, integer
+ * cent / bps grid). Unmeasured depth never fabricates a cap and fraction 0
+ * disables the knob.
  */
-export function activeBandDepthCapUsd(
-  activeBandDepthUsd: number | null | undefined,
-  entrySizeActiveBinDepthFraction?: number | null,
-): number | null {
-  if (
-    activeBandDepthUsd === undefined ||
-    activeBandDepthUsd === null ||
-    !Number.isFinite(activeBandDepthUsd) ||
-    activeBandDepthUsd <= 0
-  ) {
-    return null;
-  }
-  const fraction = resolveEntrySizeActiveBinDepthFraction(entrySizeActiveBinDepthFraction);
-  if (!(fraction > 0)) return null;
-  const cap = activeBandDepthUsd * fraction;
-  return Number.isFinite(cap) && cap > 0 ? cap : null;
-}
 /**
  * Fallback dollar ceiling for a normal (conservative) entry when the caller
  * supplies no configured cap. Kept at the historic $500 so a caller without
@@ -196,45 +179,12 @@ export function dynamicMinEntrySizeUsd(input: {
 }
 
 /**
- * Effective max-ticket ceiling: min(static MAX_ENTRY_SIZE_USD, equity ×
- * MAX_ENTRY_SIZE_PCT). The static value remains an absolute safety ceiling;
- * 0/absent pct preserves the static behavior exactly. Integer micro-USD (F10).
+ * Effective max-ticket ceiling (min(static MAX_ENTRY_SIZE_USD, equity ×
+ * MAX_ENTRY_SIZE_PCT)) and lane-specific ceiling are the Blood `ticket-sizing`
+ * `entry_cap_micro` kernel (`engine/blood-entry-kernels.ts`
+ * `maxEntrySizeUsdKernel` / `laneMaxSizeUsdKernel`, integer micro-USD / ppm
+ * grid). The static value remains the absolute safety ceiling.
  */
-export function dynamicMaxEntrySizeUsd(input: {
-  readonly equityUsd: number | null | undefined;
-  readonly maxEntrySizeUsd: number;
-  readonly maxEntrySizePct?: number | null | undefined;
-}): number {
-  const staticMax =
-    Number.isFinite(input.maxEntrySizeUsd) && input.maxEntrySizeUsd > 0
-      ? input.maxEntrySizeUsd
-      : ENTRY_SIZE_CAP_USD;
-  const pct = nonNegativeFinite(input.maxEntrySizePct);
-  const equity = nonNegativeFinite(input.equityUsd);
-  const dynamicMaxMicro = pctTermMicroUsd(equity, pct);
-  if (dynamicMaxMicro === null) return staticMax;
-  return Math.min(staticMax, microUsdToUsd(dynamicMaxMicro));
-}
-
-/**
- * Effective ceiling for a lane-specific dollar cap (launch position, idle
- * redeploy, mint-authority runner): min(static cap, equity x pct). The static
- * cap stays the lane's deliberate smaller-bet choice; the percentage form lets
- * it track equity instead of freezing at a dollar amount, and 0/absent pct
- * preserves the static behaviour exactly. Integer micro-USD (F10).
- */
-export function dynamicLaneMaxUsd(input: {
-  readonly equityUsd: number | null | undefined;
-  readonly staticUsd: number | null | undefined;
-  readonly pct?: number | null | undefined;
-}): number {
-  const staticUsd = nonNegativeFinite(input.staticUsd);
-  const pct = nonNegativeFinite(input.pct);
-  const equity = nonNegativeFinite(input.equityUsd);
-  const scaledMicro = pctTermMicroUsd(equity, pct);
-  if (scaledMicro === null) return staticUsd;
-  return Math.min(staticUsd, microUsdToUsd(scaledMicro));
-}
 
 function validFraction(value: number | undefined): value is number {
   return value !== undefined && Number.isFinite(value) && value > 0;
@@ -303,16 +253,7 @@ export function computeEntrySizeUsd(input: EntrySizeInput): number {
   const walletHalfUsd = input.walletBalanceUsd * walletFraction;
   const tvlShareUsd = input.tvlUsd * tvlFraction;
   const maxSizeUsd = input.maxSizeUsd ?? ENTRY_SIZE_CAP_USD;
-  const depthCapUsd = activeBandDepthCapUsd(
-    input.activeBandDepthUsd,
-    input.entrySizeActiveBinDepthFraction,
-  );
-  const maxPositionSize = Math.min(
-    walletHalfUsd,
-    tvlShareUsd,
-    maxSizeUsd,
-    depthCapUsd ?? Number.POSITIVE_INFINITY,
-  );
+  const maxPositionSize = Math.min(walletHalfUsd, tvlShareUsd, maxSizeUsd);
   // The floor must never fabricate size the caps cannot fund: the old
   // unconditional $10 floor sized a $10 entry on an $8 wallet (125% of
   // wallet), which then churned risk-gate dust rejections forever. The
@@ -448,19 +389,8 @@ function resolveSlotAwareTvlCap(input: SlotAwareEntrySizeInput): number | undefi
   );
 }
 
-function resolveSlotAwareActiveDepthCap(input: SlotAwareEntrySizeInput): number | undefined {
-  const cap = activeBandDepthCapUsd(
-    input.activeBandDepthUsd,
-    input.entrySizeActiveBinDepthFraction,
-  );
-  return cap === null ? undefined : cap;
-}
-
 function resolveSlotAwareEntryCap(input: SlotAwareEntrySizeInput): number {
-  return Math.min(
-    finiteNonNegativeOrInfinity(resolveSlotAwareTvlCap(input)),
-    finiteNonNegativeOrInfinity(resolveSlotAwareActiveDepthCap(input)),
-  );
+  return finiteNonNegativeOrInfinity(resolveSlotAwareTvlCap(input));
 }
 
 function slotAwareEntryCapUsd(input: SlotAwareEntrySizeInput): number {

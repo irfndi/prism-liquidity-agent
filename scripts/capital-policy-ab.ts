@@ -45,9 +45,9 @@ import {
   ENTRY_SIZE_WALLET_FRACTION,
   MAX_TICKET_ABSOLUTE_USD,
   computeEntrySizeUsd,
-  dynamicMaxEntrySizeUsd,
   effectiveEntryMinTicketUsd,
 } from "../engine/entry-sizing.js";
+import { dynamicMaxEntrySizeUsd } from "../engine/entry-sizing-replay.js";
 
 /** Fixed per-entry overhead the policy measures from the executor budgets. */
 const MEASURED_OVERHEAD = {

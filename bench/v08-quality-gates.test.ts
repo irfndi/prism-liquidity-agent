@@ -44,7 +44,7 @@ import {
   holderClusterGateConfig,
 } from "../engine/cycle/holder-cluster-gate.js";
 import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
-import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 import { clearRugCheckReportCache } from "../engine/rugcheck-service.js";
 import { resolveTxGuardConfig } from "../engine/tx-priority.js";
 import { landingOutcomeToConfirmation } from "../engine/tx-landing-ports.js";

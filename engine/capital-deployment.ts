@@ -30,9 +30,10 @@ import {
   ENTRY_SIZE_WALLET_FRACTION,
   computeEntrySizeUsd,
   computeSlotAwareEntrySizeUsd,
-  dynamicMaxEntrySizeUsd,
   effectiveEntryMinTicketUsd,
 } from "./entry-sizing.js";
+import { maxEntrySizeUsdKernel } from "./blood-ticket-cap-kernels.js";
+import { dynamicMaxEntrySizeUsd } from "./entry-sizing-replay.js";
 
 export type CapitalDeploymentBinding =
   | "slots"
@@ -313,15 +314,14 @@ function resolveMinTicketUsd(
   });
 }
 
-function resolveMaxTicketUsd(
+async function resolveMaxTicketUsd(
   input: CapitalDeploymentPlanInput,
   equity: number | null,
-  staticMaxUsd: number,
-): number | null {
+): Promise<number | null> {
   if (equity === null) return null;
-  return dynamicMaxEntrySizeUsd({
+  return maxEntrySizeUsdKernel({
     equityUsd: equity,
-    maxEntrySizeUsd: staticMaxUsd,
+    maxEntrySizeUsd: resolveStaticMaxUsd(input),
     maxEntrySizePct: input.maxEntrySizePct,
   });
 }
@@ -333,6 +333,7 @@ function scaledCapOrNull(base: number | null, pct: number | null): number | null
 function resolveCaps(
   input: CapitalDeploymentPlanInput,
   normalized: NormalizedPlanInput,
+  maxTicketUsd: number | null,
 ): ResolvedCaps {
   const staticMaxUsd = resolveStaticMaxUsd(input);
   const allocationPct = nonNegativeFiniteOrNull(input.maxPerPoolAllocationPct);
@@ -340,7 +341,7 @@ function resolveCaps(
   const { equity, cash, poolTvl, walletFraction, tvlFraction } = normalized;
   return {
     minTicketUsd: resolveMinTicketUsd(input, equity),
-    maxTicketUsd: resolveMaxTicketUsd(input, equity, staticMaxUsd),
+    maxTicketUsd,
     staticMaxUsd,
     walletFractionCapUsd: cash === null ? null : cash * walletFraction,
     tvlFractionCapUsd: poolTvl === null ? null : poolTvl * tvlFraction,
@@ -600,9 +601,12 @@ function resolvePerTicket(ctx: SizingContext | null): PerTicketResolution {
  * Compute the structural deployment ceiling for one config/equity snapshot.
  * Pure and total: invalid inputs yield `known: false` with null caps.
  */
-function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): CapitalDeploymentPlan {
-  const normalized = normalizeInput(input);
-  const caps = resolveCaps(input, normalized);
+function computeCapitalDeploymentPlan(
+  input: CapitalDeploymentPlanInput,
+  normalized: NormalizedPlanInput,
+  maxTicketUsd: number | null,
+): CapitalDeploymentPlan {
+  const caps = resolveCaps(input, normalized, maxTicketUsd);
   const sizingContext = buildSizingContext(input, normalized, caps);
   const perTicket = resolvePerTicket(sizingContext);
   const known = sizingContext !== null && perTicket.perTicketCapUsd !== null;
@@ -674,7 +678,7 @@ function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): Capita
  * equity/cash/slot figures. Shared by the harness read model, the HTTP
  * fallback snapshot, and doctor (which passes null equity live).
  */
-export function capitalDeploymentPlanFromConfig(
+function deploymentPlanInput(
   config: CapitalDeploymentConfigView,
   derived: {
     readonly equityUsd: number | null | undefined;
@@ -683,8 +687,8 @@ export function capitalDeploymentPlanFromConfig(
     readonly slotsMax: number | null | undefined;
     readonly slotsUsed?: number | null | undefined;
   },
-): CapitalDeploymentPlan {
-  return computeCapitalDeploymentPlan({
+): CapitalDeploymentPlanInput {
+  return {
     equityUsd: derived.equityUsd,
     cashUsd: derived.cashUsd,
     deployedUsd: derived.deployedUsd,
@@ -700,5 +704,48 @@ export function capitalDeploymentPlanFromConfig(
     tvlFraction: config.entrySizeTvlFraction,
     poolTvlUsd: effectiveReferencePoolTvlUsd(config),
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
-  });
+  };
+}
+
+export async function capitalDeploymentPlanFromConfig(
+  config: CapitalDeploymentConfigView,
+  derived: {
+    readonly equityUsd: number | null | undefined;
+    readonly cashUsd: number | null | undefined;
+    readonly deployedUsd?: number | null | undefined;
+    readonly slotsMax: number | null | undefined;
+    readonly slotsUsed?: number | null | undefined;
+  },
+): Promise<CapitalDeploymentPlan> {
+  const input = deploymentPlanInput(config, derived);
+  const normalized = normalizeInput(input);
+  const maxTicketUsd = await resolveMaxTicketUsd(input, normalized.equity);
+  return computeCapitalDeploymentPlan(input, normalized, maxTicketUsd);
+}
+
+/**
+ * Synchronous offline variant for the diagnostic doctor check (no Blood
+ * worker round-trip, so `prism doctor --json` emits only its JSON report).
+ */
+export function capitalDeploymentPlanFromConfigReplay(
+  config: CapitalDeploymentConfigView,
+  derived: {
+    readonly equityUsd: number | null | undefined;
+    readonly cashUsd: number | null | undefined;
+    readonly deployedUsd?: number | null | undefined;
+    readonly slotsMax: number | null | undefined;
+    readonly slotsUsed?: number | null | undefined;
+  },
+): CapitalDeploymentPlan {
+  const input = deploymentPlanInput(config, derived);
+  const normalized = normalizeInput(input);
+  const maxTicketUsd =
+    normalized.equity === null
+      ? null
+      : dynamicMaxEntrySizeUsd({
+          equityUsd: normalized.equity,
+          maxEntrySizeUsd: resolveStaticMaxUsd(input),
+          maxEntrySizePct: input.maxEntrySizePct,
+        });
+  return computeCapitalDeploymentPlan(input, normalized, maxTicketUsd);
 }

@@ -7,7 +7,7 @@ import { dlmmNamed } from "../lazy-dlmm.js";
 import { splitTwoSidedEntryLegsUsd } from "../entry-sizing.js";
 import {
   entrySlippagePercentForBins,
-  resolveEntryRangeSupport,
+  resolveEntryRangeSupportKernel,
   resolveFundedBinBounds,
   type EntryRangeSupportInput,
 } from "../entry-range-guard.js";
@@ -509,18 +509,22 @@ export function resolveEntryFundedBounds(input: {
 export function requireEntryRangeSlippage(
   input: EntryRangeSupportInput & { readonly poolAddress: string; readonly binStep: number },
 ): Effect.Effect<number, AdapterError> {
-  const support = resolveEntryRangeSupport(input);
-  if (!support.ok) {
-    return Effect.fail(
-      new AdapterError({
-        message: `[entry-range-guard] ${support.reason} — refusing to broadcast a zero-fill deposit for pool ${input.poolAddress}`,
-        poolAddress: input.poolAddress,
-      }),
+  return Effect.gen(function* () {
+    const support = yield* failOpenPromise(
+      "adapter.entry-range-support",
+      () => resolveEntryRangeSupportKernel(input, { pool: input.poolAddress }),
+      () => ({ ok: false as const, reason: "Blood entry_range_compatible unavailable" }),
     );
-  }
-  return Effect.succeed(
-    entrySlippagePercentForBins(support.maxActiveBinSlippageBins, input.binStep),
-  );
+    if (!support.ok) {
+      return yield* Effect.fail(
+        new AdapterError({
+          message: `[entry-range-guard] ${support.reason} — refusing to broadcast a zero-fill deposit for pool ${input.poolAddress}`,
+          poolAddress: input.poolAddress,
+        }),
+      );
+    }
+    return entrySlippagePercentForBins(support.maxActiveBinSlippageBins, input.binStep);
+  });
 }
 
 /**

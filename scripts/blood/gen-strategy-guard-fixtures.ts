@@ -3,15 +3,20 @@
 //
 // Frozen oracle: the drift and paper-accrual predicates are Blood-primary and
 // their TypeScript twins were retired (Phase 4 batch 12); the fixture is the
-// frozen contract for both. Only `hasMeasuredFees` (the skipped `fee_known`
-// provenance predicate) still compares against the live TypeScript helper.
+// frozen contract for all three: `fee_known` is Blood primary now (its TS twin
+// `hasMeasuredFees` was retired) and the fixture is the frozen oracle.
 //
 // Regenerate with: bun run scripts/blood/gen-strategy-guard-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hasMeasuredFees, type StatsProvenance } from "../../engine/types.js";
+import type { StatsProvenance } from "../../engine/types.js";
+
+/** Frozen fixture-authoring copy of the retired measured-fee predicate. */
+function hasMeasuredFees(input: { readonly provenance: StatsProvenance }): boolean {
+  return input.provenance === "datapi";
+}
 
 /** Frozen fixture-authoring copy of the retired drift gate predicate. */
 function frozenDriftGateRejected(netDriftBins: number, maxNegativeDriftBins: number): boolean {

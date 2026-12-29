@@ -20,7 +20,7 @@ import {
   resolveRunnerDipOffset,
 } from "../engine/cycle/entry-geometry.js";
 import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
-import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 import { planChaseUpRange } from "../engine/runner-chase-relist.js";
 import { type TaSignal, resolveTaEntryDip } from "../engine/ta-signals.js";
 import { planTpRearm } from "../engine/tp-rearm.js";

@@ -7,11 +7,8 @@ import { pendingEnterMetadataKey } from "../engine/pending-enter-context.js";
 import * as Effect from "effect/Effect";
 import { resolveEntryGatePlan } from "../engine/cycle/entry-geometry.js";
 import { executePaper } from "../engine/cycle/paper-execution.js";
-import {
-  MIN_ENTRY_EMPTY_BIN_MARGIN,
-  resolveEntryRangeSupport,
-  resolveFundedBinBounds,
-} from "../engine/entry-range-guard.js";
+import { MIN_ENTRY_EMPTY_BIN_MARGIN, resolveFundedBinBounds } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 import {
   normalBelowSpotBidAskEnabled,
   normalBelowSpotBidAskReasonSuffix,

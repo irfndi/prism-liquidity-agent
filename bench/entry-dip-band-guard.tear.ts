@@ -24,7 +24,7 @@ import {
   resolveRunnerDipOffset,
 } from "../engine/cycle/entry-geometry.js";
 import { planRunnerSellLadder } from "../engine/cycle/runner-sell-ladder.js";
-import { resolveEntryRangeSupport } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../ops/backtest/replay/normal-bidask.js";
 import { planChaseUpRange } from "../engine/runner-chase-relist.js";
 import type { TaSignal } from "../engine/ta-signals.js";

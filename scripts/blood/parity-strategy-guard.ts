@@ -2,12 +2,12 @@
 //
 // The drift and paper fee-accrual predicates are Blood-primary with their
 // TypeScript twins retired (Phase 4 batch 12): the committed fixture's expected
-// values are the frozen oracle for both. `fee_known` remains TypeScript
-// (`hasMeasuredFees`) and still recomputes against the live helper. Fixtures
-// come from `scripts/blood/gen-strategy-guard-fixtures.ts`.
+// values are the frozen oracle for all three: `drift_rejects`, `fee_known` and
+// `accrual_allowed` are Blood primary and the live TS twins are retired.
+// Fixtures come from `scripts/blood/gen-strategy-guard-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { hasMeasuredFees } from "../../engine/types.js";
+import { measuredFeesReplay } from "../../engine/fee-known-replay.js";
 
 const driftCase = z.object({
   name: z.string(),
@@ -48,10 +48,10 @@ type StrategyGuardFixture = z.infer<typeof strategyGuardFixture>;
 type StrategyGuardRow = z.infer<typeof strategyGuardRow>;
 
 function checkFeeKnownRow(c: FeeKnownCase): Diff[] {
-  const want = hasMeasuredFees({ provenance: c.provenance });
+  const want = measuredFeesReplay(c.provenance);
   return want === c.expected_known
     ? []
-    : [`${c.name}.expected_known: TS now ${want}, fixture ${c.expected_known}`];
+    : [`${c.name}.expected_known: fixture ${c.expected_known} ts ${want}`];
 }
 
 function compareRows(f: StrategyGuardFixture, rows: ReadonlyArray<StrategyGuardRow>): Diff[] {

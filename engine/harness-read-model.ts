@@ -1462,7 +1462,7 @@ function readHarnessPaperCashUsd(
   );
 }
 
-function capitalEfficiencyWithPlan(args: {
+async function capitalEfficiencyWithPlan(args: {
   readonly config: AppConfig;
   readonly positions: CapitalEfficiencyInput["positions"];
   readonly totalEquityUsd: number;
@@ -1470,7 +1470,7 @@ function capitalEfficiencyWithPlan(args: {
   readonly walletKnown: boolean;
   /** Engine paper-cash ledger (seed + realized − committed − rent); null = read failed/not paper. */
   readonly paperCashUsd?: number | null | undefined;
-}): CapitalEfficiency {
+}): Promise<CapitalEfficiency> {
   const base = computeCapitalEfficiency({
     positions: args.positions,
     totalEquityUsd: args.totalEquityUsd,
@@ -1493,7 +1493,7 @@ function capitalEfficiencyWithPlan(args: {
         : null;
   return {
     ...base,
-    deploymentPlan: capitalDeploymentPlanFromConfig(args.config, {
+    deploymentPlan: await capitalDeploymentPlanFromConfig(args.config, {
       equityUsd,
       cashUsd,
       deployedUsd: base.deployedUsd,
@@ -1596,14 +1596,26 @@ export function readHarnessReadModel(
       ...configHealthDiagnostics(inspectConfigVersion(configDir), pendingConfigChanges),
     ];
     const paperCashUsd = yield* readHarnessPaperCashUsd(db, config, positions);
-    const capitalEfficiency = capitalEfficiencyWithPlan({
-      config,
-      positions,
-      totalEquityUsd: summary.totalEquityUsd,
-      walletBalanceUsd: summary.walletBalanceUsd,
-      walletKnown: summary.walletKnown,
-      paperCashUsd,
-    });
+    const capitalEfficiency = yield* failOpenPromise(
+      "harness.capital-deployment-plan",
+      () =>
+        capitalEfficiencyWithPlan({
+          config,
+          positions,
+          totalEquityUsd: summary.totalEquityUsd,
+          walletBalanceUsd: summary.walletBalanceUsd,
+          walletKnown: summary.walletKnown,
+          paperCashUsd,
+        }),
+      () =>
+        computeCapitalEfficiency({
+          positions,
+          totalEquityUsd: summary.totalEquityUsd,
+          walletBalanceUsd: summary.walletBalanceUsd,
+          walletKnown: summary.walletKnown,
+          slotsMax: config.maxOpenPositions,
+        }),
+    );
     const paperFidelity = isPaperParityProfile(config);
     const analytics =
       input.includeAnalytics === true

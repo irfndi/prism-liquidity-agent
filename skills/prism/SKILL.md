@@ -226,7 +226,7 @@ held pools scan first) on each scan cycle:
 
 1. Fetch pool state and bin array from Meteora via RPC, then resolve
    TVL/volume/fees through the four-tier stats pipeline (datapi → dexscreener
-   → geckoterminal → heuristic). Measured fees are datapi-only; modeled
+   → geckoterminal → heuristic). Measured fees are datapi-only (`feesMeasuredOf`); modeled
    gecko/heuristic fees never vote in gates or fee accrual.
 2. Safety-screen early rejects (blacklist/freeze/token-risk) and compute
    metrics: fee/IL ratio, volume authenticity, bin utilization, TVL velocity.

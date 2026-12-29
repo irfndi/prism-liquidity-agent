@@ -3,6 +3,7 @@
  * ENTER gate maintenance for the live evaluatePool kernel.
  */
 
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { classifyOorSideKernel } from "../blood-entry-subkernels.js";
 import { evaluateStatsSourceComparableKernel } from "../blood-provenance-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
@@ -50,7 +51,6 @@ import {
   AgentDecision,
   BinArray,
   PoolState,
-  hasMeasuredFees,
   hasMeasuredVolume,
   poolQuotePriceUsd,
   positivePriceOrNull,
@@ -80,7 +80,7 @@ import {
 } from "../universe-safety-exclusion.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
-import { paperFeeAccrualAllowedKernel } from "../blood-policy-kernels.js";
+import { feeKnownKernel, paperFeeAccrualAllowedKernel } from "../blood-policy-kernels.js";
 import { volumeAuthFeeBandForPoolKernel } from "../blood-ops-market-guards-kernels.js";
 import { VOLUME_AUTH_FEE_BAND_FAIL_CLOSED } from "../strategy-service.js";
 import type { ValuedBinUsd } from "../fee-capture.js";
@@ -1115,6 +1115,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
               () => null,
             )) ?? VOLUME_AUTH_FEE_BAND_FAIL_CLOSED)
           : undefined;
+      const degradedFeesMeasured = yield* failOpenPromise(
+        "live-pool-valuation:fee-known",
+        () => feeKnownKernel(poolState.statsSource),
+        () => false,
+      );
       const metrics = rt.strategy.computeMetrics(
         poolState,
         degradedBinArray,
@@ -1122,6 +1127,7 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         undefined,
         false,
         degradedFeeBand,
+        degradedFeesMeasured,
       );
       logger.warn("Held-position minimal exit context active — ENTER/REBALANCE suppressed", {
         pool: frame.poolAddress,
@@ -1562,6 +1568,11 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
                 ),
               () => false,
             );
+      const feesMeasured = yield* failOpenPromise(
+        "live-pool-valuation:fee-known",
+        () => feeKnownKernel(pool.statsSource),
+        () => false,
+      );
       const metrics = rt.strategy.computeMetrics(
         pool,
         binArray,
@@ -1569,18 +1580,15 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
         snapshotPriceDrift(previousSnapshots, previousSnapshot),
         previousStatsComparable,
         feeBand,
+        feesMeasured,
       );
 
-      if (
-        !hasMeasuredVolume(metrics) ||
-        !metrics.binUtilizationKnown ||
-        !hasMeasuredFees(metrics)
-      ) {
+      if (!hasMeasuredVolume(metrics) || !metrics.binUtilizationKnown || !feesMeasuredOf(metrics)) {
         logger.warn("Metric data unavailable — skipping the affected gates for this pool", {
           pool: frame.poolAddress,
           volumeAuthenticityKnown: hasMeasuredVolume(metrics),
           binUtilizationKnown: metrics.binUtilizationKnown,
-          feeIlRatioKnown: hasMeasuredFees(metrics),
+          feeIlRatioKnown: feesMeasuredOf(metrics),
         });
       }
 

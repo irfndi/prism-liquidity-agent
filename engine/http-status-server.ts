@@ -418,7 +418,7 @@ export class HttpStatusServer {
   }
 
   /** Snapshot-derived fallback for unit constructions without a DB provider. */
-  private fallbackModel(snapshot: PrismStateSnapshot): HarnessReadModel {
+  private async fallbackModel(snapshot: PrismStateSnapshot): Promise<HarnessReadModel> {
     const pendingProposals = snapshot.pendingProposals ?? [];
     const recentDecisions = snapshot.recentDecisions ?? [];
     const portfolio = snapshot.portfolio ?? EMPTY_FALLBACK_PORTFOLIO;
@@ -460,7 +460,7 @@ export class HttpStatusServer {
         realizedPnlUsd,
         netIfClosedUsd: realizedPnlUsd + unrealizedPnlUsd,
       },
-      capitalEfficiency: (() => {
+      capitalEfficiency: await (async () => {
         const base = computeCapitalEfficiency({
           positions: [],
           totalEquityUsd: totalValueUsd,
@@ -470,7 +470,7 @@ export class HttpStatusServer {
         });
         return {
           ...base,
-          deploymentPlan: capitalDeploymentPlanFromConfig(this.config, {
+          deploymentPlan: await capitalDeploymentPlanFromConfig(this.config, {
             equityUsd: this.config.paperTrading ? this.config.paperPortfolioUsd : totalValueUsd,
             cashUsd: walletBalanceUsd,
             deployedUsd: base.deployedUsd,
@@ -555,7 +555,7 @@ export class HttpStatusServer {
     options?: { readonly decisionLimit?: number },
   ): Promise<HarnessReadModel> {
     const provider = this.readModelEffect(options);
-    if (provider === null) return this.fallbackModel(snapshot);
+    if (provider === null) return await this.fallbackModel(snapshot);
     return Effect.runPromise(provider);
   }
 

@@ -155,7 +155,7 @@ export interface LiveProgramRuntime {
     readonly holdingDays: number;
   }) => import("../derived-money-path.js").DerivedNumber;
   minEntrySizeUsdFor: (equityUsd: number) => number;
-  maxEntrySizeUsdFor: (equityUsd: number) => number;
+  maxEntrySizeUsdFor: (equityUsd: number) => Promise<number>;
   /** Global ENTER percentage ceiling (`MAX_ENTRY_SIZE_PCT`) for this equity, or
    *  `undefined` while a DERIVED capital policy owns per-position sizing. */
   percentageEntryCeilingPctFor: (equityUsd: number) => number | undefined;
@@ -163,8 +163,8 @@ export interface LiveProgramRuntime {
   currentEquityUsd: () => number;
   /** AX-CAP stage 2: lane ceilings (launch / runner), each equity-scaled when
    *  its percentage knob is set and never above the ticket ceiling. */
-  launchPositionMaxSizeUsdFor: (equityUsd: number) => number;
-  runnerMaxSizeUsdFor: (equityUsd: number) => number;
+  launchPositionMaxSizeUsdFor: (equityUsd: number) => Promise<number>;
+  runnerMaxSizeUsdFor: (equityUsd: number) => Promise<number>;
   adapter: import("../services.js").AdapterApi;
   executionWalletAddress: string | null;
   autonomousExecution: AutonomousExecutionContext | null;

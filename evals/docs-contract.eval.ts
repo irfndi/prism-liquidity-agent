@@ -60,9 +60,10 @@ const GUARDED_INVARIANTS: ReadonlyArray<{
   {
     id: "measured-fees",
     docs: ["AGENTS.md", "skills/prism/SKILL.md", "llms.txt"],
-    docPattern: /hasMeasuredFees|measured fees are (?:datapi|data-api)[- ]only/i,
-    source: "engine/types.ts",
-    sourcePattern: /export function hasMeasuredFees\b/,
+    docPattern:
+      /feesMeasuredOf(?:\(metrics\))?[\s\S]{0,200}?(?:datapi|data-api)[- ]only|measured fees are (?:datapi|data-api)[- ]only[\s\S]{0,120}?feesMeasuredOf/i,
+    source: "engine/fee-known-replay.ts",
+    sourcePattern: /export function feesMeasuredOf\b/,
   },
   {
     id: "blacklist-never-exempted",

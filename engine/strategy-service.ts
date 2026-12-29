@@ -13,7 +13,15 @@ import type {
   PriceDriftContext,
   SignalWeights,
 } from "./types.js";
-import { hasMeasuredFees, hasMeasuredVolume } from "./types.js";
+import { hasMeasuredVolume } from "./types.js";
+import { feesMeasuredOf, measuredFeesReplay } from "./fee-known-replay.js";
+
+function resolveFeesMeasured(
+  feesMeasured: boolean | undefined,
+  statsSource: string | null | undefined,
+): boolean {
+  return feesMeasured ?? measuredFeesReplay(statsSource);
+}
 import { volumeAuthFloorMilli } from "./volume-auth-floor.js";
 import { binUtilizationThresholdBps } from "./bin-utilization.js";
 import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./entry-range-guard.js";
@@ -355,6 +363,7 @@ export const DLMMStrategy: StrategyApi = {
     priceDrift?: PriceDriftContext,
     previousStatsComparable = false,
     feeRateBand?: VolumeAuthFeeRateBandVerdict,
+    feesMeasured?: boolean,
   ): PoolMetrics {
     const tvlVelocity = computeTvlVelocity(pool, previousTvlUsd, previousStatsComparable);
     const binStats = computeBinStats(binArray);
@@ -370,9 +379,10 @@ export const DLMMStrategy: StrategyApi = {
     // base-rate MODEL, so the fee-rate-band component of volume authenticity
     // must be skipped for gecko (feesMeasured=false); the real volume/TVL
     // components stay.
+    const feesMeasuredVerdict = resolveFeesMeasured(feesMeasured, pool.statsSource);
     const volumeAuthenticity = DLMMStrategy.checkVolumeAuthenticity(
       pool,
-      pool.statsSource === "datapi",
+      feesMeasuredVerdict,
       feeRateBand,
     );
     // Capture-time scalar (v30) counts as measured utilization for replay
@@ -421,6 +431,7 @@ export const DLMMStrategy: StrategyApi = {
       // - Heuristic/unknown knows nothing — fabricated values would
       //   just re-validate their own assumptions, so no gate touches them.
       provenance: pool.statsSource ?? "unknown",
+      feesMeasured: feesMeasuredVerdict,
       // Known requires STOCKED bins, not just reservesKnown: with no stocked
       // bin the concentration multiplier falls back to its minimum (1×),
       // understating IL and inflating fee/IL — the exact failure the
@@ -1655,7 +1666,7 @@ export function entryConfidenceForMetrics(
   opts?: { readonly referenceBins?: number; readonly confBoost?: number },
 ): number {
   const driftBins = metrics.netDriftBins ?? 0;
-  if (hasMeasuredFees(metrics)) {
+  if (feesMeasuredOf(metrics)) {
     return normalEntryConfidence(metrics.feeIlRatio, driftBins, {
       referenceBins: opts?.referenceBins ?? DEFAULT_MOMENTUM_REFERENCE_BINS,
       confBoost: opts?.confBoost ?? DEFAULT_MOMENTUM_CONF_BOOST,
@@ -1851,7 +1862,7 @@ export function laneConfidenceFromMetrics(
   slope: number,
   cap: number,
 ): number {
-  return hasMeasuredFees(metrics) ? Math.min(base + metrics.feeIlRatio * slope, cap) : base;
+  return feesMeasuredOf(metrics) ? Math.min(base + metrics.feeIlRatio * slope, cap) : base;
 }
 
 /** Fee/IL score term. EXCLUDED (0, not trusted in either direction) when the
@@ -1862,7 +1873,7 @@ export function laneConfidenceFromMetrics(
  * Mirrors the [fee-il-gate] floor and the ×1.5 candidate requirement, which
  * likewise skip the modeled ratio (program.ts). */
 function feeScoreTerm(metrics: PoolMetrics, weights: SignalWeights): number {
-  if (!hasMeasuredFees(metrics)) return 0;
+  if (!feesMeasuredOf(metrics)) return 0;
   return Math.min(metrics.feeIlRatio, MAX_FEE_IL_RATIO) * weights.feeIlRatio;
 }
 

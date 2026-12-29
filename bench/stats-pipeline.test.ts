@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { hasMeasuredFees, hasMeasuredVolume } from "../engine/types.js";
+import { hasMeasuredVolume } from "../engine/types.js";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { StrategyLive } from "../engine/strategy-service.js";
@@ -350,7 +350,7 @@ describe("stats source propagation — datapi vs gecko vs heuristic", () => {
     expect(metrics, "expected an audited decision carrying metrics").toBeDefined();
     expect(metrics!.pool.statsSource).toBe("geckoterminal");
     expect(hasMeasuredVolume(metrics!), "gecko volume + TVL ARE real").toBe(true);
-    expect(hasMeasuredFees(metrics!), "gecko fees are modeled, not measured").toBe(false);
+    expect(metrics!.feesMeasured === true, "gecko fees are modeled, not measured").toBe(false);
     const gateRejects = rows_.filter(
       (d) => d.action === "ENTER" && d.reasoning.includes("[fee-il-gate]"),
     );
@@ -401,7 +401,7 @@ describe("stats source propagation — datapi vs gecko vs heuristic", () => {
     expect(metrics).toBeDefined();
     expect(metrics!.pool.statsSource).toBe("heuristic");
     expect(hasMeasuredVolume(metrics!)).toBe(false);
-    expect(hasMeasuredFees(metrics!)).toBe(false);
+    expect(metrics!.feesMeasured === true).toBe(false);
     // No [fee-il-gate] rejection (fabricated ratio must not reject), and no
     // executed ENTER (volume-unknown path): the explicit [candidate-gate]
     // rejection names the unmeasured volume leg instead of the old silent
@@ -444,7 +444,7 @@ describe("stats source propagation — datapi vs gecko vs heuristic", () => {
     expect(feeIlExits, "heuristic fabricated-low fee/IL must not force an EXIT").toHaveLength(0);
     const metrics = rows_.find((r) => r.metrics !== undefined)?.metrics;
     expect(metrics).toBeDefined();
-    expect(hasMeasuredFees(metrics!)).toBe(false);
+    expect(metrics!.feesMeasured === true).toBe(false);
     const exits = rows_.filter((d) => d.action === "EXIT");
     expect(exits, "stable in-range heuristic position is held, not exited").toHaveLength(0);
   }, 15_000);
@@ -497,7 +497,7 @@ describe("modeled fee/IL is excluded from EVERY ENTER gate (fees unknown)", () =
     expect(metrics, "expected an audited decision carrying metrics").toBeDefined();
     expect(metrics!.pool.statsSource).toBe("geckoterminal");
     expect(hasMeasuredVolume(metrics!)).toBe(true);
-    expect(hasMeasuredFees(metrics!), "gecko fees are modeled, not measured").toBe(false);
+    expect(metrics!.feesMeasured === true, "gecko fees are modeled, not measured").toBe(false);
     // The modeled ratio WOULD have failed the old ×1.5 candidate conjunct…
     expect(metrics!.feeIlRatio).toBeLessThan(1.8); // default minFeeIlRatio 1.2 × 1.5
     // …yet the pool reaches the ENTER push on measured signals (the "Strong
@@ -529,7 +529,7 @@ describe("modeled fee/IL is excluded from EVERY ENTER gate (fees unknown)", () =
     const metrics = rows_.find((r) => r.metrics !== undefined)?.metrics;
     expect(metrics, "expected an audited decision carrying metrics").toBeDefined();
     expect(metrics!.pool.statsSource).toBe("datapi");
-    expect(hasMeasuredFees(metrics!), "datapi fees are measured").toBe(true);
+    expect(metrics!.feesMeasured === true, "datapi fees are measured").toBe(true);
     expect(metrics!.feeIlRatio).toBeLessThan(1.8); // below the ×1.5 candidate floor
     const enters = rows_.filter((d) => d.action === "ENTER" && d.reasoning.includes("Strong pool"));
     expect(enters, "a known sub-×1.5 ratio must still gate the volume candidate").toHaveLength(0);
