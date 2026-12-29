@@ -69,7 +69,7 @@ output columns are not consumed by any production call site.
 | `strategy-guards` | `drift_rejects`, `accrual_allowed`, `fee_known` | — |
 | `version-policy` | `version_policy_blocks_action` (`blocks_action`), `version_policy_blocks_enter` (`blocks_enter`) | — |
 | `token2022` | `token2022_entry_rejects`, `token2022_screen_safe`, `token2022_tlv_rejects` | — |
-| `small-predicates` | `max_age`, `fee_starved`, `single_sided_oor`, `per_token_cap`, `session_window`, `consec_loss`, `risk_reward`, `severe_loss_cap`, `confirm_loss_cap`, `watchdog_cache` | `quote_impact` (kernel, Lean twin and fixtures ready; production wiring waits for PR #1244 / Issue #1232) |
+| `small-predicates` | `max_age`, `fee_starved`, `single_sided_oor`, `per_token_cap`, `session_window`, `consec_loss`, `risk_reward`, `severe_loss_cap`, `confirm_loss_cap`, `watchdog_cache`, `quote_impact` | — |
 
 **Phase 4 batch 22 — unwired subkernel cleanup.** After batches 19-21, the remaining integer-exact
 subkernels in primary families were wired through the shared primary path
@@ -189,11 +189,20 @@ live in the `small-predicates` family with Lean twins in
   mark loss at/over half the effective cap). Wired in the watchdog mark refresh;
   worker-unavailable fails SAFE to a fresh read (`bypass = true`).
 - `quote_impact`: effective base cap `min(configured, hard max)`, bounded
-  exit-settlement ceiling `clamp(exit, base, 500)` and strict `>` refusal. The
-  kernel, Lean twin and fixtures are ready; production wiring into
-  `engine/adapter/live/swaps-and-quotes.ts` waits for PR #1244 (Issue #1232) to
-  land, because that PR owns the `exitSettlementMaxImpactBps` request field and
-  cap resolution on `main`.
+  exit-settlement ceiling `max(base, min(exit, 500))` (0/absent off) and strict
+  `>` refusal. Wired into the production exit-settlement path
+  (`engine/adapter/live/swaps-and-quotes.ts`) through `evaluateQuoteImpact`
+  (`engine/quote-impact-cap.ts`); the mirrored TypeScript cap arithmetic and
+  comparator were deleted and the host projects fractional quote impact bps to
+  integer micro-bps so the kernel comparison stays exact. Failure policy per
+  gate: the **base impact-cap gate** (every executable quote, re-enforced at
+  quote/prepare/simulate/submit) fails CLOSED — an unavailable kernel refuses
+  the quote with a non-impact `AdapterError` instead of admitting an unverified
+  impact; the **exit-settlement ceiling gate** fails CLOSED — an unavailable
+  kernel never grants the raised ceiling and never fabricates a confirmed
+  `price_impact_exceeded` refusal, so the settlement unwind is not armed (the
+  unavailable error is classified transient for settlement retry).
+  Measurement-only quotes still skip the cap gate.
 
 All five groups are covered by the regenerated `small-predicates` fixture
 table, the TS replica, the Blood binary tests and the test serve shim. Keys,
