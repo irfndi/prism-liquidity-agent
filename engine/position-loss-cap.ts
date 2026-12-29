@@ -5,10 +5,34 @@
  * stop (peak-based) and of economic-exit maturity.
  */
 
+import { z } from "zod";
+import { runBloodKernelPrimary, type BloodKernelWorker } from "./blood-kernels-worker.js";
 import { entryDepositModeFromLegs } from "./entry-range-guard.js";
+import { createLogger } from "./logger.js";
 import { MARK_FRESH_OBSERVATION_GAP_MS } from "./pnl.js";
 
+const logger = createLogger("small-predicates");
+const FAMILY = "small-predicates";
+
 const DEFAULT_MAX_POSITION_LOSS_PCT = 0.35;
+
+/** Blood-primary dispatch deps for the loss-cap/payoff guards. */
+interface RiskGuardDeps {
+  readonly worker?: BloodKernelWorker | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+}
+
+function microUsdOf(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  const micro = Math.round(value * 1_000_000);
+  return Number.isSafeInteger(micro) ? micro : null;
+}
+
+function ppbOf(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  const ppb = Math.round(value * 1_000_000_000);
+  return Number.isSafeInteger(ppb) ? ppb : null;
+}
 
 export interface MaxPositionLossPctConfig {
   readonly maxPositionLossPct?: number | undefined;
@@ -146,31 +170,63 @@ export function positionLossFraction(input: {
   return pnl === null ? null : -pnl / input.depositedUsd;
 }
 
-/**
- * Extreme-crash bypass multiple for the fresh-observation confirmation
- * (`POSITION_LOSS_CAP_CONFIRM_POLLS`). A drawdown at or beyond this multiple of
- * the effective cap is a real collapse, not a single-tick wick, so it exits on
- * the FIRST poll instead of waiting for confirmation — a rug never waits an
- * extra poll. The threshold is clamped to a full loss (1.0) so a very wide cap
- * (e.g. 0.9) still treats a total write-off as severe.
- */
-const SEVERE_LOSS_CAP_BYPASS_MULT = 1.5;
+const severeLossRowSchema = z
+  .array(z.object({ family: z.literal("severe_loss_cap"), name: z.string(), severe: z.boolean() }))
+  .length(1)
+  .transform((rows) => rows[0]?.severe ?? false);
 
 /**
  * True when the mark loss sits at or beyond `1.5 × maxLossPct` of the deposit
- * (e.g. −15% on a −10% cap). Uses the same mark identity as the loss cap, so an
- * unpriceable basis is never severe.
+ * (e.g. −15% on a −10% cap). Blood primary (`small-predicates`
+ * `severe_loss_cap`): the host projects the mark loss fraction and the
+ * effective cap to ppb (the 1e-9 float tolerance is one ppb) and the kernel
+ * owns the clamped 1.5× threshold. Worker-unavailable failure policy: fail
+ * SAFE (not severe) — the loss-cap kernel still governs the breach decision.
  */
-export function isSeverePositionLossCapBreach(input: PositionLossCapInput): boolean {
+export async function isSeverePositionLossCapBreach(
+  input: PositionLossCapInput,
+  deps: RiskGuardDeps = {},
+): Promise<boolean> {
   const pct = input.maxLossPct;
   if (!Number.isFinite(pct) || pct <= 0) return false;
-  const floorPct = Math.min(pct, 1);
   const lossFraction = positionLossFraction(input);
   if (lossFraction === null) return false;
-  // Tolerance absorbs binary-float drift at the exact 1.5× boundary
-  // (0.1 × 1.5 = 0.15000000000000002): −15% on a −10% cap must qualify.
-  const severeThreshold = Math.min(1, floorPct * SEVERE_LOSS_CAP_BYPASS_MULT);
-  return lossFraction >= severeThreshold - 1e-9;
+  const lossPpb = ppbOf(lossFraction);
+  const capPpb = ppbOf(Math.min(pct, 1));
+  if (lossPpb === null || capPpb === null) return false;
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: FAMILY,
+    args: {
+      max_age: [],
+      fee_starved: [],
+      single_sided_oor: [],
+      per_token_cap: [],
+      session_window: [],
+      consec_loss: [],
+      risk_reward: [],
+      severe_loss_cap: [
+        {
+          name: "severe-loss-cap",
+          loss_ppb: lossPpb,
+          max_loss_ppb: capPpb,
+          expected_severe: false,
+        },
+      ],
+      confirm_loss_cap: [],
+      watchdog_cache: [],
+      quote_impact: [],
+    },
+    schema: severeLossRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood severe_loss_cap unavailable (${outcome.code}: ${outcome.message}) — fail-safe: not severe`,
+    );
+    return false;
+  }
+  return outcome.value;
 }
 
 interface RiskRewardPayoffInput {
@@ -188,6 +244,23 @@ type RiskRewardPayoffVerdict =
   | { readonly blocked: false }
   | { readonly blocked: true; readonly stopRiskUsd: number; readonly requiredNetUsd: number };
 
+const riskRewardRowSchema = z
+  .array(
+    z.object({
+      family: z.literal("risk_reward"),
+      name: z.string(),
+      blocked: z.boolean(),
+      stop_risk_micro: z.number(),
+      required_net_micro: z.number(),
+    }),
+  )
+  .length(1)
+  .transform((rows) => ({
+    blocked: rows[0]?.blocked ?? false,
+    stopRiskMicro: rows[0]?.stop_risk_micro ?? 0,
+    requiredNetMicro: rows[0]?.required_net_micro ?? 0,
+  }));
+
 /**
  * Asymmetric payoff gate: the modeled expected net must cover
  * `minRiskRewardRatio × (positionSizeUsd × effectiveLossCapPct)` — the dollars
@@ -195,9 +268,16 @@ type RiskRewardPayoffVerdict =
  * loss cap, or the ticket is non-positive/non-finite, or when the expected net
  * is unmeasurable (fail-open, like every other unmeasured expected-profit
  * input). Equality passes (block only when expected net is strictly below the
- * required net).
+ * required net). Blood primary (`small-predicates` `risk_reward`): the host
+ * projects USD to micro-USD and percentages to ppm; the kernel cross-multiplies
+ * exactly and clamps the loss cap at a full loss. Worker-unavailable failure
+ * policy: fail OPEN (no payoff block) — an outage never refuses an ENTER.
  */
-export function evaluateRiskRewardPayoff(input: RiskRewardPayoffInput): RiskRewardPayoffVerdict {
+// oxlint-disable-next-line complexity -- projection guards + kernel dispatch for the payoff verdict.
+export async function evaluateRiskRewardPayoff(
+  input: RiskRewardPayoffInput,
+  deps: RiskGuardDeps = {},
+): Promise<RiskRewardPayoffVerdict> {
   const { expectedNetUsd, positionSizeUsd, effectiveLossCapPct, minRiskRewardRatio } = input;
   if (!(Number.isFinite(minRiskRewardRatio) && minRiskRewardRatio > 0)) return { blocked: false };
   if (!(Number.isFinite(effectiveLossCapPct) && effectiveLossCapPct > 0)) {
@@ -205,10 +285,60 @@ export function evaluateRiskRewardPayoff(input: RiskRewardPayoffInput): RiskRewa
   }
   if (!(Number.isFinite(positionSizeUsd) && positionSizeUsd > 0)) return { blocked: false };
   if (!Number.isFinite(expectedNetUsd)) return { blocked: false };
-  const stopRiskUsd = positionSizeUsd * Math.min(effectiveLossCapPct, 1);
-  const requiredNetUsd = stopRiskUsd * minRiskRewardRatio;
-  if (expectedNetUsd < requiredNetUsd) return { blocked: true, stopRiskUsd, requiredNetUsd };
-  return { blocked: false };
+  const expectedMicro = microUsdOf(expectedNetUsd);
+  const positionMicro = microUsdOf(positionSizeUsd);
+  const capPpm = microUsdOf(effectiveLossCapPct);
+  const ratioPpm = microUsdOf(minRiskRewardRatio);
+  if (expectedMicro === null || positionMicro === null || capPpm === null || ratioPpm === null) {
+    return { blocked: false };
+  }
+  if (positionMicro <= 0 || capPpm <= 0 || ratioPpm <= 0) return { blocked: false };
+  const outcome = await runBloodKernelPrimary<{
+    readonly blocked: boolean;
+    readonly stopRiskMicro: number;
+    readonly requiredNetMicro: number;
+  }>({
+    family: FAMILY,
+    args: {
+      max_age: [],
+      fee_starved: [],
+      single_sided_oor: [],
+      per_token_cap: [],
+      session_window: [],
+      consec_loss: [],
+      risk_reward: [
+        {
+          name: "risk-reward",
+          expected_net_micro: expectedMicro,
+          position_size_micro: positionMicro,
+          loss_cap_ppm: capPpm,
+          min_ratio_ppm: ratioPpm,
+          expected_blocked: false,
+          expected_stop_risk_micro: 0,
+          expected_required_net_micro: 0,
+        },
+      ],
+      severe_loss_cap: [],
+      confirm_loss_cap: [],
+      watchdog_cache: [],
+      quote_impact: [],
+    },
+    schema: riskRewardRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood risk_reward unavailable (${outcome.code}: ${outcome.message}) — fail-open: no payoff block`,
+    );
+    return { blocked: false };
+  }
+  if (!outcome.value.blocked) return { blocked: false };
+  return {
+    blocked: true,
+    stopRiskUsd: outcome.value.stopRiskMicro / 1_000_000,
+    requiredNetUsd: outcome.value.requiredNetMicro / 1_000_000,
+  };
 }
 
 /** Verdict of one loss-cap confirmation poll. */
@@ -253,36 +383,29 @@ function resolveRequiredPolls(confirmPolls: number): number {
   return Number.isFinite(confirmPolls) && confirmPolls > 1 ? Math.ceil(confirmPolls) : 1;
 }
 
-/**
- * A prior observation only stops being fresh once wall-clock time has moved at
- * least `minIntervalMs`. A clock anomaly (non-finite gap) is not proof of
- * freshness: keep the anchor so a cached mark cannot double-count.
- */
-function isFreshObservation(
-  prior: LossCapBreachState | undefined,
-  nowMs: number,
-  minIntervalMs: number,
-): boolean {
-  if (prior === undefined) return true;
-  const gapMs = nowMs - prior.lastCountedAtMs;
-  return Number.isFinite(gapMs) && gapMs >= minIntervalMs;
-}
-
-/** Count one breached poll into the prior state, counting only fresh reads. */
-function nextBreachState(
-  prior: LossCapBreachState | undefined,
-  nowMs: number,
-  minIntervalMs: number,
-  required: number,
-): LossCapBreachState {
-  const fresh = isFreshObservation(prior, nowMs, minIntervalMs);
-  const priorStreak = prior?.streak ?? 0;
-  const streak = fresh ? Math.min(required, priorStreak + 1) : Math.max(1, priorStreak);
-  return {
-    streak,
-    lastCountedAtMs: fresh ? nowMs : (prior?.lastCountedAtMs ?? nowMs),
-  };
-}
+const confirmLossCapRowSchema = z
+  .array(
+    z.object({
+      family: z.literal("confirm_loss_cap"),
+      name: z.string(),
+      fire: z.boolean(),
+      streak: z.number(),
+      pending: z.boolean(),
+      next_known: z.boolean(),
+      next_last_counted_ms: z.number(),
+    }),
+  )
+  .length(1)
+  .transform(
+    // oxlint-disable-next-line complexity -- one-row projection of the confirm verdict.
+    (rows) => ({
+      fire: rows[0]?.fire ?? false,
+      streak: rows[0]?.streak ?? 0,
+      pending: rows[0]?.pending ?? false,
+      nextKnown: rows[0]?.next_known ?? false,
+      nextLastCountedMs: rows[0]?.next_last_counted_ms ?? 0,
+    }),
+  );
 
 /**
  * Fresh-observation confirmation for the loss-cap breach (opt-in
@@ -307,23 +430,92 @@ function nextBreachState(
  * `confirmPolls <= 1` (and a non-finite value) is exactly today's behavior:
  * a breach fires on the first poll and a healthy poll clears the streak.
  * Mutates `streaks` in place; the caller owns pruning/clearing on close.
+ *
+ * Blood primary (`small-predicates` `confirm_loss_cap`): the kernel owns the
+ * fresh-interval + streak state transition; the host owns the per-position
+ * map. Worker-unavailable failure policy: fail SAFE to an immediate fire
+ * (capital protection) and clear the streak.
  */
-export function confirmLossCapBreach(
+// oxlint-disable-next-line complexity -- projection guards + kernel state/step dispatch.
+export async function confirmLossCapBreach(
   streaks: Map<string, LossCapBreachState>,
   positionId: string,
   observation: LossCapBreachObservation,
-): LossCapConfirmation {
+  deps: RiskGuardDeps = {},
+): Promise<LossCapConfirmation> {
   const { breached, confirmPolls, nowMs, severeBreach = false } = observation;
   const required = resolveRequiredPolls(confirmPolls);
-  if (!breached && !severeBreach) {
+  const prior = streaks.get(positionId);
+  const nowSafe =
+    Number.isFinite(nowMs) && Number.isSafeInteger(Math.trunc(nowMs)) ? Math.trunc(nowMs) : 0;
+  const minInterval = observation.minConfirmIntervalMs ?? MARK_FRESH_OBSERVATION_GAP_MS;
+  const minIntervalSafe = Number.isFinite(minInterval)
+    ? Math.max(0, Math.trunc(minInterval))
+    : Number.MAX_SAFE_INTEGER;
+  const outcome = await runBloodKernelPrimary<{
+    readonly fire: boolean;
+    readonly streak: number;
+    readonly pending: boolean;
+    readonly nextKnown: boolean;
+    readonly nextLastCountedMs: number;
+  }>({
+    family: FAMILY,
+    args: {
+      max_age: [],
+      fee_starved: [],
+      single_sided_oor: [],
+      per_token_cap: [],
+      session_window: [],
+      consec_loss: [],
+      risk_reward: [],
+      severe_loss_cap: [],
+      confirm_loss_cap: [
+        {
+          name: "confirm-loss-cap",
+          breached,
+          severe_breach: severeBreach,
+          required_polls: required,
+          prior_known: prior !== undefined,
+          prior_streak: prior?.streak ?? 0,
+          prior_last_counted_ms: prior?.lastCountedAtMs ?? 0,
+          now_ms: nowSafe,
+          min_interval_ms: minIntervalSafe,
+          expected_fire: false,
+          expected_streak: 0,
+          expected_pending: false,
+          expected_next_known: false,
+          expected_next_last_counted_ms: 0,
+        },
+      ],
+      watchdog_cache: [],
+      quote_impact: [],
+    },
+    schema: confirmLossCapRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood confirm_loss_cap unavailable (${outcome.code}: ${outcome.message}) — fail-safe: ${breached || severeBreach ? "immediate exit" : "healthy poll clears"}`,
+    );
     streaks.delete(positionId);
-    return { fire: false, streak: 0, pending: false };
+    return breached || severeBreach
+      ? { fire: true, streak: 1, pending: false }
+      : { fire: false, streak: 0, pending: false };
   }
-  const minIntervalMs = observation.minConfirmIntervalMs ?? MARK_FRESH_OBSERVATION_GAP_MS;
-  const state = nextBreachState(streaks.get(positionId), nowMs, minIntervalMs, required);
-  streaks.set(positionId, state);
-  const fire = severeBreach || required <= 1 || state.streak >= required;
-  return { fire, streak: state.streak, pending: !fire };
+  if (outcome.value.nextKnown) {
+    streaks.set(positionId, {
+      streak: outcome.value.streak,
+      lastCountedAtMs: outcome.value.nextLastCountedMs,
+    });
+  } else {
+    streaks.delete(positionId);
+  }
+  return {
+    fire: outcome.value.fire,
+    streak: outcome.value.streak,
+    pending: outcome.value.pending,
+  };
 }
 
 /** Bracket-tagged EXIT reasoning for ledger slicing. */

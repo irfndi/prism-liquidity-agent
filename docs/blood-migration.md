@@ -36,7 +36,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 46 kernel families (46 Blood primary, 0 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 352 named Blood tests, 17,310 fixture rows.
+**Current measured totals:** 46 kernel families (46 Blood primary, 0 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 354 named Blood tests, 17,373 fixture rows.
 
 **Blood-primary kernel families (46, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -69,6 +69,7 @@ output columns are not consumed by any production call site.
 | `strategy-guards` | `drift_rejects`, `accrual_allowed`, `fee_known` | — |
 | `version-policy` | `version_policy_blocks_action` (`blocks_action`), `version_policy_blocks_enter` (`blocks_enter`) | — |
 | `token2022` | `token2022_entry_rejects`, `token2022_screen_safe`, `token2022_tlv_rejects` | — |
+| `small-predicates` | `max_age`, `fee_starved`, `single_sided_oor`, `per_token_cap`, `session_window`, `consec_loss`, `risk_reward`, `severe_loss_cap`, `confirm_loss_cap`, `watchdog_cache` | `quote_impact` (kernel, Lean twin and fixtures ready; production wiring waits for PR #1244 / Issue #1232) |
 
 **Phase 4 batch 22 — unwired subkernel cleanup.** After batches 19-21, the remaining integer-exact
 subkernels in primary families were wired through the shared primary path
@@ -169,6 +170,34 @@ path with async seams and no production TypeScript twin:
   `engine/fee-known-replay.ts` for offline fixture/parity/test callers.
 - `exit-ta-guards` `exit_order` remains the documented pure precedence spec
   (intentionally not wired into `checkDeterministicExits`).
+
+**Risk/watchdog/settlement guard port (2026-12-30, Issue #1243).** The live
+settlement/watchdog regression fixes added pure integer predicates that now
+live in the `small-predicates` family with Lean twins in
+`native/lean/PrismFormal/Kernels.lean` and law pins in `Laws.lean`:
+
+- `risk_reward`: `evaluateRiskRewardPayoff` in `engine/position-loss-cap.ts`
+  (micro-USD amounts, ppm cap/ratio; exact 192-bit cross-multiplied equality
+  pass and full-loss cap clamp). Wired in `engine/cycle/entry-economic-gates.ts`;
+  worker-unavailable fails OPEN (no payoff block).
+- `severe_loss_cap` / `confirm_loss_cap`: `isSeverePositionLossCapBreach` and
+  the `confirmLossCapBreach` fresh-observation state machine (1 ppb float
+  tolerance, 61 s anchor gap, severe 1.5× bypass). Wired in
+  `engine/cycle/position-risk-watchdog.ts`; severe fails SAFE (not severe) and
+  confirmation fails SAFE to an immediate exit (capital protection).
+- `watchdog_cache`: `shouldBypassWatchdogMarkCache` (pending streak, OOR, or
+  mark loss at/over half the effective cap). Wired in the watchdog mark refresh;
+  worker-unavailable fails SAFE to a fresh read (`bypass = true`).
+- `quote_impact`: effective base cap `min(configured, hard max)`, bounded
+  exit-settlement ceiling `clamp(exit, base, 500)` and strict `>` refusal. The
+  kernel, Lean twin and fixtures are ready; production wiring into
+  `engine/adapter/live/swaps-and-quotes.ts` waits for PR #1244 (Issue #1232) to
+  land, because that PR owns the `exitSettlementMaxImpactBps` request field and
+  cap resolution on `main`.
+
+All five groups are covered by the regenerated `small-predicates` fixture
+table, the TS replica, the Blood binary tests and the test serve shim. Keys,
+signing, tx construction/submission, RPC/TLS and SQLite stay in TypeScript.
 
 **Blood pre-alpha continuous-upgrade policy.** Blood is early pre-alpha with no
 back-compat before 1.0. Until Blood reaches `1.0` stable, always track and
@@ -286,7 +315,7 @@ but **no source change** was needed in `native/blood/`: `blood rewrite --to 0.0.
 ref/`package.lock` from `v0.0.25` to `v0.0.26`, and all 46 kernel families (their fixture
 tables) plus all 14 text renderers (TUI, scan-diag, backtest-summary, forensics,
 audit-replay, venue-paper, report, doctor, proposals, watch, status, pnl-audit, portfolio
-and companion-card) agree, with `blood check` and `blood test` (352 tests) clean and
+and companion-card) agree, with `blood check` and `blood test` (354 tests) clean and
 `blood lint` advice-only on 0.0.26. The 0.0.26 diagnostics also let `blood lint --dead` flag two unused
 copy-signal action constants (the hold/rebalance codes), which were removed; the
 `drop-batches` rewrite pass and the new stdlib surface (`NonEmptyVec`, `Option.cloned`,
@@ -2127,7 +2156,7 @@ money in whole cents. The host keeps the float indicator projection
   `report`, `portfolio`, `doctor`, `proposals`, `watch`, `status`, `pnl-audit`,
   `robinhood`, `robinhood-permissions`, `trailing-tp`, `launch-exit`,
   `small-predicates`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 352 named tests: the Lean laws for every ported kernel
+- `native/blood/kernel_tests.blood` — 354 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,

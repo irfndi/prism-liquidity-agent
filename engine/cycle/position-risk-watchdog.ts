@@ -26,6 +26,8 @@
 
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
+import { z } from "zod";
+import { runBloodKernelPrimary } from "../blood-kernels-worker.js";
 import {
   DEFAULT_WIN_REENTRY_COOLDOWN_MS,
   DEFAULT_WIN_REENTRY_MIN_NET_USD,
@@ -126,37 +128,84 @@ async function effectiveBounds(pos: PositionRecord): Promise<{
     : { lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId };
 }
 
+const cacheBypassRowSchema = z
+  .array(z.object({ family: z.literal("watchdog_cache"), name: z.string(), bypass: z.boolean() }))
+  .length(1)
+  .transform((rows) => rows[0]?.bypass ?? true);
+
+function watchdogPpb(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  const ppb = Math.round(value * 1_000_000_000);
+  return Number.isSafeInteger(ppb) ? ppb : null;
+}
+
 /**
  * Decide whether a watchdog mark read must bypass the adapter's 60 s
  * `getPositionValueUsd` cache. Calm in-range positions keep the cached mark
  * (no extra RPC); a position that is confirming a loss-cap breach, already
  * near half the effective loss cap, or out of range pays for a fresh on-chain
  * read so a cached mark cannot hide a live drawdown.
+ *
+ * Blood primary (`small-predicates` `watchdog_cache`): the host projects the
+ * mark loss fraction and effective cap to ppb (the 1e-9 float tolerance is one
+ * ppb). Worker-unavailable failure policy: fail SAFE to a fresh read
+ * (`bypass = true`) — a live drawdown must never be hidden by a stale cache.
  */
-function shouldBypassWatchdogMarkCache(
+// oxlint-disable-next-line complexity -- mark projection guards + kernel dispatch.
+async function shouldBypassWatchdogMarkCache(
   rt: LiveProgramRuntime,
   pos: PositionRecord,
   pool: PoolState,
   bounds: { readonly lowerBinId: number; readonly upperBinId: number },
-): boolean {
+): Promise<boolean> {
   const pendingStreak = lossCapStreaksFor(rt).get(pos.positionId)?.streak ?? 0;
-  if (pendingStreak > 0) return true;
-  if (
+  const oor =
     pos.outOfRangeSince != null ||
     pool.activeBinId < bounds.lowerBinId ||
-    pool.activeBinId > bounds.upperBinId
-  ) {
-    return true;
-  }
+    pool.activeBinId > bounds.upperBinId;
   const maxLossPct = resolveEffectiveMaxPositionLossPct(rt.config, pos);
-  if (!Number.isFinite(maxLossPct) || maxLossPct <= 0) return false;
+  const activeCap = Number.isFinite(maxLossPct) && maxLossPct > 0 ? watchdogPpb(maxLossPct) : null;
   const lossFraction = positionLossFraction({
     depositedUsd: pos.depositedUsd,
     currentValueUsd: pos.currentValueUsd,
     cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
     cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
   });
-  return lossFraction !== null && lossFraction >= maxLossPct * 0.5 - 1e-9;
+  const lossPpb = lossFraction === null ? null : watchdogPpb(lossFraction);
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: "small-predicates",
+    args: {
+      max_age: [],
+      fee_starved: [],
+      single_sided_oor: [],
+      per_token_cap: [],
+      session_window: [],
+      consec_loss: [],
+      risk_reward: [],
+      severe_loss_cap: [],
+      confirm_loss_cap: [],
+      watchdog_cache: [
+        {
+          name: "watchdog-cache",
+          pending_streak: pendingStreak,
+          oor,
+          loss_known: lossPpb !== null,
+          loss_ppb: lossPpb ?? 0,
+          cap_ppb: activeCap ?? 0,
+          expected_bypass: false,
+        },
+      ],
+      quote_impact: [],
+    },
+    schema: cacheBypassRowSchema,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[small-predicates] Blood watchdog_cache unavailable (${outcome.code}: ${outcome.message}) — fail-safe: bypass mark cache`,
+    );
+    return true;
+  }
+  return outcome.value;
 }
 
 function computePositionHodlUsd(pos: PositionRecord, pool: PoolState): number | null {
@@ -271,7 +320,11 @@ function refreshWatchdogMark(
       () => effectiveBounds(pos),
       () => ({ lowerBinId: pos.lowerBinId, upperBinId: pos.upperBinId }),
     );
-    const bypassCache = shouldBypassWatchdogMarkCache(rt, pos, pool, bounds);
+    const bypassCache = yield* failOpenPromise(
+      "watchdog.cache-bypass",
+      () => shouldBypassWatchdogMarkCache(rt, pos, pool, bounds),
+      () => true,
+    );
     const realMark =
       pos.positionPubKey != null && rt.adapter.getPositionValueUsd != null
         ? yield* (
@@ -489,70 +542,63 @@ function evaluateWatchdogLossCap(
   pos: PositionRecord,
   pool: PoolState,
 ): Effect.Effect<AgentDecision | null, never> {
-  const lossInput = {
-    depositedUsd: pos.depositedUsd,
-    currentValueUsd: pos.currentValueUsd,
-    cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
-    cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-    maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
-  };
-  const confirmPolls = rt.config.positionLossCapConfirmPolls ?? 1;
-  const severeBreach = isSeverePositionLossCapBreach(lossInput);
-  return failOpenPromise(
-    "watchdog.loss-cap-blood",
-    () => evaluateLossMagnitudeKernel(lossInput, { pool: pool.address }),
-    () => true,
-  ).pipe(
-    Effect.map((breached) => {
-      return decideWatchdogLossCap(rt, pos, pool, lossInput, confirmPolls, breached, severeBreach);
-    }),
-  );
-}
-
-function decideWatchdogLossCap(
-  rt: LiveProgramRuntime,
-  pos: PositionRecord,
-  pool: PoolState,
-  lossInput: PositionLossCapInput,
-  confirmPolls: number,
-  breached: boolean,
-  severeBreach: boolean,
-): AgentDecision | null {
-  // Opt-in confirmation: a breach only fires after `confirmPolls` FRESH
-  // observations (spaced past the 60 s adapter mark cache), so a cached mark
-  // replay cannot double-count itself. Default 1 = exit on this poll. A deep
-  // crash at/over 1.5× the cap bypasses confirmation entirely.
-  //
-  // Once confirmation is armed, an UNVERIFIED fallback mark (the live valuation
-  // read returned null and a HODL/deposit estimate substituted) is not
-  // evidence: it may neither advance a pending streak into an EXIT nor reset
-  // one. The severe bypass still fires (a rug never waits), and confirmPolls 1
-  // keeps its shipped immediate behavior.
-  const unverifiedFallback = confirmPolls > 1 && pos.valueMarkKnown !== true;
-  const confirmation =
-    unverifiedFallback && !severeBreach
-      ? null
-      : confirmLossCapBreach(lossCapStreaksFor(rt), pos.positionId, {
+  return Effect.gen(function* () {
+    const lossInput: PositionLossCapInput = {
+      depositedUsd: pos.depositedUsd,
+      currentValueUsd: pos.currentValueUsd,
+      cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+      cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+      maxLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
+    };
+    const confirmPolls = rt.config.positionLossCapConfirmPolls ?? 1;
+    const severeBreach = yield* failOpenPromise(
+      "watchdog.loss-cap-severe",
+      () => isSeverePositionLossCapBreach(lossInput),
+      () => false,
+    );
+    const breached = yield* failOpenPromise(
+      "watchdog.loss-cap-blood",
+      () => evaluateLossMagnitudeKernel(lossInput, { pool: pool.address }),
+      () => true,
+    );
+    // Opt-in confirmation: a breach only fires after `confirmPolls` FRESH
+    // observations (spaced past the 60 s adapter mark cache), so a cached mark
+    // replay cannot double-count itself. Default 1 = exit on this poll. A deep
+    // crash at/over 1.5× the cap bypasses confirmation entirely.
+    //
+    // Once confirmation is armed, an UNVERIFIED fallback mark (the live valuation
+    // read returned null and a HODL/deposit estimate substituted) is not
+    // evidence: it may neither advance a pending streak into an EXIT nor reset
+    // one. The severe bypass still fires (a rug never waits), and confirmPolls 1
+    // keeps its shipped immediate behavior.
+    const unverifiedFallback = confirmPolls > 1 && pos.valueMarkKnown !== true;
+    if (unverifiedFallback && !severeBreach) return null;
+    const confirmation = yield* failOpenPromise(
+      "watchdog.loss-cap-confirm",
+      () =>
+        confirmLossCapBreach(lossCapStreaksFor(rt), pos.positionId, {
           breached,
           confirmPolls,
           nowMs: Date.now(),
           severeBreach,
-        });
-  if (confirmation === null) return null;
-  if (confirmation.pending && confirmation.streak === 1) {
-    logger.info(
-      "[risk-watchdog] loss-cap breach awaiting a fresh confirming observation (past the 60 s mark cache)",
-      {
-        pool: pool.address,
-        position: pos.positionId,
-        streak: confirmation.streak,
-        confirmPolls,
-      },
+        }),
+      () => ({ fire: true, streak: 1, pending: false }),
     );
-  }
-  return confirmation.fire
-    ? watchdogExitDecision(pool.address, pos.positionId, positionLossCapReasoning(lossInput))
-    : null;
+    if (confirmation.pending && confirmation.streak === 1) {
+      logger.info(
+        "[risk-watchdog] loss-cap breach awaiting a fresh confirming observation (past the 60 s mark cache)",
+        {
+          pool: pool.address,
+          position: pos.positionId,
+          streak: confirmation.streak,
+          confirmPolls,
+        },
+      );
+    }
+    return confirmation.fire
+      ? watchdogExitDecision(pool.address, pos.positionId, positionLossCapReasoning(lossInput))
+      : null;
+  });
 }
 
 function evaluateProtectiveExit(

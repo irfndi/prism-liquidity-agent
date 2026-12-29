@@ -1172,5 +1172,686 @@
         0
       ]
     }
+  ],
+  "risk_reward": [
+    {
+      "name": "blocks-negative-asymmetry",
+      "expected_net_micro": 1000000,
+      "position_size_micro": 50000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 500000,
+      "expected_blocked": true,
+      "expected_stop_risk_micro": 5000000,
+      "expected_required_net_micro": 2500000
+    },
+    {
+      "name": "equality-passes",
+      "expected_net_micro": 2500000,
+      "position_size_micro": 50000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 500000,
+      "expected_blocked": false,
+      "expected_stop_risk_micro": 5000000,
+      "expected_required_net_micro": 2500000
+    },
+    {
+      "name": "just-below-equality-blocks",
+      "expected_net_micro": 2499999,
+      "position_size_micro": 50000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 500000,
+      "expected_blocked": true,
+      "expected_stop_risk_micro": 5000000,
+      "expected_required_net_micro": 2500000
+    },
+    {
+      "name": "negative-net-blocks",
+      "expected_net_micro": -3000000,
+      "position_size_micro": 50000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 500000,
+      "expected_blocked": true,
+      "expected_stop_risk_micro": 5000000,
+      "expected_required_net_micro": 2500000
+    },
+    {
+      "name": "inert-ratio-zero",
+      "expected_net_micro": -3000000,
+      "position_size_micro": 50000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 0,
+      "expected_blocked": false,
+      "expected_stop_risk_micro": 0,
+      "expected_required_net_micro": 0
+    },
+    {
+      "name": "inert-cap-zero",
+      "expected_net_micro": -3000000,
+      "position_size_micro": 50000000,
+      "loss_cap_ppm": 0,
+      "min_ratio_ppm": 500000,
+      "expected_blocked": false,
+      "expected_stop_risk_micro": 0,
+      "expected_required_net_micro": 0
+    },
+    {
+      "name": "inert-ticket-zero",
+      "expected_net_micro": -3000000,
+      "position_size_micro": 0,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 500000,
+      "expected_blocked": false,
+      "expected_stop_risk_micro": 0,
+      "expected_required_net_micro": 0
+    },
+    {
+      "name": "cap-clamped-at-full-loss",
+      "expected_net_micro": 0,
+      "position_size_micro": 10000000,
+      "loss_cap_ppm": 1500000,
+      "min_ratio_ppm": 1000000,
+      "expected_blocked": true,
+      "expected_stop_risk_micro": 10000000,
+      "expected_required_net_micro": 10000000
+    },
+    {
+      "name": "full-loss-equality-passes",
+      "expected_net_micro": 10000000,
+      "position_size_micro": 10000000,
+      "loss_cap_ppm": 1500000,
+      "min_ratio_ppm": 1000000,
+      "expected_blocked": false,
+      "expected_stop_risk_micro": 10000000,
+      "expected_required_net_micro": 10000000
+    },
+    {
+      "name": "high-ratio-just-below",
+      "expected_net_micro": 3999999,
+      "position_size_micro": 20000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 2000000,
+      "expected_blocked": true,
+      "expected_stop_risk_micro": 2000000,
+      "expected_required_net_micro": 4000000
+    },
+    {
+      "name": "high-ratio-at",
+      "expected_net_micro": 4000000,
+      "position_size_micro": 20000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 2000000,
+      "expected_blocked": false,
+      "expected_stop_risk_micro": 2000000,
+      "expected_required_net_micro": 4000000
+    },
+    {
+      "name": "wide-product-just-below",
+      "expected_net_micro": 299999999,
+      "position_size_micro": 2000000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 1500000,
+      "expected_blocked": true,
+      "expected_stop_risk_micro": 200000000,
+      "expected_required_net_micro": 300000000
+    },
+    {
+      "name": "wide-product-at",
+      "expected_net_micro": 300000000,
+      "position_size_micro": 2000000000,
+      "loss_cap_ppm": 100000,
+      "min_ratio_ppm": 1500000,
+      "expected_blocked": false,
+      "expected_stop_risk_micro": 200000000,
+      "expected_required_net_micro": 300000000
+    }
+  ],
+  "severe_loss_cap": [
+    {
+      "name": "at-1-5x",
+      "loss_ppb": 150000000,
+      "max_loss_ppb": 100000000,
+      "expected_severe": true
+    },
+    {
+      "name": "just-below-1-5x",
+      "loss_ppb": 149999998,
+      "max_loss_ppb": 100000000,
+      "expected_severe": false
+    },
+    {
+      "name": "within-tolerance",
+      "loss_ppb": 149999999,
+      "max_loss_ppb": 100000000,
+      "expected_severe": true
+    },
+    {
+      "name": "below-threshold",
+      "loss_ppb": 149000000,
+      "max_loss_ppb": 100000000,
+      "expected_severe": false
+    },
+    {
+      "name": "huge-loss",
+      "loss_ppb": 500000000,
+      "max_loss_ppb": 100000000,
+      "expected_severe": true
+    },
+    {
+      "name": "disabled-cap-zero",
+      "loss_ppb": 999999999,
+      "max_loss_ppb": 0,
+      "expected_severe": false
+    },
+    {
+      "name": "negative-loss",
+      "loss_ppb": -50000000,
+      "max_loss_ppb": 100000000,
+      "expected_severe": false
+    },
+    {
+      "name": "cap-clamped-full-loss",
+      "loss_ppb": 1000000000,
+      "max_loss_ppb": 1500000000,
+      "expected_severe": true
+    },
+    {
+      "name": "wide-cap-total-writeoff",
+      "loss_ppb": 1000000000,
+      "max_loss_ppb": 900000000,
+      "expected_severe": true
+    },
+    {
+      "name": "half-cap-severe-at",
+      "loss_ppb": 750000000,
+      "max_loss_ppb": 500000000,
+      "expected_severe": true
+    },
+    {
+      "name": "half-cap-just-below",
+      "loss_ppb": 749999998,
+      "max_loss_ppb": 500000000,
+      "expected_severe": false
+    },
+    {
+      "name": "half-cap-tolerance",
+      "loss_ppb": 749999999,
+      "max_loss_ppb": 500000000,
+      "expected_severe": true
+    }
+  ],
+  "confirm_loss_cap": [
+    {
+      "name": "immediate-single-poll",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 1,
+      "prior_known": false,
+      "prior_streak": 0,
+      "prior_last_counted_ms": 0,
+      "now_ms": 0,
+      "min_interval_ms": 61000,
+      "expected_fire": true,
+      "expected_streak": 1,
+      "expected_pending": false,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 0
+    },
+    {
+      "name": "healthy-clears",
+      "breached": false,
+      "severe_breach": false,
+      "required_polls": 2,
+      "prior_known": true,
+      "prior_streak": 1,
+      "prior_last_counted_ms": 0,
+      "now_ms": 30000,
+      "min_interval_ms": 61000,
+      "expected_fire": false,
+      "expected_streak": 0,
+      "expected_pending": false,
+      "expected_next_known": false,
+      "expected_next_last_counted_ms": 0
+    },
+    {
+      "name": "first-breach-pending",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 2,
+      "prior_known": false,
+      "prior_streak": 0,
+      "prior_last_counted_ms": 0,
+      "now_ms": 0,
+      "min_interval_ms": 61000,
+      "expected_fire": false,
+      "expected_streak": 1,
+      "expected_pending": true,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 0
+    },
+    {
+      "name": "cached-replay-keeps-anchor",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 2,
+      "prior_known": true,
+      "prior_streak": 1,
+      "prior_last_counted_ms": 0,
+      "now_ms": 30000,
+      "min_interval_ms": 61000,
+      "expected_fire": false,
+      "expected_streak": 1,
+      "expected_pending": true,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 0
+    },
+    {
+      "name": "fresh-at-61s-confirms",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 2,
+      "prior_known": true,
+      "prior_streak": 1,
+      "prior_last_counted_ms": 0,
+      "now_ms": 61000,
+      "min_interval_ms": 61000,
+      "expected_fire": true,
+      "expected_streak": 2,
+      "expected_pending": false,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 61000
+    },
+    {
+      "name": "cached-at-60-999ms",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 2,
+      "prior_known": true,
+      "prior_streak": 1,
+      "prior_last_counted_ms": 0,
+      "now_ms": 60999,
+      "min_interval_ms": 61000,
+      "expected_fire": false,
+      "expected_streak": 1,
+      "expected_pending": true,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 0
+    },
+    {
+      "name": "required-3-progresses",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 3,
+      "prior_known": true,
+      "prior_streak": 2,
+      "prior_last_counted_ms": 61000,
+      "now_ms": 122000,
+      "min_interval_ms": 61000,
+      "expected_fire": true,
+      "expected_streak": 3,
+      "expected_pending": false,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 122000
+    },
+    {
+      "name": "streak-capped-at-required",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 3,
+      "prior_known": true,
+      "prior_streak": 3,
+      "prior_last_counted_ms": 0,
+      "now_ms": 61000,
+      "min_interval_ms": 61000,
+      "expected_fire": true,
+      "expected_streak": 3,
+      "expected_pending": false,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 61000
+    },
+    {
+      "name": "severe-bypass",
+      "breached": true,
+      "severe_breach": true,
+      "required_polls": 5,
+      "prior_known": false,
+      "prior_streak": 0,
+      "prior_last_counted_ms": 0,
+      "now_ms": 0,
+      "min_interval_ms": 61000,
+      "expected_fire": true,
+      "expected_streak": 1,
+      "expected_pending": false,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 0
+    },
+    {
+      "name": "severe-without-breach",
+      "breached": false,
+      "severe_breach": true,
+      "required_polls": 5,
+      "prior_known": false,
+      "prior_streak": 0,
+      "prior_last_counted_ms": 0,
+      "now_ms": 0,
+      "min_interval_ms": 61000,
+      "expected_fire": true,
+      "expected_streak": 1,
+      "expected_pending": false,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 0
+    },
+    {
+      "name": "injected-zero-interval",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 2,
+      "prior_known": true,
+      "prior_streak": 1,
+      "prior_last_counted_ms": 0,
+      "now_ms": 0,
+      "min_interval_ms": 0,
+      "expected_fire": true,
+      "expected_streak": 2,
+      "expected_pending": false,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 0
+    },
+    {
+      "name": "clock-anomaly-keeps-anchor",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 2,
+      "prior_known": true,
+      "prior_streak": 1,
+      "prior_last_counted_ms": 1000,
+      "now_ms": 500,
+      "min_interval_ms": 0,
+      "expected_fire": false,
+      "expected_streak": 1,
+      "expected_pending": true,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 1000
+    },
+    {
+      "name": "required-zero-is-immediate",
+      "breached": true,
+      "severe_breach": false,
+      "required_polls": 0,
+      "prior_known": false,
+      "prior_streak": 0,
+      "prior_last_counted_ms": 0,
+      "now_ms": 0,
+      "min_interval_ms": 61000,
+      "expected_fire": true,
+      "expected_streak": 1,
+      "expected_pending": false,
+      "expected_next_known": true,
+      "expected_next_last_counted_ms": 0
+    }
+  ],
+  "watchdog_cache": [
+    {
+      "name": "half-cap-bypasses",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": 50000000,
+      "cap_ppb": 100000000,
+      "expected_bypass": true
+    },
+    {
+      "name": "just-below-half",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": 49999998,
+      "cap_ppb": 100000000,
+      "expected_bypass": false
+    },
+    {
+      "name": "within-tolerance",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": 49999999,
+      "cap_ppb": 100000000,
+      "expected_bypass": true
+    },
+    {
+      "name": "above-half",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": 60000000,
+      "cap_ppb": 100000000,
+      "expected_bypass": true
+    },
+    {
+      "name": "pending-streak-forces",
+      "pending_streak": 1,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": 0,
+      "cap_ppb": 100000000,
+      "expected_bypass": true
+    },
+    {
+      "name": "oor-forces",
+      "pending_streak": 0,
+      "oor": true,
+      "loss_known": true,
+      "loss_ppb": 0,
+      "cap_ppb": 100000000,
+      "expected_bypass": true
+    },
+    {
+      "name": "pending-and-oor",
+      "pending_streak": 2,
+      "oor": true,
+      "loss_known": true,
+      "loss_ppb": 0,
+      "cap_ppb": 100000000,
+      "expected_bypass": true
+    },
+    {
+      "name": "cap-zero",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": 900000000,
+      "cap_ppb": 0,
+      "expected_bypass": false
+    },
+    {
+      "name": "loss-unknown",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": false,
+      "loss_ppb": 50000000,
+      "cap_ppb": 100000000,
+      "expected_bypass": false
+    },
+    {
+      "name": "negative-loss",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": -10000000,
+      "cap_ppb": 100000000,
+      "expected_bypass": false
+    },
+    {
+      "name": "tiny-odd-cap-at-zero",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": 0,
+      "cap_ppb": 1,
+      "expected_bypass": true
+    },
+    {
+      "name": "tiny-odd-cap-negative",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": -1,
+      "cap_ppb": 1,
+      "expected_bypass": false
+    },
+    {
+      "name": "large-drawdown",
+      "pending_streak": 0,
+      "oor": false,
+      "loss_known": true,
+      "loss_ppb": 900000000,
+      "cap_ppb": 100000000,
+      "expected_bypass": true
+    }
+  ],
+  "quote_impact": [
+    {
+      "name": "at-hard-cap-passes",
+      "configured_bps": 100,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 0,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 100,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 100,
+      "expected_rejects": false,
+      "expected_exit_rejects": false
+    },
+    {
+      "name": "above-hard-cap-rejects",
+      "configured_bps": 100,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 0,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 101,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 100,
+      "expected_rejects": true,
+      "expected_exit_rejects": true
+    },
+    {
+      "name": "configured-lower-cap",
+      "configured_bps": 50,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 0,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 51,
+      "expected_base_cap_bps": 50,
+      "expected_exit_cap_bps": 50,
+      "expected_rejects": true,
+      "expected_exit_rejects": true
+    },
+    {
+      "name": "configured-lower-at-cap",
+      "configured_bps": 50,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 0,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 50,
+      "expected_base_cap_bps": 50,
+      "expected_exit_cap_bps": 50,
+      "expected_rejects": false,
+      "expected_exit_rejects": false
+    },
+    {
+      "name": "exit-ceiling-raises-exit-only",
+      "configured_bps": 100,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 300,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 101,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 300,
+      "expected_rejects": true,
+      "expected_exit_rejects": false
+    },
+    {
+      "name": "exit-ceiling-at-ceiling",
+      "configured_bps": 100,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 300,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 300,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 300,
+      "expected_rejects": true,
+      "expected_exit_rejects": false
+    },
+    {
+      "name": "exit-ceiling-above-ceiling",
+      "configured_bps": 100,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 300,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 301,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 300,
+      "expected_rejects": true,
+      "expected_exit_rejects": true
+    },
+    {
+      "name": "exit-ceiling-clamped-at-500",
+      "configured_bps": 100,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 600,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 501,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 500,
+      "expected_rejects": true,
+      "expected_exit_rejects": true
+    },
+    {
+      "name": "exit-ceiling-clamped-at-500-edge",
+      "configured_bps": 100,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 600,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 500,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 500,
+      "expected_rejects": true,
+      "expected_exit_rejects": false
+    },
+    {
+      "name": "exit-below-configured-keeps-base",
+      "configured_bps": 100,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 50,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 101,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 100,
+      "expected_rejects": true,
+      "expected_exit_rejects": true
+    },
+    {
+      "name": "configured-above-hard-max",
+      "configured_bps": 150,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 0,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 101,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 100,
+      "expected_rejects": true,
+      "expected_exit_rejects": true
+    },
+    {
+      "name": "exit-matches-base-when-hard-cap-lower",
+      "configured_bps": 150,
+      "hard_max_bps": 100,
+      "exit_settlement_max_bps": 350,
+      "exit_hard_max_bps": 500,
+      "price_impact_bps": 351,
+      "expected_base_cap_bps": 100,
+      "expected_exit_cap_bps": 350,
+      "expected_rejects": true,
+      "expected_exit_rejects": true
+    }
   ]
 }

@@ -238,6 +238,11 @@ async function runConsecLossKernel(
         expected_latest_loss_closed_at_ms: 0,
         expected_counted_indices: [],
       })),
+      risk_reward: [],
+      severe_loss_cap: [],
+      confirm_loss_cap: [],
+      watchdog_cache: [],
+      quote_impact: [],
     },
     schema: consecRowSchema.transform((rows) =>
       rows.map((row) => ({

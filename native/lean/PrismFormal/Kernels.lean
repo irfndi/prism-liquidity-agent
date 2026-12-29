@@ -3219,6 +3219,100 @@ def consec_loss_trip
   decide (0 < max_losses) &&
     decide (max_losses ≤ consec_loss_streak min_loss_micro min_loss_pct_ppm observations)
 
+/-- Asymmetric payoff gate: active ratio/cap/ticket, blocked when the expected
+net cannot cover `ratio × positionSize × min(cap, 1)`. Mirrors Blood
+`risk_reward_blocked`. -/
+def risk_reward_blocked
+    (expected_net_micro : Int)
+    (position_size_micro loss_cap_ppm min_ratio_ppm : Nat) : Bool :=
+  if min_ratio_ppm == 0 || loss_cap_ppm == 0 || position_size_micro == 0 then false
+  else
+    decide (expected_net_micro * (1000000000000 : Int) <
+      Int.ofNat (position_size_micro * min loss_cap_ppm 1000000 * min_ratio_ppm))
+
+/-- Stop risk in micro-USD for an ACTIVE payoff gate (0 when inactive). Mirrors
+Blood `risk_reward_stop_risk_micro`. -/
+def risk_reward_stop_risk_micro
+    (position_size_micro loss_cap_ppm min_ratio_ppm : Nat) : Nat :=
+  if min_ratio_ppm == 0 || loss_cap_ppm == 0 || position_size_micro == 0 then 0
+  else (position_size_micro * min loss_cap_ppm 1000000) / 1000000
+
+/-- Required expected net in micro-USD for an ACTIVE payoff gate. Mirrors Blood
+`risk_reward_required_net_micro`. -/
+def risk_reward_required_net_micro
+    (position_size_micro loss_cap_ppm min_ratio_ppm : Nat) : Nat :=
+  let stop := risk_reward_stop_risk_micro position_size_micro loss_cap_ppm min_ratio_ppm
+  if stop == 0 then 0 else (stop * min_ratio_ppm) / 1000000
+
+/-- Extreme-crash bypass: mark loss at/over 1.5× the effective cap (clamped to
+a full loss), with the 1 ppb tolerance. Mirrors Blood `severe_loss_cap_breach`. -/
+def severe_loss_cap_breach (loss_ppb : Int) (max_loss_ppb : Nat) : Bool :=
+  if max_loss_ppb == 0 then false
+  else
+    let cap := min max_loss_ppb 1000000000
+    let threshold2 := min (cap * 3) 2000000000
+    decide (Int.ofNat threshold2 ≤ loss_ppb * 2 + 2)
+
+structure LossCapConfirmation where
+  fire : Bool
+  streak : Nat
+  pending : Bool
+  next_known : Bool
+  next_last_counted_ms : Int
+
+/-- Fresh-observation loss-cap confirmation step. Mirrors Blood
+`confirm_loss_cap`. -/
+def confirm_loss_cap
+    (breached severe_breach : Bool) (required_polls prior_streak : Nat)
+    (prior_known : Bool)
+    (prior_last_counted_ms now_ms min_interval_ms : Int) : LossCapConfirmation :=
+  if !breached && !severe_breach then
+    ⟨false, 0, false, false, 0⟩
+  else
+    let required := if required_polls == 0 then 1 else required_polls
+    let fresh :=
+      if !prior_known then true
+      else if now_ms < prior_last_counted_ms then false
+      else decide (min_interval_ms ≤ now_ms - prior_last_counted_ms)
+    let prior_count := if prior_known then prior_streak else 0
+    let streak :=
+      if fresh then min required (prior_count + 1)
+      else max 1 prior_count
+    let next_last :=
+      if fresh then now_ms
+      else if prior_known then prior_last_counted_ms
+      else now_ms
+    let fire := severe_breach || required ≤ 1 || required ≤ streak
+    ⟨fire, streak, !fire, true, next_last⟩
+
+/-- Watchdog mark-cache bypass: pending confirmation, out-of-range, or a mark
+loss at/over half the effective cap (1 ppb tolerance). Mirrors Blood
+`watchdog_cache_bypass`. -/
+def watchdog_cache_bypass
+    (pending_streak : Nat) (oor loss_known : Bool)
+    (loss_ppb : Int) (cap_ppb : Nat) : Bool :=
+  if pending_streak > 0 || oor then true
+  else if cap_ppb == 0 || !loss_known then false
+  else decide (Int.ofNat cap_ppb ≤ loss_ppb * 2 + 2)
+
+/-- Effective base execution impact cap: configured bounded by the hard max.
+Mirrors Blood `quote_impact_base_cap_bps`. -/
+def quote_impact_base_cap_bps (configured_bps hard_max_bps : Nat) : Nat :=
+  min configured_bps hard_max_bps
+
+/-- Effective impact cap: base cap, or the bounded exit-settlement ceiling
+(0 = off). Mirrors Blood `quote_impact_cap_bps`. -/
+def quote_impact_cap_bps
+    (configured_bps hard_max_bps exit_settlement_max_bps exit_hard_max_bps : Nat) : Nat :=
+  let base := quote_impact_base_cap_bps configured_bps hard_max_bps
+  if exit_settlement_max_bps == 0 then base
+  else max base (min exit_settlement_max_bps exit_hard_max_bps)
+
+/-- Quote impact refusal is strictly above the effective cap. Mirrors Blood
+`quote_impact_exceeds`. -/
+def quote_impact_exceeds (price_impact_bps cap_bps : Nat) : Bool :=
+  decide (cap_bps < price_impact_bps)
+
 /-! ## Route intermediate spend authorization (cumulative)
 
 `engine/swap-tx-verify.ts` bounds a wallet transfer of a quote-declared route

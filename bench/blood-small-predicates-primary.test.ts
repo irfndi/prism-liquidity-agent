@@ -12,6 +12,12 @@ import {
   consecutiveLossStreaksByPool,
   findConsecutiveLossTrips,
 } from "../engine/pool-pnl-kill-switch.js";
+import {
+  confirmLossCapBreach,
+  evaluateRiskRewardPayoff,
+  isSeverePositionLossCapBreach,
+  type LossCapBreachState,
+} from "../engine/position-loss-cap.js";
 
 const MISSING_BIN_ENV = {
   ...process.env,
@@ -222,5 +228,79 @@ describe("small-predicates Blood primary", () => {
         deps,
       ),
     ).toBeNull();
+  });
+
+  it("ports the payoff-ratio, severe-breach and confirmation guards to Blood", async () => {
+    const blocked = await evaluateRiskRewardPayoff({
+      expectedNetUsd: 1,
+      positionSizeUsd: 50,
+      effectiveLossCapPct: 0.1,
+      minRiskRewardRatio: 0.5,
+    });
+    expect(blocked).toEqual({ blocked: true, stopRiskUsd: 5, requiredNetUsd: 2.5 });
+    expect(
+      await evaluateRiskRewardPayoff({
+        expectedNetUsd: 2.5,
+        positionSizeUsd: 50,
+        effectiveLossCapPct: 0.1,
+        minRiskRewardRatio: 0.5,
+      }),
+    ).toEqual({ blocked: false });
+
+    const base = {
+      depositedUsd: 1_000,
+      cumulativeFeesClaimedUsd: 0,
+      cumulativeRewardsClaimedUsd: 0,
+      maxLossPct: 0.1,
+    } as const;
+    expect(await isSeverePositionLossCapBreach({ ...base, currentValueUsd: 851 })).toBe(false);
+    expect(await isSeverePositionLossCapBreach({ ...base, currentValueUsd: 850 })).toBe(true);
+
+    const streaks = new Map<string, LossCapBreachState>();
+    expect(
+      await confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 0 }),
+    ).toEqual({ fire: false, streak: 1, pending: true });
+    expect(
+      await confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 30_000 }),
+    ).toEqual({ fire: false, streak: 1, pending: true });
+    expect(streaks.get("p")).toEqual({ streak: 1, lastCountedAtMs: 0 });
+    expect(
+      await confirmLossCapBreach(streaks, "p", { breached: true, confirmPolls: 2, nowMs: 61_000 }),
+    ).toEqual({ fire: true, streak: 2, pending: false });
+  });
+
+  it("applies fail-safe policies for the guard kernels when the worker is absent", async () => {
+    const deps = { env: MISSING_BIN_ENV };
+    expect(
+      await evaluateRiskRewardPayoff(
+        {
+          expectedNetUsd: 1,
+          positionSizeUsd: 50,
+          effectiveLossCapPct: 0.1,
+          minRiskRewardRatio: 0.5,
+        },
+        deps,
+      ),
+    ).toEqual({ blocked: false });
+    expect(
+      await isSeverePositionLossCapBreach(
+        {
+          depositedUsd: 1_000,
+          currentValueUsd: 800,
+          cumulativeFeesClaimedUsd: 0,
+          cumulativeRewardsClaimedUsd: 0,
+          maxLossPct: 0.1,
+        },
+        deps,
+      ),
+    ).toBe(false);
+    expect(
+      await confirmLossCapBreach(
+        new Map(),
+        "p",
+        { breached: true, confirmPolls: 2, nowMs: 0 },
+        deps,
+      ),
+    ).toEqual({ fire: true, streak: 1, pending: false });
   });
 });
