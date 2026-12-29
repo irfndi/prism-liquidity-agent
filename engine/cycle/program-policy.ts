@@ -12,7 +12,8 @@ import { PositionRecord } from "../db-service.js";
 import { type DepegLiquiditySignals } from "../depeg-liquidity-detector.js";
 import { isEntryFundingConditionError } from "../entry-backoff.js";
 import { entryPercentageCeilingUsdKernel } from "../blood-entry-kernels.js";
-import { dynamicMaxEntrySizeUsd, dynamicMinEntrySizeUsd } from "../entry-sizing.js";
+import { maxEntrySizeUsdKernel } from "../blood-ticket-cap-kernels.js";
+import { dynamicMinEntrySizeUsd } from "../entry-sizing.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { feeDensityPpmPerDay, type ExitCooldownTrigger } from "../cooldown.js";
 import { taggedExitReason } from "../exit-reason.js";
@@ -796,7 +797,7 @@ export function capEntrySizeToPercentageCeiling(
 /** Diagnostic suffix appended when a skipped min-ticket ENTER is caused by
  * an unreachable configured entry cap at the current equity. Never mutates or
  * loosens the gate. */
-export function minTicketCapDetail(
+export async function minTicketCapDetail(
   config: Pick<
     AppConfig,
     | "maxEntrySizeUsd"
@@ -807,7 +808,7 @@ export function minTicketCapDetail(
     | "minEntrySizePct"
   >,
   equityUsd: number,
-): string {
+): Promise<string> {
   const conflict = diagnoseMinTicketCap({
     entrySizeFloorUsd: config.entrySizeFloorUsd,
     minEntrySizeUsd: dynamicMinEntrySizeUsd({
@@ -815,7 +816,7 @@ export function minTicketCapDetail(
       minEntrySizeUsd: config.minEntrySizeUsd,
       minEntrySizePct: config.minEntrySizePct,
     }),
-    maxEntrySizeUsd: dynamicMaxEntrySizeUsd({
+    maxEntrySizeUsd: await maxEntrySizeUsdKernel({
       equityUsd,
       maxEntrySizeUsd: config.maxEntrySizeUsd,
       maxEntrySizePct: config.maxEntrySizePct,

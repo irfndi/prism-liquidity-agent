@@ -1337,41 +1337,48 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
     pool: PoolState,
   ): Effect.Effect<ReadonlyArray<AgentDecision> | null, never> {
     if (rt.config.holderClusterScreeningEnabled !== true) return Effect.succeed(null);
-    const lane = rt.launchScanPools.has(poolAddress)
-      ? "launch"
-      : rt.marketScanPools.has(poolAddress)
-        ? "market"
-        : undefined;
-    const rugcheckBaseUrl =
-      rt.config.rugcheckApiUrl !== undefined && rt.config.rugcheckApiUrl.length > 0
-        ? rt.config.rugcheckApiUrl
-        : undefined;
-    return Effect.tryPromise(() =>
-      evaluateHolderClusterGate({
-        config: holderClusterGateConfig(rt.config),
-        pool: {
-          tokenX: pool.tokenX,
-          tokenY: pool.tokenY,
-          tokenXSymbol: pool.tokenXSymbol,
-          tokenYSymbol: pool.tokenYSymbol,
-          tvlUsd: pool.tvlUsd,
-          marketCapUsd: holderClusterMarketCapUsd(poolAddress, pool),
-        },
-        stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
-        ticketUsd: rt.maxEntrySizeUsdFor(rt.currentEquityUsd()),
-        lane,
-        rugcheckBaseUrl,
-      }),
-    ).pipe(
-      Effect.catch((err) => {
-        logger.warn("Holder-cluster gate failed — screening fails open", {
-          pool: poolAddress,
-          err: String(err),
-        });
-        return Effect.succeed(null);
-      }),
-      Effect.flatMap((gate) => rt.recordHolderClusterRejection(poolAddress, cycleId, gate)),
-    );
+    return Effect.gen(function* () {
+      const lane = rt.launchScanPools.has(poolAddress)
+        ? "launch"
+        : rt.marketScanPools.has(poolAddress)
+          ? "market"
+          : undefined;
+      const rugcheckBaseUrl =
+        rt.config.rugcheckApiUrl !== undefined && rt.config.rugcheckApiUrl.length > 0
+          ? rt.config.rugcheckApiUrl
+          : undefined;
+      const ticketUsd = yield* failOpenPromise(
+        "cycle.entry-cap-blood",
+        () => rt.maxEntrySizeUsdFor(rt.currentEquityUsd()),
+        () => rt.config.maxEntrySizeUsd,
+      );
+      return yield* Effect.tryPromise(() =>
+        evaluateHolderClusterGate({
+          config: holderClusterGateConfig(rt.config),
+          pool: {
+            tokenX: pool.tokenX,
+            tokenY: pool.tokenY,
+            tokenXSymbol: pool.tokenXSymbol,
+            tokenYSymbol: pool.tokenYSymbol,
+            tvlUsd: pool.tvlUsd,
+            marketCapUsd: holderClusterMarketCapUsd(poolAddress, pool),
+          },
+          stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
+          ticketUsd,
+          lane,
+          rugcheckBaseUrl,
+        }),
+      ).pipe(
+        Effect.catch((err) => {
+          logger.warn("Holder-cluster gate failed — screening fails open", {
+            pool: poolAddress,
+            err: String(err),
+          });
+          return Effect.succeed(null);
+        }),
+        Effect.flatMap((gate) => rt.recordHolderClusterRejection(poolAddress, cycleId, gate)),
+      );
+    });
   }
   function recordHolderClusterRejection(
     poolAddress: string,

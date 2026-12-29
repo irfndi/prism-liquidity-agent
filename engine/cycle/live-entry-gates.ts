@@ -3,6 +3,7 @@
  * fallen-angel ENTER and enter quality gates extracted from program.ts.
  */
 
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { evaluateChurnGuard, utcDayStart } from "../churn-guard.js";
 import {
   checkUtcSessionWindow,
@@ -10,6 +11,7 @@ import {
   formatUtcSessionWindow,
 } from "../entry-session-gate.js";
 import { computeEntrySizeUsd, resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
+import { activeDepthCapUsdKernel } from "../blood-policy-gates.js";
 import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
@@ -55,7 +57,6 @@ import {
 } from "./decide-pool.js";
 import { resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
-import { hasMeasuredFees } from "../types.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import {
   resolveSolBidBand,
@@ -826,6 +827,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
   }
   function evaluateFallenAngelEnter(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
+    // oxlint-disable-next-line complexity -- fallen-angel gate chain + Blood kernel projections.
     return Effect.gen(function* () {
       const faSignal = currentFallenAngelSignal();
       if (faSignal === null) return false;
@@ -845,20 +847,35 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
         entrySizeActiveBinDepthFraction > 0
           ? yield* resolveActiveBandDepthUsd(rt, frame, frame.rangeHalfWidth)
           : null;
+      const depthCapUsd =
+        activeBandDepthUsd !== null && entrySizeActiveBinDepthFraction > 0
+          ? yield* failOpenPromise(
+              "cycle.active-depth-cap-blood",
+              () =>
+                activeDepthCapUsdKernel(
+                  activeBandDepthUsd,
+                  Math.round(entrySizeActiveBinDepthFraction * 10_000),
+                ),
+              () => null,
+            )
+          : null;
       const lpSizingCaps = resolveLpEntrySizingCaps({
         config: rt.config,
         equityUsd: frame.portfolioValueUsd,
         kellyInputs: frame.cycle.kellySizeInputs ?? null,
       });
+      const ticketCapUsd = yield* failOpenPromise(
+        "cycle.entry-cap-blood",
+        () => rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
+        () => rt.config.maxEntrySizeUsd,
+      );
       const faProposedSizeUsd = computeEntrySizeUsd({
         walletBalanceUsd: frame.walletBalanceUsd,
         tvlUsd: frame.pool.tvlUsd,
-        maxSizeUsd: rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
+        maxSizeUsd: depthCapUsd === null ? ticketCapUsd : Math.min(ticketCapUsd, depthCapUsd),
         floorUsd: rt.entryFloorUsd(),
         walletFraction: rt.config.entrySizeWalletFraction,
         tvlFraction: rt.config.entrySizeTvlFraction,
-        activeBandDepthUsd,
-        entrySizeActiveBinDepthFraction,
         riskBudget: lpSizingCaps.riskBudget,
         fractionalKelly: lpSizingCaps.fractionalKelly,
       });
@@ -1342,7 +1359,7 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       // logged now and a floor is set only from forward data. Measured
       // (datapi) fees only; unusable inputs fail open.
       function feeVolatilityInput(): FeeVolatilityInput | null {
-        if (!hasMeasuredFees(frame.metrics)) return null;
+        if (!feesMeasuredOf(frame.metrics)) return null;
         const tvlUsd = frame.pool.tvlUsd;
         return {
           binIds: frame.recentBins,

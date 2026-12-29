@@ -15,6 +15,7 @@
  */
 import type { EntryDepositMode, EntrySingleSidedSide } from "./types.js";
 import { fundedBoundsKernel } from "./blood-entry-kernels.js";
+import { entryRangeCompatibleKernel, type PolicyGateKernelDeps } from "./blood-policy-gates.js";
 
 /**
  * Hard ceiling on total position width (bins), independent of every other
@@ -102,56 +103,57 @@ function supported(input: EntryRangeSupportInput, allowedBins: number): EntryRan
   };
 }
 
-function forcedYSupport(input: EntryRangeSupportInput): EntryRangeSupport {
-  if (input.depositXAtomic !== 0n || input.depositYAtomic <= 0n) {
-    return fail("forced single-sided-Y requires positive Y and zero X deposit");
-  }
-  if (!(input.upperBinId < input.activeBinId)) {
-    return fail(
-      `forced single-sided-Y range ${input.lowerBinId}..${input.upperBinId} must sit strictly below active bin ${input.activeBinId} (bins below market hold Y)`,
-    );
-  }
-  return supported(input, input.activeBinId - input.upperBinId - 1);
+interface EntryRangeMode {
+  readonly mode: number;
+  readonly allowedBins: (input: EntryRangeSupportInput) => number;
+  readonly incompatibilityReason: (input: EntryRangeSupportInput) => string;
 }
 
-function forcedXSupport(input: EntryRangeSupportInput): EntryRangeSupport {
-  if (input.depositYAtomic !== 0n || input.depositXAtomic <= 0n) {
-    return fail("forced single-sided-X requires positive X and zero Y deposit");
+// oxlint-disable-next-line complexity -- five deposit-mode projections.
+function entryRangeMode(input: EntryRangeSupportInput): EntryRangeMode | null {
+  if (input.forcedSide === "y") {
+    if (input.depositXAtomic !== 0n || input.depositYAtomic <= 0n) return null;
+    return {
+      mode: 1,
+      allowedBins: (i) => i.activeBinId - i.upperBinId - 1,
+      incompatibilityReason: (i) =>
+        `forced single-sided-Y range ${i.lowerBinId}..${i.upperBinId} must sit strictly below active bin ${i.activeBinId} (bins below market hold Y)`,
+    };
   }
-  if (!(input.activeBinId < input.lowerBinId)) {
-    return fail(
-      `forced single-sided-X range ${input.lowerBinId}..${input.upperBinId} must sit strictly above active bin ${input.activeBinId} (bins above market hold X)`,
-    );
+  if (input.forcedSide === "x") {
+    if (input.depositYAtomic !== 0n || input.depositXAtomic <= 0n) return null;
+    return {
+      mode: 2,
+      allowedBins: (i) => i.lowerBinId - i.activeBinId - 1,
+      incompatibilityReason: (i) =>
+        `forced single-sided-X range ${i.lowerBinId}..${i.upperBinId} must sit strictly above active bin ${i.activeBinId} (bins above market hold X)`,
+    };
   }
-  return supported(input, input.lowerBinId - input.activeBinId - 1);
-}
-
-function twoSidedSupport(input: EntryRangeSupportInput): EntryRangeSupport {
-  const { activeBinId, lowerBinId, upperBinId } = input;
-  if (!(lowerBinId < activeBinId && activeBinId < upperBinId)) {
-    return fail(
-      `two-sided range ${lowerBinId}..${upperBinId} must contain active bin ${activeBinId} strictly`,
-    );
+  if (input.depositXAtomic > 0n && input.depositYAtomic > 0n) {
+    return {
+      mode: 0,
+      allowedBins: (i) => Math.min(i.activeBinId - i.lowerBinId, i.upperBinId - i.activeBinId) - 1,
+      incompatibilityReason: (i) =>
+        `two-sided range ${i.lowerBinId}..${i.upperBinId} must contain active bin ${i.activeBinId} strictly`,
+    };
   }
-  return supported(input, Math.min(activeBinId - lowerBinId, upperBinId - activeBinId) - 1);
-}
-
-function singleSidedXSupport(input: EntryRangeSupportInput): EntryRangeSupport {
-  if (!(input.activeBinId < input.upperBinId)) {
-    return fail(
-      `single-sided-X range ${input.lowerBinId}..${input.upperBinId} needs active bin ${input.activeBinId} below its upper bin`,
-    );
+  if (input.depositXAtomic > 0n) {
+    return {
+      mode: 4,
+      allowedBins: (i) => i.upperBinId - i.activeBinId - 1,
+      incompatibilityReason: (i) =>
+        `single-sided-X range ${i.lowerBinId}..${i.upperBinId} needs active bin ${i.activeBinId} below its upper bin`,
+    };
   }
-  return supported(input, input.upperBinId - input.activeBinId - 1);
-}
-
-function singleSidedYSupport(input: EntryRangeSupportInput): EntryRangeSupport {
-  if (!(input.activeBinId > input.lowerBinId)) {
-    return fail(
-      `single-sided-Y range ${input.lowerBinId}..${input.upperBinId} needs active bin ${input.activeBinId} above its lower bin`,
-    );
+  if (input.depositYAtomic > 0n) {
+    return {
+      mode: 3,
+      allowedBins: (i) => i.activeBinId - i.lowerBinId - 1,
+      incompatibilityReason: (i) =>
+        `single-sided-Y range ${i.lowerBinId}..${i.upperBinId} needs active bin ${i.activeBinId} above its lower bin`,
+    };
   }
-  return supported(input, input.activeBinId - input.lowerBinId - 1);
+  return null;
 }
 
 /**
@@ -161,18 +163,46 @@ function singleSidedYSupport(input: EntryRangeSupportInput): EntryRangeSupport {
  *
  * Leg orientation in DLMM: bins ABOVE the active bin accept token X; bins
  * BELOW the active bin accept token Y. A forced dip band must therefore sit
- * wholly below the active bin for "y" (or wholly above it for "x").
+ * wholly below the active bin for "y" (or wholly above it for "x"). The
+ * side-orientation predicate is the Blood `policy-guards`
+ * `entry_range_compatible` kernel; the empty-bin margin (`allowedBins`) and
+ * deposit-leg validation stay host-side. Failure policy: fail CLOSED when the
+ * kernel is unavailable (never broadcast a zero-fill deposit).
  */
-export function resolveEntryRangeSupport(input: EntryRangeSupportInput): EntryRangeSupport {
+// oxlint-disable-next-line complexity -- deposit validation + kernel dispatch + margin check.
+export async function resolveEntryRangeSupportKernel(
+  input: EntryRangeSupportInput,
+  deps: PolicyGateKernelDeps = {},
+): Promise<EntryRangeSupport> {
   if (input.depositXAtomic < 0n || input.depositYAtomic < 0n) {
     return fail("negative deposit amount");
   }
-  if (input.forcedSide === "y") return forcedYSupport(input);
-  if (input.forcedSide === "x") return forcedXSupport(input);
-  if (input.depositXAtomic > 0n && input.depositYAtomic > 0n) return twoSidedSupport(input);
-  if (input.depositXAtomic > 0n) return singleSidedXSupport(input);
-  if (input.depositYAtomic > 0n) return singleSidedYSupport(input);
-  return fail("deposit is zero on both legs");
+  if (input.forcedSide === "y" && (input.depositXAtomic !== 0n || input.depositYAtomic <= 0n)) {
+    return fail("forced single-sided-Y requires positive Y and zero X deposit");
+  }
+  if (input.forcedSide === "x" && (input.depositYAtomic !== 0n || input.depositXAtomic <= 0n)) {
+    return fail("forced single-sided-X requires positive X and zero Y deposit");
+  }
+  const mode = entryRangeMode(input);
+  if (mode === null) return fail("deposit is zero on both legs");
+  if (
+    !finiteInt(input.activeBinId) ||
+    !finiteInt(input.lowerBinId) ||
+    !finiteInt(input.upperBinId)
+  ) {
+    return fail("non-integer bin ids");
+  }
+  const compatible = await entryRangeCompatibleKernel(
+    {
+      mode: mode.mode,
+      activeBinId: input.activeBinId,
+      lowerBinId: input.lowerBinId,
+      upperBinId: input.upperBinId,
+    },
+    deps,
+  );
+  if (!compatible) return fail(mode.incompatibilityReason(input));
+  return supported(input, mode.allowedBins(input));
 }
 
 /**

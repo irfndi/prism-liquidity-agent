@@ -499,11 +499,12 @@ const strategyGuardRowSchema = z
 
 function strategyGuardArgs(overrides: {
   readonly drift?: JsonValue;
+  readonly feeKnown?: JsonValue;
   readonly accrual?: JsonValue;
 }): JsonValue {
   return {
     drift: overrides.drift ?? [],
-    fee_known: [],
+    fee_known: overrides.feeKnown ?? [],
     accrual: overrides.accrual ?? [],
   };
 }
@@ -593,6 +594,38 @@ export async function paperFeeAccrualAllowedKernel(
     deps,
   );
   return allowed;
+}
+
+const FEE_KNOWN_PROVENANCES = new Set(["datapi", "geckoterminal", "heuristic", "unknown"]);
+
+/**
+ * Blood-primary measured-fee provenance flag (`strategy-guards` `fee_known`):
+ * true only for the Data API source. Worker-unavailable failure policy: fail
+ * CLOSED to false (unmeasured) — an unverified provenance never counts as a
+ * measured fee source, so modeled ratios get no vote.
+ */
+export async function feeKnownKernel(
+  provenance: string | null | undefined,
+  deps: PolicyKernelDeps = {},
+): Promise<boolean> {
+  const source =
+    provenance != null && FEE_KNOWN_PROVENANCES.has(provenance) ? provenance : "unknown";
+  const args = strategyGuardArgs({
+    feeKnown: [{ name: "strategy-fee-known", provenance: source, expected_known: false }],
+  });
+  const [known] = await runPolicyKernelBatch(
+    [
+      {
+        family: KERNEL_FAMILY.strategyGuards,
+        args,
+        schema: strategyGuardRowSchema,
+        fallback: () => false,
+        primary: true,
+      },
+    ] as const,
+    deps,
+  );
+  return known;
 }
 
 // ─── systemone ───────────────────────────────────────────────────────────────

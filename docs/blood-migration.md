@@ -64,9 +64,9 @@ output columns are not consumed by any production call site.
 | `downtrend-guard` | `combined`, `chart`, `mcap` | — |
 | `runner-guards` | `runner_provenance`, `scale_in_band`, `scale_in_topup`, `net_bleed_range`, `falling_knife` | — |
 | `sol-bid` | `lane`, `entry`, `fill`, `width` | — |
-| `ticket-sizing` | `min_ticket_below` (`below_min_ticket`), `below_fixed_floor`, `pct_capped_micro` | `entry_cap_micro` outputs |
-| `policy-guards` | `lane_cap_allows`, `should_hold_for_supervised_approval`, `rebalance_direction_ok`, `cooldown_min_reentry_floor`, `reshape_due` | `active_depth_cap_cents`, `entry_range_compatible` |
-| `strategy-guards` | `drift_rejects`, `accrual_allowed` | `fee_known` |
+| `ticket-sizing` | `min_ticket_below` (`below_min_ticket`), `below_fixed_floor`, `pct_capped_micro`, `entry_cap_micro` outputs (`max_cap_micro` / `lane_cap_micro`) | — |
+| `policy-guards` | `lane_cap_allows`, `should_hold_for_supervised_approval`, `rebalance_direction_ok`, `cooldown_min_reentry_floor`, `reshape_due`, `active_depth_cap_cents`, `entry_range_compatible` | — |
+| `strategy-guards` | `drift_rejects`, `accrual_allowed`, `fee_known` | — |
 | `version-policy` | `version_policy_blocks_action` (`blocks_action`), `version_policy_blocks_enter` (`blocks_enter`) | — |
 | `token2022` | `token2022_entry_rejects`, `token2022_screen_safe`, `token2022_tlv_rejects` | — |
 
@@ -128,16 +128,47 @@ moved to frozen parity oracles):
   `entryPercentageCeilingUsdKernel` replaces the deleted
   `applyEntryPercentageCeiling` TS twin at the live ENTER ceiling sites
   (failure policy: keep the uncapped size). The `entry_cap_micro` outputs
-  (`dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd`) stay TypeScript for now:
-  their callers include synchronous replay/startup sizing paths.
+  (`dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd`) stayed TypeScript in this
+  batch and were wired later (see the sync-seam cleanup below).
 - `token2022` `token2022_tlv_rejects`: the mint screen batches `tlv` rows with
   the entry/screen rows and requires the whole-mint TLV verdict (a missing TLV
   verdict fails closed as a partial result).
 
-Still TypeScript (not wired in this batch): `ticket-sizing` `entry_cap_micro`
-outputs, `policy-guards` `active_depth_cap_cents` /
-`entry_range_compatible`, and `strategy-guards` `fee_known`; their consumers
-are synchronous pure sizing/range/provenance paths without a cheap async seam.
+Still TypeScript at the time (since wired in the sync-seam cleanup below):
+`ticket-sizing` `entry_cap_micro` outputs, `policy-guards`
+`active_depth_cap_cents` / `entry_range_compatible`, and `strategy-guards`
+`fee_known`.
+
+**Sync-seam subkernel cleanup (2026-12-29).** The remaining integer-exact
+subkernels whose callers were synchronous are wired through the shared primary
+path with async seams and no production TypeScript twin:
+
+- `ticket-sizing` `entry_cap_micro`: `maxEntrySizeUsdKernel` /
+  `laneMaxSizeUsdKernel` (`engine/blood-entry-kernels.ts`) replace the retired
+  `dynamicMaxEntrySizeUsd` / `dynamicLaneMaxUsd`. The live runtime ceiling
+  accessors (`maxEntrySizeUsdFor`, `launchPositionMaxSizeUsdFor`,
+  `runnerMaxSizeUsdFor`) now return promises and every caller waits at its
+  Effect seam; `capitalDeploymentPlanFromConfig`, `minTicketCapDetail` and the
+  doctor/status/harness read-model callers are async. Worker-unavailable
+  failure policy: fail SAFE to the configured static cap. Offline replay keeps
+  the frozen copy in `engine/entry-sizing-replay.ts`.
+- `policy-guards` `active_depth_cap_cents`: `activeDepthCapUsdKernel`
+  (`engine/blood-policy-gates.ts`) projects the measured band depth to whole
+  cents and the fraction to integer bps; worker-unavailable fails open to no
+  active-depth cap (the wallet/TVL/allocation caps still bound the ticket).
+- `policy-guards` `entry_range_compatible`: `entryRangeCompatibleKernel`
+  replaces the retired side-orientation predicate in
+  `resolveEntryRangeSupportKernel` (`engine/entry-range-guard.ts`); the
+  empty-bin margin and slippage budget stay host-side, and kernel absence
+  fails CLOSED (never broadcast a zero-fill deposit).
+- `strategy-guards` `fee_known`: `feeKnownKernel` (`engine/blood-policy-kernels.ts`)
+  produces the measured-fees verdict once at the live metric-construction seam
+  (`computeMetrics` carries `feesMeasured` on `PoolMetrics`), replacing the
+  retired synchronous `hasMeasuredFees`; kernel absence fails CLOSED to
+  unmeasured. The frozen replay projection stays in
+  `engine/fee-known-replay.ts` for offline fixture/parity/test callers.
+- `exit-ta-guards` `exit_order` remains the documented pure precedence spec
+  (intentionally not wired into `checkDeterministicExits`).
 
 **Blood pre-alpha continuous-upgrade policy.** Blood is early pre-alpha with no
 back-compat before 1.0. Until Blood reaches `1.0` stable, always track and

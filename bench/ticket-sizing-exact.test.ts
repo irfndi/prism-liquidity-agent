@@ -8,9 +8,8 @@
  * and pins every legitimate difference.
  */
 import { describe, expect, it } from "vitest";
+import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../engine/entry-sizing-replay.js";
 import {
-  dynamicLaneMaxUsd,
-  dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   effectiveEntryMinTicketUsd,
   ENTRY_SIZE_CAP_USD,

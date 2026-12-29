@@ -9,11 +9,8 @@ import {
   openExposureUsd,
   resolvePolicyEntryCeilingUsd,
 } from "../engine/capital-policy.js";
-import {
-  MAX_TICKET_ABSOLUTE_USD,
-  dynamicLaneMaxUsd,
-  dynamicMaxEntrySizeUsd,
-} from "../engine/entry-sizing.js";
+import { MAX_TICKET_ABSOLUTE_USD } from "../engine/entry-sizing.js";
+import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../engine/entry-sizing-replay.js";
 import { resolvePaperLadderSplit } from "../engine/paper-ledger.js";
 
 const overhead = {

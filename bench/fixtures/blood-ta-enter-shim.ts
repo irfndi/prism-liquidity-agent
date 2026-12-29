@@ -362,6 +362,19 @@ function shortfallRow(c: ShortfallCase) {
 
 interface PolicyGuardArgs {
   cooldown_floor?: Array<{ name: string; trigger_ms: number; min_reentry_ms: number }>;
+  depth_cap?: Array<{
+    name: string;
+    raw_cents: number;
+    depth_cents: number;
+    cap_bps: number;
+  }>;
+  entry_range?: Array<{
+    name: string;
+    mode: number;
+    active_bin: number;
+    lower_bin: number;
+    upper_bin: number;
+  }>;
   lane_cap?: Array<{ name: string; open_count: number; lane_cap: number }>;
   supervised_hold?: Array<{
     name: string;
@@ -385,6 +398,31 @@ function policyGuardRows(args: PolicyGuardArgs): unknown[] {
     family: "cooldown_floor",
     name: c.name,
     ms: Math.max(c.trigger_ms, c.min_reentry_ms),
+  }));
+  const depthCap = (args.depth_cap ?? []).map((c) => {
+    const share =
+      c.cap_bps === 0 || c.depth_cents === 0
+        ? c.raw_cents
+        : Math.floor((c.depth_cents * c.cap_bps) / 10_000);
+    return {
+      family: "depth_cap",
+      name: c.name,
+      cents: Math.min(c.raw_cents, share),
+    };
+  });
+  const entryRange = (args.entry_range ?? []).map((c) => ({
+    family: "entry_range",
+    name: c.name,
+    ok:
+      c.mode === 1
+        ? c.upper_bin < c.active_bin
+        : c.mode === 2
+          ? c.active_bin < c.lower_bin
+          : c.mode === 3
+            ? c.lower_bin < c.active_bin
+            : c.mode === 4
+              ? c.active_bin < c.upper_bin
+              : c.lower_bin < c.active_bin && c.active_bin < c.upper_bin,
   }));
   const laneCap = (args.lane_cap ?? []).map((c) => ({
     family: "lane_cap",
@@ -416,10 +454,12 @@ function policyGuardRows(args: PolicyGuardArgs): unknown[] {
   }));
   return [
     ...cooldownFloor,
+    ...depthCap,
     ...laneCap,
     ...supervisedHold,
     ...rebalanceDirection,
     ...redistributionDue,
+    ...entryRange,
   ];
 }
 

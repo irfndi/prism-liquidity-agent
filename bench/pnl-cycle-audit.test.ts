@@ -32,7 +32,8 @@ function mustAudit(audit: PnlAudit | null): PnlAudit {
   if (audit === null) throw new Error("expected a successful audit, got failure null");
   return audit;
 }
-import { hasMeasuredFees, hasMeasuredVolume, withDerivedProvenance } from "../engine/types.js";
+import { hasMeasuredVolume, withDerivedProvenance } from "../engine/types.js";
+import { measuredFeesReplay } from "../engine/fee-known-replay.js";
 import { makePosition } from "./helpers.js";
 
 const T0 = RENT_BASIS_EPOCH_MS + 86_400_000;
@@ -294,13 +295,13 @@ describe("withDerivedProvenance (legacy persisted metrics)", () => {
       legacy({ feeIlRatioKnown: true, volumeAuthenticityKnown: true }),
     );
     expect(datapi.provenance).toBe("datapi");
-    expect(hasMeasuredFees(datapi)).toBe(true);
+    expect(datapi.feesMeasured === true || measuredFeesReplay(datapi.provenance)).toBe(true);
     const gecko = withDerivedProvenance(
       legacy({ feeIlRatioKnown: false, volumeAuthenticityKnown: true }),
     );
     expect(gecko.provenance).toBe("geckoterminal");
     expect(hasMeasuredVolume(gecko)).toBe(true);
-    expect(hasMeasuredFees(gecko)).toBe(false);
+    expect(gecko.feesMeasured === true || measuredFeesReplay(gecko.provenance)).toBe(false);
     const neither = withDerivedProvenance(
       legacy({ feeIlRatioKnown: false, volumeAuthenticityKnown: false }),
     );

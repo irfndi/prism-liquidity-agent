@@ -3,6 +3,7 @@
  * the live evaluatePool kernel.
  */
 
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { evaluateBonusStage, evaluateBonusStageSupport } from "../bonus-stage.js";
 import {
   DEFAULT_WIN_REENTRY_COOLDOWN_MS,
@@ -41,7 +42,7 @@ import { systemOneCachedVerdictWithAge } from "../systemone-gate.js";
 import { resolveSystemOneTarget } from "../systemone-service.js";
 import { TA_EXHAUSTION_MIN_POINTS } from "../ta-exhaustion.js";
 import { TA_SIGNAL_MIN_POINTS, assessTaSignal } from "../ta-signals.js";
-import { AgentDecision, PoolCooldown, PoolState, hasMeasuredFees } from "../types.js";
+import { AgentDecision, PoolCooldown, PoolState } from "../types.js";
 import {
   booleanOrNull,
   logger,
@@ -181,7 +182,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           cacheAgeMs: cached.ageMs,
           cacheKey,
           statsSource: frame.pool.statsSource ?? null,
-          feesMeasured: hasMeasuredFees(frame.metrics),
+          feesMeasured: feesMeasuredOf(frame.metrics),
           threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
         });
         return {
@@ -232,7 +233,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
             binUtilization: frame.metrics.binUtilization,
           },
           statsSource: frame.pool.statsSource ?? null,
-          feesMeasured: hasMeasuredFees(frame.metrics),
+          feesMeasured: feesMeasuredOf(frame.metrics),
           threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
         });
         return frame.advisory.idleConsult;
@@ -263,7 +264,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
           cycleId: frame.cycleId,
           poolAddress: frame.poolAddress,
           statsSource: frame.pool.statsSource ?? null,
-          feesMeasured: hasMeasuredFees(frame.metrics),
+          feesMeasured: feesMeasuredOf(frame.metrics),
           fromCache: false,
           cacheAgeMs: null,
           judgments,

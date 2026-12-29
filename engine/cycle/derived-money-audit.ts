@@ -29,6 +29,7 @@ import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "../hold-polic
 import { positionRangeChangedOrOpenedAt } from "./program-policy.js";
 import { createLogger } from "../logger.js";
 import * as Effect from "effect/Effect";
+import { failOpenPromise } from "../promise-seam.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
   noteSentinelAuditRowWritten,
@@ -142,7 +143,11 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
     // The ENTER floor is priced at the ticket the policy would actually grant
     // (`maxEntrySizeUsdFor`), never at a size the cycle does not have.
     const nowMs = Date.now();
-    const ticketUsd = rt.maxEntrySizeUsdFor(rt.currentEquityUsd());
+    const ticketUsd = yield* failOpenPromise(
+      "cycle.entry-cap-blood",
+      () => rt.maxEntrySizeUsdFor(rt.currentEquityUsd()),
+      () => rt.config.maxEntrySizeUsd,
+    );
     rt.derivedMoney = { costs, gateFloorUsd, holdingDays };
     const positions = Array.from(rt.trackedPositions.values());
     const snapshot: DerivedMoneySnapshot = {

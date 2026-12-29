@@ -25,7 +25,7 @@ import {
   type FeeIlExactInput,
 } from "../scripts/blood/oracle-fee-il.js";
 import type { BinArray, PoolState } from "../engine/types.js";
-import { hasMeasuredFees } from "../engine/types.js";
+import { measuredFeesReplay as hasMeasuredFees } from "../engine/fee-known-replay.js";
 
 const PPT = 1_000_000_000_000n;
 const FLOOR_0_5 = 500_000_000n;
@@ -410,8 +410,8 @@ describe("fee/IL integer-exact kernel — equivalence with the float oracle", ()
   });
 
   it("measured-fee provenance helper is the boolean the kernel reads", () => {
-    expect(hasMeasuredFees({ provenance: "datapi" })).toBe(true);
-    expect(hasMeasuredFees({ provenance: "geckoterminal" })).toBe(false);
-    expect(hasMeasuredFees({ provenance: "heuristic" })).toBe(false);
+    expect(hasMeasuredFees("datapi")).toBe(true);
+    expect(hasMeasuredFees("geckoterminal")).toBe(false);
+    expect(hasMeasuredFees("heuristic")).toBe(false);
   });
 });

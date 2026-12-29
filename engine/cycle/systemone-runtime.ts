@@ -5,6 +5,7 @@
  * entry.
  */
 
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { type AppConfig } from "../config-service.js";
 import { ENTRY_SIZE_FLOOR_USD } from "../entry-sizing.js";
 import { type DbApi, type MeteoraPoolStats } from "../services.js";
@@ -46,7 +47,6 @@ import {
 import {
   EntryStrategySpec,
   EntryStrategyType,
-  hasMeasuredFees,
   hasMeasuredVolume,
   PoolMetrics,
   PoolState,
@@ -104,7 +104,7 @@ export interface SystemOneShadowInputs {
 
 // oxlint-disable-next-line complexity -- measured-only state projection with optional safety signals.
 export function buildSystemOneShadowState(inputs: SystemOneShadowInputs): SystemOnePoolState {
-  const feesMeasured = hasMeasuredFees(inputs.metrics);
+  const feesMeasured = feesMeasuredOf(inputs.metrics);
   const stats = inputs.datapiStats ?? null;
   const aggregateLegFlag = (
     tokenXFlag: boolean | null | undefined,
@@ -178,7 +178,7 @@ export function systemOneCacheKeyForPool(input: {
     netDriftBins: input.netDriftBins,
     volatilityStddev: input.volatilityStddev,
     binUtilizationKnown: input.metrics.binUtilizationKnown,
-    feeIlRatioKnown: hasMeasuredFees(input.metrics),
+    feeIlRatioKnown: feesMeasuredOf(input.metrics),
     volumeAuthenticityKnown: hasMeasuredVolume(input.metrics),
     oorState: input.oorState,
     questionIds: input.questionIds,

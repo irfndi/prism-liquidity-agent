@@ -13,7 +13,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../../engine/entry-sizing.js";
+import { dynamicLaneMaxUsd, dynamicMaxEntrySizeUsd } from "../../engine/entry-sizing-replay.js";
 import { compareUsdMicroTimes, usdToMicroUsd } from "../../engine/fixed-usd.js";
 import { frozenApplyEntryPercentageCeiling as applyEntryPercentageCeiling } from "./oracle-ticket-sizing.js";
 

@@ -12,7 +12,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { consultSystemOneJudgments } from "../engine/systemone-service.js";
 import { computeBinVolatilityStddev, DLMMStrategy } from "../engine/strategy-service.js";
 import type { BinArray, PoolState } from "../engine/types.js";
-import { hasMeasuredFees, hasMeasuredVolume } from "../engine/types.js";
+import { hasMeasuredVolume } from "../engine/types.js";
 
 interface CohortRow {
   pool: string;
@@ -124,7 +124,7 @@ export function buildSystemOneBacktestState(row: CohortRow) {
       fees24hUsd: row.fees,
       statsSource: row.src,
       volumeAuthenticityKnown: hasMeasuredVolume(metrics),
-      feeIlRatioKnown: hasMeasuredFees(metrics),
+      feeIlRatioKnown: metrics.feesMeasured === true,
       binUtilizationKnown: false,
       feeIlRatio: metrics.feeIlRatio,
       volumeAuthenticity: metrics.volumeAuthenticity,

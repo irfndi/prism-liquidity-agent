@@ -8,6 +8,7 @@
  * would put every executor module in one import cycle.
  */
 
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import { PositionRecord } from "../db-service.js";
 import type { HarvestGateConfig } from "./paper-economics.js";
 import { type LiveCloseCostsParams } from "../fee-capture.js";
@@ -25,7 +26,6 @@ import {
   ActionType,
   AutonomousTokenMode,
   ExecutionOperationRecord,
-  hasMeasuredFees,
   hasMeasuredVolume,
   PoolMetrics,
   SettlementJobRecord,
@@ -275,7 +275,7 @@ export function saveSignalSnapshotForDecision(
       // Provenance known-flags (v34): evolution must not train on modeled
       // values — fee/IL known only when datapi-measured, volume when the
       // source is measured, bin util when stocked bins were observed.
-      feeIlKnown: hasMeasuredFees(input.metrics),
+      feeIlKnown: feesMeasuredOf(input.metrics),
       volumeAuthKnown: hasMeasuredVolume(input.metrics),
       binUtilKnown: input.metrics.binUtilizationKnown,
     })

@@ -7,7 +7,7 @@ import {
 } from "../../engine/config-conflicts.js";
 import { ENTRY_SIZE_FLOOR_USD, ENTRY_SIZE_TVL_FRACTION } from "../../engine/entry-sizing.js";
 import {
-  capitalDeploymentPlanFromConfig,
+  capitalDeploymentPlanFromConfigReplay,
   type CapitalDeploymentPlan,
 } from "../../engine/capital-deployment.js";
 import { shouldDiscoverPools } from "../../engine/pool-policy.js";
@@ -250,7 +250,7 @@ function deploymentDoctorLiveBandCheck(
  */
 export function checkCapitalDeploymentConfig(config: CapitalDeploymentDoctorConfig): DoctorCheck {
   const equityUsd = config.paperTrading ? config.paperPortfolioUsd : null;
-  const plan = capitalDeploymentPlanFromConfig(config, {
+  const plan = capitalDeploymentPlanFromConfigReplay(config, {
     equityUsd,
     cashUsd: equityUsd,
     deployedUsd: 0,

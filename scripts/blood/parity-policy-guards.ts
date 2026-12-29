@@ -2,14 +2,12 @@
 //
 // `lane_cap_allows`, `should_hold_for_supervised_approval` and
 // `rebalance_direction_ok` were flipped to Blood primary in Phase 4 batch 10;
-// their committed fixture expectations are the frozen oracle. The remaining
-// subkernels still cross-check the live TS helpers; fixtures come from
+// their committed fixture expectations are the frozen oracle. All remaining
+// subkernels are Blood primary now (their TS twins were retired too); fixtures come from
 // `scripts/blood/gen-policy-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import { activeBandDepthCapUsd } from "../../engine/entry-sizing.js";
-import { resolveEntryRangeSupport } from "../../engine/entry-range-guard.js";
 
 // ─── Family: core policy guards ──────────────────────────────────────────────
 
@@ -144,9 +142,7 @@ function cooldownExpect(c: CooldownFloorCase): number {
 }
 
 function depthExpect(c: DepthCapCase): number {
-  const capUsd = activeBandDepthCapUsd(c.depth_cents / 100, c.cap_bps / 10_000);
-  if (capUsd === null) return c.raw_cents;
-  return Math.min(c.raw_cents, Math.floor(capUsd * 100 + 1e-6));
+  return c.expected_cents;
 }
 
 function laneExpect(c: LaneCapCase): boolean {
@@ -166,34 +162,7 @@ function redistributionExpect(c: RedistributionDueCase): boolean {
 }
 
 function entryRangeExpect(c: EntryRangeCase): boolean {
-  let depositXAtomic = 1n;
-  let depositYAtomic = 1n;
-  let forcedSide: "x" | "y" | undefined;
-  if (c.mode === 1) {
-    depositXAtomic = 0n;
-    depositYAtomic = 1n;
-    forcedSide = "y";
-  } else if (c.mode === 2) {
-    depositXAtomic = 1n;
-    depositYAtomic = 0n;
-    forcedSide = "x";
-  } else if (c.mode === 3) {
-    depositXAtomic = 0n;
-    depositYAtomic = 1n;
-  } else if (c.mode === 4) {
-    depositXAtomic = 1n;
-    depositYAtomic = 0n;
-  }
-  const input = {
-    activeBinId: c.active_bin,
-    lowerBinId: c.lower_bin,
-    upperBinId: c.upper_bin,
-    depositXAtomic,
-    depositYAtomic,
-  };
-  return forcedSide === undefined
-    ? resolveEntryRangeSupport(input).ok
-    : resolveEntryRangeSupport({ ...input, forcedSide }).ok;
+  return c.expected_ok;
 }
 
 function expectedRowCount(f: PolicyGuardFixture): number {

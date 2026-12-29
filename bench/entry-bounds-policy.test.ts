@@ -57,7 +57,7 @@ function stubRuntime(config: Partial<AppConfig>): LiveProgramRuntime {
 }
 
 describe("runtime entry bounds — a live policy owns the ticket", () => {
-  it("sizes off the derived ticket instead of 5% of a $127 book", () => {
+  it("sizes off the derived ticket instead of 5% of a $127 book", async () => {
     const rt = stubRuntime({
       capitalPolicyEnabled: true,
       capitalPerPositionPct: 0.05,
@@ -65,10 +65,10 @@ describe("runtime entry bounds — a live policy owns the ticket", () => {
     });
     installStartupHelpers(rt);
     // fixed overhead 0.145 SOL x $58.65 = $8.50; floor = 8.50 x 2 / 0.995.
-    expect(rt.maxEntrySizeUsdFor(127)).toBeCloseTo(17.09, 2);
+    expect(await rt.maxEntrySizeUsdFor(127)).toBeCloseTo(17.09, 2);
     expect(rt.minEntrySizeUsdFor(127)).toBeCloseTo(17.09, 2);
     // The floor and the ceiling now agree, so the book can deploy one ticket.
-    expect(rt.maxEntrySizeUsdFor(127)).toBeGreaterThanOrEqual(rt.minEntrySizeUsdFor(127));
+    expect(await rt.maxEntrySizeUsdFor(127)).toBeGreaterThanOrEqual(rt.minEntrySizeUsdFor(127));
   });
 
   it("drops the global percentage ceiling while the policy is derived", () => {
@@ -83,10 +83,10 @@ describe("runtime entry bounds — a live policy owns the ticket", () => {
     expect(rt.percentageEntryCeilingPctFor(127)).toBeUndefined();
   });
 
-  it("keeps the percentage ceiling and the static bounds with the policy off", () => {
+  it("keeps the percentage ceiling and the static bounds with the policy off", async () => {
     const rt = stubRuntime({ capitalPolicyEnabled: false });
     installStartupHelpers(rt);
-    expect(rt.maxEntrySizeUsdFor(127)).toBeCloseTo(6.35, 2);
+    expect(await rt.maxEntrySizeUsdFor(127)).toBeCloseTo(6.35, 2);
     expect(rt.percentageEntryCeilingPctFor(127)).toBe(0.05);
   });
 });

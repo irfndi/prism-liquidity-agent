@@ -17,9 +17,9 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyMinReentryFloor } from "./oracle-policy-guards.js";
-import { activeBandDepthCapUsd } from "../../engine/entry-sizing.js";
+import { activeBandDepthCapUsd } from "../../engine/entry-sizing-replay.js";
 import { redistributionDue } from "./oracle-policy-guards.js";
-import { resolveEntryRangeSupport } from "../../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../../engine/entry-range-guard-replay.js";
 import type { ActionType, AgentProposalMode } from "../../engine/types.js";
 
 const FIXTURE_PATH = join(

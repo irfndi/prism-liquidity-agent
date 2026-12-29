@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_ENTRY_ACTIVE_BIN_SLIPPAGE_BINS,
   entrySlippagePercentForBins,
-  resolveEntryRangeSupport,
 } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 
 describe("resolveEntryRangeSupport", () => {
   it("accepts a forced single-sided-Y band wholly below the active bin", () => {

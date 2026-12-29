@@ -23,16 +23,18 @@ function safeNonNegInt(value: number): boolean {
 
 function policyGuardArgs(overrides: {
   readonly cooldownFloor?: JsonValue;
+  readonly depthCap?: JsonValue;
   readonly redistributionDue?: JsonValue;
+  readonly entryRange?: JsonValue;
 }): JsonValue {
   return {
     cooldown_floor: overrides.cooldownFloor ?? [],
-    depth_cap: [],
+    depth_cap: overrides.depthCap ?? [],
     lane_cap: [],
     supervised_hold: [],
     rebalance_direction: [],
     redistribution_due: overrides.redistributionDue ?? [],
-    entry_range: [],
+    entry_range: overrides.entryRange ?? [],
   };
 }
 
@@ -142,6 +144,123 @@ export async function redistributionDueKernel(
   if (!outcome.ok) {
     logger.warn(
       `[policy-guards] Blood reshape_due unavailable (${outcome.code}: ${outcome.message}) — fail-closed: no reshape`,
+    );
+    return false;
+  }
+  return outcome.value;
+}
+
+const depthCapRowSchema = z
+  .array(z.object({ family: z.literal("depth_cap"), name: z.string(), cents: z.number().int() }))
+  .length(1)
+  .transform((rows) => rows[0]?.cents ?? 0);
+
+/** Raw-cents sentinel that makes `active_depth_cap_cents` return the share cap
+ *  itself (`min(raw, share) == share` for any realistic depth/cap). */
+const DEPTH_CAP_RAW_SENTINEL_CENTS = 9_000_000_000_000_000;
+
+/**
+ * Active-band depth share cap (`active_depth_cap_cents`) on the integer cent /
+ * bps grid, Blood primary. The host projects the measured band depth to whole
+ * cents and the configured fraction to integer bps; an unavailable kernel
+ * fails safe to no cap (`null`) — the wallet/TVL/allocation caps still bound
+ * the ticket.
+ */
+// oxlint-disable-next-line complexity -- kernel projection + validation guards.
+export async function activeDepthCapUsdKernel(
+  activeBandDepthUsd: number,
+  fractionBps: number,
+  deps: PolicyGateKernelDeps = {},
+): Promise<number | null> {
+  if (
+    !Number.isFinite(activeBandDepthUsd) ||
+    activeBandDepthUsd <= 0 ||
+    !safeNonNegInt(fractionBps) ||
+    fractionBps <= 0
+  ) {
+    return null;
+  }
+  const depthCents = Math.round(activeBandDepthUsd * 100);
+  if (!Number.isSafeInteger(depthCents) || depthCents <= 0) return null;
+  const outcome = await runBloodKernelPrimary<number>({
+    family: KERNEL_FAMILY,
+    args: policyGuardArgs({
+      depthCap: [
+        {
+          name: "policy-depth-cap",
+          raw_cents: DEPTH_CAP_RAW_SENTINEL_CENTS,
+          depth_cents: depthCents,
+          cap_bps: fractionBps,
+          expected_cents: 0,
+        },
+      ],
+    }),
+    schema: depthCapRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[policy-guards] Blood active_depth_cap_cents unavailable (${outcome.code}: ${outcome.message}) — fail-open: no active-depth cap`,
+    );
+    return null;
+  }
+  if (!Number.isSafeInteger(outcome.value) || outcome.value <= 0) return null;
+  const capUsd = outcome.value / 100;
+  return Number.isFinite(capUsd) && capUsd > 0 ? capUsd : null;
+}
+
+const entryRangeRowSchema = z
+  .array(z.object({ family: z.literal("entry_range"), name: z.string(), ok: z.boolean() }))
+  .length(1)
+  .transform((rows) => rows[0]?.ok ?? false);
+
+/**
+ * Entry range/deposit side-orientation compatibility (`entry_range_compatible`,
+ * mode 1 = forced single-sided Y, 2 = forced single-sided X, 3 = balance-driven
+ * Y, 4 = single-sided X, other = two-sided), Blood primary. Non-integer bin ids
+ * and an unavailable kernel fail CLOSED (incompatible) — this guard prevents
+ * broadcasting a zero-fill deposit.
+ */
+export async function entryRangeCompatibleKernel(
+  args: {
+    readonly mode: number;
+    readonly activeBinId: number;
+    readonly lowerBinId: number;
+    readonly upperBinId: number;
+  },
+  deps: PolicyGateKernelDeps = {},
+): Promise<boolean> {
+  const { mode, activeBinId, lowerBinId, upperBinId } = args;
+  if (
+    !Number.isSafeInteger(mode) ||
+    !Number.isSafeInteger(activeBinId) ||
+    !Number.isSafeInteger(lowerBinId) ||
+    !Number.isSafeInteger(upperBinId)
+  ) {
+    return false;
+  }
+  const outcome = await runBloodKernelPrimary<boolean>({
+    family: KERNEL_FAMILY,
+    args: policyGuardArgs({
+      entryRange: [
+        {
+          name: "policy-entry-range",
+          mode,
+          active_bin: activeBinId,
+          lower_bin: lowerBinId,
+          upper_bin: upperBinId,
+          expected_ok: false,
+        },
+      ],
+    }),
+    schema: entryRangeRowSchema,
+    worker: deps.worker,
+    env: deps.env,
+  });
+  if (!outcome.ok) {
+    logger.warn(
+      `[policy-guards] Blood entry_range_compatible unavailable (${outcome.code}: ${outcome.message}) — fail-closed: incompatible`,
     );
     return false;
   }

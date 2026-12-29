@@ -6,6 +6,7 @@
  * smaller depth-capped size is never admitted on profitability computed for a
  * larger pre-cap size.
  */
+import { feesMeasuredOf } from "../fee-known-replay.js";
 import * as Effect from "effect/Effect";
 import {
   expectedEnterProfitUsd,
@@ -14,7 +15,7 @@ import {
 } from "../fee-capture.js";
 import { expectedProfitRangeHalfWidth } from "../paper-ledger.js";
 import { evaluateRiskRewardPayoff, type MaxPositionLossPctConfig } from "../position-loss-cap.js";
-import { hasMeasuredFees, type BelowSpotBidAskPlan } from "../types.js";
+import type { BelowSpotBidAskPlan } from "../types.js";
 import { effectiveEntrySwapCostPct } from "../exit-impact.js";
 import {
   DEFAULT_LVR_RISK_AVERSION_GAMMA,
@@ -95,7 +96,7 @@ export function evaluateLaunchEntryNetGate(
   return Effect.gen(function* () {
     if (!(
       rt.config.marketScanRunnerEnabled === true &&
-      hasMeasuredFees(frame.metrics) &&
+      feesMeasuredOf(frame.metrics) &&
       launchSizeUsd > 0
     )) {
       return PASS;
@@ -200,7 +201,7 @@ function resolveLvrGateMeasurement(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
 ): LvrGateMeasurement | null {
-  if (!hasMeasuredFees(frame.metrics)) return null;
+  if (!feesMeasuredOf(frame.metrics)) return null;
   const realizedDailyVol = computeRealizedDailyVol({
     binIds: frame.recentBins,
     binStep: frame.pool.binStep,

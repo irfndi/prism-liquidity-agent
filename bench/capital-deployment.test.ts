@@ -9,7 +9,9 @@ import { checkCapitalDeploymentConfig } from "../cli/doctor.js";
 
 /** Exercise the production entry point (`capitalDeploymentPlanFromConfig`,
  *  the surface harness/HTTP/doctor use); the core planner is module-private. */
-function computeCapitalDeploymentPlan(input: CapitalDeploymentPlanInput): CapitalDeploymentPlan {
+async function computeCapitalDeploymentPlan(
+  input: CapitalDeploymentPlanInput,
+): Promise<CapitalDeploymentPlan> {
   return capitalDeploymentPlanFromConfig(
     {
       entrySizingMode: input.entrySizingMode,
@@ -50,9 +52,9 @@ function base(overrides: Partial<CapitalDeploymentPlanInput>): CapitalDeployment
   };
 }
 
-describe("computeCapitalDeploymentPlan — research-note arithmetic (§6)", () => {
-  it("$1k / 3 slots / $50k pool: TVL cap $250, $750 max (75%)", () => {
-    const plan = computeCapitalDeploymentPlan(
+describe("computeCapitalDeploymentPlan — research-note arithmetic (§6)", async () => {
+  it("$1k / 3 slots / $50k pool: TVL cap $250, $750 max (75%)", async () => {
+    const plan = await computeCapitalDeploymentPlan(
       base({ equityUsd: 1_000, cashUsd: 1_000, slotsMax: 3 }),
     );
     expect(plan.known).toBe(true);
@@ -66,8 +68,8 @@ describe("computeCapitalDeploymentPlan — research-note arithmetic (§6)", () =
     expect(plan.warnings.join(" ")).not.toContain("Structural under-deployment");
   });
 
-  it("$5k / 3 slots / $50k pool: $750 max (15%) with structural warning", () => {
-    const plan = computeCapitalDeploymentPlan(
+  it("$5k / 3 slots / $50k pool: $750 max (15%) with structural warning", async () => {
+    const plan = await computeCapitalDeploymentPlan(
       base({ equityUsd: 5_000, cashUsd: 5_000, slotsMax: 3 }),
     );
     expect(plan.perTicketCapUsd).toBeCloseTo(250);
@@ -77,14 +79,14 @@ describe("computeCapitalDeploymentPlan — research-note arithmetic (§6)", () =
     expect(plan.warnings.join(" ")).toContain("Structural under-deployment");
   });
 
-  it("$10k / 5 slots / $50k pool: $1,250 max (12.5%); $100k pool: static cap binds at $2,500 (25%)", () => {
-    const at50k = computeCapitalDeploymentPlan(base({ maxPerPoolAllocationPct: 0.3 }));
+  it("$10k / 5 slots / $50k pool: $1,250 max (12.5%); $100k pool: static cap binds at $2,500 (25%)", async () => {
+    const at50k = await computeCapitalDeploymentPlan(base({ maxPerPoolAllocationPct: 0.3 }));
     expect(at50k.perTicketCapUsd).toBeCloseTo(250);
     expect(at50k.bindingConstraint).toBe("tvl-fraction");
     expect(at50k.structuralMaxDeployedUsd).toBeCloseTo(1_250);
     expect(at50k.structuralDeploymentPct).toBeCloseTo(12.5);
 
-    const at100k = computeCapitalDeploymentPlan(
+    const at100k = await computeCapitalDeploymentPlan(
       base({ maxPerPoolAllocationPct: 0.3, poolTvlUsd: 100_000 }),
     );
     expect(at100k.perTicketCapUsd).toBeCloseTo(500);
@@ -93,8 +95,8 @@ describe("computeCapitalDeploymentPlan — research-note arithmetic (§6)", () =
     expect(at100k.structuralDeploymentPct).toBeCloseTo(25);
   });
 
-  it("live-bidask shape: $150 ticket at $30k TVL, $1,500 needs $300k TVL", () => {
-    const at30k = computeCapitalDeploymentPlan(
+  it("live-bidask shape: $150 ticket at $30k TVL, $1,500 needs $300k TVL", async () => {
+    const at30k = await computeCapitalDeploymentPlan(
       base({
         slotsMax: 10,
         poolTvlUsd: 30_000,
@@ -109,7 +111,7 @@ describe("computeCapitalDeploymentPlan — research-note arithmetic (§6)", () =
     expect(at30k.tvlRequiredForMaxTicketUsd).toBeCloseTo(300_000);
     expect(at30k.warnings.join(" ")).toContain("Ticket band requires higher TVL");
 
-    const at100k = computeCapitalDeploymentPlan(
+    const at100k = await computeCapitalDeploymentPlan(
       base({
         slotsMax: 10,
         poolTvlUsd: 100_000,
@@ -123,9 +125,9 @@ describe("computeCapitalDeploymentPlan — research-note arithmetic (§6)", () =
   });
 });
 
-describe("computeCapitalDeploymentPlan — binding caps", () => {
-  it("per-pool allocation binds when it is the smallest cap", () => {
-    const plan = computeCapitalDeploymentPlan(
+describe("computeCapitalDeploymentPlan — binding caps", async () => {
+  it("per-pool allocation binds when it is the smallest cap", async () => {
+    const plan = await computeCapitalDeploymentPlan(
       base({
         equityUsd: 1_000,
         cashUsd: 1_000,
@@ -139,8 +141,8 @@ describe("computeCapitalDeploymentPlan — binding caps", () => {
     expect(plan.structuralMaxDeployedUsd).toBeCloseTo(300);
   });
 
-  it("equity-pct (MAX_ENTRY_SIZE_PCT) binds below the static max", () => {
-    const plan = computeCapitalDeploymentPlan(
+  it("equity-pct (MAX_ENTRY_SIZE_PCT) binds below the static max", async () => {
+    const plan = await computeCapitalDeploymentPlan(
       base({ poolTvlUsd: 1_000_000, maxEntrySizePct: 0.02 }),
     );
     expect(plan.perTicketCapUsd).toBeCloseTo(200);
@@ -149,8 +151,8 @@ describe("computeCapitalDeploymentPlan — binding caps", () => {
     expect(plan.structuralMaxDeployedUsd).toBeCloseTo(1_000);
   });
 
-  it("wallet fraction binds on a mostly-deployed wallet", () => {
-    const plan = computeCapitalDeploymentPlan(
+  it("wallet fraction binds on a mostly-deployed wallet", async () => {
+    const plan = await computeCapitalDeploymentPlan(
       base({
         equityUsd: 1_000,
         cashUsd: 200,
@@ -163,8 +165,8 @@ describe("computeCapitalDeploymentPlan — binding caps", () => {
     expect(plan.bindingConstraint).toBe("wallet-fraction");
   });
 
-  it("slot-aware mode: equal-slot budget binds as 'slots'", () => {
-    const plan = computeCapitalDeploymentPlan(
+  it("slot-aware mode: equal-slot budget binds as 'slots'", async () => {
+    const plan = await computeCapitalDeploymentPlan(
       base({
         equityUsd: 300,
         cashUsd: 300,
@@ -180,16 +182,16 @@ describe("computeCapitalDeploymentPlan — binding caps", () => {
     expect(plan.structuralDeploymentPct).toBeCloseTo(100);
   });
 
-  it("slot-aware mode: TVL cap binds under the slot budget", () => {
-    const plan = computeCapitalDeploymentPlan(
+  it("slot-aware mode: TVL cap binds under the slot budget", async () => {
+    const plan = await computeCapitalDeploymentPlan(
       base({ entrySizingMode: "slot-aware", maxPerPoolAllocationPct: 0.4 }),
     );
     expect(plan.perTicketCapUsd).toBeCloseTo(250);
     expect(plan.bindingConstraint).toBe("tvl-fraction");
   });
 
-  it("zero slots: structural deployment is $0 and binding is slots", () => {
-    const plan = computeCapitalDeploymentPlan(base({ slotsMax: 0 }));
+  it("zero slots: structural deployment is $0 and binding is slots", async () => {
+    const plan = await computeCapitalDeploymentPlan(base({ slotsMax: 0 }));
     expect(plan.known).toBe(true);
     expect(plan.structuralMaxDeployedUsd).toBe(0);
     expect(plan.bindingConstraint).toBe("slots");
@@ -197,8 +199,8 @@ describe("computeCapitalDeploymentPlan — binding caps", () => {
   });
 });
 
-describe("computeCapitalDeploymentPlan — mirror of entry-sizing (no drift)", () => {
-  it("wallet-mode per-ticket equals computeEntrySizeUsd when allocation does not bind", () => {
+describe("computeCapitalDeploymentPlan — mirror of entry-sizing (no drift)", async () => {
+  it("wallet-mode per-ticket equals computeEntrySizeUsd when allocation does not bind", async () => {
     const cases: ReadonlyArray<{
       readonly equityUsd: number;
       readonly cashUsd: number;
@@ -213,7 +215,7 @@ describe("computeCapitalDeploymentPlan — mirror of entry-sizing (no drift)", (
     ];
     for (const overrides of cases) {
       const input = base(overrides);
-      const plan = computeCapitalDeploymentPlan(input);
+      const plan = await computeCapitalDeploymentPlan(input);
       if (plan.maxTicketUsd === null) throw new Error("expected a known max ticket");
       const direct = computeEntrySizeUsd({
         walletBalanceUsd: overrides.cashUsd,
@@ -224,8 +226,8 @@ describe("computeCapitalDeploymentPlan — mirror of entry-sizing (no drift)", (
     }
   });
 
-  it("per-ticket below the effective minimum warns with the required TVL", () => {
-    const plan = computeCapitalDeploymentPlan(
+  it("per-ticket below the effective minimum warns with the required TVL", async () => {
+    const plan = await computeCapitalDeploymentPlan(
       base({
         equityUsd: 300,
         cashUsd: 300,
@@ -242,8 +244,8 @@ describe("computeCapitalDeploymentPlan — mirror of entry-sizing (no drift)", (
   });
 });
 
-describe("computeCapitalDeploymentPlan — unknown inputs fail safe", () => {
-  it("null/NaN equity or cash yields known:false with null caps (never throws)", () => {
+describe("computeCapitalDeploymentPlan — unknown inputs fail safe", async () => {
+  it("null/NaN equity or cash yields known:false with null caps (never throws)", async () => {
     for (const overrides of [
       { equityUsd: null },
       { equityUsd: Number.NaN },
@@ -251,7 +253,7 @@ describe("computeCapitalDeploymentPlan — unknown inputs fail safe", () => {
       { cashUsd: Number.NaN },
       { slotsMax: Number.POSITIVE_INFINITY },
     ] as const) {
-      const plan = computeCapitalDeploymentPlan(base(overrides));
+      const plan = await computeCapitalDeploymentPlan(base(overrides));
       expect(plan.known).toBe(false);
       expect(plan.perTicketCapUsd).toBeNull();
       expect(plan.structuralMaxDeployedUsd).toBeNull();
@@ -260,49 +262,54 @@ describe("computeCapitalDeploymentPlan — unknown inputs fail safe", () => {
     }
   });
 
-  it("NaN reference TVL yields a null TVL cap (unbounded), not a fabricated cap", () => {
-    const plan = computeCapitalDeploymentPlan(base({ poolTvlUsd: Number.NaN }));
+  it("NaN reference TVL yields a null TVL cap (unbounded), not a fabricated cap", async () => {
+    const plan = await computeCapitalDeploymentPlan(base({ poolTvlUsd: Number.NaN }));
     expect(plan.referencePoolTvlUsd).toBeNull();
     expect(plan.tvlFractionCapUsd).toBeNull();
     expect(plan.perTicketCapUsd).toBeCloseTo(500);
     expect(plan.bindingConstraint).toBe("per-ticket-cap");
   });
 
-  it("slotsUsed/slotsRemaining are informational echoes", () => {
-    const plan = computeCapitalDeploymentPlan(base({ slotsMax: 5, slotsUsed: 2 }));
+  it("slotsUsed/slotsRemaining are informational echoes", async () => {
+    const plan = await computeCapitalDeploymentPlan(base({ slotsMax: 5, slotsUsed: 2 }));
     expect(plan.slotsUsed).toBe(2);
     expect(plan.slotsRemaining).toBe(3);
   });
 });
 
-describe("reference pool TVL (via capitalDeploymentPlanFromConfig)", () => {
-  it("market-scan floor is the max of pre-filter and market-gate minima", () => {
-    const referenceTvl = (
+describe("reference pool TVL (via capitalDeploymentPlanFromConfig)", async () => {
+  it("market-scan floor is the max of pre-filter and market-gate minima", async () => {
+    const referenceTvl = async (
       config: Parameters<typeof capitalDeploymentPlanFromConfig>[0],
-    ): number | null =>
-      capitalDeploymentPlanFromConfig(config, { equityUsd: null, cashUsd: null, slotsMax: null })
-        .referencePoolTvlUsd;
+    ): Promise<number | null> =>
+      (
+        await capitalDeploymentPlanFromConfig(config, {
+          equityUsd: null,
+          cashUsd: null,
+          slotsMax: null,
+        })
+      ).referencePoolTvlUsd;
     expect(
-      referenceTvl({
+      await referenceTvl({
         minPoolTvlUsd: 30_000,
         marketScanMinTvlUsd: 50_000,
         marketScanEnabled: true,
       }),
     ).toBe(50_000);
     expect(
-      referenceTvl({
+      await referenceTvl({
         minPoolTvlUsd: 30_000,
         marketScanMinTvlUsd: 50_000,
         marketScanEnabled: false,
       }),
     ).toBe(30_000);
-    expect(referenceTvl({ minPoolTvlUsd: 0 })).toBeNull();
-    expect(referenceTvl({})).toBeNull();
+    expect(await referenceTvl({ minPoolTvlUsd: 0 })).toBeNull();
+    expect(await referenceTvl({})).toBeNull();
   });
 });
 
-describe("capital deployment doctor check", () => {
-  it("warns on paper structural under-deployment", () => {
+describe("capital deployment doctor check", async () => {
+  it("warns on paper structural under-deployment", async () => {
     const result = checkCapitalDeploymentConfig({
       paperTrading: true,
       paperPortfolioUsd: 10_000,
@@ -317,7 +324,7 @@ describe("capital deployment doctor check", () => {
     expect(result.message).toContain("tvl-fraction");
   });
 
-  it("passes when caps can deploy most of a small paper fund", () => {
+  it("passes when caps can deploy most of a small paper fund", async () => {
     const result = checkCapitalDeploymentConfig({
       paperTrading: true,
       paperPortfolioUsd: 1_000,
@@ -330,7 +337,7 @@ describe("capital deployment doctor check", () => {
     expect(result.message).toContain("75.0% of equity");
   });
 
-  it("warns live on the ticket-band/TVL mismatch without equity", () => {
+  it("warns live on the ticket-band/TVL mismatch without equity", async () => {
     const result = checkCapitalDeploymentConfig({
       paperTrading: false,
       paperPortfolioUsd: 10_000,
@@ -344,7 +351,7 @@ describe("capital deployment doctor check", () => {
     expect(result.message).toContain("300000.00");
   });
 
-  it("passes live when the TVL fraction does not cap the static max at the floor", () => {
+  it("passes live when the TVL fraction does not cap the static max at the floor", async () => {
     const result = checkCapitalDeploymentConfig({
       paperTrading: false,
       paperPortfolioUsd: 10_000,

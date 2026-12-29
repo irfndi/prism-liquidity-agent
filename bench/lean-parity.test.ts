@@ -100,11 +100,8 @@ import {
 import { resolveUniversePageSize } from "../engine/market-gate.js";
 import { ledgerPricingUnresolved } from "../engine/program.js";
 import { frozenApplyEntryPercentageCeiling as applyEntryPercentageCeiling } from "../scripts/blood/oracle-ticket-sizing.js";
-import {
-  MIN_ENTRY_EMPTY_BIN_MARGIN,
-  minDipOffsetBins,
-  resolveEntryRangeSupport,
-} from "../engine/entry-range-guard.js";
+import { MIN_ENTRY_EMPTY_BIN_MARGIN, minDipOffsetBins } from "../engine/entry-range-guard.js";
+import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js";
 import { intermediateSpendAllowed } from "../engine/swap-token-policy.js";
 import {
   frozenClassifyOorSide as classifyOorSide,
@@ -158,8 +155,8 @@ import {
   hasCompatibleMeasuredStatsSourceOracle as hasCompatibleMeasuredStatsSource,
   isMeasuredStatsSourceOracle as isMeasuredStatsSource,
 } from "../scripts/blood/oracle-provenance.js";
+import { measuredFeesReplay } from "../engine/fee-known-replay.js";
 import {
-  hasMeasuredFees,
   hasMeasuredVolume,
   type ActionType,
   type AgentDecision,
@@ -204,12 +201,11 @@ import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "..
 import type { RiskContext, RiskResult } from "../engine/services.js";
 import {
   ENTRY_SIZE_FLOOR_USD,
-  activeBandDepthCapUsd,
   computeSlotAwareEntrySizeUsd,
-  dynamicMaxEntrySizeUsd,
   dynamicMinEntrySizeUsd,
   isBelowMinTicket,
 } from "../engine/entry-sizing.js";
+import { activeBandDepthCapUsd, dynamicMaxEntrySizeUsd } from "../engine/entry-sizing-replay.js";
 import { settlementQuoteShortfallPct } from "../engine/autonomous-runtime.js";
 import {
   SETTLEMENT_IMPACT_PROBE_DIVISORS,
@@ -1441,6 +1437,7 @@ describeIf("lean parity", () => {
       volumeAuthenticity: 0.9,
       binUtilization: 0.6,
       provenance,
+      feesMeasured: measuredFeesReplay(provenance),
       binUtilizationKnown: true,
       farmAprPct: null,
     });
@@ -1454,7 +1451,7 @@ describeIf("lean parity", () => {
       const m = mk(provenance, ratio);
       const tsMilli = Math.round(laneConfidenceFromMetrics(m, 0.7, 0.1, 0.9) * 1000);
       const lean = runLeanNat(
-        `K.lane_conf(${leanBool(hasMeasuredFees(m))}, ${Math.round(ratio * 1000)}n, 700n, 100n, 900n)`,
+        `K.lane_conf(${leanBool(measuredFeesReplay(m.provenance))}, ${Math.round(ratio * 1000)}n, 700n, 100n, 900n)`,
       );
       expect(lean).toBe(BigInt(tsMilli));
     }
@@ -5163,6 +5160,7 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
     volumeAuthenticity: 0.9,
     binUtilization: 0.6,
     provenance,
+    feesMeasured: measuredFeesReplay(provenance),
     binUtilizationKnown: true,
     farmAprPct: null,
     netDriftBins: 0,
@@ -5335,17 +5333,21 @@ describeIf("lean parity formal P0 wiring + placement kernels", () => {
     const provenances = ["datapi", "geckoterminal", "heuristic", "unknown"] as const;
     for (const provenance of provenances) {
       const m = mkMetrics(provenance, 2.5, { volumeAuthenticity: 0.9 });
-      const enterTs = hasMeasuredFees(m) && m.feeIlRatio > 1.2;
+      const enterTs = measuredFeesReplay(m.provenance) && m.feeIlRatio > 1.2;
       expect(
-        runLeanBool(`K.enter_gate(${lb(hasMeasuredFees(m))}, ${lb(m.feeIlRatio > 1.2)})`),
+        runLeanBool(
+          `K.enter_gate(${lb(measuredFeesReplay(m.provenance))}, ${lb(m.feeIlRatio > 1.2)})`,
+        ),
       ).toBe(enterTs);
       const volEnterTs = hasMeasuredVolume(m) && m.volumeAuthenticity > 0.8;
       expect(
         runLeanBool(`K.enter_gate(${lb(hasMeasuredVolume(m))}, ${lb(m.volumeAuthenticity > 0.8)})`),
       ).toBe(volEnterTs);
-      const exitTs = hasMeasuredFees(m) && m.feeIlRatio < 0.5;
+      const exitTs = measuredFeesReplay(m.provenance) && m.feeIlRatio < 0.5;
       expect(
-        runLeanBool(`K.mark_exit_fires(${lb(hasMeasuredFees(m))}, ${lb(m.feeIlRatio < 0.5)})`),
+        runLeanBool(
+          `K.mark_exit_fires(${lb(measuredFeesReplay(m.provenance))}, ${lb(m.feeIlRatio < 0.5)})`,
+        ),
       ).toBe(exitTs);
       const lowVol = mkMetrics(provenance, 2.5, { volumeAuthenticity: 0.4 });
       const volExitTs = hasMeasuredVolume(lowVol) && lowVol.volumeAuthenticity < 0.7;

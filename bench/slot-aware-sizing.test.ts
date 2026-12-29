@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { DbService } from "../engine/services.js";
 import { computeSlotAwareEntrySizeUsd } from "../engine/entry-sizing.js";
+import { activeBandDepthCapUsd } from "../engine/entry-sizing-replay.js";
 import { activeBandDepthUsd, valuedRangeDepthUsd, valueBinsUsd } from "../engine/fee-capture.js";
 import { diagnoseEntryCapConflicts, diagnoseMinTicketCap } from "../engine/config-conflicts.js";
 import { effectiveMinRebalanceNetBenefitUsd } from "../engine/fee-capture.js";
@@ -197,46 +198,34 @@ describe("computeSlotAwareEntrySizeUsd — active-band depth share cap", () => {
     poolTvlUsd: 100_000,
   };
 
+  function slotSizedWithDepth(
+    input: Parameters<typeof computeSlotAwareEntrySizeUsd>[0],
+    depthUsd: number | null | undefined,
+    fraction?: number,
+  ): number {
+    const cap = activeBandDepthCapUsd(depthUsd, fraction);
+    return computeSlotAwareEntrySizeUsd({
+      ...input,
+      maxEntryUsd: cap === null ? input.maxEntryUsd : Math.min(input.maxEntryUsd, cap),
+    });
+  }
+
   it("caps the slot-aware ticket at activeBandDepthUsd × fraction", () => {
     // Default TVL cap = $500; measured $1,000 depth × 15% = $150 binds.
     expect(computeSlotAwareEntrySizeUsd(base)).toBe(500);
-    expect(
-      computeSlotAwareEntrySizeUsd({
-        ...base,
-        activeBandDepthUsd: 1_000,
-        entrySizeActiveBinDepthFraction: 0.15,
-      }),
-    ).toBe(150);
-    expect(computeSlotAwareEntrySizeUsd({ ...base, activeBandDepthUsd: 1_000 })).toBe(150);
+    expect(slotSizedWithDepth(base, 1_000, 0.15)).toBe(150);
+    expect(slotSizedWithDepth(base, 1_000)).toBe(150);
     // Fraction 0 / unmeasured depth preserve the legacy sizing exactly.
-    expect(
-      computeSlotAwareEntrySizeUsd({
-        ...base,
-        activeBandDepthUsd: 1_000,
-        entrySizeActiveBinDepthFraction: 0,
-      }),
-    ).toBe(500);
-    expect(computeSlotAwareEntrySizeUsd({ ...base, activeBandDepthUsd: 0 })).toBe(500);
-    expect(computeSlotAwareEntrySizeUsd({ ...base, activeBandDepthUsd: null })).toBe(500);
+    expect(slotSizedWithDepth(base, 1_000, 0)).toBe(500);
+    expect(slotSizedWithDepth(base, 0)).toBe(500);
+    expect(slotSizedWithDepth(base, null)).toBe(500);
   });
 
   it("returns 0 when the depth cap cannot fund the minimum ticket (never raises)", () => {
     // $50 depth * 15% = $7.50 < $10 min ticket -> skip (0), not $10.
-    expect(
-      computeSlotAwareEntrySizeUsd({
-        ...base,
-        activeBandDepthUsd: 50,
-        entrySizeActiveBinDepthFraction: 0.15,
-      }),
-    ).toBe(0);
+    expect(slotSizedWithDepth(base, 50, 0.15)).toBe(0);
     // $100 depth * 15% = $15 >= $10 -> $15 ticket.
-    expect(
-      computeSlotAwareEntrySizeUsd({
-        ...base,
-        activeBandDepthUsd: 100,
-        entrySizeActiveBinDepthFraction: 0.15,
-      }),
-    ).toBeCloseTo(15, 12);
+    expect(slotSizedWithDepth(base, 100, 0.15)).toBeCloseTo(15, 12);
   });
 
   it("property: never exceeds the enabled depth share and absent depth stays unchanged", async () => {
@@ -261,23 +250,13 @@ describe("computeSlotAwareEntrySizeUsd — active-band depth share cap", () => {
             tvlCapUsd: 500,
           };
           const uncapped = computeSlotAwareEntrySizeUsd(baseInput);
-          const capped = computeSlotAwareEntrySizeUsd({
-            ...baseInput,
-            activeBandDepthUsd: depth,
-            entrySizeActiveBinDepthFraction: fraction,
-          });
+          const capped = slotSizedWithDepth(baseInput, depth, fraction);
           expect(capped).toBeGreaterThanOrEqual(0);
           expect(capped).toBeLessThanOrEqual(uncapped + 1e-9);
           if (depth > 0 && fraction > 0) {
             expect(capped).toBeLessThanOrEqual(depth * fraction + 1e-9);
           }
-          expect(
-            computeSlotAwareEntrySizeUsd({
-              ...baseInput,
-              activeBandDepthUsd: depth,
-              entrySizeActiveBinDepthFraction: 0,
-            }),
-          ).toBe(uncapped);
+          expect(slotSizedWithDepth(baseInput, depth, 0)).toBe(uncapped);
         },
       ),
       { numRuns: 300 },
