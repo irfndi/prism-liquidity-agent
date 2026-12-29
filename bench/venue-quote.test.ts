@@ -90,6 +90,9 @@ describe("venue descriptor quoting (quoteEnter / quoteExit per venue)", () => {
     // Runtime-only field a non-TypeScript caller could still attach; the
     // enter request type (VenueQuoteRequest) has no such property and the
     // descriptor must not forward it.
+    // SAFETY: runtime object carries an extra field; the type contract has no
+    // exitSettlementMaxImpactBps, proving a non-TypeScript caller cannot make
+    // quoteEnter forward it.
     const smuggled = { ...REQUEST, exitSettlementMaxImpactBps: 350 } as VenueQuoteRequest;
     const enterQuote = await Effect.runPromise(
       descriptor.quoteEnter({ quoteSwap: enterSwap.quoteSwap }, smuggled),

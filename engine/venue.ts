@@ -161,7 +161,7 @@ function buildVenueQuote<S extends VenueSwapQuote>(
   direction: VenueQuoteDirection,
   deps: VenueQuoteDeps<S>,
   request: VenueQuoteRequest,
-  exitSettlementMaxImpactBps?: number | undefined,
+  exitSettlementMaxImpactBps?: number,
 ): Effect.Effect<VenueQuote<S>, Error> {
   const swapRequest: VenueSwapRequest = {
     inputMint: request.inputMint,

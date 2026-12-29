@@ -328,10 +328,14 @@ describe("settlement bounded exit impact unwind", () => {
     expect(warnings.filter((line) => line.includes("[settlement-exit-impact-unwind]"))).toEqual([]);
   });
 
-  it.each([
-    { name: "disabled (100%)", settlementMaxImpactPct: 100 as number | null },
+  const guardModes: ReadonlyArray<{
+    readonly name: string;
+    readonly settlementMaxImpactPct: number | null;
+  }> = [
+    { name: "disabled (100%)", settlementMaxImpactPct: 100 },
     { name: "omitted (undefined)", settlementMaxImpactPct: null },
-  ])(
+  ];
+  it.each(guardModes)(
     "standard-cap dyadic probe runs before the unwind cap when the spot guard is $name",
     async ({ settlementMaxImpactPct }) => {
       const warnings = captureWarnings();

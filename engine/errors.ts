@@ -234,10 +234,11 @@ const PRICE_IMPACT_EXCEEDED_MESSAGE = /Swap price impact exceeds \d+bps/i;
  * the exit-impact probe, settlement unwind fallback and settlement retry
  * classification. Walks the cause chain with a cycle guard.
  */
+// oxlint-disable-next-line complexity -- typed/message refusal check + cause chain walk + cycle guard.
 export function isPriceImpactExceededError<T>(error: T): boolean {
   let current: unknown = error;
   const seen = new Set<unknown>();
-  while (current !== null && current !== undefined && !seen.has(current)) {
+  while (current instanceof Object && !seen.has(current)) {
     seen.add(current);
     if (current instanceof SwapValidationError && current.reason === "price_impact_exceeded") {
       return true;
@@ -245,8 +246,9 @@ export function isPriceImpactExceededError<T>(error: T): boolean {
     if (current instanceof Error && PRICE_IMPACT_EXCEEDED_MESSAGE.test(current.message)) {
       return true;
     }
-    if (!(current instanceof Object) || current instanceof Function) break;
-    current = "cause" in current ? (current as { readonly cause: unknown }).cause : undefined;
+    if (current instanceof Function || !("cause" in current)) break;
+    // SAFETY: the `in` guard above proves this object carries a `cause` member.
+    current = (current as { readonly cause: unknown }).cause;
   }
   return false;
 }
