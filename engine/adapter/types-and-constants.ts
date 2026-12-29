@@ -258,7 +258,10 @@ export const FILL_VERIFY_RETRY_DELAYS_MS = [100, 200, 400, 700, 1000] as const;
 export const FILL_VERIFY_MAX_READS = FILL_VERIFY_RETRY_DELAYS_MS.length + 1;
 export const MAX_SWAP_QUOTE_AGE_MS = 30_000;
 export const HARD_MAX_SWAP_SLIPPAGE_BPS = 50;
-export const HARD_MAX_SWAP_PRICE_IMPACT_BPS = 100;
+export {
+  HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS,
+  HARD_MAX_SWAP_PRICE_IMPACT_BPS,
+} from "../constants.js";
 
 // Atomic rebalance (SDK rebalancePosition): the position's full on-chain
 // liquidity is withdrawn and redeposited into the target range inside a single

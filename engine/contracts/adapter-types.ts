@@ -118,6 +118,21 @@ export interface SwapRequest {
    * cap, so a measurement quote above it fails before a transaction is built.
    */
   readonly forMeasurementOnly?: boolean;
+  /**
+   * Bounded post-close exit/orphan settlement unwind ceiling in basis points.
+   *
+   * Set ONLY by the autonomous settlement execution path after the standard
+   * `HARD_MAX_SWAP_PRICE_IMPACT_BPS` (100 bps) full + dyadic (1/2, 1/4, 1/8)
+   * chunk attempts all fail with `price_impact_exceeded`. The adapter honors
+   * it ONLY on a non-measurement `Token -> SOL` request; entries
+   * (`SOL -> Token`), SOL wraps, rebalances, fee conversions and every other
+   * swap stay at the 100 bps hard cap even if a caller passes the field. The
+   * adapter clamps it to
+   * `[configuredImpactCap, HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS (500)]`
+   * (non-finite/negative ignored) and re-enforces that bounded cap across
+   * quote, prepare, simulate and submit.
+   */
+  readonly exitSettlementMaxImpactBps?: number | undefined;
 }
 
 export interface SwapQuote {

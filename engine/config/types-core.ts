@@ -98,6 +98,14 @@ export interface AppConfigCore {
    *  quoted sale may short before chunking). Default 5 (0..100); 100
    *  effectively disables the guard. */
   readonly settlementMaxImpactPct: number;
+  /**
+   * Bounded post-close exit/orphan settlement unwind ceiling in bps, clamped
+   * 100..500 (default 100 = off). Only used as a fallback after the standard
+   * 100 bps full + dyadic (1/2, 1/4, 1/8) settlement quotes all fail with
+   * `price_impact_exceeded`; entries, rebalances and fee conversions stay at
+   * the 100 bps hard swap cap.
+   */
+  readonly exitSettlementMaxImpactBps: number;
   readonly settlementDustUsd: number;
   readonly settlementMaxPendingMs: number;
   readonly maxDailyDrawdownPct: number;
