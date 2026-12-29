@@ -799,8 +799,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   function runCycleSettlementPhase(): Effect.Effect<number, never> {
     if (!rt.autonomousExecution) return Effect.succeed(0);
     const autonomousExecution = rt.autonomousExecution;
-    // Live close costs the settlement finalize debits (gas + claim txs). Built
-    // once here so the generator keeps its complexity budget.
+    // Live close costs the settlement finalize debits (gas + claim txs); built once here.
     const settlementCloseCosts = {
       liveCloseTxCostUsd: rt.config.harvestTxCostUsdEst,
       ...(rt.config.feeCaptureHarvestCostUsd !== undefined
@@ -844,6 +843,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         now: settlementNow,
         maxSwapSlippageBps: rt.config.maxSwapSlippageBps,
         settlementMaxImpactPct: rt.config.settlementMaxImpactPct,
+        exitSettlementMaxImpactBps: rt.config.exitSettlementMaxImpactBps,
         settlementDustUsd: autonomousExecution.settlementDustUsd,
         // AX-R / #620: exit SOL price for the settlement-fill realized twin —
         // the full validated live cycle price, never the budget-capped

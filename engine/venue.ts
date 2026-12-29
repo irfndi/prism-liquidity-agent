@@ -51,6 +51,8 @@ export interface VenueSwapRequest {
   readonly amountAtomic: bigint;
   readonly slippageBps: number;
   readonly forMeasurementOnly?: boolean;
+  /** Bounded post-close exit settlement unwind ceiling (bps); see SwapRequest. */
+  readonly exitSettlementMaxImpactBps?: number | undefined;
 }
 
 export interface VenueSwapQuote {
@@ -82,6 +84,8 @@ interface VenueQuoteRequest {
   readonly outputPriceUsd: number | null;
   readonly slippageBps: number;
   readonly forMeasurementOnly?: boolean | undefined;
+  /** Bounded post-close exit settlement unwind ceiling (bps); forwarded only on settlement unwinds. */
+  readonly exitSettlementMaxImpactBps?: number | undefined;
 }
 
 /** Normalized quote result consumed by the impact/shortfall guards. */
@@ -155,12 +159,14 @@ function buildVenueQuote<S extends VenueSwapQuote>(
     outputMint: request.outputMint,
     amountAtomic: request.inputAmountAtomic,
     slippageBps: request.slippageBps,
+    ...(request.forMeasurementOnly === undefined
+      ? undefined
+      : { forMeasurementOnly: request.forMeasurementOnly }),
+    ...(request.exitSettlementMaxImpactBps === undefined
+      ? undefined
+      : { exitSettlementMaxImpactBps: request.exitSettlementMaxImpactBps }),
   };
-  const withMeasurementFlag: VenueSwapRequest =
-    request.forMeasurementOnly === undefined
-      ? swapRequest
-      : { ...swapRequest, forMeasurementOnly: request.forMeasurementOnly };
-  return Effect.map(deps.quoteSwap(withMeasurementFlag), (swap) => {
+  return Effect.map(deps.quoteSwap(swapRequest), (swap) => {
     const spotValueUsd = atomicUsdValue(
       request.inputAmountAtomic,
       request.inputDecimals,

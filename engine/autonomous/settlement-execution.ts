@@ -1,7 +1,11 @@
 import * as Effect from "effect/Effect";
 import { chaosDrillPoint } from "../chaos-drill.js";
 import { randomUUID } from "crypto";
-import { SOL_MINT } from "../constants.js";
+import {
+  HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS,
+  HARD_MAX_SWAP_PRICE_IMPACT_BPS,
+  SOL_MINT,
+} from "../constants.js";
 import { createLogger } from "../logger.js";
 import type { SwapQuote } from "../services.js";
 import { venueById, type VenueDescriptor, type VenueQuote } from "../venue.js";
@@ -14,6 +18,7 @@ import {
   clampSettlementToWalletBalance,
   dustSettlementRecord,
   earlySettlementResult,
+  isPriceImpactExceededError,
   isSkippableSettlementJob,
   persistenceFailedJob,
   reconciliationJob,
@@ -203,6 +208,11 @@ interface SettlementSaleProbe {
 
 type QuoteAttempt = { readonly quote: VenueQuote<SwapQuote> } | { readonly error: Error };
 
+interface SettlementQuoteStats {
+  readonly errors: Error[];
+  successCount: number;
+}
+
 interface SettlementQuoteContext {
   readonly ops: SettlementSwapOps;
   readonly job: SettlementJobRecord;
@@ -210,12 +220,23 @@ interface SettlementQuoteContext {
   readonly inputDecimals: number;
   readonly inputPriceUsd: number;
   readonly solPriceUsd: number;
+  readonly exitSettlementMaxImpactBps?: number | undefined;
+  readonly stats: SettlementQuoteStats;
 }
 
 function makeSettlementQuoter(
   context: SettlementQuoteContext,
 ): (amountAtomic: bigint, slippageBps: number) => Effect.Effect<QuoteAttempt, never> {
-  const { ops, job, venue, inputDecimals, inputPriceUsd, solPriceUsd } = context;
+  const {
+    ops,
+    job,
+    venue,
+    inputDecimals,
+    inputPriceUsd,
+    solPriceUsd,
+    exitSettlementMaxImpactBps,
+    stats,
+  } = context;
   return (amountAtomic, slippageBps) =>
     venue
       .quoteExit(
@@ -229,13 +250,21 @@ function makeSettlementQuoter(
           inputPriceUsd,
           outputPriceUsd: solPriceUsd,
           slippageBps,
+          ...(exitSettlementMaxImpactBps !== undefined
+            ? { exitSettlementMaxImpactBps }
+            : undefined),
         },
       )
       .pipe(
-        Effect.map((quote): QuoteAttempt => ({ quote })),
-        Effect.catch((error): Effect.Effect<QuoteAttempt, never> =>
-          Effect.succeed({ error: error instanceof Error ? error : new Error(String(error)) }),
-        ),
+        Effect.map((quote): QuoteAttempt => {
+          stats.successCount += 1;
+          return { quote };
+        }),
+        Effect.catch((error): Effect.Effect<QuoteAttempt, never> => {
+          const normalized = error instanceof Error ? error : new Error(String(error));
+          stats.errors.push(normalized);
+          return Effect.succeed({ error: normalized });
+        }),
       );
 }
 
@@ -324,7 +353,7 @@ function dyadicSaleProbe(
   amountAtomic: bigint,
   initialError: Error | null,
   blocks: (chunkAtomic: bigint, quote: VenueQuote<SwapQuote>) => Effect.Effect<boolean, never>,
-): Effect.Effect<SettlementSaleProbe, Error> {
+): Effect.Effect<DyadicSaleProbeOutcome, never> {
   // oxlint-disable-next-line complexity -- dyadic probe loop + blood selection + fail-closed handling.
   return Effect.gen(function* () {
     let lastError: Error | null = initialError;
@@ -338,7 +367,7 @@ function dyadicSaleProbe(
       logger.warn(
         "[settlement-impact-chunk] Blood probe plan unavailable; failing sale attempt closed",
       );
-      return yield* Effect.fail(new Error("settlement probe kernel unavailable"));
+      return { kind: "failed", error: new Error("settlement probe kernel unavailable") };
     }
     for (const entry of plan) {
       const chunkAtomic = entry.chunkAtomic;
@@ -389,9 +418,34 @@ function dyadicSaleProbe(
         ? null
         : (attempts.find((attempt) => attempt.chunkAtomic === BigInt(selectedChunk))?.value ??
           null);
-    if (chosen !== null) return chosen;
-    return yield* Effect.fail(lastError ?? new Error("Settlement sale quote failed"));
+    if (chosen !== null) return { kind: "probe", probe: chosen };
+    return { kind: "failed", error: lastError ?? new Error("Settlement sale quote failed") };
   });
+}
+
+type DyadicSaleProbeOutcome =
+  | { readonly kind: "probe"; readonly probe: SettlementSaleProbe }
+  | { readonly kind: "failed"; readonly error: Error };
+
+type SettlementSaleAttemptOutcome =
+  | { readonly kind: "probe"; readonly probe: SettlementSaleProbe }
+  | {
+      readonly kind: "failed";
+      readonly error: Error;
+      readonly quoteErrors: ReadonlyArray<Error>;
+      readonly quoteSuccessCount: number;
+    };
+
+/**
+ * Effective bounded unwind cap for post-close exit settlement, or null when
+ * the operator did not opt in above the standard 100 bps swap hard cap.
+ * Values are clamped to HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS (500).
+ */
+function settlementExitUnwindCapBps(input: SettlementProcessorInput): number | null {
+  const raw = input.exitSettlementMaxImpactBps;
+  if (raw === undefined || !Number.isFinite(raw)) return null;
+  const bounded = Math.min(Math.floor(raw), HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS);
+  return bounded > HARD_MAX_SWAP_PRICE_IMPACT_BPS ? bounded : null;
 }
 
 function resolveSettlementSaleChunk(
@@ -402,11 +456,13 @@ function resolveSettlementSaleChunk(
   solPriceUsd: number,
   inputDecimals: number,
   inputPriceUsd: number,
-): Effect.Effect<SettlementSaleProbe, Error> {
+  exitSettlementMaxImpactBps?: number,
+): Effect.Effect<SettlementSaleAttemptOutcome, never> {
   return Effect.gen(function* () {
     const threshold = settlementImpactThresholdPct(input);
     const maxBps = Math.round((threshold ?? 0) * 100);
     const venue = venueById(input.venue ?? "meteora-dlmm");
+    const stats: SettlementQuoteStats = { errors: [], successCount: 0 };
     const quoteAt = makeSettlementQuoter({
       ops,
       job,
@@ -414,6 +470,8 @@ function resolveSettlementSaleChunk(
       inputDecimals,
       inputPriceUsd,
       solPriceUsd,
+      ...(exitSettlementMaxImpactBps !== undefined ? { exitSettlementMaxImpactBps } : undefined),
+      stats,
     });
     const blocks = (
       chunkAtomic: bigint,
@@ -437,11 +495,108 @@ function resolveSettlementSaleChunk(
     };
     const full = yield* quoteAt(amountAtomic, input.maxSwapSlippageBps);
     const resolved = yield* fullSizeSaleProbe(threshold, inputPriceUsd, amountAtomic, full, blocks);
-    if (resolved.probe !== null) return resolved.probe;
+    if (resolved.probe !== null) return { kind: "probe", probe: resolved.probe };
     if (resolved.mustFail) {
-      return yield* Effect.fail(resolved.initialError ?? new Error("Settlement sale quote failed"));
+      return {
+        kind: "failed",
+        error: resolved.initialError ?? new Error("Settlement sale quote failed"),
+        quoteErrors: [...stats.errors],
+        quoteSuccessCount: stats.successCount,
+      };
     }
-    return yield* dyadicSaleProbe(input, quoteAt, amountAtomic, resolved.initialError, blocks);
+    const dyadic = yield* dyadicSaleProbe(
+      input,
+      quoteAt,
+      amountAtomic,
+      resolved.initialError,
+      blocks,
+    );
+    if (dyadic.kind === "probe") return dyadic;
+    return {
+      kind: "failed",
+      error: dyadic.error,
+      quoteErrors: [...stats.errors],
+      quoteSuccessCount: stats.successCount,
+    };
+  });
+}
+
+/**
+ * Standard 100 bps settlement sale resolution with the fallback-only bounded
+ * exit unwind: ONLY when the operator configured `exitSettlementMaxImpactBps`
+ * above 100 bps AND every standard 100 bps full + dyadic quote attempt failed
+ * with a confirmed price-impact refusal (no quote succeeded, and no RPC,
+ * malformed-payload or verification error occurred) does it retry the same
+ * resolution once under the bounded unwind cap. The spot-shortfall guard and
+ * dyadic 1/2, 1/4, 1/8 probe plan still run under the unwind cap, so it picks
+ * the largest acceptable chunk (or the 1/8 dust floor).
+ */
+function resolveSettlementSaleChunkWithUnwind(
+  input: SettlementProcessorInput,
+  ops: SettlementSwapOps,
+  job: SettlementJobRecord,
+  amountAtomic: bigint,
+  solPriceUsd: number,
+  inputDecimals: number,
+  inputPriceUsd: number,
+): Effect.Effect<SettlementSaleProbe, Error> {
+  return Effect.gen(function* () {
+    const standard = yield* resolveSettlementSaleChunk(
+      input,
+      ops,
+      job,
+      amountAtomic,
+      solPriceUsd,
+      inputDecimals,
+      inputPriceUsd,
+    );
+    if (standard.kind === "probe") return standard.probe;
+    const unwindCapBps = settlementExitUnwindCapBps(input);
+    if (
+      unwindCapBps === null ||
+      standard.quoteSuccessCount > 0 ||
+      standard.quoteErrors.length === 0 ||
+      !isPriceImpactExceededError(standard.error) ||
+      !standard.quoteErrors.every(isPriceImpactExceededError)
+    ) {
+      return yield* Effect.fail(standard.error);
+    }
+    logger.warn(
+      "[settlement-exit-impact-unwind] standard 100bps settlement sale failed with price_impact_exceeded; retrying under bounded exit unwind cap",
+      {
+        jobId: job.id,
+        mint: job.tokenMint,
+        unwindCapBps,
+        quoteAttempts: standard.quoteErrors.length,
+      },
+    );
+    const unwind = yield* resolveSettlementSaleChunk(
+      input,
+      ops,
+      job,
+      amountAtomic,
+      solPriceUsd,
+      inputDecimals,
+      inputPriceUsd,
+      unwindCapBps,
+    );
+    if (unwind.kind === "probe") {
+      logger.warn("[settlement-exit-impact-unwind] bounded exit settlement unwind succeeded", {
+        jobId: job.id,
+        mint: job.tokenMint,
+        unwindCapBps,
+        chunkAtomic: unwind.probe.chunkAtomic.toString(),
+        reportedImpactBps: unwind.probe.quote.priceImpactBps,
+      });
+      return unwind.probe;
+    }
+    logger.warn("[settlement-exit-impact-unwind] bounded exit settlement unwind failed", {
+      jobId: job.id,
+      mint: job.tokenMint,
+      unwindCapBps,
+      error: unwind.error.message,
+    });
+    return yield* Effect.fail(unwind.error);
   });
 }
 
@@ -498,7 +653,7 @@ function quoteAndSubmitSettlement(
 ): Effect.Effect<SettlementJobRecord, Error> {
   return Effect.gen(function* () {
     const ops = yield* requireSettlementSwapOps(input.adapter);
-    const sale = yield* resolveSettlementSaleChunk(
+    const sale = yield* resolveSettlementSaleChunkWithUnwind(
       input,
       ops,
       job,

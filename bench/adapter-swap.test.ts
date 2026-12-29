@@ -797,6 +797,296 @@ describe("AdapterService.quoteSwap price-impact payload validation", () => {
   });
 });
 
+describe("AdapterService bounded exit settlement impact cap", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const inputMint = USDC_MINT;
+  const outputMint = SOL_MINT;
+  const amountAtomic = 1_000_000n;
+
+  function request(overrides: Partial<SwapRequest> = {}): SwapRequest {
+    return {
+      inputMint,
+      outputMint,
+      amountAtomic,
+      slippageBps: 50,
+      ...overrides,
+    };
+  }
+
+  function mockQuoteImpact(priceImpactPct: string) {
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      // SAFETY: the URL is produced by the Jupiter client under test.
+      if (String(url as unknown).includes("/swap/v1/quote")) {
+        return new Response(
+          JSON.stringify(jupiterQuote(inputMint, outputMint, amountAtomic, { priceImpactPct })),
+          { status: 200 },
+        );
+      }
+      return new Response("must not build", { status: 500 });
+    });
+    return { fetchImpl, restore: mockFetch(fetchImpl) };
+  }
+
+  function runQuote(
+    layer: Layer.Layer<AdapterService, never, never>,
+    req: SwapRequest,
+  ): Effect.Effect<SwapQuote, Error, never> {
+    return Effect.gen(function* () {
+      const adapter = yield* AdapterService;
+      if (!adapter.quoteSwap) {
+        return yield* Effect.fail(new Error("generic swap API unavailable"));
+      }
+      return yield* adapter.quoteSwap(req);
+    }).pipe(Effect.provide(layer));
+  }
+
+  function quoteFixture(priceImpactPct: string, overrides: Partial<SwapRequest> = {}): SwapQuote {
+    const req = request(overrides);
+    return {
+      request: req,
+      outAmountAtomic: 990_000n,
+      minimumOutAmountAtomic: 980_000n,
+      priceImpactBps: Number(priceImpactPct) * 10_000,
+      quotedAt: Date.now(),
+      route: [{ inputMint, outputMint }],
+      rawQuote: jupiterQuote(inputMint, outputMint, amountAtomic, { priceImpactPct }),
+    };
+  }
+
+  it("keeps the 100 bps hard cap for normal swaps at the 101 bps boundary", async () => {
+    const { restore } = mockQuoteImpact("0.0101");
+    try {
+      const layer = makeAdapterLayer();
+      const result = await Effect.runPromise(runQuote(layer, request()).pipe(Effect.result));
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") {
+        expect(result.failure).toBeInstanceOf(SwapValidationError);
+        if (result.failure instanceof SwapValidationError) {
+          expect(result.failure.reason).toBe("price_impact_exceeded");
+          expect(result.failure.message).toBe("Swap price impact exceeds 100bps");
+        }
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("accepts exactly 100 bps under the default hard cap", async () => {
+    const { restore } = mockQuoteImpact("0.01");
+    try {
+      const layer = makeAdapterLayer();
+      const result = await Effect.runPromise(runQuote(layer, request()).pipe(Effect.result));
+      expect(result._tag).toBe("Success");
+      if (result._tag === "Success") {
+        expect(result.success.priceImpactBps).toBe(100);
+        expect(result.success.request.exitSettlementMaxImpactBps).toBeUndefined();
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("allows a bounded exit settlement override on quoteSwap and clamps it at 500 bps", async () => {
+    const layer = makeAdapterLayer();
+    const allowed = mockQuoteImpact("0.022");
+    try {
+      const result = await Effect.runPromise(
+        runQuote(layer, request({ exitSettlementMaxImpactBps: 350 })).pipe(Effect.result),
+      );
+      expect(result._tag).toBe("Success");
+      if (result._tag === "Success") {
+        expect(result.success.priceImpactBps).toBe(220);
+        expect(result.success.request.exitSettlementMaxImpactBps).toBe(350);
+      }
+    } finally {
+      allowed.restore();
+    }
+
+    const clamped = mockQuoteImpact("0.0501");
+    try {
+      const result = await Effect.runPromise(
+        runQuote(layer, request({ exitSettlementMaxImpactBps: 600 })).pipe(Effect.result),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure" && result.failure instanceof SwapValidationError) {
+        expect(result.failure.reason).toBe("price_impact_exceeded");
+        expect(result.failure.message).toBe("Swap price impact exceeds 500bps");
+      }
+    } finally {
+      clamped.restore();
+    }
+
+    const atCeiling = mockQuoteImpact("0.05");
+    try {
+      const result = await Effect.runPromise(
+        runQuote(layer, request({ exitSettlementMaxImpactBps: 600 })).pipe(Effect.result),
+      );
+      expect(result._tag).toBe("Success");
+      if (result._tag === "Success") {
+        expect(result.success.priceImpactBps).toBe(500);
+      }
+    } finally {
+      atCeiling.restore();
+    }
+  });
+
+  it("ignores non-finite or negative exit settlement overrides (falls back to 100 bps)", async () => {
+    const layer = makeAdapterLayer();
+    for (const override of [-50, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const { restore } = mockQuoteImpact("0.0101");
+      try {
+        const result = await Effect.runPromise(
+          runQuote(layer, request({ exitSettlementMaxImpactBps: override })).pipe(Effect.result),
+        );
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure" && result.failure instanceof SwapValidationError) {
+          expect(result.failure.reason).toBe("price_impact_exceeded");
+          expect(result.failure.message).toBe("Swap price impact exceeds 100bps");
+        }
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  it("re-enforces the 500 bps clamp in prepareSwap, simulateSwap, and submitSwap", async () => {
+    const layer = makeAdapterLayer();
+    const overCapQuote = quoteFixture("0.0501", { exitSettlementMaxImpactBps: 600 });
+    const preparedOverCap = {
+      quote: overCapQuote,
+      transactionBase64: "prepared",
+      transactionFormat: "versioned" as const,
+      preparedAt: Date.now(),
+    };
+
+    const prepared = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        if (!adapter.prepareSwap) return yield* Effect.fail(new Error("missing prepareSwap"));
+        return yield* adapter.prepareSwap(overCapQuote);
+      }).pipe(Effect.provide(layer), Effect.result),
+    );
+    expect(prepared._tag).toBe("Failure");
+    if (prepared._tag === "Failure" && prepared.failure instanceof SwapValidationError) {
+      expect(prepared.failure.reason).toBe("price_impact_exceeded");
+      expect(prepared.failure.message).toBe("Swap price impact exceeds 500bps");
+    }
+
+    const simulated = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        if (!adapter.simulateSwap) return yield* Effect.fail(new Error("missing simulateSwap"));
+        return yield* adapter.simulateSwap(preparedOverCap);
+      }).pipe(Effect.provide(layer), Effect.result),
+    );
+    expect(simulated._tag).toBe("Failure");
+    if (simulated._tag === "Failure" && simulated.failure instanceof SwapValidationError) {
+      expect(simulated.failure.reason).toBe("price_impact_exceeded");
+      expect(simulated.failure.message).toBe("Swap price impact exceeds 500bps");
+    }
+
+    const submitted = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* AdapterService;
+        if (!adapter.submitSwap) return yield* Effect.fail(new Error("missing submitSwap"));
+        return yield* adapter.submitSwap(preparedOverCap);
+      }).pipe(Effect.provide(layer), Effect.result),
+    );
+    expect(submitted._tag).toBe("Failure");
+    if (submitted._tag === "Failure" && submitted.failure instanceof SwapValidationError) {
+      expect(submitted.failure.reason).toBe("price_impact_exceeded");
+      expect(submitted.failure.message).toBe("Swap price impact exceeds 500bps");
+    }
+  });
+
+  it("allows an in-cap bounded override (499 bps <= 500) through prepare/simulate/submit validation", async () => {
+    const layer = makeAdapterLayer();
+    const quote = quoteFixture("0.0499", { exitSettlementMaxImpactBps: 600 });
+    const restore = mockFetch(async () => new Response("build failed", { status: 500 }));
+    try {
+      const prep = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.prepareSwap) return yield* Effect.fail(new Error("missing prepareSwap"));
+          return yield* adapter.prepareSwap(quote);
+        }).pipe(Effect.provide(layer), Effect.result),
+      );
+      expect(prep._tag).toBe("Failure");
+      if (prep._tag === "Failure") {
+        expect(prep.failure).not.toBeInstanceOf(SwapValidationError);
+        expect(prep.failure.message).toContain("Jupiter swap build failed: 500");
+      }
+
+      const prepared = {
+        quote,
+        transactionBase64: "prepared",
+        transactionFormat: "versioned" as const,
+        preparedAt: Date.now(),
+      };
+      const simulated = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.simulateSwap) return yield* Effect.fail(new Error("missing simulateSwap"));
+          return yield* adapter.simulateSwap(prepared);
+        }).pipe(Effect.provide(layer), Effect.result),
+      );
+      expect(simulated._tag).toBe("Failure");
+      if (simulated._tag === "Failure" && simulated.failure instanceof SwapValidationError) {
+        expect(simulated.failure.reason).toBe("malformed_payload");
+        expect(simulated.failure.message).toContain("not prepared by this adapter");
+      }
+
+      const submitted = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.submitSwap) return yield* Effect.fail(new Error("missing submitSwap"));
+          return yield* adapter.submitSwap(prepared);
+        }).pipe(Effect.provide(layer), Effect.result),
+      );
+      expect(submitted._tag).toBe("Failure");
+      if (submitted._tag === "Failure" && submitted.failure instanceof SwapValidationError) {
+        expect(submitted.failure.reason).toBe("simulation_required");
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("ignores an exit settlement override on a measurement-only quote at execution stages", async () => {
+    const layer = makeAdapterLayer();
+    const { restore } = mockQuoteImpact("0.022");
+    try {
+      const measured = await Effect.runPromise(
+        runQuote(
+          layer,
+          request({ forMeasurementOnly: true, exitSettlementMaxImpactBps: 350 }),
+        ).pipe(Effect.result),
+      );
+      expect(measured._tag).toBe("Success");
+      if (measured._tag !== "Success") return;
+      expect(measured.success.priceImpactBps).toBe(220);
+
+      const prep = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.prepareSwap) return yield* Effect.fail(new Error("missing prepareSwap"));
+          return yield* adapter.prepareSwap(measured.success);
+        }).pipe(Effect.provide(layer), Effect.result),
+      );
+      expect(prep._tag).toBe("Failure");
+      if (prep._tag === "Failure" && prep.failure instanceof SwapValidationError) {
+        expect(prep.failure.reason).toBe("price_impact_exceeded");
+        expect(prep.failure.message).toBe("Swap price impact exceeds 100bps");
+      }
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe("AdapterService generic Jupiter swaps", () => {
   afterEach(() => {
     vi.useRealTimers();

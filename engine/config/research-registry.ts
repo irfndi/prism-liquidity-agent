@@ -402,6 +402,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "DEPEG_ABSOLUTE_USD",
       "DEPEG_RELATIVE_PCT",
       "DUST_EXIT_USD",
+      "EXIT_SETTLEMENT_MAX_IMPACT_BPS",
       "EXPECTED_PROFIT_COLD_START_IN_RANGE_PCT",
       "EXPECTED_PROFIT_HOLDING_MS",
       "FARM_REWARDS_ENABLED",
