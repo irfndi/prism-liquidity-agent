@@ -9,6 +9,7 @@ import { observeProposalQueue } from "../companion-events.js";
 import {
   CORE_DATA_PAUSE_FAILURE_THRESHOLD,
   decayExecutionFailureCounter,
+  mergePersistedOrphanJobs,
   oldestActiveSettlementAgeMs,
   persistSweptSettlementJobs,
   processSettlementJobsWithAlerts,
@@ -17,7 +18,7 @@ import {
   shouldAutoResolveCoreDataPause,
   shouldAutoResolveExecutionFailuresPause,
   shouldTriggerSafetyPause,
-  sweepOrphanSettlements,
+  sweepOrphanSettlementPlans,
 } from "../autonomous-runtime.js";
 import { diagnoseEntryCapConflicts } from "../config-conflicts.js";
 import { EPOCH_REGRESSION_CHECK_CYCLES, watchCurrentEpochRegression } from "../epoch-regression.js";
@@ -799,7 +800,7 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
   function runCycleSettlementPhase(): Effect.Effect<number, never> {
     if (!rt.autonomousExecution) return Effect.succeed(0);
     const autonomousExecution = rt.autonomousExecution;
-    // Live close costs the settlement finalize debits (gas + claim txs); built once here.
+    // Live close costs the settlement finalize debits (gas + claim txs), built once here.
     const settlementCloseCosts = {
       liveCloseTxCostUsd: rt.config.harvestTxCostUsdEst,
       ...(rt.config.feeCaptureHarvestCostUsd !== undefined
@@ -814,12 +815,11 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
           Effect.map((jobs) => ({ available: true as const, jobs })),
           Effect.catch(() => Effect.succeed({ available: false as const, jobs: [] })),
         );
-      const settlementJobs: SettlementJobRecord[] = [...listedSettlementJobs.jobs];
-      // Issue #166: sweep wallet tokens with no backing position or active
-      // settlement job into fresh sell jobs, so a stranded token gets
-      // re-queued automatically. New jobs process this cycle.
+      let settlementJobs: SettlementJobRecord[] = [...listedSettlementJobs.jobs];
+      // Issue #166: sweep unbacked wallet tokens into fresh sell jobs so a
+      // stranded token is re-queued automatically; new jobs process this cycle.
       if (autonomousExecution.mode !== "shadow") {
-        const orphanJobs = yield* sweepOrphanSettlements({
+        const orphanPlans = yield* sweepOrphanSettlementPlans({
           adapter: rt.adapter,
           db: rt.db,
           walletAddress: autonomousExecution.walletAddress,
@@ -832,8 +832,8 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
             ? { existingJobs: listedSettlementJobs.jobs }
             : undefined),
         });
-        const persistedOrphanJobs = yield* persistSweptSettlementJobs(rt.db, orphanJobs);
-        settlementJobs.push(...persistedOrphanJobs);
+        const persistedOrphanJobs = yield* persistSweptSettlementJobs(rt.db, orphanPlans);
+        settlementJobs = mergePersistedOrphanJobs(settlementJobs, persistedOrphanJobs);
       }
       const processedJobs = yield* processSettlementJobsWithAlerts({
         adapter: rt.adapter,
