@@ -51,9 +51,15 @@ import {
   nextAboveRangeSinceMs,
 } from "./dlmm-pro-capital-efficiency.js";
 import type { MakerUnwindConfig, MakerUnwindInput } from "./maker-unwind.js";
+import {
+  enterBackoffRefusal,
+  nextEnterBackoff,
+  type DlmmProLiveEnterBackoffRecord,
+  type DlmmProLiveEnterBackoffStore,
+} from "./dlmm-pro-live-enter-backoff.js";
+import { recoverEntryIntents } from "./dlmm-pro-live-entry-recovery.js";
 import { checkPerTokenCapRefusal } from "./per-token-position-cap.js";
 import { failOpenPromise } from "./promise-seam.js";
-import { createLogger } from "./logger.js";
 import { PolicyGuardedSigner, type Signer } from "./signer-policy.js";
 import {
   executeDlmmProLimitUnwind,
@@ -81,16 +87,6 @@ import { parseAtomicOrNull } from "./venue-model.js";
 const DLMM_PRO_LIVE_POSITION_KEY_PREFIX = "dlmm-pro-live-position:";
 /** Metadata key prefix: one row per recoverable pre-submit entry intent. */
 const DLMM_PRO_LIVE_ENTRY_INTENT_KEY_PREFIX = "dlmm-pro-live-entry-intent:";
-/**
- * Conservative wall-clock validity window for a submitted open transaction
- * (a Solana blockhash expires after ~150 slots — well under two minutes on
- * mainnet). An `absent` read inside this window is NOT proof that the
- * submitted transaction never landed, so the unfinished intent is kept (and
- * ENTER stays blocked) until the window expires.
- */
-const DLMM_PRO_ENTRY_INTENT_VALIDITY_MS = 150_000;
-
-const logger = createLogger("dlmm-pro-live-cycle");
 
 interface DlmmProLiveLimitOrderState {
   readonly startedAtMs: number;
@@ -278,6 +274,8 @@ export interface DlmmProLiveCycleDeps {
   readonly store: DlmmProLivePositionStore;
   /** Recoverable pre-submit entry intents, reconciled before any ENTER. */
   readonly entryIntents: DlmmProLiveEntryIntentStore;
+  /** Persisted per-pool ENTER failure backoff (absent = no backoff). */
+  readonly enterBackoff?: DlmmProLiveEnterBackoffStore | undefined;
   /** Ranked candidate pools; the coordinator only admits eligible ones. */
   readonly candidates: ReadonlyArray<DlmmProLiveEntryCandidate>;
   /** Caller-requested ticket; clamped down to `maxSizeUsd`, never raised. */
@@ -1466,145 +1464,6 @@ function enterGateRefusal(deps: DlmmProLiveCycleDeps): string | null {
   return null;
 }
 
-type EntryIntentCleanup =
-  /** Nothing is on-chain (or the cleanup close confirmed): drop the intent. */
-  | { readonly kind: "cleared" }
-  /**
-   * The intent's open transaction was submitted inside its blockhash validity
-   * window: an `absent` read is not yet proof of non-execution. Keep the intent
-   * (and block ENTER) and retry until the window expires.
-   */
-  | { readonly kind: "awaiting-validity" }
-  /** Present/unreadable/close-failed: keep the intent and block ENTER. */
-  | { readonly kind: "unresolved" };
-
-/** True while a submitted open transaction could still land on-chain. */
-function submissionMayStillLand(intent: DlmmProLiveEntryIntent, nowMs: number): boolean {
-  const submittedAtMs = intent.submittedAtMs;
-  if (submittedAtMs === null || submittedAtMs === undefined) return false;
-  if (!Number.isFinite(submittedAtMs)) return false;
-  return nowMs < submittedAtMs + DLMM_PRO_ENTRY_INTENT_VALIDITY_MS;
-}
-
-/**
- * Close a partial entry left by a crash/failure between the on-chain open and
- * the position-record write. `absent` means nothing landed ONCE the intent's
- * submission window has passed; inside that window a submitted transaction can
- * still land, so the intent is kept. `unreadable` also keeps the intent (a
- * transport failure is not proof the position is gone).
- */
-function cleanupEntryIntent(
-  deps: DlmmProLiveCycleDeps,
-  intent: DlmmProLiveEntryIntent,
-): Effect.Effect<EntryIntentCleanup, never> {
-  const reference: VenuePositionRef = {
-    kind: "position-nft",
-    venue: "meteora-dlmm-pro",
-    poolAddress: intent.poolAddress,
-    positionPubKey: intent.positionAddress,
-    nftMint: intent.nftMint,
-    nftTokenAccount: intent.nftAccount,
-  };
-  return Effect.gen(function* () {
-    const reconcile = yield* attempt(() => deps.adapter.reconcilePosition(reference)).pipe(
-      Effect.catch(() => Effect.succeed(null)),
-    );
-    if (reconcile === null) return { kind: "unresolved" } as const;
-    if (reconcile.status === "unreadable") return { kind: "unresolved" } as const;
-    if (reconcile.status === "absent") {
-      if (submissionMayStillLand(intent, deps.nowMs)) {
-        return { kind: "awaiting-validity" } as const;
-      }
-      return { kind: "cleared" } as const;
-    }
-    const closed = yield* attempt(() =>
-      deps.adapter.closePosition({
-        reference,
-        entryOverheadUsd: null,
-        depositedUsd: 0,
-        priorFeesUsd: 0,
-        priorRewardsUsd: 0,
-        closeCostsUsd: 0,
-        amountMinXAtomic: "0",
-        amountMinYAtomic: "0",
-      }),
-    ).pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          // Reconciliation must stay diagnosable: a zero-liquidity orphan can
-          // permanently block ENTERs, and a silent null hid the 2026-12
-          // `PoolError 6037` reason in live production.
-          logger.warn("[dlmm-pro-live] failed to close orphaned entry intent position", {
-            position: intent.positionAddress,
-            pool: intent.poolAddress,
-            error: asError(error).message,
-          });
-          return null;
-        }),
-      ),
-    );
-    return closed !== null ? ({ kind: "cleared" } as const) : ({ kind: "unresolved" } as const);
-  });
-}
-
-/**
- * Reconcile every persisted pre-submit entry intent: clear intents whose
- * position record already exists, and close/clear the rest. An unresolved
- * intent blocks further ENTERs (a funded position must never be invisible)
- * while EXIT/cleanup keep running.
- */
-function recoverEntryIntents(
-  deps: DlmmProLiveCycleDeps,
-  knownPositionIds: ReadonlySet<string>,
-  acc: OutcomeAccumulator,
-): Effect.Effect<string | null, never> {
-  return Effect.gen(function* () {
-    const intents = yield* deps.entryIntents.list().pipe(Effect.catch(() => Effect.succeed(null)));
-    if (intents === null) {
-      acc.warnings.push("[entry-intent] persisted entry intents are unreadable — ENTER blocked");
-      return "[entry-intent] persisted entry intents are unreadable";
-    }
-    let blocked: string | null = null;
-    for (const intent of intents) {
-      if (knownPositionIds.has(intent.positionAddress)) {
-        yield* deps.entryIntents
-          .remove(intent.positionAddress)
-          .pipe(Effect.catch(() => Effect.void));
-        continue;
-      }
-      const cleanup = yield* cleanupEntryIntent(deps, intent);
-      if (cleanup.kind === "cleared") {
-        yield* deps.entryIntents
-          .remove(intent.positionAddress)
-          .pipe(Effect.catch(() => Effect.void));
-        acc.warnings.push(`[entry-intent] recovered unfinished entry ${intent.positionAddress}`);
-        continue;
-      }
-      if (cleanup.kind === "awaiting-validity") {
-        // The open transaction was submitted and its blockhash can still land:
-        // clearing on an immediate `absent` read could orphan the position and
-        // its rent once it executes.
-        blocked =
-          `[entry-intent] unfinished entry ${intent.positionAddress} on pool ${intent.poolAddress} ` +
-          `was submitted inside its blockhash validity window — awaiting non-execution, ENTER blocked`;
-        acc.warnings.push(blocked);
-        deps.onWarning("DLMM Pro entry intent awaits submitted-tx validity; ENTER blocked", {
-          position: intent.positionAddress,
-          pool: intent.poolAddress,
-        });
-        continue;
-      }
-      blocked = `[entry-intent] unfinished entry ${intent.positionAddress} on pool ${intent.poolAddress} is not reconcilable — ENTER blocked`;
-      acc.warnings.push(blocked);
-      deps.onWarning("DLMM Pro entry intent could not be reconciled; ENTER blocked", {
-        position: intent.positionAddress,
-        pool: intent.poolAddress,
-      });
-    }
-    return blocked;
-  });
-}
-
 /**
  * Retry the cancel/close of a native limit order left behind by a market
  * fallback. Runs for open AND closed LP rows: the LP exit is never blocked on
@@ -1726,8 +1585,14 @@ export function runDlmmProLiveCycle(
     }
 
     // ─── 0b. Recover unfinished pre-submit entry intents BEFORE any ENTER ───
+    const recovery = {
+      nowMs: deps.nowMs,
+      adapter: deps.adapter,
+      entryIntents: deps.entryIntents,
+      onWarning: deps.onWarning,
+    };
     const knownPositionIds = new Set(records.map((record) => record.positionId));
-    let entryIntentBlock = yield* recoverEntryIntents(deps, knownPositionIds, acc);
+    let entryIntentBlock = yield* recoverEntryIntents(recovery, knownPositionIds, acc.warnings);
 
     const open = [...openRecords(records)];
     // Iterate a stable snapshot: an exit removes the row from `open`, and a
@@ -1912,11 +1777,28 @@ export function runDlmmProLiveCycle(
       };
     }
     const ticketUsd = Math.min(deps.requestedSizeUsd, deps.config.maxSizeUsd);
+    const backoffStore = deps.enterBackoff ?? null;
+    const backoffByPool = new Map<string, DlmmProLiveEnterBackoffRecord>();
+    if (backoffStore !== null) {
+      const noBackoff: ReadonlyArray<DlmmProLiveEnterBackoffRecord> = [];
+      const records = yield* backoffStore
+        .list()
+        .pipe(Effect.catch(() => Effect.succeed(noBackoff)));
+      for (const record of records) backoffByPool.set(record.poolAddress, record);
+    }
     for (const candidate of [...deps.candidates].sort(candidateOrder)) {
       const refusal =
         entryIntentBlock ?? entryRefusal(deps, candidate, open, exitedPools, ticketUsd);
       if (refusal !== null) {
         acc.refusedEnters.push({ poolAddress: candidate.poolAddress, reason: refusal });
+        continue;
+      }
+      const backoff = backoffByPool.get(candidate.poolAddress);
+      if (backoff !== undefined && deps.nowMs < backoff.nextAttemptAtMs) {
+        acc.refusedEnters.push({
+          poolAddress: candidate.poolAddress,
+          reason: enterBackoffRefusal(backoff, deps.nowMs),
+        });
         continue;
       }
       const tokenCapRefusal = yield* failOpenPromise(
@@ -1946,12 +1828,29 @@ export function runDlmmProLiveCycle(
         ),
       );
       if (entered === null) {
+        if (backoffStore !== null) {
+          const next = nextEnterBackoff({
+            poolAddress: candidate.poolAddress,
+            previousFailures: backoffByPool.get(candidate.poolAddress)?.consecutiveFailures ?? 0,
+            nowMs: deps.nowMs,
+          });
+          backoffByPool.set(candidate.poolAddress, next);
+          yield* backoffStore.put(next).pipe(Effect.catch(() => Effect.void));
+          acc.warnings.push(enterBackoffRefusal(next, deps.nowMs));
+        }
         // A failed open may still have created the position NFT (an intent is
         // persisted pre-submit): reconcile it before admitting another ENTER.
         entryIntentBlock =
-          (yield* recoverEntryIntents(deps, new Set(open.map((row) => row.positionId)), acc)) ??
-          entryIntentBlock;
+          (yield* recoverEntryIntents(
+            recovery,
+            new Set(open.map((row) => row.positionId)),
+            acc.warnings,
+          )) ?? entryIntentBlock;
         continue;
+      }
+      if (backoffStore !== null && backoffByPool.has(candidate.poolAddress)) {
+        backoffByPool.delete(candidate.poolAddress);
+        yield* backoffStore.remove(candidate.poolAddress).pipe(Effect.catch(() => Effect.void));
       }
       yield* deps.store.put(entered.record);
       // The full row now exists, so the intent is no longer the recovery
