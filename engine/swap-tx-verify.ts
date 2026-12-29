@@ -66,6 +66,27 @@ const COMPUTE_BUDGET_SET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4;
 
 const ADDRESS_LOOKUP_TABLE_PROGRAM_ID = "AddressLookupTab1e1111111111111111111111111";
 
+/** Pump.fun / PumpSwap initialize a wallet-bound user_volume_accumulator PDA
+ *  via a CPI System createAccount funded by the wallet during a swap. Only
+ *  the exact PDA derived from this wallet for one of these programs is
+ *  allowed, and only when it is owned by that program. */
+const PUMP_USER_VOLUME_ACCUMULATOR_SEED = Buffer.from("user_volume_accumulator");
+const PUMP_USER_VOLUME_ACCUMULATOR_PROGRAMS: ReadonlyArray<PublicKey> = [
+  new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"), // pump.fun AMM
+  new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"), // pump.fun
+];
+
+function pumpUserVolumeAccumulatorProgram(account: PublicKey, wallet: PublicKey): PublicKey | null {
+  for (const programId of PUMP_USER_VOLUME_ACCUMULATOR_PROGRAMS) {
+    const [pda] = PublicKey.findProgramAddressSync(
+      [PUMP_USER_VOLUME_ACCUMULATOR_SEED, wallet.toBuffer()],
+      programId,
+    );
+    if (pda.equals(account)) return programId;
+  }
+  return null;
+}
+
 /**
  * Curated allowlist of programs a legitimate Jupiter swap transaction may
  * target: Jupiter's aggregator, SPL Token/Token-2022 + associated token
@@ -1427,17 +1448,27 @@ function inspectInnerSystemCreateAccount(args: {
     return null;
   }
   const createdKey = created.toBase58();
-  if (!policy.walletAtas.has(createdKey) && !policy.recipientAtas.has(createdKey)) {
-    reasons.push(
-      `${label}: inner SystemProgram createAccount account ${createdKey} is not a wallet/recipient ATA`,
-    );
-    return null;
-  }
-  if (!owner.equals(TOKEN_PROGRAM_ID) && !owner.equals(TOKEN_2022_PROGRAM_ID)) {
-    reasons.push(
-      `${label}: inner SystemProgram createAccount owner ${owner.toBase58()} is not SPL Token/Token-2022`,
-    );
-    return null;
+  const volumeAccumulatorProgram = pumpUserVolumeAccumulatorProgram(created, policy.wallet);
+  if (volumeAccumulatorProgram !== null) {
+    if (!owner.equals(volumeAccumulatorProgram)) {
+      reasons.push(
+        `${label}: inner SystemProgram createAccount owner ${owner.toBase58()} is not ${volumeAccumulatorProgram.toBase58()}`,
+      );
+      return null;
+    }
+  } else {
+    if (!policy.walletAtas.has(createdKey) && !policy.recipientAtas.has(createdKey)) {
+      reasons.push(
+        `${label}: inner SystemProgram createAccount account ${createdKey} is not a wallet/recipient ATA`,
+      );
+      return null;
+    }
+    if (!owner.equals(TOKEN_PROGRAM_ID) && !owner.equals(TOKEN_2022_PROGRAM_ID)) {
+      reasons.push(
+        `${label}: inner SystemProgram createAccount owner ${owner.toBase58()} is not SPL Token/Token-2022`,
+      );
+      return null;
+    }
   }
   if (lamports > MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS) {
     reasons.push(
@@ -1445,8 +1476,10 @@ function inspectInnerSystemCreateAccount(args: {
     );
     return null;
   }
-  // Only a wallet-owned ATA is recoverable by the wallet's empty-ATA reclaim
-  // sweep; recipient-owned setup rent is not credited against swap output.
+  // Only a wallet-owned ATA or the wallet-bound volume-accumulator PDA is
+  // recoverable/proven wallet asset setup; recipient-owned setup rent is not
+  // credited against swap output.
+  if (volumeAccumulatorProgram !== null) return { accountKey: createdKey, lamports };
   return policy.walletAtas.has(createdKey) ? { accountKey: createdKey, lamports } : null;
 }
 
