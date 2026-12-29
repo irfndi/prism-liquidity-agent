@@ -347,6 +347,101 @@ describe("adapter.getPositionValueUsd (real on-chain mark)", () => {
     }
   });
 
+  it("bypassCache also bypasses the 60s token-price cache so a falling price cannot inflate fresh holdings", async () => {
+    // Crash scenario: price drops $10 → $7 while SOL converts into more base
+    // tokens (10 → 12). Fresh holdings × fresh price = $84; fresh holdings ×
+    // stale $10 price would fabricate $120 and hide the drawdown.
+    const positionData = makePositionData({
+      totalXAmount: "10000000000", // 10 SOL (9 decimals)
+      totalYAmount: "0",
+    });
+    const fake = makeFakeDlmm({ positionData });
+    dlmmState.current = fake;
+    const prices = {
+      [TOKEN_X.toBase58()]: 10,
+      [TOKEN_Y.toBase58()]: 1,
+    };
+    const restore = mockTokenPrices(prices);
+
+    try {
+      const [first, cached, bypassed, refreshed] = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          const a = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+          // Within 60 s: price falls to $7 and holdings grow to 12 SOL.
+          prices[TOKEN_X.toBase58()] = 7;
+          positionData.totalXAmount = "12000000000"; // 12 SOL
+          const b = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+          const c = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS, {
+            bypassCache: true,
+          });
+          const d = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+          return [a, b, c, d] as const;
+        }),
+      );
+      expect(first).toBeCloseTo(100, 5);
+      expect(cached).toBeCloseTo(100, 5); // default still serves the 60 s mark cache
+      expect(bypassed).toBeCloseTo(84, 5); // fresh holdings × fresh $7 price
+      expect(bypassed).not.toBeCloseTo(120, 5); // stale $10 × 12 would fabricate $120
+      expect(refreshed).toBeCloseTo(84, 5); // fresh mark replaced the cached mark
+      expect(fake.getPosition).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it("bypassCache fails closed to null when the fresh price fetch fails instead of serving the cached price", async () => {
+    const positionData = makePositionData({
+      totalXAmount: "10000000000", // 10 SOL
+      totalYAmount: "0",
+    });
+    const fake = makeFakeDlmm({ positionData });
+    dlmmState.current = fake;
+    let failPrices = false;
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      const u = url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (u.includes("api.jup.ag/price/v3") || u.includes("lite-api.jup.ag/price/v3")) {
+        if (failPrices) return new Response("down", { status: 500 });
+        return new Response(
+          JSON.stringify({
+            [TOKEN_X.toBase58()]: { usdPrice: 10 },
+            [TOKEN_Y.toBase58()]: { usdPrice: 1 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("example.com")) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { context: { slot: 1 }, value: null },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("down", { status: 500 });
+    });
+
+    try {
+      const [first, bypassed] = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          const a = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+          failPrices = true;
+          const b = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS, {
+            bypassCache: true,
+          });
+          return [a, b] as const;
+        }),
+      );
+      expect(first).toBeCloseTo(100, 5);
+      expect(bypassed).toBeNull(); // never falls back to the cached $10/$100 mark
+    } finally {
+      restore();
+    }
+  });
+
   it("returns null when a leg's live price is unavailable — never a static fallback mark", async () => {
     // Jupiter prices only USDC; SOL has no live price. The config carries a
     // static solPriceUsd=150 fallback — if the mark used fallback prices it
@@ -629,9 +724,9 @@ function expectedMarkTotals(scenario: MarkScenario): MarkTotals {
   return { totalX, totalY };
 }
 
-function expectedMarkUsd(scenario: MarkScenario): number {
+function expectedMarkUsd(scenario: MarkScenario, priceX = 200, priceY = 1): number {
   const totals = expectedMarkTotals(scenario);
-  return (Number(totals.totalX) / 10 ** 9) * 200 + (Number(totals.totalY) / 10 ** 6) * 1;
+  return (Number(totals.totalX) / 10 ** 9) * priceX + (Number(totals.totalY) / 10 ** 6) * priceY;
 }
 
 function binArrayBuffer(arrayIndex: number, scenario: MarkScenario): Buffer {
@@ -711,6 +806,7 @@ function mockMarkFetch(
     readonly serveSlices: boolean;
     readonly headOverride?: Buffer;
     readonly record?: RpcRequestRecord[];
+    readonly prices?: Record<string, number>;
   },
 ): () => void {
   const poolPk = new PublicKey(POOL_ADDRESS);
@@ -733,13 +829,13 @@ function mockMarkFetch(
   return mockFetch(async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.includes("api.jup.ag/price/v3")) {
-      return new Response(
-        JSON.stringify({
-          [TOKEN_X.toBase58()]: { usdPrice: 200 },
-          [TOKEN_Y.toBase58()]: { usdPrice: 1 },
-        }),
-        { status: 200 },
-      );
+      const prices = opts.prices ?? {
+        [TOKEN_X.toBase58()]: 200,
+        [TOKEN_Y.toBase58()]: 1,
+      };
+      const body: Record<string, { usdPrice: number }> = {};
+      for (const [mint, price] of Object.entries(prices)) body[mint] = { usdPrice: price };
+      return new Response(JSON.stringify(body), { status: 200 });
     }
     const rawBody =
       init?.body === undefined
@@ -1032,6 +1128,87 @@ describe("BR23 sliced position-mark parity (via adapter.getPositionValueUsd)", (
       ).not.toHaveBeenCalled();
     } finally {
       restoreStale();
+    }
+  });
+
+  it("bypassCache runs the sliced-mark path with fresh bins and fresh prices (no SDK fallback)", async () => {
+    // Old chain/market state: cached ±20 bin window + cached $200 price.
+    const sharesForBin = (binId: number) => BigInt((binId % 4) + 1) * 3n;
+    const oldScenario: MarkScenario = {
+      name: "old bins",
+      lowerBinId: 4990,
+      upperBinId: 5005,
+      shareForBin: sharesForBin,
+      bins: () => ({ xAmount: 1_000_000_000n, yAmount: 1_000_000_000n, supply: 100n }),
+    };
+    const freshScenario: MarkScenario = {
+      name: "fresh bins",
+      lowerBinId: 4990,
+      upperBinId: 5005,
+      shareForBin: sharesForBin,
+      bins: () => ({ xAmount: 500_000_000n, yAmount: 500_000_000n, supply: 100n }),
+    };
+    const oldTotals = expectedMarkTotals(oldScenario);
+    const fake = makeFakeDlmm({
+      positionData: makePositionData({
+        totalXAmount: oldTotals.totalX.toString(),
+        totalYAmount: oldTotals.totalY.toString(),
+      }),
+    });
+    dlmmState.current = fake;
+    const prices = {
+      [TOKEN_X.toBase58()]: 200,
+      [TOKEN_Y.toBase58()]: 1,
+    };
+    const calls: RpcRequestRecord[] = [];
+    const restoreOld = mockMarkFetch(oldScenario, { serveSlices: true, record: calls, prices });
+    try {
+      const out = await runWithAdapter(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          // Warm the ±20-bin mark window and the 60 s mark/price caches.
+          yield* adapter.getBinArray(POOL_ADDRESS);
+          const initial = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+          // Swap the RPC fixture: bins and price both drop while cached bins
+          // and the cached price still describe the old state.
+          restoreOld();
+          const restoreFresh = mockMarkFetch(freshScenario, {
+            serveSlices: true,
+            record: calls,
+            prices,
+          });
+          try {
+            prices[TOKEN_X.toBase58()] = 100;
+            const cached = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS);
+            calls.length = 0;
+            const bypassed = yield* readPositionValueUsd(adapter, POOL_ADDRESS, POSITION_ADDRESS, {
+              bypassCache: true,
+            });
+            return { initial, cached, bypassed, calls: [...calls] };
+          } finally {
+            restoreFresh();
+          }
+        }),
+      );
+      const oldMark = expectedMarkUsd(oldScenario, 200, 1);
+      const freshMark = expectedMarkUsd(freshScenario, 100, 1);
+      expect(out.initial).toBeCloseTo(oldMark, 6);
+      expect(out.cached).toBeCloseTo(oldMark, 6); // default still serves the 60 s cache
+      expect(out.bypassed).toBeCloseTo(freshMark, 6); // fresh sliced bins × fresh price
+      // Reusing the stale cached bin window with the fresh price would report this.
+      expect(out.bypassed).not.toBeCloseTo(expectedMarkUsd(oldScenario, 100, 1), 6);
+      expect(
+        fake.getPosition,
+        "sliced path must not fall back to the SDK read",
+      ).not.toHaveBeenCalled();
+      const positionCalls = out.calls.filter((call) => call.pubkey === POSITION_ADDRESS);
+      expect(positionCalls).toHaveLength(2);
+      const binArrayPda = deriveBinArrayPda(new PublicKey(POOL_ADDRESS), 71).toBase58();
+      const binArrayCalls = out.calls.filter((call) => call.pubkey !== POSITION_ADDRESS);
+      expect(binArrayCalls.length).toBeGreaterThan(0);
+      expect(binArrayCalls.every((call) => call.pubkey === binArrayPda)).toBe(true);
+    } finally {
+      restoreOld();
     }
   });
 

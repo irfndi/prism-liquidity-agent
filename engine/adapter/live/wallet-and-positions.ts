@@ -1748,8 +1748,12 @@ export function createWalletAndPositions(
           // HODL-anchored fallback in the decision loop and could drive
           // trailing-stop / IL / dust decisions on made-up numbers. Live
           // prices only; any missing or non-positive leg fails open to null.
+          // A cache bypass also skips the 60 s token-price cache layers so
+          // fresh holdings are never multiplied by a stale price (a falling
+          // price + growing base-token holdings would inflate the mark).
           const prices = yield* fetchTokenPrices([tokenXMint, tokenYMint], {
             useFallback: false,
+            bypassCache,
           });
           const priceX = prices[tokenXMint];
           const priceY = prices[tokenYMint];

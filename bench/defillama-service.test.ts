@@ -127,6 +127,40 @@ describe("DefiLlama coin data", () => {
     expect(second.get(MINT)?.decimals).toBe(9);
   });
 
+  it("bypassCache skips the 60 s coin cache, fetches fresh quotes, and refreshes the cache", async () => {
+    let price = 10;
+    const fetchImpl: DefillamaFetchLike = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            coins: {
+              [`solana:${MINT}`]: {
+                price,
+                confidence: 0.99,
+                timestamp: Math.floor(Date.now() / 1_000),
+                decimals: 9,
+                symbol: "SOL",
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const first = await fetchDefillamaCoins([MINT], { fetchImpl });
+    expect(first.get(MINT)?.priceUsd).toBe(10);
+    price = 7;
+    // Default still serves the 60 s coin cache (and 5 s request cache).
+    const cached = await fetchDefillamaCoins([MINT], { fetchImpl });
+    expect(cached.get(MINT)?.priceUsd).toBe(10);
+    const fresh = await fetchDefillamaCoins([MINT], { fetchImpl, bypassCache: true });
+    expect(fresh.get(MINT)?.priceUsd).toBe(7);
+    // The fresh quote refreshed the cache for subsequent normal calls.
+    const refreshed = await fetchDefillamaCoins([MINT], { fetchImpl });
+    expect(refreshed.get(MINT)?.priceUsd).toBe(7);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it("fails open on HTTP errors", async () => {
     const fetchImpl: DefillamaFetchLike = () =>
       Promise.resolve(new Response("no", { status: 429 }));
