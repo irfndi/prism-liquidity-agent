@@ -90,6 +90,12 @@ export interface VerifyJupiterV2TransactionInput {
   readonly feeAccount?: string | null | undefined;
   readonly recipient?: string | null | undefined;
   readonly allowedProgramIds?: ReadonlyArray<string> | undefined;
+  /** Quote-declared intermediate mints for a multi-hop route. Allowed only
+   *  for wallet-owned ATA setup; never as the expected output destination. */
+  readonly routeIntermediateMints?: ReadonlyArray<string> | undefined;
+  /** Per-route-intermediate-mint atomic spend ceiling for the simulated
+   *  inner-transfer bound. */
+  readonly routeIntermediateAtomicBudget?: ReadonlyMap<string, bigint> | undefined;
   readonly addressLookupTables?: JupiterV2LookupTablesInput | undefined;
   readonly strictLookupResolution?: boolean | undefined;
   readonly simulation?: SimulatedSwapBalanceMetadata | null | undefined;
@@ -829,6 +835,8 @@ function checkSimulation(args: {
           : undefined,
       recipient:
         input.recipient !== null && input.recipient !== undefined ? input.recipient : undefined,
+      routeIntermediateMints: input.routeIntermediateMints,
+      routeIntermediateAtomicBudget: input.routeIntermediateAtomicBudget,
     });
     for (const reason of inner.reasons) {
       addViolation(violations, "simulation_delta_mismatch", reason);
@@ -982,6 +990,7 @@ export function verifyJupiterV2Transaction(
       addressLookupTables: input.addressLookupTables,
       inputMint: input.inputMint,
       outputMint: input.outputMint,
+      routeIntermediateMints: input.routeIntermediateMints,
       recipient: recipient?.toBase58(),
       strictLookupResolution: input.strictLookupResolution,
     });

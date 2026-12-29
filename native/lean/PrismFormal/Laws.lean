@@ -7135,3 +7135,50 @@ theorem small_predicates_consec_unknown_skips (rest : List ConsecObservation) :
 theorem small_predicates_consec_zero_max_quiet (obs : List ConsecObservation) :
     consec_loss_trip 0 0 0 obs = false := by
   simp [consec_loss_trip]
+
+/-! ## Route intermediate spend authorization (cumulative) -/
+
+/-- A missing/zero quote budget always rejects — the host projects an absent
+budget to 0, so no intermediate hop is ever authorized without a quoted amount. -/
+theorem intermediate_spend_zero_budget_rejects : ∀ (spent amount : Nat),
+    (intermediate_spend_allowed (0) (spent) (amount)) = false := by
+  intro spent amount
+  simp [intermediate_spend_allowed]
+
+/-- A cumulative spend above the quoted budget always rejects (the negative
+control that the budget term is load-bearing, not decoration). -/
+theorem intermediate_spend_over_budget_rejects : ∀ (budget spent amount : Nat),
+    budget < spent + amount →
+      (intermediate_spend_allowed (budget) (spent) (amount)) = false := by
+  intro budget spent amount h
+  unfold intermediate_spend_allowed
+  have hle : ¬ (spent + amount ≤ budget) := by omega
+  simp [decide_eq_false_iff_not.mpr hle]
+
+/-- A positive budget within the cumulative bound accepts and preserves the
+monotone spend chain `spent ≤ spent + amount ≤ budget`. -/
+theorem intermediate_spend_within_budget_accepts_and_is_monotone :
+    ∀ (budget spent amount : Nat), 0 < budget → spent + amount ≤ budget →
+      (intermediate_spend_allowed (budget) (spent) (amount) = true ∧
+        spent ≤ spent + amount ∧ spent + amount ≤ budget) := by
+  intro budget spent amount hpos hle
+  refine ⟨?_, ?_, ?_⟩
+  · unfold intermediate_spend_allowed
+    simp [hpos, hle]
+  · omega
+  · exact hle
+
+/-- The fail-closed budget floor is load-bearing: the floor-less twin accepts a
+zero-budget zero-amount hop, so a kernel that dropped `0 < budget` would let an
+unquoted intermediate mint spend. -/
+private def intermediate_spend_no_budget_floor (budget spent amount : Nat) : Bool :=
+  decide (spent + amount ≤ budget)
+
+theorem intermediate_spend_no_budget_floor_accepts_zero_budget :
+    intermediate_spend_no_budget_floor (0) (0) (0) = true := by decide
+
+/-- Concrete cumulative boundary pin: a spend exactly at the quoted budget is
+allowed, one atomic unit above is rejected. -/
+theorem intermediate_spend_cumulative_boundary :
+    (intermediate_spend_allowed (2000) (500) (1500) = true ∧
+      intermediate_spend_allowed (2000) (500) (1501) = false) := by decide

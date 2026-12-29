@@ -12,10 +12,38 @@ import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
-  getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import bs58 from "bs58";
 import { SOL_MINT } from "./constants.js";
+import {
+  ATA_CREATE_IDEMPOTENT,
+  ATA_RECOVER_NESTED,
+  SYSTEM_TRANSFER_INSTRUCTION,
+  SYSTEM_TRANSFER_WITH_SEED_INSTRUCTION,
+  TOKEN_GET_ACCOUNT_DATA_SIZE,
+  TOKEN_INITIALIZE_ACCOUNT,
+  TOKEN_INITIALIZE_ACCOUNT_2,
+  TOKEN_INITIALIZE_ACCOUNT_3,
+  TOKEN_INITIALIZE_IMMUTABLE_OWNER,
+  TOKEN_SYNC_NATIVE,
+  TOKEN_TRANSFER_CHECKED_INSTRUCTION,
+  TOKEN_TRANSFER_INSTRUCTION,
+  TOKEN_WITHDRAW_EXCESS_LAMPORTS,
+  TOKEN_APPROVE_CHECKED_INSTRUCTION,
+  TOKEN_APPROVE_INSTRUCTION,
+  TOKEN_BURN_CHECKED_INSTRUCTION,
+  TOKEN_BURN_INSTRUCTION,
+  TOKEN_CLOSE_ACCOUNT_INSTRUCTION,
+  TOKEN_SET_AUTHORITY_INSTRUCTION,
+  buildTokenTransferPolicy,
+  inspectAssociatedTokenInstruction,
+  inspectSystemInstruction,
+  inspectTokenInstruction,
+  intermediateSpendAllowed,
+  readU32LE,
+  safeAta,
+  type TokenTransferPolicy,
+} from "./swap-token-policy.js";
 import { MAX_TRANSACTION_COMPUTE_UNITS } from "./tx-priority.js";
 
 /**
@@ -24,34 +52,11 @@ import { MAX_TRANSACTION_COMPUTE_UNITS } from "./tx-priority.js";
  */
 
 const SYSTEM_CREATE_ACCOUNT_INSTRUCTION = 0;
-const SYSTEM_TRANSFER_INSTRUCTION = 2;
-const SYSTEM_TRANSFER_WITH_SEED_INSTRUCTION = 11;
 const SYSTEM_CREATE_ACCOUNT_DATA_LENGTH = 52;
 /** Rent for a freshly created wallet/recipient ATA is ~0.002-0.003 SOL; the
  *  account is wallet-owned and recoverable, but a hostile transaction must not
  *  be able to funnel arbitrary SOL into a CPI-created account. */
 const MAX_INNER_SYSTEM_CREATE_ACCOUNT_LAMPORTS = 10_000_000n;
-
-const TOKEN_INITIALIZE_ACCOUNT = 1;
-const TOKEN_TRANSFER_INSTRUCTION = 3;
-const TOKEN_APPROVE_INSTRUCTION = 4;
-const TOKEN_SET_AUTHORITY_INSTRUCTION = 6;
-const TOKEN_BURN_INSTRUCTION = 8;
-const TOKEN_CLOSE_ACCOUNT_INSTRUCTION = 9;
-const TOKEN_TRANSFER_CHECKED_INSTRUCTION = 12;
-const TOKEN_APPROVE_CHECKED_INSTRUCTION = 13;
-const TOKEN_BURN_CHECKED_INSTRUCTION = 15;
-const TOKEN_INITIALIZE_ACCOUNT_2 = 16;
-const TOKEN_SYNC_NATIVE = 17;
-const TOKEN_INITIALIZE_ACCOUNT_3 = 18;
-const TOKEN_GET_ACCOUNT_DATA_SIZE = 21;
-const TOKEN_INITIALIZE_IMMUTABLE_OWNER = 22;
-const TOKEN_TRANSFER_FEE_EXTENSION = 26;
-const TOKEN_WITHDRAW_EXCESS_LAMPORTS = 38;
-
-const ATA_CREATE = 0;
-const ATA_CREATE_IDEMPOTENT = 1;
-const ATA_RECOVER_NESTED = 2;
 
 const COMPUTE_BUDGET_REQUEST_UNITS_DEPRECATED = 0;
 const COMPUTE_BUDGET_REQUEST_HEAP_FRAME = 1;
@@ -120,6 +125,11 @@ interface SwapTxVerifyOptions {
    *  wallet output account. */
   readonly inputMint?: string | undefined;
   readonly outputMint?: string | undefined;
+  /** Quote-declared intermediate mints for a multi-hop route (`routePlan`
+   *  hop mints plus Jupiter's `additionalIntermediateTokens`). They may back
+   *  wallet-owned ATA setup only — never a recipient/third-party ATA, and
+   *  never the expected output destination. */
+  readonly routeIntermediateMints?: ReadonlyArray<string> | undefined;
   readonly recipient?: string | undefined;
   /** Resolved contents of every address lookup table the message
    *  references. Without it, ALT-loaded accounts cannot be resolved and
@@ -142,17 +152,6 @@ interface SwapTxVerificationResult {
   readonly ok: boolean;
   readonly kind: "legacy" | "versioned";
   readonly reasons: ReadonlyArray<string>;
-}
-
-function readU32LE(data: Uint8Array, offset = 0): number | null {
-  if (data.length < offset + 4) return null;
-  return (
-    ((data[offset] ?? 0) |
-      ((data[offset + 1] ?? 0) << 8) |
-      ((data[offset + 2] ?? 0) << 16) |
-      ((data[offset + 3] ?? 0) << 24)) >>>
-    0
-  );
 }
 
 function readU64LE(data: Uint8Array, offset = 0): bigint | null {
@@ -273,29 +272,6 @@ export interface ResolvedSwapInstruction {
   readonly data: Uint8Array;
 }
 
-export interface TokenTransferPolicy {
-  readonly wallet: PublicKey;
-  readonly walletAtas: ReadonlySet<string>;
-  /** Wallet ATA (base58) → mint (base58), for the quoted/SOL mints. */
-  readonly walletAtaMints: ReadonlyMap<string, string>;
-  readonly recipient: PublicKey | null;
-  readonly recipientAtas: ReadonlySet<string>;
-  readonly allowedDestinations: ReadonlySet<string>;
-  readonly expectedOutputDestinations: ReadonlySet<string>;
-  readonly extraDestinations: ReadonlySet<string>;
-  readonly outputMint: PublicKey | null;
-  /** The mints a swap transaction may set up ATAs for: quoted input/output + SOL. */
-  readonly allowedMints: ReadonlySet<string>;
-}
-
-function safeAta(mint: PublicKey, owner: PublicKey, programId: PublicKey): PublicKey | null {
-  try {
-    return getAssociatedTokenAddressSync(mint, owner, false, programId);
-  } catch {
-    return null;
-  }
-}
-
 function parseOptionalPolicyPubkey(
   raw: string | undefined,
   label: string,
@@ -310,433 +286,42 @@ function parseOptionalPolicyPubkey(
   }
 }
 
-// oxlint-disable-next-line complexity -- wallet ATA + expected output + fee-account policy set construction.
-function buildTokenTransferPolicy(args: {
-  readonly wallet: PublicKey;
-  readonly extraTransferDestinations: ReadonlySet<string>;
-  readonly inputMint: PublicKey | null;
-  readonly outputMint: PublicKey | null;
-  readonly recipient: PublicKey | null;
-}): TokenTransferPolicy {
-  const { wallet, extraTransferDestinations, inputMint, outputMint, recipient } = args;
-  const solMint = new PublicKey(SOL_MINT);
-  const tokenPrograms = [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID];
-  const mints = [inputMint, outputMint, solMint].filter((mint): mint is PublicKey => mint !== null);
-  const allowedMints = new Set<string>(mints.map((mint) => mint.toBase58()));
-  const walletAtas = new Set<string>();
-  const walletAtaMints = new Map<string, string>();
-  for (const mint of mints) {
-    for (const programId of tokenPrograms) {
-      const ata = safeAta(mint, wallet, programId);
-      if (ata !== null) {
-        walletAtas.add(ata.toBase58());
-        walletAtaMints.set(ata.toBase58(), mint.toBase58());
-      }
+/**
+ * Parse the quote-declared route intermediate mints. An invalid entry fails
+ * the whole verification (fail-closed) instead of silently shrinking the
+ * quoted set.
+ */
+function parsePolicyPubkeyList(
+  raw: ReadonlyArray<string> | undefined,
+  label: string,
+  reasons: string[],
+): ReadonlyArray<PublicKey> {
+  if (raw === undefined) return [];
+  const keys: PublicKey[] = [];
+  for (const value of raw) {
+    try {
+      keys.push(new PublicKey(value));
+    } catch {
+      reasons.push(`${label} contains an invalid public key`);
     }
   }
-  const recipientAtas = new Set<string>();
-  const expectedOutputDestinations = new Set<string>();
-  if (outputMint !== null) {
-    if (outputMint.equals(solMint)) expectedOutputDestinations.add(wallet.toBase58());
-    for (const programId of tokenPrograms) {
-      const ata = safeAta(outputMint, wallet, programId);
-      if (ata !== null) expectedOutputDestinations.add(ata.toBase58());
-    }
-  }
-  const allowedDestinations = new Set<string>([
-    wallet.toBase58(),
-    ...walletAtas,
-    ...extraTransferDestinations,
-  ]);
-  if (recipient !== null) {
-    allowedDestinations.add(recipient.toBase58());
-    if (outputMint !== null && outputMint.equals(solMint)) {
-      expectedOutputDestinations.add(recipient.toBase58());
-    }
-    for (const mint of mints) {
-      for (const programId of tokenPrograms) {
-        const ata = safeAta(mint, recipient, programId);
-        if (ata === null) continue;
-        recipientAtas.add(ata.toBase58());
-        allowedDestinations.add(ata.toBase58());
-        if (outputMint !== null && mint.equals(outputMint)) {
-          expectedOutputDestinations.add(ata.toBase58());
-        }
-      }
-    }
-  }
-  return {
-    wallet,
-    walletAtas,
-    walletAtaMints,
-    recipient,
-    recipientAtas,
-    allowedDestinations,
-    expectedOutputDestinations,
-    extraDestinations: extraTransferDestinations,
-    outputMint,
-    allowedMints,
-  };
+  return keys;
 }
 
-// oxlint-disable-next-line complexity -- wallet-originated SPL transfer destination + output recipient checks.
-function inspectTokenTransfer(args: {
-  readonly index: number;
-  readonly accounts: ReadonlyArray<PublicKey | null>;
-  readonly checked: boolean;
-  readonly data: Uint8Array;
-  readonly policy: TokenTransferPolicy;
-  readonly reasons: string[];
-}): void {
-  const { index, accounts, checked, data, policy, reasons } = args;
-  if (data.length < (checked ? 10 : 9)) {
-    reasons.push(`instruction ${index}: malformed SPL transfer data`);
-  }
-  const source = accounts[0] ?? null;
-  const mint = checked ? (accounts[1] ?? null) : null;
-  const destination = accounts[checked ? 2 : 1] ?? null;
-  const authority = accounts[checked ? 3 : 2] ?? null;
-  if (source === null || destination === null || authority === null || (checked && mint === null)) {
-    reasons.push(`instruction ${index}: SPL transfer accounts could not be resolved`);
-    return;
-  }
-  const walletOriginated =
-    (authority !== null && authority.equals(policy.wallet)) ||
-    (source !== null && policy.walletAtas.has(source.toBase58()));
-  if (!walletOriginated) return;
-  const destinationKey = destination.toBase58();
-  if (!policy.allowedDestinations.has(destinationKey)) {
-    reasons.push(
-      `instruction ${index}: unauthorized SPL transfer from wallet to ${destinationKey}`,
-    );
-  }
-  if (
-    checked &&
-    mint !== null &&
-    policy.outputMint !== null &&
-    mint.equals(policy.outputMint) &&
-    !policy.expectedOutputDestinations.has(destinationKey) &&
-    !policy.extraDestinations.has(destinationKey)
-  ) {
-    reasons.push(
-      `instruction ${index}: output ${policy.outputMint.toBase58()} sent to ${destinationKey}, expected wallet/recipient ATA`,
-    );
-  }
-}
-
-function isAllowedAtaOwner(owner: PublicKey, policy: TokenTransferPolicy): boolean {
-  return (
-    owner.equals(policy.wallet) ||
-    (policy.recipient !== null && owner.equals(policy.recipient)) ||
-    policy.extraDestinations.has(owner.toBase58())
-  );
-}
-
-// oxlint-disable-next-line complexity -- tag-complete fail-closed SPL/Token-2022 instruction guard.
-function inspectTokenInstruction(args: {
-  readonly index: number;
-  readonly programId: PublicKey;
-  readonly data: Uint8Array;
-  readonly accounts: ReadonlyArray<PublicKey | null>;
-  readonly policy: TokenTransferPolicy;
-  readonly reasons: string[];
-}): void {
-  const { index, programId, data, accounts, policy, reasons } = args;
-  const tag = data[0];
-  if (tag === undefined) {
-    reasons.push(`instruction ${index}: empty SPL token instruction data`);
-    return;
-  }
-  if (tag === TOKEN_APPROVE_INSTRUCTION || tag === TOKEN_APPROVE_CHECKED_INSTRUCTION) {
-    reasons.push(
-      `instruction ${index}: SPL Approve/ApproveChecked delegate mutation is not allowed`,
-    );
-    return;
-  }
-  if (tag === TOKEN_SET_AUTHORITY_INSTRUCTION) {
-    reasons.push(`instruction ${index}: SPL SetAuthority mutation is not allowed`);
-    return;
-  }
-  if (tag === TOKEN_TRANSFER_INSTRUCTION) {
-    inspectTokenTransfer({ index, accounts, checked: false, data, policy, reasons });
-    return;
-  }
-  if (tag === TOKEN_TRANSFER_CHECKED_INSTRUCTION) {
-    inspectTokenTransfer({ index, accounts, checked: true, data, policy, reasons });
-    return;
-  }
-  if (tag === TOKEN_CLOSE_ACCOUNT_INSTRUCTION) {
-    const account = accounts[0] ?? null;
-    const destination = accounts[1] ?? null;
-    const authority = accounts[2] ?? null;
-    if (account === null || destination === null || authority === null) {
-      reasons.push(
-        `instruction ${index}: SPL CloseAccount destination/authority could not be resolved`,
-      );
-      return;
+function parseIntermediateAtomicBudget(
+  budget: ReadonlyMap<string, bigint> | undefined,
+  reasons: string[],
+): ReadonlyMap<string, bigint> {
+  const parsed = new Map<string, bigint>();
+  if (budget === undefined) return parsed;
+  for (const [mint, amount] of budget) {
+    if (Object.prototype.toString.call(amount) !== "[object BigInt]" || amount < 0n) {
+      reasons.push(`route intermediate budget for ${mint} is not a non-negative atomic amount`);
+      continue;
     }
-    if (!destination.equals(policy.wallet)) {
-      reasons.push(
-        `instruction ${index}: SPL CloseAccount destination ${destination.toBase58()} must be the wallet ${policy.wallet.toBase58()}`,
-      );
-      return;
-    }
-    if (!authority.equals(policy.wallet)) {
-      reasons.push(
-        `instruction ${index}: SPL CloseAccount authority ${authority.toBase58()} is not the wallet`,
-      );
-    }
-    return;
+    parsed.set(mint, amount);
   }
-  if (tag === TOKEN_BURN_INSTRUCTION || tag === TOKEN_BURN_CHECKED_INSTRUCTION) {
-    reasons.push(`instruction ${index}: SPL Burn/BurnChecked is not allowed`);
-    return;
-  }
-  if (tag === TOKEN_GET_ACCOUNT_DATA_SIZE) {
-    // Read-only Token/Token-2022 ATA setup probe (no state mutation).
-    return;
-  }
-  if (tag === TOKEN_INITIALIZE_IMMUTABLE_OWNER) {
-    const account = accounts[0] ?? null;
-    const key = account === null ? null : account.toBase58();
-    if (key === null || (!policy.walletAtas.has(key) && !policy.recipientAtas.has(key))) {
-      reasons.push(
-        `instruction ${index}: Token-2022 InitializeImmutableOwner account ${key ?? "unresolved"} is not a wallet/recipient ATA`,
-      );
-    }
-    return;
-  }
-  if (tag === TOKEN_TRANSFER_FEE_EXTENSION) {
-    reasons.push(
-      `instruction ${index}: Token-2022 TransferFeeExtension instruction is not allowed`,
-    );
-    return;
-  }
-  if (tag === TOKEN_WITHDRAW_EXCESS_LAMPORTS) {
-    const destination = accounts[1] ?? null;
-    if (destination === null) {
-      reasons.push(
-        `instruction ${index}: Token-2022 WithdrawExcessLamports destination could not be resolved`,
-      );
-      return;
-    }
-    if (!destination.equals(policy.wallet)) {
-      reasons.push(
-        `instruction ${index}: Token-2022 WithdrawExcessLamports destination ${destination.toBase58()} must be the wallet ${policy.wallet.toBase58()}`,
-      );
-    }
-    return;
-  }
-  if (tag === TOKEN_SYNC_NATIVE) {
-    const account = accounts[0] ?? null;
-    const expected =
-      account === null ? null : safeAta(new PublicKey(SOL_MINT), policy.wallet, programId);
-    const recipientExpected =
-      policy.recipient === null || account === null
-        ? null
-        : safeAta(new PublicKey(SOL_MINT), policy.recipient, programId);
-    if (
-      account === null ||
-      ((expected === null || !account.equals(expected)) &&
-        (recipientExpected === null || !account.equals(recipientExpected)))
-    ) {
-      reasons.push(
-        `instruction ${index}: SPL SyncNative account ${account?.toBase58() ?? "unresolved"} is not the wallet wSOL ATA`,
-      );
-    }
-    return;
-  }
-  if (
-    tag === TOKEN_INITIALIZE_ACCOUNT ||
-    tag === TOKEN_INITIALIZE_ACCOUNT_2 ||
-    tag === TOKEN_INITIALIZE_ACCOUNT_3
-  ) {
-    // Initialization is a setup instruction a swap only ever needs for the
-    // wallet's (or recipient's) own ATA. Anything else — initializing an
-    // account for a third-party owner, or an account that is not the ATA
-    // of its stated mint/owner — is outside the expected setup set.
-    // Account layouts: InitializeAccount(1) carries owner as account[2];
-    // InitializeAccount2(16) and InitializeAccount3(18) encode the owner in
-    // the 32 bytes after the instruction tag and use accounts [account, mint].
-    const account = accounts[0] ?? null;
-    const mint = accounts[1] ?? null;
-    const owner =
-      tag === TOKEN_INITIALIZE_ACCOUNT
-        ? (accounts[2] ?? null)
-        : data.length >= 33
-          ? (() => {
-              try {
-                return new PublicKey(data.subarray(1, 33));
-              } catch {
-                return null;
-              }
-            })()
-          : null;
-    const expected = mint !== null && owner !== null ? safeAta(mint, owner, programId) : null;
-    if (
-      account === null ||
-      mint === null ||
-      owner === null ||
-      expected === null ||
-      !account.equals(expected) ||
-      !isAllowedAtaOwner(owner, policy)
-    ) {
-      reasons.push(
-        `instruction ${index}: SPL InitializeAccount account ${account?.toBase58() ?? "unresolved"} is not the ATA of its mint/owner, or owner is not wallet/recipient`,
-      );
-    }
-    return;
-  }
-  reasons.push(
-    `instruction ${index}: unrecognized SPL/Token-2022 instruction tag ${tag} is not allowed`,
-  );
-}
-
-// oxlint-disable-next-line complexity -- ATA create/idempotent/recover policy: payer, owner derivation, nested-recovery destination.
-function inspectAssociatedTokenInstruction(args: {
-  readonly index: number;
-  readonly data: Uint8Array;
-  readonly accounts: ReadonlyArray<PublicKey | null>;
-  readonly policy: TokenTransferPolicy;
-  readonly reasons: string[];
-}): void {
-  const { index, data, accounts, policy, reasons } = args;
-  const tag = data.length === 0 ? ATA_CREATE : data[0];
-  if (tag === ATA_CREATE || tag === ATA_CREATE_IDEMPOTENT) {
-    if (data.length > 1) {
-      reasons.push(`instruction ${index}: malformed associated token instruction data`);
-      return;
-    }
-    const payer = accounts[0] ?? null;
-    const associated = accounts[1] ?? null;
-    const owner = accounts[2] ?? null;
-    const mint = accounts[3] ?? null;
-    const systemProgram = accounts[4] ?? null;
-    const tokenProgram = accounts[5] ?? null;
-    if (
-      payer === null ||
-      associated === null ||
-      owner === null ||
-      mint === null ||
-      systemProgram === null ||
-      tokenProgram === null
-    ) {
-      reasons.push(`instruction ${index}: associated token accounts could not be resolved`);
-      return;
-    }
-    if (!payer.equals(policy.wallet)) {
-      reasons.push(
-        `instruction ${index}: associated token creation payer ${payer.toBase58()} is not the wallet ${policy.wallet.toBase58()}`,
-      );
-    }
-    if (!systemProgram.equals(SystemProgram.programId)) {
-      reasons.push(
-        `instruction ${index}: associated token creation system program account is not SystemProgram`,
-      );
-    }
-    if (!tokenProgram.equals(TOKEN_PROGRAM_ID) && !tokenProgram.equals(TOKEN_2022_PROGRAM_ID)) {
-      reasons.push(
-        `instruction ${index}: associated token creation token program ${tokenProgram.toBase58()} is not SPL Token/Token-2022`,
-      );
-      return;
-    }
-    if (!isAllowedAtaOwner(owner, policy)) {
-      reasons.push(
-        `instruction ${index}: associated token owner ${owner.toBase58()} is not the wallet/recipient`,
-      );
-      return;
-    }
-    if (!policy.allowedMints.has(mint.toBase58())) {
-      reasons.push(
-        `instruction ${index}: associated token mint ${mint.toBase58()} is not a quoted swap mint`,
-      );
-      return;
-    }
-    const expected = safeAta(mint, owner, tokenProgram);
-    if (expected === null || !associated.equals(expected)) {
-      reasons.push(
-        `instruction ${index}: associated token account ${associated.toBase58()} is not the ATA of mint ${mint.toBase58()} for owner ${owner.toBase58()}`,
-      );
-    }
-    return;
-  }
-  if (tag === ATA_RECOVER_NESTED) {
-    const nestedMint = accounts[1] ?? null;
-    const destination = accounts[2] ?? null;
-    const owner = accounts[5] ?? null;
-    const tokenProgram = accounts[6] ?? null;
-    if (nestedMint === null || destination === null || owner === null || tokenProgram === null) {
-      reasons.push(`instruction ${index}: RecoverNested accounts could not be resolved`);
-      return;
-    }
-    if (!owner.equals(policy.wallet)) {
-      reasons.push(
-        `instruction ${index}: RecoverNested owner ${owner.toBase58()} is not the wallet`,
-      );
-      return;
-    }
-    if (!tokenProgram.equals(TOKEN_PROGRAM_ID) && !tokenProgram.equals(TOKEN_2022_PROGRAM_ID)) {
-      reasons.push(`instruction ${index}: RecoverNested token program is not SPL Token/Token-2022`);
-      return;
-    }
-    const expected = safeAta(nestedMint, policy.wallet, tokenProgram);
-    if (expected === null || !destination.equals(expected)) {
-      reasons.push(
-        `instruction ${index}: RecoverNested destination ${destination.toBase58()} is not the wallet ATA for its mint`,
-      );
-    }
-    return;
-  }
-  reasons.push(
-    `instruction ${index}: unrecognized associated token instruction tag ${String(tag)} is not allowed`,
-  );
-}
-
-// oxlint-disable-next-line complexity -- SystemProgram allows ONLY a wallet-sourced transfer to an allowed destination.
-function inspectSystemInstruction(args: {
-  readonly index: number;
-  readonly data: Uint8Array;
-  readonly accounts: ReadonlyArray<PublicKey | null>;
-  readonly policy: TokenTransferPolicy;
-  readonly reasons: string[];
-}): void {
-  const { index, data, accounts, policy, reasons } = args;
-  const tag = readU32LE(data);
-  if (tag === null) {
-    reasons.push(`instruction ${index}: malformed SystemProgram instruction data`);
-    return;
-  }
-  if (tag === SYSTEM_TRANSFER_WITH_SEED_INSTRUCTION) {
-    reasons.push(`instruction ${index}: unauthorized SystemProgram.transferWithSeed`);
-    return;
-  }
-  if (tag !== SYSTEM_TRANSFER_INSTRUCTION) {
-    reasons.push(
-      `instruction ${index}: SystemProgram instruction ${tag} is not allowed in a swap transaction (only transfer)`,
-    );
-    return;
-  }
-  if (data.length < 12) {
-    reasons.push(`instruction ${index}: malformed SystemProgram.transfer data`);
-    return;
-  }
-  const source = accounts[0] ?? null;
-  const destination = accounts[1] ?? null;
-  if (source === null || destination === null) {
-    reasons.push(`instruction ${index}: SystemProgram.transfer uses an unresolved account`);
-    return;
-  }
-  if (!source.equals(policy.wallet)) {
-    reasons.push(
-      `instruction ${index}: SystemProgram.transfer source ${source.toBase58()} is not the wallet`,
-    );
-    return;
-  }
-  if (!policy.allowedDestinations.has(destination.toBase58())) {
-    reasons.push(
-      `instruction ${index}: unauthorized SystemProgram.transfer from wallet to ${destination.toBase58()}`,
-    );
-  }
+  return parsed;
 }
 
 interface ComputeBudgetInspectionOptions {
@@ -1111,6 +696,11 @@ export function verifyRemoteSwapTransaction(
   const inputMint = parseOptionalPolicyPubkey(options.inputMint, "inputMint", optionReasons);
   const outputMint = parseOptionalPolicyPubkey(options.outputMint, "outputMint", optionReasons);
   const recipient = parseOptionalPolicyPubkey(options.recipient, "recipient", optionReasons);
+  const routeIntermediateMints = parsePolicyPubkeyList(
+    options.routeIntermediateMints,
+    "routeIntermediateMints",
+    optionReasons,
+  );
   if (optionReasons.length > 0) return { ok: false, kind, reasons: optionReasons };
   const tokenPolicy = buildTokenTransferPolicy({
     wallet,
@@ -1118,6 +708,7 @@ export function verifyRemoteSwapTransaction(
     inputMint,
     outputMint,
     recipient,
+    routeIntermediateMints,
   });
   if (tx instanceof VersionedTransaction) {
     return verifyVersionedTransaction(tx, wallet, allowedPrograms, tokenPolicy, options);
@@ -1450,6 +1041,14 @@ export interface VerifySimulatedInnerInstructionsInput {
   readonly groups: ReadonlyArray<SimulatedInnerGroupLike>;
   readonly allowedTransferDestinations?: ReadonlyArray<string> | undefined;
   readonly recipient?: string | undefined;
+  /** Quote-declared intermediate mints. Wallet transfers of these mints are
+   *  expected swap hops, not drains, but only when they originate from the
+   *  wallet's own ATA and stay within the quoted intermediate amount. */
+  readonly routeIntermediateMints?: ReadonlyArray<string> | undefined;
+  /** Per-intermediate-mint atomic spend ceiling from the quote's routePlan
+   *  step input amounts. A route intermediate mint without a ceiling may be
+   *  set up but never moved out of the wallet (fail-closed). */
+  readonly routeIntermediateAtomicBudget?: ReadonlyMap<string, bigint> | undefined;
 }
 
 function parseAtomicStringValue(raw: string | undefined): bigint | null {
@@ -1571,7 +1170,44 @@ interface InnerTransferContext {
   readonly outputMint: string;
   readonly expectedInputAtomic: bigint;
   readonly cumulativeByMint: Map<string, bigint>;
+  readonly routeIntermediateMints: ReadonlySet<string>;
+  readonly intermediateBudgetByMint: ReadonlyMap<string, bigint>;
   readonly reasons: string[];
+}
+
+/**
+ * A destination ATA of the route intermediate mint owned by the configured
+ * recipient or a permitted fee destination is a third-party payout, never a
+ * swap hop. DEX pool token accounts are not derivable here, so the quoted
+ * per-mint spend bound still applies to the remaining external destinations.
+ */
+function isThirdPartyRouteIntermediateAta(args: {
+  readonly destination: PublicKey;
+  readonly mint: string;
+  readonly policy: TokenTransferPolicy;
+}): boolean {
+  const { destination, mint, policy } = args;
+  let mintKey: PublicKey;
+  try {
+    mintKey = new PublicKey(mint);
+  } catch {
+    return true;
+  }
+  const owners = [policy.recipient?.toBase58(), ...policy.extraDestinations];
+  for (const ownerRaw of owners) {
+    if (ownerRaw === undefined) continue;
+    let owner: PublicKey;
+    try {
+      owner = new PublicKey(ownerRaw);
+    } catch {
+      continue;
+    }
+    for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+      const ata = safeAta(mintKey, owner, programId);
+      if (ata !== null && destination.equals(ata)) return true;
+    }
+  }
+  return false;
 }
 
 // oxlint-disable-next-line complexity -- wallet-authority inner transfer amount/mint bounds (the CPI drain guard).
@@ -1602,7 +1238,6 @@ function inspectInnerTokenTransfer(args: {
     !policy.recipientAtas.has(destinationKey) &&
     !destination.equals(policy.wallet) &&
     !policy.extraDestinations.has(destinationKey);
-  if (!externalDestination) return;
   let mint: string | null = null;
   if (checked) {
     mint =
@@ -1610,6 +1245,53 @@ function inspectInnerTokenTransfer(args: {
       (accounts[1] === null || accounts[1] === undefined ? null : accounts[1].toBase58());
   }
   if (mint === null) mint = policy.walletAtaMints.get(source.toBase58()) ?? null;
+  if (mint !== null && context.routeIntermediateMints.has(mint)) {
+    // A quoted intermediate hop legitimately moves the intermediate token
+    // out of the wallet's own temporary ATA into the next swap pool. It is
+    // allowed only from the wallet ATA of that mint, only up to the quoted
+    // per-mint input amount, and never to a recipient/fee destination.
+    if (policy.walletAtaMints.get(source.toBase58()) !== mint) {
+      reasons.push(
+        `${label}: inner SPL transfer of route intermediate mint ${mint} does not originate from the wallet's ATA`,
+      );
+      return;
+    }
+    const destinationMint = policy.walletAtaMints.get(destinationKey) ?? null;
+    if (policy.walletAtas.has(destinationKey) && destinationMint === mint) return;
+    if (!externalDestination || isThirdPartyRouteIntermediateAta({ destination, mint, policy })) {
+      reasons.push(
+        `${label}: inner SPL transfer of route intermediate mint ${mint} to ${destinationKey} is not the wallet's own ATA or a swap destination`,
+      );
+      return;
+    }
+    let intermediateAmount: bigint | null = null;
+    if (info !== null) {
+      intermediateAmount =
+        parseAtomicStringValue(info.amount) ?? parseAtomicStringValue(info.tokenAmount?.amount);
+    }
+    if (intermediateAmount === null && data !== null) {
+      intermediateAmount = readU64LE(data, 1);
+    }
+    if (intermediateAmount === null) {
+      reasons.push(
+        `${label}: inner SPL transfer of wallet route intermediate mint ${mint} to ${destinationKey} has an unverifiable amount`,
+      );
+      return;
+    }
+    const spent = context.cumulativeByMint.get(mint) ?? 0n;
+    const cumulative = spent + intermediateAmount;
+    context.cumulativeByMint.set(mint, cumulative);
+    const budget = context.intermediateBudgetByMint.get(mint);
+    if (!intermediateSpendAllowed(budget ?? 0n, spent, intermediateAmount)) {
+      reasons.push(
+        budget === undefined
+          ? `${label}: inner SPL transfer of route intermediate mint ${mint} has no quoted intermediate amount`
+          : `${label}: inner SPL transfers spend ${cumulative.toString()} > quoted intermediate amount ${budget.toString()} for mint ${mint}`,
+      );
+    }
+    return;
+  }
+  if (!externalDestination) return;
   let amount: bigint | null = null;
   if (info !== null) {
     amount =
@@ -1737,12 +1419,29 @@ export function verifySimulatedInnerInstructions(
     reasons.push("inner-instruction wallet address is not a valid public key");
   }
   if (wallet === null) return { ok: false, reasons };
+  // The swap's own endpoints are never route intermediates: a direct caller
+  // that passes inputMint/outputMint in `routeIntermediateMints` must not
+  // reclassify them into the intermediate hop branch, where the quoted
+  // intermediate budget would replace the input spend cap or swallow an
+  // output-token drain. Filter both the set and the per-mint budgets.
+  const endpointMints = new Set([input.inputMint, input.outputMint]);
+  const routeIntermediateMints = parsePolicyPubkeyList(
+    input.routeIntermediateMints,
+    "routeIntermediateMints",
+    reasons,
+  ).filter((mint) => !endpointMints.has(mint.toBase58()));
+  const intermediateBudgetByMint = new Map(
+    [...parseIntermediateAtomicBudget(input.routeIntermediateAtomicBudget, reasons)].filter(
+      ([mint]) => !endpointMints.has(mint),
+    ),
+  );
   const policy = buildTokenTransferPolicy({
     wallet,
     extraTransferDestinations: new Set(input.allowedTransferDestinations ?? []),
     inputMint: parseOptionalPolicyPubkey(input.inputMint, "inputMint", reasons),
     outputMint: parseOptionalPolicyPubkey(input.outputMint, "outputMint", reasons),
     recipient: parseOptionalPolicyPubkey(input.recipient, "recipient", reasons),
+    routeIntermediateMints,
   });
   if (reasons.length > 0) return { ok: false, reasons };
   const context: InnerTransferContext = {
@@ -1751,6 +1450,8 @@ export function verifySimulatedInnerInstructions(
     outputMint: input.outputMint,
     expectedInputAtomic: input.expectedInputAtomic,
     cumulativeByMint: new Map<string, bigint>(),
+    routeIntermediateMints: new Set(routeIntermediateMints.map((mint) => mint.toBase58())),
+    intermediateBudgetByMint,
     reasons,
   };
   let solOutflow = 0n;

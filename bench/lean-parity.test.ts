@@ -105,6 +105,7 @@ import {
   minDipOffsetBins,
   resolveEntryRangeSupport,
 } from "../engine/entry-range-guard.js";
+import { intermediateSpendAllowed } from "../engine/swap-token-policy.js";
 import {
   frozenClassifyOorSide as classifyOorSide,
   frozenResolveFundedBinBoundsClamped,
@@ -10467,5 +10468,30 @@ describeIf("lean parity W16 companion command guard", () => {
         row({ command, mutations_enabled: true, confirmed: false }),
       );
     }
+  });
+});
+
+describeIf("lean parity route intermediate spend authorization", () => {
+  it("matches the Lean cumulative-budget kernel across budget/spent/amount vectors", () => {
+    for (const budget of [0n, 1n, 2n, 500n, 2000n]) {
+      for (const spent of [0n, 1n, 500n, 1999n, 2000n]) {
+        for (const amount of [0n, 1n, 1500n, 2000n]) {
+          const expected = intermediateSpendAllowed(budget, spent, amount);
+          const lean = runLeanBool(
+            `K.intermediate_spend_allowed(${budget}n, ${spent}n, ${amount}n)`,
+          );
+          expect(lean, `budget=${budget} spent=${spent} amount=${amount}`).toBe(expected);
+        }
+      }
+    }
+  });
+
+  it("pins the fail-closed zero budget and the cumulative at-budget boundary", () => {
+    expect(intermediateSpendAllowed(0n, 0n, 0n)).toBe(false);
+    expect(runLeanBool("K.intermediate_spend_allowed(0n, 0n, 0n)")).toBe(false);
+    expect(intermediateSpendAllowed(2000n, 500n, 1500n)).toBe(true);
+    expect(runLeanBool("K.intermediate_spend_allowed(2000n, 500n, 1500n)")).toBe(true);
+    expect(intermediateSpendAllowed(2000n, 500n, 1501n)).toBe(false);
+    expect(runLeanBool("K.intermediate_spend_allowed(2000n, 500n, 1501n)")).toBe(false);
   });
 });

@@ -40,6 +40,8 @@ import {
   verifySimulatedSwapDeltas,
   type SimulatedInnerGroupLike,
 } from "../engine/swap-tx-verify.js";
+import { buildTokenTransferPolicy } from "../engine/swap-token-policy.js";
+import { verifyJupiterV2Transaction } from "../engine/jupiter-v2.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import { defaultAppConfig, mockFetch } from "./helpers.js";
 
@@ -1676,6 +1678,470 @@ describe("adapter ALT resolution + simulation inner instructions (#612)", () => 
       );
       expect(simulatedTransaction).toBeInstanceOf(VersionedTransaction);
       expect(simulatedConfig).toMatchObject({ innerInstructions: true });
+    } finally {
+      restore();
+    }
+  });
+});
+
+// ─── Multi-hop route intermediate mint policy (Pilly -> PUMP -> SOL) ────────
+
+const PILLY_MINT = new PublicKey("5b5prUum7FHfEhbsAkv2Y5SLxNu8xsg9p6PNhJ2kpump");
+// The live PUMP mint uses Token-2022, exactly the ATA that failed in the
+// 2026-12-28 Pilly/SOL settlement (instruction 2 rejected as unquoted).
+const PUMP_MINT = new PublicKey("pumpCmXqMfrsAkQ5r49WcJnRayYRqmXz6ae8H7H9Dfn");
+// Jupiter also declares intermediate tokens outside the routePlan hops via
+// `additionalIntermediateTokens` (observed live on the same quote).
+const SHARED_INTERMEDIATE_MINT = new PublicKey("DvdmEnztCmXwBnAbedD48XVGZJSxq31zNvnyftXdpump");
+
+function createIntermediateAta(owner: PublicKey, mint: PublicKey, programId: PublicKey) {
+  const ata = getAssociatedTokenAddressSync(mint, owner, false, programId);
+  return {
+    ata,
+    instruction: createAssociatedTokenAccountIdempotentInstruction(
+      WALLET,
+      ata,
+      owner,
+      mint,
+      programId,
+    ),
+  };
+}
+
+function token2022Transfer(
+  source: PublicKey,
+  mint: PublicKey,
+  destination: PublicKey,
+  authority: PublicKey,
+  amount: string,
+): SimulatedInnerGroupLike["instructions"][number] {
+  return {
+    programId: TOKEN_2022_PROGRAM_ID.toBase58(),
+    accounts: [source, mint, destination, authority].map((p) => p.toBase58()),
+    parsed: {
+      type: "transferChecked",
+      info: {
+        source: source.toBase58(),
+        mint: mint.toBase58(),
+        destination: destination.toBase58(),
+        authority: authority.toBase58(),
+        tokenAmount: { amount },
+      },
+    },
+  };
+}
+
+describe("multi-hop route intermediate mint policy", () => {
+  const routeOptions = {
+    inputMint: PILLY_MINT.toBase58(),
+    outputMint: SOL_MINT,
+    routeIntermediateMints: [PUMP_MINT.toBase58()],
+  };
+
+  it("accepts a wallet-owned PUMP ATA create when the quote declares the hop mint (both token programs)", () => {
+    for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+      const created = createIntermediateAta(WALLET, PUMP_MINT, programId);
+      const result = verifyRemoteSwapTransaction(
+        legacyTx([created.instruction]),
+        WALLET,
+        routeOptions,
+      );
+      expect(result.ok, result.reasons.join("; ")).toBe(true);
+    }
+  });
+
+  it("still rejects the PUMP ATA create when the quote did not declare the hop mint", () => {
+    const created = createIntermediateAta(WALLET, PUMP_MINT, TOKEN_2022_PROGRAM_ID);
+    const result = verifyRemoteSwapTransaction(legacyTx([created.instruction]), WALLET, {
+      inputMint: PILLY_MINT.toBase58(),
+      outputMint: SOL_MINT,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ")).toContain("not a quoted swap mint");
+  });
+
+  it("rejects a quoted intermediate ATA owned by the recipient or an attacker", () => {
+    const recipient = Keypair.generate().publicKey;
+    const recipientAta = createIntermediateAta(recipient, PUMP_MINT, TOKEN_2022_PROGRAM_ID);
+    const recipientResult = verifyRemoteSwapTransaction(
+      legacyTx([recipientAta.instruction]),
+      WALLET,
+      { ...routeOptions, recipient: recipient.toBase58() },
+    );
+    expect(recipientResult.ok).toBe(false);
+    expect(recipientResult.reasons.join(" ")).toContain(
+      "must be the wallet for route intermediate mint",
+    );
+
+    const attacker = Keypair.generate().publicKey;
+    const attackerAta = createIntermediateAta(attacker, PUMP_MINT, TOKEN_2022_PROGRAM_ID);
+    const attackerResult = verifyRemoteSwapTransaction(
+      legacyTx([attackerAta.instruction]),
+      WALLET,
+      routeOptions,
+    );
+    expect(attackerResult.ok).toBe(false);
+    expect(attackerResult.reasons.join(" ")).toContain(
+      "must be the wallet for route intermediate mint",
+    );
+  });
+
+  it("never accepts the intermediate mint as the expected output destination", () => {
+    const intermediateAta = createIntermediateAta(WALLET, PUMP_MINT, TOKEN_2022_PROGRAM_ID).ata;
+    const outputToIntermediate = tokenInstruction(TOKEN_PROGRAM_ID, 12, [
+      { pubkey: walletOutputAta, isSigner: false, isWritable: true },
+      { pubkey: OUTPUT_MINT, isSigner: false, isWritable: false },
+      { pubkey: intermediateAta, isSigner: false, isWritable: true },
+      { pubkey: WALLET, isSigner: true, isWritable: false },
+    ]);
+    const result = verifyRemoteSwapTransaction(legacyTx([outputToIntermediate]), WALLET, {
+      inputMint: INPUT_MINT.toBase58(),
+      outputMint: OUTPUT_MINT.toBase58(),
+      routeIntermediateMints: [PUMP_MINT.toBase58()],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ")).toContain("expected wallet/recipient ATA");
+  });
+
+  it("applies the same quoted-route rule on the Jupiter V2 verifier", () => {
+    const created = createIntermediateAta(WALLET, PUMP_MINT, TOKEN_2022_PROGRAM_ID);
+    const base = {
+      wallet: WALLET,
+      inputMint: PILLY_MINT.toBase58(),
+      outputMint: SOL_MINT,
+      inAmountAtomic: 1_000n,
+      minimumOutAmountAtomic: 900n,
+      maxPriorityFeeLamports: 500_000,
+    };
+    const accepted = verifyJupiterV2Transaction({
+      ...base,
+      transaction: legacyTx([created.instruction]),
+      routeIntermediateMints: routeOptions.routeIntermediateMints,
+    });
+    expect(accepted.ok, accepted.violations.map((violation) => violation.message).join("; ")).toBe(
+      true,
+    );
+    const rejected = verifyJupiterV2Transaction({
+      ...base,
+      transaction: legacyTx([created.instruction]),
+    });
+    expect(rejected.ok).toBe(false);
+    expect(rejected.violations.map((violation) => violation.message).join(" ")).toContain(
+      "not a quoted swap mint",
+    );
+  });
+});
+
+describe("multi-hop route intermediate inner transfers", () => {
+  const base = {
+    walletAddress: WALLET_ADDRESS,
+    inputMint: PILLY_MINT.toBase58(),
+    outputMint: SOL_MINT,
+    expectedInputAtomic: 1_000n,
+  };
+  const walletPumpAta = getAssociatedTokenAddressSync(
+    PUMP_MINT,
+    WALLET,
+    false,
+    TOKEN_2022_PROGRAM_ID,
+  );
+  const route = {
+    routeIntermediateMints: [PUMP_MINT.toBase58()],
+    routeIntermediateAtomicBudget: new Map([[PUMP_MINT.toBase58(), 2_000n]]),
+  };
+
+  it("accepts a wallet-owned intermediate hop spend within the quoted amount", () => {
+    const groups = innerGroup([token2022Transfer(walletPumpAta, PUMP_MINT, VAULT, WALLET, "2000")]);
+    const result = verifySimulatedInnerInstructions({ ...base, ...route, groups });
+    expect(result.ok, result.reasons.join("; ")).toBe(true);
+  });
+
+  it("rejects an intermediate hop spend above the quoted amount", () => {
+    const groups = innerGroup([token2022Transfer(walletPumpAta, PUMP_MINT, VAULT, WALLET, "2001")]);
+    const result = verifySimulatedInnerInstructions({ ...base, ...route, groups });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ")).toContain("quoted intermediate amount");
+  });
+
+  it("rejects an intermediate spend from a non-wallet ATA even with wallet authority", () => {
+    const attackerPumpAta = getAssociatedTokenAddressSync(
+      PUMP_MINT,
+      ATTACKER,
+      false,
+      TOKEN_2022_PROGRAM_ID,
+    );
+    const groups = innerGroup([
+      token2022Transfer(attackerPumpAta, PUMP_MINT, VAULT, WALLET, "1000"),
+    ]);
+    const result = verifySimulatedInnerInstructions({ ...base, ...route, groups });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ")).toContain("does not originate from the wallet's ATA");
+  });
+
+  it("fails closed when a quoted intermediate mint has no quoted amount", () => {
+    const groups = innerGroup([token2022Transfer(walletPumpAta, PUMP_MINT, VAULT, WALLET, "1000")]);
+    const result = verifySimulatedInnerInstructions({
+      ...base,
+      routeIntermediateMints: [PUMP_MINT.toBase58()],
+      groups,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ")).toContain("no quoted intermediate amount");
+  });
+
+  it("still rejects an unquoted mint drain", () => {
+    const walletOtherAta = getAssociatedTokenAddressSync(OTHER_MINT, WALLET);
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletOtherAta,
+        mint: OTHER_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "5",
+      }),
+    ]);
+    const result = verifySimulatedInnerInstructions({ ...base, groups });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("unexpected wallet token");
+  });
+
+  it("rejects intermediate proceeds sent to a configured recipient", () => {
+    const recipient = Keypair.generate().publicKey;
+    const recipientPumpAta = getAssociatedTokenAddressSync(
+      PUMP_MINT,
+      recipient,
+      false,
+      TOKEN_2022_PROGRAM_ID,
+    );
+    const groups = innerGroup([
+      token2022Transfer(walletPumpAta, PUMP_MINT, recipientPumpAta, WALLET, "1000"),
+    ]);
+    const result = verifySimulatedInnerInstructions({
+      ...base,
+      ...route,
+      recipient: recipient.toBase58(),
+      groups,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ")).toContain("is not the wallet's own ATA or a swap destination");
+  });
+});
+
+// ─── Route endpoints are never intermediate hops ────────────────────────────
+//
+// `verifySimulatedInnerInstructions` is a direct-caller API: nothing stops a
+// caller from putting `inputMint`/`outputMint` in the quote-declared
+// intermediate list. If either endpoint took the intermediate branch, the
+// quoted intermediate budget would replace the input spend cap (inputMint) or
+// swallow an output-token drain (outputMint). These regressions pin the
+// endpoint filter in both the hop set and the per-mint budget map.
+
+describe("route endpoint mints can never be intermediate hops", () => {
+  const base = {
+    walletAddress: WALLET_ADDRESS,
+    inputMint: INPUT_MINT.toBase58(),
+    outputMint: OUTPUT_MINT.toBase58(),
+    expectedInputAtomic: 1_000n,
+  };
+
+  it("classifies input/output mints as quoted swap mints, never intermediate-only", () => {
+    const policy = buildTokenTransferPolicy({
+      wallet: WALLET,
+      extraTransferDestinations: new Set(),
+      inputMint: INPUT_MINT,
+      outputMint: OUTPUT_MINT,
+      recipient: null,
+      routeIntermediateMints: [INPUT_MINT, OUTPUT_MINT],
+    });
+    expect(policy.intermediateOnlyMints.has(INPUT_MINT.toBase58())).toBe(false);
+    expect(policy.intermediateOnlyMints.has(OUTPUT_MINT.toBase58())).toBe(false);
+  });
+
+  it("keeps the quoted input cap when inputMint is passed as a route intermediate", () => {
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "1001",
+      }),
+    ]);
+    // A generous intermediate budget must not widen the quoted input bound.
+    const result = verifySimulatedInnerInstructions({
+      ...base,
+      routeIntermediateMints: [INPUT_MINT.toBase58()],
+      routeIntermediateAtomicBudget: new Map([[INPUT_MINT.toBase58(), 10_000n]]),
+      groups,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("quoted input cap");
+  });
+
+  it("accumulates split input spends against expectedInputAtomic, not the endpoint budget", () => {
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "600",
+      }),
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "600",
+      }),
+    ]);
+    const result = verifySimulatedInnerInstructions({
+      ...base,
+      routeIntermediateMints: [INPUT_MINT.toBase58()],
+      routeIntermediateAtomicBudget: new Map([[INPUT_MINT.toBase58(), 10_000n]]),
+      groups,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("quoted input cap");
+  });
+
+  it("ignores an endpoint budget that would be stricter than the quoted input cap", () => {
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletInputAta,
+        mint: INPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "5",
+      }),
+    ]);
+    // A zero endpoint budget must not impose an intermediate cap on the input.
+    expect(
+      verifySimulatedInnerInstructions({
+        ...base,
+        routeIntermediateMints: [INPUT_MINT.toBase58()],
+        routeIntermediateAtomicBudget: new Map([[INPUT_MINT.toBase58(), 0n]]),
+        groups,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("never routes the output mint into the intermediate branch", () => {
+    const groups = innerGroup([
+      parsedTransferChecked({
+        source: walletOutputAta,
+        mint: OUTPUT_MINT,
+        destination: VAULT,
+        authority: WALLET,
+        amount: "10",
+      }),
+    ]);
+    // A generous intermediate budget must not authorize sending output away.
+    const result = verifySimulatedInnerInstructions({
+      ...base,
+      routeIntermediateMints: [OUTPUT_MINT.toBase58()],
+      routeIntermediateAtomicBudget: new Map([[OUTPUT_MINT.toBase58(), 10_000n]]),
+      groups,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reasons.join(" ").toLowerCase()).toContain("sends output token");
+  });
+});
+
+function multiHopQuoteFixture(outputMint: string, amountAtomic: bigint) {
+  return {
+    inputMint: SOL_MINT,
+    outputMint,
+    inAmount: amountAtomic.toString(),
+    outAmount: "990000",
+    otherAmountThreshold: "980000",
+    slippageBps: 50,
+    priceImpactPct: "0.001",
+    routePlan: [
+      {
+        swapInfo: {
+          inputMint: SOL_MINT,
+          outputMint: PUMP_MINT.toBase58(),
+          inAmount: amountAtomic.toString(),
+          outAmount: "2000",
+        },
+        percent: 100,
+      },
+      {
+        swapInfo: {
+          inputMint: PUMP_MINT.toBase58(),
+          outputMint,
+          inAmount: "2000",
+          outAmount: "990000",
+        },
+        percent: 100,
+      },
+    ],
+    additionalIntermediateTokens: [SHARED_INTERMEDIATE_MINT.toBase58()],
+  };
+}
+
+describe("adapter multi-hop quote route wiring", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("prepares, simulates and submits a quoted multi-hop route with a wallet-owned intermediate ATA", async () => {
+    const created = createIntermediateAta(WALLET, PUMP_MINT, TOKEN_2022_PROGRAM_ID);
+    const sharedCreated = createIntermediateAta(WALLET, SHARED_INTERMEDIATE_MINT, TOKEN_PROGRAM_ID);
+    const transactionBase64 = legacyTx([created.instruction, sharedCreated.instruction])
+      .serialize({ requireAllSignatures: false, verifySignatures: false })
+      .toString("base64");
+    const restore = mockFetch(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = url instanceof URL ? url.toString() : url instanceof Request ? url.url : url;
+      if (target.includes("/swap/v1/quote")) {
+        return new Response(
+          JSON.stringify(multiHopQuoteFixture(OUTPUT_MINT.toBase58(), 1_000_000n)),
+        );
+      }
+      // SAFETY: the swap build body is produced by the adapter itself.
+      JSON.parse((init?.body as string | undefined) ?? "{}");
+      return new Response(JSON.stringify({ swapTransaction: transactionBase64 }));
+    });
+    vi.spyOn(Connection.prototype, "simulateTransaction").mockResolvedValue(
+      asNever({
+        context: { slot: 1 },
+        value: { err: null, logs: [], unitsConsumed: 1, innerInstructions: [] },
+      }),
+    );
+    vi.spyOn(Connection.prototype, "sendRawTransaction").mockResolvedValue("sig-multihop");
+    vi.spyOn(Connection.prototype, "getSignatureStatuses").mockResolvedValue(
+      asNever({
+        context: { slot: 2 },
+        value: [{ slot: 2, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+      }),
+    );
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (
+            !adapter.quoteSwap ||
+            !adapter.prepareSwap ||
+            !adapter.simulateSwap ||
+            !adapter.submitSwap
+          ) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          const quote = yield* adapter.quoteSwap({
+            inputMint: SOL_MINT,
+            outputMint: OUTPUT_MINT.toBase58(),
+            amountAtomic: 1_000_000n,
+            slippageBps: 50,
+          });
+          const prepared = yield* adapter.prepareSwap(quote);
+          yield* adapter.simulateSwap(prepared);
+          return yield* adapter.submitSwap(prepared);
+        }).pipe(Effect.provide(makeAdapterLayer()), Effect.result),
+      );
+      expect(result._tag === "Success" ? result.success : result.failure.message).toBe(
+        "sig-multihop",
+      );
     } finally {
       restore();
     }

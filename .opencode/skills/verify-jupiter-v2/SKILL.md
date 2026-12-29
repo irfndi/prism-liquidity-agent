@@ -41,6 +41,13 @@ description: Check the Jupiter Swap V2 quote → verify → compare → execute/
   remains unwired from every live execution path.
 - Rejection/outage always has a reachable fallback-v1 path (v1 remains the
   default execution lane).
+- Quote-declared route intermediate mints are a bounded hop allowance, never a
+  way around the swap's constraints: the swap's own `inputMint`/`outputMint`
+  are excluded from the intermediate hop set and its budget map at the direct
+  caller boundary, so an input spend still hits `expectedInputAtomic` and an
+  output-token send still hits the drain rejection. A cumulative intermediate
+  spend is authorized only against a positive quoted budget and only while
+  `spent + amount ≤ budget`; an absent (projected-zero) budget always rejects.
 
 ## The harm if it breaks
 
@@ -71,7 +78,12 @@ transactions when the operator only enabled observation.
   create/recover policy, ComputeBudget decode + caps, ALT-program
   rejection), canonical multi-table ALT account resolution
   (`resolveVersionedAccountKeys`), and simulated inner-instruction drain
-  bounds (`verifySimulatedInnerInstructions`) shared by both paths.
+  bounds (`verifySimulatedInnerInstructions`) shared by both paths. The
+  simulation filters the swap endpoints out of `routeIntermediateMints` and
+  `intermediateBudgetByMint` before either branch can see them.
+- `engine/swap-token-policy.ts` — SPL Token/Token-2022/System/ATA instruction
+  policy and the cumulative route-intermediate authorization predicate
+  `intermediateSpendAllowed` (positive budget AND `spent + amount ≤ budget`).
 - `engine/jupiter-v2.ts` — observational shadow A/B helper
   (`runJupiterV2ShadowComparison`): advisory lane, local verify only, always
   fail-closed `fallback-v1` on missing wallet/`off`/transport/order errors.
@@ -92,20 +104,24 @@ transactions when the operator only enabled observation.
     `jupiter_v2_prefers_v2`, `jupiter_v2_route_select`,
     `jupiter_v2_quote_gate`, `jupiter_v2_v1_fee_cap_ok`,
     `jupiter_v2_legacy_fee_cap_ok`, `jupiter_v2_fee_cap_ok`,
-    `jupiter_v2_rfq_bytes_immutable`, `jupiter_v2_rfq_submit_ok` plus the
-    existing `jupiter_v2_route_action` / `jupiter_v2_sim_gate` /
-    `jupiter_v2_rfq_gate` kernels.
+    `jupiter_v2_rfq_bytes_immutable`, `jupiter_v2_rfq_submit_ok`,
+    `intermediate_spend_allowed` plus the existing `jupiter_v2_route_action` /
+    `jupiter_v2_sim_gate` / `jupiter_v2_rfq_gate` kernels.
   - `native/lean/PrismFormal/Laws.lean` — proved monotonicity (fee and
     priority-fee antitone in net out), tie/margin non-preference, off/shadow
     never-live, fail-closed unknown fee/expired/unverified/quote-unavailable
     fallbacks, V1 ComputeBudget instruction rejection, legacy/v0 ceiling
-    boundary and instruction-validity failures, and RFQ mutation/signature/
-    verification/mode rejection laws.
+    boundary and instruction-validity failures, RFQ mutation/signature/
+    verification/mode rejection laws, and the cumulative intermediate-spend
+    laws (`intermediate_spend_zero_budget_rejects`,
+    `intermediate_spend_over_budget_rejects`,
+    `intermediate_spend_within_budget_accepts_and_is_monotone`) with a
+    floor-less negative control and the at-budget boundary pin.
   - `native/lean/Main.lean` dispatch + `bench/lean-parity.test.ts` parity
     block testing TS route/verify functions against the compiled
     `prism-kernels` exe (net output breakdown, full route-selection table,
     preference vectors, V1/legacy fee-cap transactions, RFQ digest and submit
-    gate).
+    gate, and the cumulative intermediate spend grid/boundary).
 - Behavioural tests: `bench/jupiter-v2.test.ts` (parsers, client gates,
   verifier, route comparison, shadow fallback, fixtures under
   `bench/fixtures/jupiter-v2`).
@@ -166,6 +182,19 @@ canary/live route selection is formalized separately from raw submission, and
 live V2 execution wiring is not enabled by the current shadow-only config enum.
 
 ## Last confirmed in sync
+
+2026-12-29 — #1233 CodeRabbit follow-up: the simulated inner-instruction
+verifier filters `inputMint`/`outputMint` out of `routeIntermediateMints` and
+`intermediateBudgetByMint`, so a direct caller can never reclassify the swap
+endpoints into the intermediate hop branch (input spends stay on
+`expectedInputAtomic`; output sends stay on the drain rejection). Added the
+`intermediate_spend_allowed` Lean kernel + zero-budget / over-budget /
+within-budget monotonicity laws (floor-less negative control, boundary pin),
+the `main` probe, a TS↔Lean parity grid against `intermediateSpendAllowed`, and
+direct-caller regressions in `bench/swap-tx-verify-hardening.test.ts`.
+`bun run verify:lean` (zero `sorry`, `main` = 300) and
+`bun run test -- bench/swap-tx-verify-hardening.test.ts bench/lean-parity.test.ts`
+passed; no TLA+ model changed.
 
 2026-12-21 — #612/#624 swap-verifier hardening: v1 and v2 share the
 decoded-instruction core in `engine/swap-tx-verify.ts` (canonical ALT

@@ -130,6 +130,16 @@ export interface SwapQuote {
     readonly inputMint: string;
     readonly outputMint: string;
   }>;
+  /** Quote-declared intermediate mints for a multi-hop route: every
+   *  `routePlan` hop mint plus Jupiter's `additionalIntermediateTokens`,
+   *  minus the swap's input/output mints. The transaction verifier permits
+   *  wallet-owned ATA setup for exactly these mints; an unquoted mint still
+   *  fails closed. */
+  readonly routeIntermediateMints?: ReadonlyArray<string>;
+  /** Per-route-intermediate-mint atomic spend ceiling derived from the
+   *  quote's `routePlan` step input amounts. Used to bound simulated inner
+   *  transfers of an intermediate mint out of the wallet's temporary ATA. */
+  readonly routeIntermediateSpendAtomic?: ReadonlyMap<string, bigint>;
   readonly rawQuote: JsonValue;
 }
 
