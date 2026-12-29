@@ -1120,6 +1120,26 @@ describe("AdapterService bounded exit settlement impact cap", () => {
     }
   });
 
+  it("fails closed without a confirmed impact refusal when the quote_impact kernel is unavailable", async () => {
+    const layer = makeAdapterLayer();
+    const { restore } = mockQuoteImpact("0.022");
+    const previous = process.env.PRISM_BLOOD_BIN;
+    process.env.PRISM_BLOOD_BIN = join(tmpdir(), "definitely-missing-quote-impact-bin");
+    try {
+      const result = await Effect.runPromise(
+        runQuote(layer, request({ exitSettlementMaxImpactBps: 350 })).pipe(Effect.result),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag !== "Failure") return;
+      expect(result.failure).not.toBeInstanceOf(SwapValidationError);
+      expect(result.failure.message).toContain("Swap price impact kernel unavailable");
+    } finally {
+      if (previous === undefined) delete process.env.PRISM_BLOOD_BIN;
+      else process.env.PRISM_BLOOD_BIN = previous;
+      restore();
+    }
+  });
+
   it("ignores an exit settlement override on a measurement-only quote at execution stages", async () => {
     const layer = makeAdapterLayer();
     const { restore } = mockQuoteImpact("0.022");

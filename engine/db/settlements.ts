@@ -482,7 +482,18 @@ export function createSettlementStore(
                      OR settlement_jobs.output_usd IS NULL)
                 AND (settlement_jobs.status <> 'terminal'
                      OR excluded.status IN ('confirmed', 'terminal'))
-                AND (settlement_jobs.tx_signature IS NULL OR excluded.tx_signature IS NOT NULL)`,
+                -- A pre-broadcast failure may clear the prepared marker's
+                -- unsent signature (stored row still status 'prepared', new
+                -- row retryable/terminal with no signature); a submitted or
+                -- confirmed broadcast signature stays protected.
+                AND (
+                  settlement_jobs.tx_signature IS NULL
+                  OR excluded.tx_signature IS NOT NULL
+                  OR (
+                    settlement_jobs.status = 'prepared'
+                    AND excluded.status IN ('retryable', 'terminal')
+                  )
+                )`,
             job.id,
             job.walletAddress,
             job.agentInstanceId,

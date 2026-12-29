@@ -41,10 +41,9 @@ import type { PreparedSwap, SwapSimulation, SwapStatus } from "../../services.js
 import { isAmbiguousSendFailure } from "../../adapter-retry.js";
 import { unresolvedOnConfirmFailure } from "../../tx-landing-ports.js";
 import { normalizeSimulatedInnerGroups } from "./inner-instruction-decode.js";
+import { evaluateQuoteImpact } from "../../quote-impact-cap.js";
 import { resolveTxGuardConfig } from "../../tx-priority.js";
 import {
-  HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS,
-  HARD_MAX_SWAP_PRICE_IMPACT_BPS,
   HARD_MAX_SWAP_SLIPPAGE_BPS,
   MAX_SWAP_QUOTE_AGE_MS,
   STRING_TAG,
@@ -315,32 +314,13 @@ export function createSwaps(
     return request.exitSettlementMaxImpactBps;
   }
 
-  function effectiveImpactCapBps(exitSettlementMaxImpactBps?: number): number {
-    const configuredImpactCap = Math.min(
-      config.maxSwapPriceImpactBps ?? HARD_MAX_SWAP_PRICE_IMPACT_BPS,
-      HARD_MAX_SWAP_PRICE_IMPACT_BPS,
-    );
-    if (
-      exitSettlementMaxImpactBps === undefined ||
-      !Number.isFinite(exitSettlementMaxImpactBps) ||
-      exitSettlementMaxImpactBps < 0
-    ) {
-      return configuredImpactCap;
-    }
-    const boundedExitCap = Math.min(
-      Math.floor(exitSettlementMaxImpactBps),
-      HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS,
-    );
-    return Math.max(configuredImpactCap, boundedExitCap);
-  }
-
   function validateQuotePriceImpact(
     priceImpactBps: number,
     options?: {
       readonly enforceCap?: boolean;
       readonly exitSettlementMaxImpactBps?: number | undefined;
     },
-  ): Effect.Effect<void, SwapValidationError> {
+  ): Effect.Effect<void, SwapValidationError | AdapterError> {
     // Invalid impact DATA is a malformed payload, never a confirmed cap
     // refusal: consumers (engine/exit-impact.ts) treat a confirmed refusal as
     // "exceeds", and a missing/negative provider field must stay unavailable.
@@ -355,24 +335,48 @@ export function createSwaps(
     }
     // Measurement-only quotes skip ONLY the execution cap: the probe needs the
     // real quote (and its real outAmount) for a thin pool whose impact is above
-    // HARD_MAX_SWAP_PRICE_IMPACT_BPS. Execution never relies on this call with
-    // the cap relaxed — prepareSwap/simulateSwap/submitSwap re-run it at the
-    // hard cap (or the bounded exit settlement cap explicitly requested on the
-    // request, clamped to HARD_MAX_EXIT_SETTLEMENT_PRICE_IMPACT_BPS).
+    // the hard cap. Execution never relies on this call with the cap relaxed —
+    // prepareSwap/simulateSwap/submitSwap re-run it at the hard cap (or the
+    // bounded exit settlement cap explicitly requested on the request).
     if (options?.enforceCap === false) return Effect.void;
-    const effectiveImpactCap = effectiveImpactCapBps(options?.exitSettlementMaxImpactBps);
-    // A cap refusal requires a VALID, finite, non-negative impact above the
-    // configured ceiling — the only shape that confirms excessive impact.
-    if (priceImpactBps > effectiveImpactCap) {
-      return Effect.fail(
-        swapValidationError(
-          "quote",
-          "price_impact_exceeded",
-          `Swap price impact exceeds ${effectiveImpactCap}bps`,
-        ),
-      );
-    }
-    return Effect.void;
+    return Effect.gen(function* () {
+      // Blood primary (`small-predicates` `quote_impact`): the kernel resolves
+      // the effective cap and the strict `>` refusal. Failure policy is
+      // fail-closed: an unavailable kernel refuses the quote with a non-impact
+      // error instead of admitting an unverified impact or fabricating a
+      // confirmed `price_impact_exceeded` refusal (which would arm the
+      // settlement unwind).
+      const verdict = yield* Effect.tryPromise({
+        try: () =>
+          evaluateQuoteImpact({
+            configuredMaxImpactBps: config.maxSwapPriceImpactBps,
+            exitSettlementMaxImpactBps: options?.exitSettlementMaxImpactBps,
+            priceImpactBps,
+          }),
+        catch: (cause) =>
+          new AdapterError({
+            message: `Swap price impact kernel failed: ${underlyingErrorMessage(cause)}`,
+            cause,
+          }),
+      });
+      if (!verdict.available) {
+        return yield* Effect.fail(
+          new AdapterError({
+            message: `Swap price impact kernel unavailable (${verdict.code}): ${verdict.message}`,
+          }),
+        );
+      }
+      if (verdict.exitRejects) {
+        return yield* Effect.fail(
+          swapValidationError(
+            "quote",
+            "price_impact_exceeded",
+            `Swap price impact exceeds ${verdict.exitCapBps}bps`,
+          ),
+        );
+      }
+      return;
+    });
   }
 
   function parseRouteMint(
@@ -541,7 +545,7 @@ export function createSwaps(
     request: SwapRequest,
     payload: JsonValue,
     quotedAt: number,
-  ): Effect.Effect<SwapQuote, SwapValidationError> {
+  ): Effect.Effect<SwapQuote, SwapValidationError | AdapterError> {
     return Effect.gen(function* () {
       if (!isObject(payload)) {
         return yield* Effect.fail(
@@ -1257,10 +1261,12 @@ export function createSwaps(
     onBroadcast?: (signature: string) => Effect.Effect<void, Error>,
   ): Effect.Effect<string, Error> {
     return Effect.gen(function* () {
-      yield* ensureFreshQuote(prepared.quote, "submit");
       yield* validateQuotePriceImpact(prepared.quote.priceImpactBps, {
         exitSettlementMaxImpactBps: requestExitUnwindCapBps(prepared.quote.request),
       });
+      // Re-check freshness after the kernel await: the gate can take up to
+      // the worker request timeout, and the send happens below.
+      yield* ensureFreshQuote(prepared.quote, "submit");
       prunePreparedState(Date.now());
       if (!simulatedTransactions.delete(prepared.transactionBase64)) {
         return yield* Effect.fail(

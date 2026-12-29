@@ -18,6 +18,7 @@ import {
   isSeverePositionLossCapBreach,
   type LossCapBreachState,
 } from "../engine/position-loss-cap.js";
+import { evaluateQuoteImpact } from "../engine/quote-impact-cap.js";
 
 const MISSING_BIN_ENV = {
   ...process.env,
@@ -143,6 +144,73 @@ describe("small-predicates Blood primary", () => {
       { positionId: "s0", poolAddress: "B", realizedPnlUsd: 0.5 },
     ]);
     expect(streaks?.get("B")).toBe(2);
+  });
+
+  it("dispatches quote_impact cap resolution, exit clamp and refusal verdicts", async () => {
+    expect(await evaluateQuoteImpact({ configuredMaxImpactBps: 100, priceImpactBps: 101 })).toEqual(
+      {
+        available: true,
+        baseCapBps: 100,
+        exitCapBps: 100,
+        rejects: true,
+        exitRejects: true,
+      },
+    );
+    expect(
+      await evaluateQuoteImpact({ configuredMaxImpactBps: 100, priceImpactBps: 100 }),
+    ).toMatchObject({ rejects: false, exitRejects: false });
+    expect(
+      await evaluateQuoteImpact({
+        configuredMaxImpactBps: 100,
+        exitSettlementMaxImpactBps: 350,
+        priceImpactBps: 220,
+      }),
+    ).toEqual({
+      available: true,
+      baseCapBps: 100,
+      exitCapBps: 350,
+      rejects: true,
+      exitRejects: false,
+    });
+    expect(
+      await evaluateQuoteImpact({
+        configuredMaxImpactBps: 100,
+        exitSettlementMaxImpactBps: 600,
+        priceImpactBps: 501,
+      }),
+    ).toEqual({
+      available: true,
+      baseCapBps: 100,
+      exitCapBps: 500,
+      rejects: true,
+      exitRejects: true,
+    });
+    expect(
+      await evaluateQuoteImpact({
+        configuredMaxImpactBps: 50,
+        exitSettlementMaxImpactBps: Number.NaN,
+        priceImpactBps: 51,
+      }),
+    ).toMatchObject({ baseCapBps: 50, exitCapBps: 50, exitRejects: true });
+    expect(
+      await evaluateQuoteImpact({
+        configuredMaxImpactBps: 100,
+        exitSettlementMaxImpactBps: 500,
+        priceImpactBps: 1e307,
+      }),
+    ).toMatchObject({ available: true, rejects: true, exitRejects: true });
+    expect(
+      await evaluateQuoteImpact({ configuredMaxImpactBps: 100, priceImpactBps: 100.00000001 }),
+    ).toMatchObject({ available: true, rejects: true, exitRejects: true });
+    expect(
+      await evaluateQuoteImpact({ configuredMaxImpactBps: 0, priceImpactBps: 1e-8 }),
+    ).toMatchObject({ available: true, rejects: true, exitRejects: true });
+    expect(
+      await evaluateQuoteImpact(
+        { configuredMaxImpactBps: 100, priceImpactBps: 10 },
+        { env: MISSING_BIN_ENV },
+      ),
+    ).toMatchObject({ available: false, code: "unavailable" });
   });
 
   it("applies each gate's documented worker-absent failure policy", async () => {
