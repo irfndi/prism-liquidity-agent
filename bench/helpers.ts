@@ -327,6 +327,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     feeClaimIntervalMs: 86_400_000,
     rpcMinIntervalMs: 50,
     churnMaxEntriesPerPoolPerDay: 0,
+    churnWinMaxEntriesPerPoolPerDay: 0,
     feeCaptureHarvestCostUsd: 0.01,
     feeCaptureConversionCostPct: 0.05,
     rugExitLossPct: 0.5,

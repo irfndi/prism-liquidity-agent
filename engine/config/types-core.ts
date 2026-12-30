@@ -356,6 +356,11 @@ export interface AppConfigCore {
   /** Churn circuit breaker: max ENTERs per pool per UTC day. Default 4.
    *  0 disables the cap. Exits are never restricted. */
   readonly churnMaxEntriesPerPoolPerDay: number;
+  /** Opt-in win-aware daily churn ceiling: when the pool's most recent closed
+   *  position has measured realizedPnlUsd > 0, allow up to this many ENTERs
+   *  per pool per UTC day instead of the strict base cap. Losing, scratch,
+   *  unpriced and never-closed pools stay at the base cap. Default 0 = off. */
+  readonly churnWinMaxEntriesPerPoolPerDay?: number;
   /** Hold-bias master switch: suppress the fee-trend economic EXITs
    *  (fee/IL < 0.5, volume-authenticity, yield-regression, fee-decay) while a
    *  position stays in-range and not materially underwater, so liquidity keeps

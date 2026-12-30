@@ -4,7 +4,12 @@
  */
 
 import { feesMeasuredOf } from "../fee-known-replay.js";
-import { evaluateChurnGuard, utcDayStart } from "../churn-guard.js";
+import {
+  evaluateChurnGuard,
+  resolveEffectiveDailyChurnCap,
+  selectLatestClosedPnl,
+  utcDayStart,
+} from "../churn-guard.js";
 import {
   checkUtcSessionWindow,
   formatUtcClock,
@@ -627,9 +632,49 @@ export function createEntryGateHelpers(
   // same-pool re-entries per UTC day BEFORE losses accumulate. Exits are
   // never restricted; hot-window positions are exempt. Fail-open when
   // the cap is 0 or history is unreadable.
+  // Optional win-aware ceiling (CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY):
+  // when the pool's most recent closed position is a measured win, the cap
+  // elevates for that pool; losing/scratch/unpriced/never-closed pools stay
+  // strictly at the base cap.
+  function readLatestClosedPnlForWinCap(
+    poolAddress: string,
+    baseCap: number,
+  ): Effect.Effect<{ readonly realizedPnlUsd: number | null } | null, never> {
+    return Effect.gen(function* () {
+      const projected = rt.db.getClosedPnlObservations;
+      if (projected !== undefined) {
+        return yield* projected({
+          poolAddresses: [poolAddress],
+          perPoolLimit: 1,
+        }).pipe(
+          Effect.map((rows) => rows.find((row) => row.poolAddress === poolAddress) ?? null),
+          Effect.catch((error) => {
+            logger.warn(
+              `[churn-guard] closed-PnL observation read failed for ${poolAddress} — staying at base cap ${baseCap}`,
+              { error: error instanceof Error ? error.message : String(error) },
+            );
+            return Effect.succeed(null);
+          }),
+        );
+      }
+      return yield* rt.db.getClosedPositions().pipe(
+        Effect.map((rows) => selectLatestClosedPnl(rows, poolAddress)),
+        Effect.catch((error) => {
+          logger.warn(
+            `[churn-guard] closed-position fallback read failed for ${poolAddress} — staying at base cap ${baseCap}`,
+            { error: error instanceof Error ? error.message : String(error) },
+          );
+          return Effect.succeed(null);
+        }),
+      );
+    });
+  }
+
   function checkEnterChurnGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
-    if (rt.launchScanPools.has(frame.poolAddress) || rt.config.churnMaxEntriesPerPoolPerDay <= 0) {
+    const baseCap = rt.config.churnMaxEntriesPerPoolPerDay;
+    const winCap = rt.config.churnWinMaxEntriesPerPoolPerDay ?? 0;
+    if (rt.launchScanPools.has(frame.poolAddress) || baseCap <= 0) {
       return Effect.succeed(false);
     }
     return Effect.gen(function* () {
@@ -641,6 +686,14 @@ export function createEntryGateHelpers(
       const closedTodayCount = yield* rt.db
         .countPoolClosedEntriesOpenedOnDay(frame.poolAddress, dayStartMs)
         .pipe(Effect.catch(() => Effect.succeed(0)));
+      // Win-aware ceiling: only when opted in (winCap > baseCap) read the
+      // pool's newest closed row (open rows are excluded by both reads).
+      // Missing/unreadable history fails closed to the strict base cap.
+      const latestClose =
+        winCap > baseCap ? yield* readLatestClosedPnlForWinCap(frame.poolAddress, baseCap) : null;
+      const winCapEnabled = winCap > baseCap;
+      const effectiveCap = resolveEffectiveDailyChurnCap({ baseCap, winCap, latestClose });
+      const winBonusApplied = effectiveCap > baseCap;
       // Count BOTH closed rows and currently-open tracked positions on
       // this pool — an ENTER made earlier today that is still open must
       // consume the daily budget too.
@@ -655,17 +708,29 @@ export function createEntryGateHelpers(
       }
       const churnVerdict = evaluateChurnGuard({
         history: churnHistory,
-        maxEntriesPerPoolPerDay: rt.config.churnMaxEntriesPerPoolPerDay,
+        maxEntriesPerPoolPerDay: effectiveCap,
         nowMs: Date.now(),
       });
-      if (!churnVerdict.blocked) return false;
+      // Default-off (winCap <= baseCap) keeps the legacy log/audit text
+      // byte-identical; the win-aware suffix appears only when opted in.
+      const capDetail = winCapEnabled
+        ? `cap ${effectiveCap} (base cap ${baseCap}, win-bonus ${winBonusApplied ? "applied" : "not applied"})`
+        : `cap ${baseCap}`;
+      if (!churnVerdict.blocked) {
+        if (winBonusApplied && churnVerdict.todayCount >= baseCap) {
+          logger.info(
+            `[churn-guard] Allowing ENTER ${frame.poolAddress} — ${churnVerdict.todayCount} entries today < ${capDetail}`,
+          );
+        }
+        return false;
+      }
       logger.info(
-        `[churn-guard] Skipping ENTER ${frame.poolAddress} — ${churnVerdict.todayCount} entries today >= cap ${rt.config.churnMaxEntriesPerPoolPerDay}`,
+        `[churn-guard] Skipping ENTER ${frame.poolAddress} — ${churnVerdict.todayCount} entries today >= ${capDetail}`,
       );
       yield* rt.memory
         .upsert({
           category: "warning",
-          content: `Churn guard blocked ENTER on ${frame.poolAddress}: ${churnVerdict.todayCount} entries today >= daily cap ${rt.config.churnMaxEntriesPerPoolPerDay}`,
+          content: `Churn guard blocked ENTER on ${frame.poolAddress}: ${churnVerdict.todayCount} entries today >= daily ${capDetail}`,
           poolAddress: frame.poolAddress,
         })
         .pipe(Effect.catch(() => Effect.void));
@@ -676,11 +741,11 @@ export function createEntryGateHelpers(
           poolAddress: frame.poolAddress,
           action: "ENTER",
           confidence: 0,
-          reasoning: `[churn-guard] ${churnVerdict.todayCount} entries today >= cap ${rt.config.churnMaxEntriesPerPoolPerDay} — re-entry rationed`,
+          reasoning: `[churn-guard] ${churnVerdict.todayCount} entries today >= ${capDetail} — re-entry rationed`,
           metrics: frame.metrics,
           riskResult: {
             approved: false,
-            reason: `[churn-guard] daily cap ${rt.config.churnMaxEntriesPerPoolPerDay}`,
+            reason: `[churn-guard] daily ${capDetail}`,
           },
           executed: false,
           paperTrading: rt.config.paperTrading,
