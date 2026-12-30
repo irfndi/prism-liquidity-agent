@@ -24,18 +24,15 @@ import {
   paperLadderPlan,
   parseJsonMetadata,
   parsePaperRebalanceMetadata,
-  persistSupportRangeEntryMetadataStrict,
   resolvePaperEntryFundingGeometry,
   resolvePaperEntryReality,
   savePaperLadderLeg,
   strategyIdOf,
-  supportRangeEventFields,
   type PaperExecDeps,
   type PaperExecPool,
   type PaperLadderPlan,
   type PaperPositionEvent,
   type PaperRebalanceMetadata,
-  type SupportRangeMetadataWriteOutcome,
 } from "../paper-ledger.js";
 import { isLaunchRunnerPosition } from "../launch-position.js";
 import { emitPositionOpenedEvent } from "../companion-events.js";
@@ -143,10 +140,6 @@ function executePaperLadderEnter(
   });
 }
 
-function supportRangeMetadataError(outcome: SupportRangeMetadataWriteOutcome): string {
-  return outcome.error ?? "[support-range] metadata persist failed";
-}
-
 interface FinalizePaperEnterArgs {
   readonly deps: PaperExecDeps;
   readonly decision: AgentDecision;
@@ -238,7 +231,6 @@ function finalizePaperEnterPosition(
           pairId: pos.positionId,
           entryDistribution: entryStrategySpec,
           ...paperEntryRealityMetadata(entryReality),
-          ...supportRangeEventFields(decision),
         },
         createdAt: Date.now(),
       })
@@ -335,17 +327,6 @@ function executePaperEnter(
     const paperPositionId = liveExited
       ? liveExited.positionPubKey!
       : `paper-${decision.poolAddress}-${randomUUID()}`;
-    // Durable metadata-first: support-range lifecycle relies on this row, so
-    // write it BEFORE the position/cash/event mutations and abort on failure.
-    const supportRangeMetadata = yield* persistSupportRangeEntryMetadataStrict(
-      deps.db,
-      decision,
-      paperPositionId,
-      pool.currentPrice,
-    );
-    if (!supportRangeMetadata.ok) {
-      return { executed: false, error: supportRangeMetadataError(supportRangeMetadata) };
-    }
     return yield* finalizePaperEnterPosition({
       deps,
       decision,

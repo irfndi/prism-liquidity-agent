@@ -66,7 +66,12 @@ export {
 export type { ConfigWarning } from "./config/warnings.js";
 
 import { parseCopySignalV2PublicKeyList } from "./copy-signal-v2.js";
-import { applyDbConfigOverrides, DB_CONFIG_KEYS, readDbConfigOverrides } from "./db-config.js";
+import {
+  applyDbConfigOverrides,
+  DB_CONFIG_KEYS,
+  DB_CONFIG_PREFIX,
+  readDbConfigOverrides,
+} from "./db-config.js";
 
 export { INTENTIONAL_EMPTY_KEYS };
 import {
@@ -98,6 +103,7 @@ import {
   deriveUniversePageSize,
 } from "./config/derived-policy.js";
 import { TIER0_ACTIVE_ENV } from "./config/prism-toml.js";
+import { enforcePaperOnlyStartupGuard } from "./config/paper-only-guard.js";
 
 export type { AppConfig } from "./config/types.js";
 export { ENV_ONLY_KEYS, isEnvOnlyConfigKey } from "./config/fields.js";
@@ -486,20 +492,43 @@ function requireAgentInstanceId(raw: string): Effect.Effect<string> {
  * env/defaults untouched. Skipped entirely in test mode so the suite stays
  * deterministic and DB-free. See engine/db-config.ts.
  */
+interface DbOverrideResolution {
+  readonly config: AppConfig;
+  readonly dbOverrides: ReadonlyMap<string, string>;
+}
+
 function applyDbOverridesIfPresent(
   cfg: AppConfig,
   isTest: boolean,
   env: Readonly<Record<string, string | undefined>> = process.env,
-): AppConfig {
-  if (isTest) return cfg;
+): DbOverrideResolution {
+  if (isTest) return { config: cfg, dbOverrides: new Map() };
   const dbOverrides = readDbConfigOverrides(cfg.sqliteDbPath);
-  if (dbOverrides.size === 0) return cfg;
-  return applyDbConfigOverrides(
+  if (dbOverrides.size === 0) return { config: cfg, dbOverrides };
+  const config = applyDbConfigOverrides(
     cfg,
     dbOverrides,
     (name, raw, applied) => recordConfigWarning(name, raw, applied),
     env,
   );
+  return { config, dbOverrides };
+}
+
+/** Keys supplied by an explicit operator layer (effective env or DB sidecar). */
+function explicitOperatorKeys(
+  env: Readonly<Record<string, string | undefined>>,
+  dbOverrides: ReadonlyMap<string, string>,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const [key, raw] of Object.entries(env)) {
+    if (raw === undefined) continue;
+    if (raw === "" && !INTENTIONAL_EMPTY_KEYS.has(key)) continue;
+    keys.add(key);
+  }
+  for (const key of dbOverrides.keys()) {
+    keys.add(key.startsWith(DB_CONFIG_PREFIX) ? key.slice(DB_CONFIG_PREFIX.length) : key);
+  }
+  return keys;
 }
 
 function systemOneMissingCredentials(cfg: AppConfig): ReadonlyArray<string> {
@@ -665,33 +694,6 @@ function assertSolBidResearchPaperOnly(
         {
           path: "SOL_BID_RESEARCH_ENABLED",
           message: "Research lane cannot run outside paper trading",
-        },
-      ],
-    }),
-  );
-}
-
-/** Widened band can never be narrower than the default lower band. */
-function resolveSupportRangeExtendedLowerPct(raw: number, defaultLowerPct: number): number {
-  if (raw >= defaultLowerPct) return raw;
-  recordConfigWarning("SUPPORT_RANGE_EXTENDED_LOWER_PCT", String(raw), String(defaultLowerPct));
-  return defaultLowerPct;
-}
-
-/** Paper-only guard for the opt-in support-range lane (dies outside paper). */
-function assertSupportRangePaperOnly(
-  supportRangeEnabled: boolean,
-  paperTrading: boolean,
-): Effect.Effect<void> {
-  if (!supportRangeEnabled || paperTrading) return Effect.void;
-  return Effect.die(
-    new ConfigError({
-      message:
-        "SUPPORT_RANGE_ENABLED is paper-only and requires PAPER_TRADING=true (or disable the support-range lane)",
-      issues: [
-        {
-          path: "SUPPORT_RANGE_ENABLED",
-          message: "Support-range lane cannot run outside paper trading",
         },
       ],
     }),
@@ -972,9 +974,7 @@ const configLoadHelpers: ConfigLoadHelpers = {
   loadWalletPrivateKey,
   requireAgentInstanceId,
   assertSolBidResearchPaperOnly,
-  assertSupportRangePaperOnly,
   assertHedgeShadowPaperOnly,
-  resolveSupportRangeExtendedLowerPct,
   warnOrRejectConfigValue,
   loadSystemOneSettings,
 };
@@ -1034,17 +1034,30 @@ const loadConfig = Effect.gen(function* () {
   // table for keys whose env var is UNSET. Fail-open: a missing/unreadable DB
   // leaves the env/defaults untouched. Skipped entirely in test mode so the
   // suite stays deterministic and DB-free. See engine/db-config.ts.
-  const resolved = clampEntryVolumeAuthFloor(
-    applyDbOverridesIfPresent(
-      applyTier1DerivedDefaults(applyCapitalTierDefaults(cfg, env), env),
-      isTest,
-      env,
-    ),
+  const withDb = applyDbOverridesIfPresent(
+    applyTier1DerivedDefaults(applyCapitalTierDefaults(cfg, env), env),
+    isTest,
+    env,
   );
+  const resolved = clampEntryVolumeAuthFloor(withDb.config);
+  // Fail-closed paper-only guard: an armed paper-only Tier 2 switch supplied
+  // by config.toml/.env/process env/DB on a live box is disabled before the
+  // engine sees it, with a structured warning for every key.
+  const guarded = enforcePaperOnlyStartupGuard({
+    config: resolved,
+    explicitKeys: explicitOperatorKeys(env, withDb.dbOverrides),
+  });
+  for (const key of guarded.disabledKeys) {
+    recordConfigWarning(
+      key,
+      "true",
+      "false [paper-only-guard] (paper-only research flag cannot arm while PAPER_TRADING=false)",
+    );
+  }
   // Credentials are checked against the EFFECTIVE target (after the sidecar),
   // so a DB-selected provider is neither falsely warned nor skipped.
-  warnMissingSystemOneCredentials(resolved);
-  return resolved;
+  warnMissingSystemOneCredentials(guarded.config);
+  return guarded.config;
 });
 
 // v4's default ConfigProvider snapshots process.env once per process; snapshot
@@ -1091,5 +1104,24 @@ export function reloadConfigSnapshotStrict(env: Readonly<Record<string, string |
   return loadConfig.pipe(
     Effect.provideService(ConfigEffectiveEnv, env),
     Effect.provideService(StrictConfigValidation, true),
+  );
+}
+
+/**
+ * Startup-semantics snapshot of the effective `AppConfig` for an explicit
+ * layer environment record (used by `prism config migrate --verify-equivalent`
+ * to diff before/after without mutating process.env). Same non-strict
+ * warn-and-fallback behavior as boot.
+ */
+export function loadConfigSnapshot(
+  env: Readonly<Record<string, string | undefined>>,
+): Effect.Effect<AppConfig> {
+  return loadConfig.pipe(
+    Effect.provideService(ConfigEffectiveEnv, env),
+    Effect.provideService(StrictConfigValidation, false),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnvRecord(env, { preserveEmptyStrings: true }),
+    ),
   );
 }

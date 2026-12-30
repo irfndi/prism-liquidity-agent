@@ -60,6 +60,7 @@ import {
   EpochAttributionReadError,
   renderEpochAttributionReport,
 } from "../engine/config-epoch-attribution.js";
+import { readVenueScorecardReport, type VenueScorecardReport } from "../engine/venue-scorecard.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -834,6 +835,8 @@ interface ForensicsCommandOptions {
   readonly paperDrift?: string | true;
   /** `--strategy-scorecard [paperDbPath]`: a path, or `true` when the flag is bare. */
   readonly strategyScorecard?: string | true;
+  readonly venueScorecard?: boolean;
+  readonly dammDb?: string;
   /** v0.26.0-compatible alias: `--paper-drift --paper-db <path>`. */
   readonly paperDb?: string;
   readonly liveDb?: string;
@@ -985,6 +988,8 @@ const EPOCH_ATTRIBUTION_UNSUPPORTED_FLAGS: ReadonlyArray<{
 }> = [
   { flag: "--reconcile", isPresent: (opts) => opts.reconcile === true },
   { flag: "--strategy-scorecard", isPresent: (opts) => opts.strategyScorecard !== undefined },
+  { flag: "--venue-scorecard", isPresent: (opts) => opts.venueScorecard === true },
+  { flag: "--damm-db", isPresent: (opts) => opts.dammDb !== undefined },
   { flag: "--paper-drift", isPresent: (opts) => opts.paperDrift !== undefined },
   { flag: "--paper-db", isPresent: (opts) => opts.paperDb !== undefined },
   { flag: "--window", isPresent: (opts) => opts.window !== undefined },
@@ -1084,11 +1089,48 @@ function resolveScorecardPaths(
   return { liveDbPath, paperDbPath: inline ?? alias ?? null };
 }
 
+/**
+ * The venue paper scorecard text report, rendered in Blood
+ * (`native/blood/venue_scorecard_frame.blood`).
+ */
+function renderVenueScorecardReport(
+  document: VenueScorecardReport,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return requireBloodFrame(
+    "prism forensics --venue-scorecard",
+    "venue-scorecard",
+    JSON.stringify(document),
+    "Run `prism forensics --venue-scorecard --json` to emit the JSON document without the renderer.",
+    env,
+  );
+}
+
+function runVenueScorecardCommand(opts: ForensicsCommandOptions, dbPath: string): void {
+  const conflicts = [
+    opts.reconcile === true ? "--reconcile" : null,
+    opts.strategyScorecard !== undefined ? "--strategy-scorecard" : null,
+    opts.paperDrift !== undefined ? "--paper-drift" : null,
+    opts.paperDb !== undefined ? "--paper-db" : null,
+    opts.epochAttribution === true ? "--epoch-attribution" : null,
+  ].filter((flag): flag is string => flag !== null);
+  if (conflicts.length > 0) {
+    throw new Error(`--venue-scorecard cannot be combined with ${conflicts.join(", ")}`);
+  }
+  const report = readVenueScorecardReport(dbPath, { dammDbPath: opts.dammDb ?? null });
+  console.log(
+    opts.json === true ? JSON.stringify(report, null, 2) : renderVenueScorecardReport(report),
+  );
+}
+
 function runStrategyScorecardCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
   parsedWindow: number,
 ): void {
+  if (opts.venueScorecard === true) {
+    throw new Error("--strategy-scorecard cannot be combined with --venue-scorecard");
+  }
   if (opts.reconcile === true) {
     throw new Error("--strategy-scorecard cannot be combined with --reconcile");
   }
@@ -1146,6 +1188,14 @@ export const forensicsCommand = new Command("forensics")
     "Read-only closed-cohort scorecard by market stage, ticket/overhead bucket and fee-realization arm",
   )
   .option(
+    "--venue-scorecard",
+    "Read-only side-by-side paper venue scorecard (DLMM Classic, DLMM Pro, Raydium CLMM, Orca Whirlpool, optional DAMM v2)",
+  )
+  .option(
+    "--damm-db <path>",
+    "Offline ops/damm-recorder.ts SQLite capture for the --venue-scorecard DAMM v2 row",
+  )
+  .option(
     "--paper-drift [paperDbPath]",
     "Compare a paper/shadow profile DB (file or data directory) against a live profile DB",
   )
@@ -1164,6 +1214,13 @@ export const forensicsCommand = new Command("forensics")
     try {
       if (opts.epochAttribution === true) {
         runEpochAttributionCommand(opts, dbPath, command);
+        return;
+      }
+      if (opts.dammDb !== undefined && opts.venueScorecard !== true) {
+        throw new Error("--damm-db requires --venue-scorecard");
+      }
+      if (opts.venueScorecard === true) {
+        runVenueScorecardCommand(opts, dbPath);
         return;
       }
       if (opts.strategyScorecard !== undefined) {

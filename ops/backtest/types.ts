@@ -242,25 +242,12 @@ export interface BacktestConfig {
   winReentryMinNetUsd?: number | undefined;
   /**
    * Deposit distribution stamped on replay normal-lane ENTERs (live
-   * `ENTRY_STRATEGY_TYPE`). `bidask` is the input shape the bid-ask flip
-   * REBALANCE (`BIDASK_FLIP_ENABLED`) acts on. Replay resolves `auto` to
-   * `spot` (the live per-pool TA/volatility pick needs an external TA signal
-   * offline — documented divergence). Absent = `spot`, byte-identical to the
+   * `ENTRY_STRATEGY_TYPE`). Replay resolves `auto` to `spot` (the live
+   * per-pool TA/volatility pick needs an external TA signal offline —
+   * documented divergence). Absent = `spot`, byte-identical to the
    * pre-lane replay.
    */
   entryDistribution?: EntryStrategySpec | undefined;
-  /**
-   * Bid-ask flip-up REBALANCE (`BIDASK_FLIP_ENABLED`): an OOR-below
-   * `entryDistribution="bidask"` position is re-listed as an ask ladder
-   * wholly above the active bin (`evaluateBidaskFlip` / `planBidaskFlipRange`).
-   * Absent/false = no flip path, byte-identical to the pre-lane replay.
-   */
-  bidaskFlipEnabled?: boolean | undefined;
-  bidaskFlipHalfWidthBins?: number | undefined;
-  bidaskFlipGapBins?: number | undefined;
-  bidaskFlipMinFeeDensity?: number | undefined;
-  bidaskFlipMaxDrawdown24hPct?: number | undefined;
-  bidaskFlipCooldownMs?: number | undefined;
   /**
    * Normal-lane below-spot one-sided BidAsk entry
    * (`NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED`): a non-major SOL-quoted pool's

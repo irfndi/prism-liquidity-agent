@@ -142,7 +142,7 @@ an unblocked add puts fresh capital on a blind mark.
 ## Run the check
 
 ```bash
-bun run test -- bench/stale-position-read.test.ts bench/mark-provenance-gates.test.ts bench/support-range-program.test.ts && bun run verify:tla
+bun run test -- bench/stale-position-read.test.ts bench/mark-provenance-gates.test.ts && bun run verify:tla
 ```
 
 Pass: the tracker + live program-loop tests pass (loss-cap suppressed on the
@@ -245,8 +245,7 @@ exactly their named invariant violated.
   The paper `valueMarkKnown` provenance gates are immediate for cached pool
   inputs (no stale-timer grace).
 - **Real code covered** by `bench/stale-position-read.test.ts`,
-  `bench/mark-provenance-gates.test.ts`,
-  `bench/support-range-program.test.ts`, and
+  `bench/mark-provenance-gates.test.ts`, and
   `bench/everystate-trace-conformance.test.ts`: the tracker unit behavior
   (including `recordSuccess`, `status` peek, `prune`/`forget`, backwards-clock
   clamp), effective threshold clamp, episode warn-once, live program-loop
@@ -289,8 +288,7 @@ exactly their named invariant violated.
 | `native/tla/W15FastExit.tla`, `W15FastExitFixed.cfg`, `W15FastExitSuppWhileStaleBuggy.cfg`, `W15FastExitGateBlockBuggy.cfg` | mark-independent depeg/drain/session/timebox/fee-IL exits never suppressed by stale/unknown marks, cooldowns, or ENTER-only gates; liveness PROPERTY; two negative controls |
 | `scripts/tla-verify.sh` | `StaleRead*` + `W15FastExit*` fixed-pass and buggy-must-fail entries |
 | `bench/stale-position-read.test.ts` | tracker unit + live program-loop scenarios |
-| `bench/mark-provenance-gates.test.ts` | peak/accrual/launch TP+drawdown+TA profit-lock+stale fee/IL/support-range timebox provenance |
-| `bench/support-range-program.test.ts` | support-range timebox during a pool-read outage settles at cost basis (`price: null`, `markInvalid`, no cached-mark PnL) |
+| `bench/mark-provenance-gates.test.ts` | peak/accrual/launch TP+drawdown+TA profit-lock+stale fee/IL provenance |
 | `bench/everystate-trace-conformance.test.ts` | real TS tracker JSONL trace → `everystate conform -trace` against `StaleRead.tla` (positive + mutated negative control) |
 
 Last confirmed in sync at commit: `4f1d7be4` (rechecked the full

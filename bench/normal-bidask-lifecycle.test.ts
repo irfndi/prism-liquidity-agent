@@ -606,7 +606,6 @@ function gateStub(minNetValue: number) {
     cycleId: "cycle-normal-bidask-geometry",
     poolAddress: POOL,
     cycleBinArray: undefined,
-    resolveSupportRangePlanForPool: () => Effect.succeed(null),
   });
   return { rt, frame };
 }

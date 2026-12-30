@@ -1,0 +1,83 @@
+{
+  "generatedAt": 1700000000000,
+  "dbPath": "/home/op/.prism/prism.db",
+  "dammDbPath": "/home/op/.prism/damm-recorder.db",
+  "venues": [
+    {
+      "venue": "meteora-dlmm-classic",
+      "label": "Meteora DLMM Classic",
+      "closes": 3,
+      "priced": 3,
+      "winRatePct": 66.66666666666666,
+      "netPnlUsd": 5.5,
+      "grossFeesUsd": 2,
+      "feeRetentionPct": 275,
+      "profitFactor": 3,
+      "profitFactorUnbounded": false,
+      "maxDrawdownPct": 5,
+      "avgHoldMin": 45,
+      "promotionReady": false
+    },
+    {
+      "venue": "meteora-dlmm-pro-paper",
+      "label": "Meteora DLMM Pro Paper",
+      "closes": 0,
+      "priced": 0,
+      "winRatePct": null,
+      "netPnlUsd": null,
+      "grossFeesUsd": null,
+      "feeRetentionPct": null,
+      "profitFactor": null,
+      "profitFactorUnbounded": false,
+      "maxDrawdownPct": null,
+      "avgHoldMin": null,
+      "promotionReady": null
+    },
+    {
+      "venue": "raydium-clmm-paper",
+      "label": "Raydium CLMM Paper",
+      "closes": 2,
+      "priced": 1,
+      "winRatePct": 100,
+      "netPnlUsd": 3.25,
+      "grossFeesUsd": 0.5,
+      "feeRetentionPct": 650,
+      "profitFactor": null,
+      "profitFactorUnbounded": true,
+      "maxDrawdownPct": 0,
+      "avgHoldMin": 30.5,
+      "promotionReady": false
+    },
+    {
+      "venue": "orca-whirlpool-paper",
+      "label": "Orca Whirlpool Paper",
+      "closes": 1,
+      "priced": 1,
+      "winRatePct": 0,
+      "netPnlUsd": -2,
+      "grossFeesUsd": 1.5,
+      "feeRetentionPct": -133.33333333333334,
+      "profitFactor": 0,
+      "profitFactorUnbounded": false,
+      "maxDrawdownPct": 2.5,
+      "avgHoldMin": 15,
+      "promotionReady": false
+    },
+    {
+      "venue": "meteora-damm-v2",
+      "label": "Meteora DAMM v2",
+      "closes": 21,
+      "priced": 21,
+      "winRatePct": 52.38095238095238,
+      "netPnlUsd": 12.345,
+      "grossFeesUsd": 20,
+      "feeRetentionPct": 61.725,
+      "profitFactor": 1.5,
+      "profitFactorUnbounded": false,
+      "maxDrawdownPct": 12.5,
+      "avgHoldMin": 120,
+      "promotionReady": true
+    }
+  ],
+  "note": "diagnostic evidence only: no strategy knob or default is derived; unpriced closes (realized_pnl_usd NULL/non-finite) are counted but never zero-filled; monetary and ratio metrics are priced-only (null when there are no priced closes, never $0.00); feeRetentionPct = 100 * netPnlUsd / grossFeesUsd (grossFeesUsd is null when any priced close lacks a measured fee); maxDrawdownPct = realized peak-to-trough drawdown / total deposited of priced closes (null when any priced close lacks a positive deposit); avgHoldMin averages closed (closedAt - openedAt) over closed rows with known timestamps; promotionReady is null without priced closes and otherwise requires >= 20 priced closes with no unpriced closes, netPnlUsd > 0, profitFactor >= 1.1 (or unbounded), and maxDrawdownPct <= 20%"
+}

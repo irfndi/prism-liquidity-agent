@@ -17,7 +17,6 @@ const POOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 function allLaneFlags(value: boolean) {
   return {
     fallenAngelEnabled: value,
-    supportRangeEnabled: value,
     bonusStageEnabled: value,
     tpRearmEnabled: value,
     marketScanRotationEnabled: value,
@@ -50,7 +49,6 @@ describe("backtest unmodeled replay lanes guard", () => {
   it("classifies each unmodeled lane by its replay blocker", () => {
     const byEnv = new Map(UNMODELED_REPLAY_LANES.map((lane) => [lane.envVar, lane]));
     expect(byEnv.get("FALLEN_ANGEL_ENABLED")?.blocker).toBe("external-signal");
-    expect(byEnv.get("SUPPORT_RANGE_ENABLED")?.blocker).toBe("external-signal");
     expect(byEnv.get("BONUS_STAGE_ENABLED")?.blocker).toBe("external-signal");
     expect(byEnv.get("MARKET_SCAN_ROTATION_ENABLED")?.blocker).toBe("portfolio-geometry");
     expect(byEnv.get("NORMAL_LANE_ROTATION_ENABLED")?.blocker).toBe("portfolio-geometry");
@@ -60,12 +58,12 @@ describe("backtest unmodeled replay lanes guard", () => {
   it("builds an actionable refusal for replay and a warning for synthetic", () => {
     const lanes = detectEnabledUnmodeledReplayLanes({
       fallenAngelEnabled: true,
-      supportRangeEnabled: true,
+      bonusStageEnabled: true,
     });
     const replayMessage = formatUnmodeledReplayLanesMessage(lanes, "replay");
     expect(replayMessage).toContain("Replay refuses to run");
     expect(replayMessage).toContain("FALLEN_ANGEL_ENABLED");
-    expect(replayMessage).toContain("SUPPORT_RANGE_ENABLED");
+    expect(replayMessage).toContain("BONUS_STAGE_ENABLED");
     expect(replayMessage).toContain("isolated replay config directory");
     expect(replayMessage).toContain("local calibration exercise");
     expect(replayMessage).not.toContain("docs/replay-calibration.md");
@@ -98,15 +96,13 @@ describe("backtest unmodeled replay lanes guard", () => {
     expect(UNMODELED_REPLAY_LANES.map((lane) => lane.envVar)).not.toContain("TP_REARM_ENABLED");
   });
 
-  it("treats the bid-ask flip and paper SOL deep-bid research lanes as modeled", () => {
+  it("treats the paper SOL deep-bid research lane as modeled", () => {
     const flags = {
       fallenAngelEnabled: false,
-      bidaskFlipEnabled: true,
       solBidResearchEnabled: true,
     };
     expect(detectEnabledUnmodeledReplayLanes(flags)).toEqual([]);
     const unmodeled = UNMODELED_REPLAY_LANES.map((lane) => lane.envVar);
-    expect(unmodeled).not.toContain("BIDASK_FLIP_ENABLED");
     expect(unmodeled).not.toContain("SOL_BID_RESEARCH_ENABLED");
   });
 

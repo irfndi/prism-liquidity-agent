@@ -23,15 +23,36 @@
  *   persisted support-range metadata parses exactly, and inputs are finite.
  */
 
-import { computeSupertrendState, type TaSignal } from "./ta-signals.js";
-import { MAX_SINGLE_POSITION_WIDTH_BINS } from "./strategy-service.js";
-import { TWO_SIDED_ENTRY_LEG_SPLIT_PCT } from "./entry-sizing.js";
-import type { SupportRangePlan, SupportRangeReason } from "./types.js";
+import { computeSupertrendState, type TaSignal } from "../../engine/ta-signals.js";
+import { MAX_SINGLE_POSITION_WIDTH_BINS } from "../../engine/strategy-service.js";
+const TWO_SIDED_ENTRY_LEG_SPLIT_PCT = 0.5;
+export type SupportRangeReason =
+  | "default"
+  | "support"
+  | "support-far-below"
+  | "support-far-capped"
+  | "extended-peak";
+export interface SupportRangePlan {
+  readonly lowerBinId: number;
+  readonly upperBinId: number;
+  readonly lowerBins: number;
+  readonly upperBins: number;
+  readonly widthBins: number;
+  readonly targetLowerPct: number;
+  readonly actualLowerDropPct: number;
+  readonly actualUpperRisePct: number;
+  readonly supportLevel: number | null;
+  readonly supportSource: string | null;
+  readonly widened: boolean;
+  readonly extendedPeak: boolean;
+  readonly widthClamped: boolean;
+  readonly reason: SupportRangeReason;
+  readonly allocation: { readonly basePct: number; readonly quotePct: number };
+}
 
 // Re-exported for existing importers (program.ts, tests); the canonical
 // definitions live in types.ts to keep the shared decision record free of a
 // cycle back into this strategy module.
-export type { SupportRangePlan, SupportRangeReason } from "./types.js";
 
 export const SUPPORT_RANGE_DEFAULT_LOWER_PCT = 0.5;
 export const SUPPORT_RANGE_EXTENDED_LOWER_PCT = 0.7;

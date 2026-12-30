@@ -14,7 +14,6 @@ import {
   rangeActiveShare,
   resolveEnterDailyFeesUsd,
 } from "../fee-capture.js";
-import { expectedProfitRangeHalfWidth } from "../paper-ledger.js";
 import { evaluateRiskRewardPayoff, type MaxPositionLossPctConfig } from "../position-loss-cap.js";
 import type { BelowSpotBidAskPlan } from "../types.js";
 import { effectiveEntrySwapCostPct } from "../exit-impact.js";
@@ -416,11 +415,8 @@ export function evaluateExpectedProfitGate(
       frame.pool.fees24hUsd,
     );
     if (dailyFeesUsd == null) return PASS;
-    const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
     const expectedProfitHalfWidthBins =
-      bidAskPlan != null
-        ? Math.max(0, (bidAskPlan.bandBins - 1) / 2)
-        : expectedProfitRangeHalfWidth(supportRangePlan, frame.rangeHalfWidth);
+      bidAskPlan != null ? Math.max(0, (bidAskPlan.bandBins - 1) / 2) : frame.rangeHalfWidth;
     // Intended holding period: no earlier than the first planned reshape
     // (rebalance interval) or economic-exit maturity — whichever is later.
     // Positions are built to hold days; a 4h-minimum hold can never amortize a
@@ -443,14 +439,8 @@ export function evaluateExpectedProfitGate(
       poolTvlUsd: frame.pool.tvlUsd,
       binStep: frame.pool.binStep,
       activeBinId: captureActiveBinId,
-      lowerBinId:
-        bidAskPlan?.lowerBinId ??
-        supportRangePlan?.lowerBinId ??
-        frame.pool.activeBinId - symmetricHalfWidth,
-      upperBinId:
-        bidAskPlan?.upperBinId ??
-        supportRangePlan?.upperBinId ??
-        frame.pool.activeBinId + symmetricHalfWidth,
+      lowerBinId: bidAskPlan?.lowerBinId ?? frame.pool.activeBinId - symmetricHalfWidth,
+      upperBinId: bidAskPlan?.upperBinId ?? frame.pool.activeBinId + symmetricHalfWidth,
       valuedBins,
     });
     const staticSwapCostPct = rt.config.runnerSwapCostPct;

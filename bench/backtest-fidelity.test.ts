@@ -1365,66 +1365,6 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
   });
 
-  describe("bid-ask flip REBALANCE (BIDASK_FLIP_ENABLED replay parity)", () => {
-    // 12 flat ticks (normal ENTER lands) then 80 bins down: the position is
-    // OOR-below (bag of token X) — the exact bid-ask flip shape.
-    const flipTicks = () => {
-      const snaps: PoolSnapshot[] = [];
-      for (let k = 0; k < 12; k++) {
-        snaps.push(
-          makeSnapshot({
-            timestamp: 1_800_000_000_000 + k * 600_000,
-            currentPrice: 150,
-            activeBinId: 5000,
-            binArray: makeBinArray(5000),
-          }),
-        );
-      }
-      for (let k = 0; k < 12; k++) {
-        snaps.push(
-          makeSnapshot({
-            timestamp: 1_800_000_000_000 + (12 + k) * 600_000,
-            currentPrice: 135,
-            activeBinId: 4920,
-            binArray: makeBinArray(4920),
-          }),
-        );
-      }
-      return snapshotsToTicks(snaps);
-    };
-    const flipConfig = (over: Partial<BacktestConfig> = {}): BacktestConfig => ({
-      ...BASE_CONFIG,
-      halfWidth: 60,
-      minHoldTicks: 1,
-      driftThreshold: 1000,
-      ilProtectionEnabled: false,
-      taExhaustionEnabled: false,
-      trailingStopPct: 0.99,
-      bidaskFlipMaxDrawdown24hPct: 0,
-      ...over,
-    });
-
-    it("reshapes an OOR-below bidask position only when enabled with a bidask entry distribution", async () => {
-      const on = await runBacktestFromTicks(
-        flipTicks(),
-        flipConfig({ entryDistribution: "bidask", bidaskFlipEnabled: true }),
-      );
-      expect(on.totalRebalances ?? 0).toBeGreaterThan(0);
-
-      const spot = await runBacktestFromTicks(
-        flipTicks(),
-        flipConfig({ entryDistribution: "spot", bidaskFlipEnabled: true }),
-      );
-      expect(spot.totalRebalances ?? 0).toBe(0);
-
-      const off = await runBacktestFromTicks(
-        flipTicks(),
-        flipConfig({ entryDistribution: "bidask", bidaskFlipEnabled: false }),
-      );
-      expect(off.totalRebalances ?? 0).toBe(0);
-    }, 15_000);
-  });
-
   describe("paper SOL deep-bid research launch lane (SOL_BID_RESEARCH_ENABLED replay parity)", () => {
     const SOL_BID = "So11111111111111111111111111111111111111112";
     const MEME_BID = "MemeSolBidMint11111111111111111111111111111";

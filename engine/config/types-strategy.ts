@@ -64,25 +64,6 @@ export interface AppConfigStrategy {
    *  (datapi) fees and a measured volatility series, else it fails open. */
   readonly minFeeToLvrRatio?: number | undefined;
 
-  // ─── Opt-in support-anchored asymmetric range (paper-first) ───────────────
-  /** Support-range lane master switch (default false). Config load dies when
-   *  enabled outside PAPER_TRADING; paper-first A/B only. */
-  readonly supportRangeEnabled?: boolean | undefined;
-  /** Default lower band as a fraction below active (default 0.50). */
-  readonly supportRangeDefaultLowerPct?: number | undefined;
-  /** Widened lower band when TA signals an extreme peak/rally or support sits
-   *  far below the default band (default 0.70; never below the default). */
-  readonly supportRangeExtendedLowerPct?: number | undefined;
-  /** Modest upper band as a fraction above active (default 0.05). */
-  readonly supportRangeUpperPct?: number | undefined;
-  /** TA athProximity at/above which an extreme rally counts as a peak (default 0.95). */
-  readonly supportRangeAthExtremeProximity?: number | undefined;
-  /** Invalidate a support-range position when price falls this fraction below
-   *  its anchored support (default 0.08; 0 disables). */
-  readonly supportRangeInvalidationStopPct?: number | undefined;
-  /** Timebox (ms) for support-range positions in paper A/B (default 0 = off). */
-  readonly supportRangeMaxHoldMs?: number | undefined;
-
   // ─── Paper-only Shadow Hedge & Net-After-Hedge Attribution ────────────────
   // Shadow-only simulation overlay: never places perp orders, never signs,
   // never touches live execution. Config load dies when enabled outside

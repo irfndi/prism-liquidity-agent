@@ -508,17 +508,6 @@ export function classifyExitCooldownTrigger(
   return null;
 }
 
-/** Measured fee density per day (null unless datapi-measured). */
-export function resolveFeeDensityPerDay(
-  statsSource: PoolState["statsSource"],
-  tvlUsd: number,
-  fees24hUsd: number,
-): number | null {
-  return statsSource === "datapi" && tvlUsd > 0 && Number.isFinite(fees24hUsd) && fees24hUsd >= 0
-    ? fees24hUsd / tvlUsd
-    : null;
-}
-
 /**
  * Measured fee density per day in integer ppm (null unless datapi-measured).
  * The cooldown band compares in this quantized unit so the decision is exact.

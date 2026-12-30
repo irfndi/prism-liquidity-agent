@@ -51,11 +51,6 @@ import {
   solBidPaperCloseCostsUsd,
   solBidResearchActive,
 } from "./sol-bid-research.js";
-import {
-  buildSupportRangeEntryMeta,
-  serializeSupportRangeEntryMeta,
-  supportRangeMetaKey,
-} from "./support-range.js";
 import type { TaEntryDip } from "./ta-signals.js";
 import { planTpRearm } from "./tp-rearm.js";
 import {
@@ -66,7 +61,6 @@ import {
   type EntryStrategySpec,
   type JsonValue,
   type PoolState,
-  type SupportRangePlan,
 } from "./types.js";
 
 /**
@@ -368,117 +362,10 @@ function paperLaunchRunnerSeed(runner: boolean, anchorPrice: number): PaperLaunc
   return { runner: true, steps: 0, anchorPrice };
 }
 
-function supportRangePlanMetadata(plan: SupportRangePlan): JsonValue {
-  return {
-    lowerBinId: plan.lowerBinId,
-    upperBinId: plan.upperBinId,
-    reason: plan.reason,
-    targetLowerPct: plan.targetLowerPct,
-    actualLowerDropPct: plan.actualLowerDropPct,
-    actualUpperRisePct: plan.actualUpperRisePct,
-    supportLevel: plan.supportLevel,
-    supportSource: plan.supportSource,
-    widened: plan.widened,
-    extendedPeak: plan.extendedPeak,
-    widthClamped: plan.widthClamped,
-    widthBins: plan.widthBins,
-    allocation: {
-      basePct: plan.allocation.basePct,
-      quotePct: plan.allocation.quotePct,
-    },
-  };
-}
-
-interface SupportRangeEventFields {
-  readonly supportRange?: JsonValue;
-}
-
-export function supportRangeEventFields(decision: AgentDecision): SupportRangeEventFields {
-  if (decision.entrySupportRange === undefined) return {};
-  return { supportRange: supportRangePlanMetadata(decision.entrySupportRange) };
-}
-
-export interface SupportRangeMetadataWriteOutcome {
-  readonly ok: boolean;
-  readonly error: string | undefined;
-}
-
-/**
- * Strict metadata-first write for a paper support-range ENTER: durable before
- * the position row/cash mutation, and any write failure ABORTS the entry
- * (never leave a position without its lifecycle metadata). Metadata has no FK
- * and startup restores only position rows, so metadata-first is safe on crash.
- */
-export function persistSupportRangeEntryMetadataStrict(
-  db: DbApi,
-  decision: AgentDecision,
-  positionId: string,
-  entryPriceUsd: number,
-): Effect.Effect<SupportRangeMetadataWriteOutcome, never> {
-  if (decision.entrySupportRange === undefined) {
-    return Effect.succeed({ ok: true, error: undefined });
-  }
-  if (db.setMetadata == null) {
-    return Effect.succeed({
-      ok: false,
-      error: "[support-range] metadata writer unavailable — paper ENTER aborted",
-    });
-  }
-  const key = supportRangeMetaKey(positionId);
-  const value = serializeSupportRangeEntryMeta(
-    buildSupportRangeEntryMeta(decision.entrySupportRange, entryPriceUsd),
-  );
-  return db.setMetadata(key, value).pipe(
-    Effect.as({ ok: true, error: undefined } as const),
-    Effect.catch((err) =>
-      Effect.succeed({
-        ok: false,
-        error: `[support-range] metadata persist failed for ${positionId}: ${err instanceof Error ? err.message : String(err)} — paper ENTER aborted`,
-      }),
-    ),
-  );
-}
-
-export function persistSupportRangeEntryMetadata(
-  db: DbApi,
-  decision: AgentDecision,
-  positionId: string,
-  entryPriceUsd: number,
-): Effect.Effect<void, never> {
-  if (decision.entrySupportRange === undefined) return Effect.void;
-  return persistMetadataIfSupported(
-    db,
-    supportRangeMetaKey(positionId),
-    serializeSupportRangeEntryMeta(
-      buildSupportRangeEntryMeta(decision.entrySupportRange, entryPriceUsd),
-    ),
-  );
-}
-
-export function expectedProfitRangeHalfWidth(
-  supportRangePlan: SupportRangePlan | null,
-  symmetricHalfWidth: number,
-): number {
-  if (supportRangePlan === null) return symmetricHalfWidth;
-  return (supportRangePlan.upperBinId - supportRangePlan.lowerBinId) / 2;
-}
-
-function supportRangeReasonSuffix(plan: SupportRangePlan): string {
-  const support =
-    plan.supportLevel === null
-      ? ""
-      : ` support=${plan.supportSource ?? "support"}:${plan.supportLevel.toFixed(6)}`;
-  const peak = plan.extendedPeak ? " extended-peak" : "";
-  const clamped = plan.widthClamped ? " width-capped" : "";
-  return ` [support-range:${plan.reason} lower=-${(plan.actualLowerDropPct * 100).toFixed(1)}% upper=+${(plan.actualUpperRisePct * 100).toFixed(1)}%${support}${peak}${clamped}]`;
-}
-
 export function normalEntryRangeReasonSuffix(
-  supportRangePlan: SupportRangePlan | null,
   poolTaDip: TaEntryDip | null,
   tpRearmPlan: ReturnType<typeof planTpRearm> | null,
 ): string {
-  if (supportRangePlan !== null) return supportRangeReasonSuffix(supportRangePlan);
   const taSuffix = poolTaDip !== null ? ` [ta-${poolTaDip.kind}]` : "";
   const tpSuffix = poolTaDip === null && tpRearmPlan !== null ? " [tp-rearm]" : "";
   return taSuffix + tpSuffix;
@@ -486,37 +373,26 @@ export function normalEntryRangeReasonSuffix(
 
 /**
  * The single-sided leg a normal-lane ENTER will actually force, from the SAME
- * precedence the decision fields use: a support-range band is two-sided, and
- * a present TA dip owns the shape outright — a `support-spot` dip with
- * `singleSided: null` is a two-sided entry, so it never falls through to the
- * TP-rearm side. The TP-rearm dip applies only when no TA dip exists. The
- * below-spot BidAsk plan is resolved by the lane and wins over all three.
+ * precedence the decision fields use: a present TA dip owns the shape outright
+ * — a `support-spot` dip with `singleSided: null` is a two-sided entry, so it
+ * never falls through to the TP-rearm side. The TP-rearm dip applies only when
+ * no TA dip exists. The below-spot BidAsk plan is resolved by the lane and
+ * wins over both.
  */
 export function resolveNormalEntrySingleSidedSide(
-  supportRangePlan: SupportRangePlan | null,
   poolTaDip: TaEntryDip | null,
   tpRearmPlan: ReturnType<typeof planTpRearm> | null,
 ): EntrySingleSidedSide | undefined {
-  if (supportRangePlan !== null) return undefined;
   if (poolTaDip != null) return poolTaDip.singleSided ?? undefined;
   return tpRearmPlan?.singleSidedSide;
 }
 
 export function applyNormalEntryRangeFields(
   decision: AgentDecision,
-  supportRangePlan: SupportRangePlan | null,
   poolTaDip: TaEntryDip | null,
   tpRearmPlan: ReturnType<typeof planTpRearm> | null,
 ): void {
-  if (supportRangePlan !== null) {
-    decision.entrySupportRange = supportRangePlan;
-    return;
-  }
-  const singleSidedSide = resolveNormalEntrySingleSidedSide(
-    supportRangePlan,
-    poolTaDip,
-    tpRearmPlan,
-  );
+  const singleSidedSide = resolveNormalEntrySingleSidedSide(poolTaDip, tpRearmPlan);
   if (poolTaDip !== null) {
     decision.entryDipOffsetBins = poolTaDip.dipOffsetBins;
     decision.entrySingleSidedSide = singleSidedSide;

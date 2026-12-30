@@ -9,13 +9,11 @@ import {
   measureCurrentLaunchFees1h,
   resolveLaunchDrawdownPct,
 } from "../../engine/cycle/launch-helpers.js";
-import { evaluateBidaskFlip } from "../../engine/bidask-flip.js";
 import {
   normalBidAskAboveRangeExitReason,
   shouldSkipGenericRebalanceForNormalBidAsk,
 } from "../../engine/normal-bidask-lifecycle.js";
 import { replayNormalBidAskPlan, replayNormalBidAskQuoteSkip } from "./replay/normal-bidask.js";
-import { resolveFeeDensityPerDay } from "../../engine/cycle/program-policy.js";
 import { SOL_MINT } from "../../engine/constants.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS } from "../../engine/market-runner.js";
 import { planRunnerChaseUp } from "../../engine/runner-chase-relist.js";
@@ -223,7 +221,6 @@ export async function runBacktestFromTicks(
   // keeps every pre-lane replay byte-identical.
   let positionEntryDistribution: EntryStrategySpec = "spot";
   // Last range-establishing print (ENTER or REBALANCE), live `lastRebalanceAt`.
-  let lastRangeChangeAtMs = 0;
   // Paper SOL deep-bid research lane state: sticky fill marker, anchor bin of
   // the current deep-band placement (chase-up clock), launch fee peak, and the
   // current out-of-range stint timer (stale-no-fee exit).
@@ -318,7 +315,6 @@ export async function runBacktestFromTicks(
     positionEntryActiveBinId = 0;
     hotSolBidFilled = false;
     positionEntryDistribution = "spot";
-    lastRangeChangeAtMs = 0;
     solBidFilled = false;
     solBidAnchorBinId = 0;
     solBidBandHalfWidthBins = 0;
@@ -772,7 +768,6 @@ export async function runBacktestFromTicks(
     positionSingleSidedY = range.solBid;
     positionSingleSidedX = false;
     positionEntryDistribution = "spot";
-    lastRangeChangeAtMs = tick.pool.timestamp;
     outOfRangeSinceMs = null;
     launchPeakFees1hUsd = null;
     positionEntryActiveBinId = tick.pool.activeBinId;
@@ -905,7 +900,6 @@ export async function runBacktestFromTicks(
     positionSingleSidedY = true;
     positionSingleSidedX = false;
     positionEntryDistribution = "spot";
-    lastRangeChangeAtMs = tick.pool.timestamp;
     solBidFilled = false;
     solBidAnchorBinId = tick.pool.activeBinId;
     solBidBandHalfWidthBins = band.halfWidthBins;
@@ -994,97 +988,9 @@ export async function runBacktestFromTicks(
     referenceBinId = tick.pool.activeBinId;
     positionEntryActiveBinId = tick.pool.activeBinId;
     solBidAnchorBinId = tick.pool.activeBinId;
-    lastRangeChangeAtMs = tick.pool.timestamp;
     lastRebalanceTick = tickIndex;
     rebalances++;
     return portfolioValueUsd + delta;
-  }
-
-  /** Live `bidaskFlipHalfWidth` over the replay config slice. */
-  function replayBidaskFlipHalfWidth(): number {
-    const maxHalf = Math.max(1, Math.floor((cfg.maxRebalanceRangeBins ?? 200) / 2));
-    const configuredHalf = cfg.bidaskFlipHalfWidthBins ?? 0;
-    if (configuredHalf > 0) return Math.min(Math.floor(configuredHalf), maxHalf);
-    return Math.min(Math.floor(effectiveHalfWidth), maxHalf);
-  }
-
-  /**
-   * Bid-ask flip-up REBALANCE (`BIDASK_FLIP_ENABLED`): an OOR-below
-   * `entryDistribution="bidask"` normal-lane position has its token bag
-   * re-listed as an ask ladder wholly above the active bin. Live facts not
-   * carried by replay: bonus-stage ownership is false (the bonus lane is not
-   * modeled), the paper-row guard is satisfied (replay has no live pubkey).
-   */
-  // oxlint-disable-next-line complexity -- flip facts assembly across guards.
-  function maybeApplyBidaskFlip(
-    tick: HistoryTick,
-    tickIndex: number,
-    known24hChange: number | null,
-    portfolioValueUsd: number,
-  ): number | null {
-    const flipMode = positionMode === "normal" || positionMode === "normal-bidask";
-    if (cfg.bidaskFlipEnabled !== true || !hasPosition || !flipMode) return null;
-    const decision = evaluateBidaskFlip({
-      enabled: true,
-      entryDistribution: positionEntryDistribution,
-      positionMode,
-      launchRunner: null,
-      paperTrading: true,
-      positionPubKey: null,
-      staleRead: false,
-      activeBinId: tick.pool.activeBinId,
-      lowerBinId: currentLowerBinId,
-      upperBinId: currentUpperBinId,
-      timeSinceRebalanceMs: lastRangeChangeAtMs > 0 ? tick.pool.timestamp - lastRangeChangeAtMs : 0,
-      cooldownMs: cfg.bidaskFlipCooldownMs ?? 1_800_000,
-      feeDensityPerDay: resolveFeeDensityPerDay(
-        tick.pool.statsSource,
-        tick.pool.tvlUsd,
-        tick.pool.fees24hUsd,
-      ),
-      minFeeDensityPerDay: cfg.bidaskFlipMinFeeDensity ?? 0,
-      known24hPriceChangePct: known24hChange,
-      maxDrawdown24hPct: cfg.bidaskFlipMaxDrawdown24hPct ?? 0.25,
-      bonusStageActive: false,
-      halfWidthBins: replayBidaskFlipHalfWidth(),
-      gapBins: cfg.bidaskFlipGapBins ?? 1,
-    });
-    if (!decision.flip || decision.range === null) return null;
-    const val = clmmPositionValue({
-      sizeUsd: positionSizeUsd,
-      anchorPrice: referencePrice,
-      anchorBinId: referenceBinId,
-      currentPrice: tick.pool.currentPrice,
-      lowerBinId: currentLowerBinId,
-      upperBinId: currentUpperBinId,
-      binStep: tick.pool.binStep,
-      ...positionEntryLegsUsd(),
-    });
-    const ilUsd = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
-    const costSplit = rebalanceOverheadUsd(val.lpValueUsd);
-    const rebase = rebaseAfterEconomicRebalance({
-      positionSizeUsd,
-      lpValueUsd: val.lpValueUsd,
-      costUsd: costSplit.total,
-    });
-    rebalances++;
-    totalIl += ilUsd;
-    totalSlippageAndShortfallUsd += costSplit.slippage;
-    totalGasAndRentUsd += costSplit.gasAndRent;
-    positionRebalanceCostsUsd += costSplit.total + Math.max(0, -rebase.markDeltaUsd);
-    positionPeakUsd = Math.max(rebase.newPositionSizeUsd, positionPeakUsd + rebase.equityDeltaUsd);
-    positionSizeUsd = rebase.newPositionSizeUsd;
-    currentLowerBinId = decision.range.newLowerBinId;
-    currentUpperBinId = decision.range.newUpperBinId;
-    referencePrice = tick.pool.currentPrice;
-    referenceBinId = tick.pool.activeBinId;
-    positionEntryActiveBinId = tick.pool.activeBinId;
-    // The withdrawn token bag is re-listed as a single-sided X ask ladder.
-    positionSingleSidedX = true;
-    positionSingleSidedY = false;
-    lastRangeChangeAtMs = tick.pool.timestamp;
-    lastRebalanceTick = tickIndex;
-    return portfolioValueUsd + rebase.equityDeltaUsd;
   }
 
   /** Launch-lifecycle EXIT override (timebox > volume-decay > drawdown >
@@ -1433,7 +1339,6 @@ export async function runBacktestFromTicks(
     tick: HistoryTick,
     tickIndex: number,
     feesThisTick: number,
-    known24hChange: number | null,
     portfolioValueUsd: number,
   ): number {
     if (isHotHeld()) return portfolioValueUsd;
@@ -1455,8 +1360,6 @@ export async function runBacktestFromTicks(
       // A resting bid above its band is never recentered onto spot.
       return portfolioValueUsd;
     }
-    const flipped = maybeApplyBidaskFlip(tick, tickIndex, known24hChange, portfolioValueUsd);
-    if (flipped !== null) return flipped;
     return applyRebalanceDriftOrReenter(tick, tickIndex, feesThisTick, portfolioValueUsd);
   }
 
@@ -1628,7 +1531,7 @@ export async function runBacktestFromTicks(
     }
     portfolioValue = applyReplayDecision(replay, replayPosition, tick, i, portfolioValue);
 
-    portfolioValue = applyPostDecisionDrift(tick, i, feesThisTick, known24hChange, portfolioValue);
+    portfolioValue = applyPostDecisionDrift(tick, i, feesThisTick, portfolioValue);
 
     previousTvl = tick.pool.tvlUsd;
     appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
@@ -1700,7 +1603,6 @@ export async function runBacktestFromTicks(
     positionSingleSidedX = false;
     positionEntryDistribution = belowSpot !== null ? "bidask" : (cfg.entryDistribution ?? "spot");
     normalBidaskEverInRange = false;
-    lastRangeChangeAtMs = tick.pool.timestamp;
     outOfRangeSinceMs = null;
     launchPeakFees1hUsd = null;
     positionEntryActiveBinId = tick.pool.activeBinId;
@@ -1851,7 +1753,6 @@ export async function runBacktestFromTicks(
     referencePrice = tick.pool.currentPrice;
     referenceBinId = tick.pool.activeBinId;
     lastRebalanceTick = tickIndex;
-    lastRangeChangeAtMs = tick.pool.timestamp;
     return nextValue;
   }
 

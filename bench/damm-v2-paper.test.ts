@@ -968,8 +968,10 @@ describe("ops/damm-v2-eval read-only CLI over recorder-shaped captures", () => {
     const db = new Database(dbPath, { create: true, readwrite: true });
     try {
       initializeDatabase(db);
-      if (withFees) {
-        db.exec("ALTER TABLE bars ADD COLUMN fees_usd REAL;");
+      if (!withFees) {
+        db.exec(
+          "ALTER TABLE bars DROP COLUMN fees_usd; ALTER TABLE pools DROP COLUMN fee_rate_ppm;",
+        );
       }
       upsertDiscoveredPools(
         db,
@@ -1088,7 +1090,6 @@ describe("ops/damm-v2-eval read-only CLI over recorder-shaped captures", () => {
     const db = new Database(dbPath, { create: true, readwrite: true });
     try {
       initializeDatabase(db);
-      db.exec("ALTER TABLE pools ADD COLUMN fee_rate_ppm INTEGER;");
       upsertDiscoveredPools(
         db,
         [

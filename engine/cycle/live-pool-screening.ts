@@ -34,7 +34,6 @@ import {
   type BloodEntryKernelRequest,
 } from "../blood-entry-kernels.js";
 import type { PreFilterKernelDecisions } from "../strategy-service.js";
-import {} from "../support-range.js";
 import {} from "../token-risk-service.js";
 import {} from "./bin-history-stage.js";
 import { AgentProposal, PoolMetrics, PoolState, hasMeasuredVolume } from "../types.js";
