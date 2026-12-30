@@ -14,7 +14,7 @@ import {
   type SystemOneReportVerdictRow,
 } from "../engine/systemone-report.js";
 import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
-import { installPoolSupportHelpers } from "../engine/cycle/live-pool-support.js";
+import { createPoolSupportHelpers } from "../engine/cycle/live-pool-support.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { SystemOneJudgments } from "../engine/systemone-contract.js";
 import { makePosition } from "./helpers.js";
@@ -434,7 +434,7 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
   });
 
   function fakeRuntime(db: import("../engine/services.js").DbApi) {
-    // SAFETY: installPoolSupportHelpers only assigns rt.* helpers and the
+    // SAFETY: createPoolSupportHelpers only builds rt.* helpers and the
     // recordEntered path reads just config/db/the two System One maps set
     // below; every other runtime member stays untouched by this fixture.
     // oxlint-disable-next-line anti-slop/no-chained-type-assertions
@@ -454,7 +454,7 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
       >(),
       systemOneCycleCachedConsults: new Map(),
     } as unknown as LiveProgramRuntime;
-    installPoolSupportHelpers(rt);
+    Object.assign(rt, createPoolSupportHelpers(rt));
     return rt;
   }
 

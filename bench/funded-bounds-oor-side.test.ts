@@ -14,7 +14,7 @@ import { resolveEntryRangeSupport } from "../engine/entry-range-guard-replay.js"
 import { frozenClassifyOorSide as classifyOorSide } from "../scripts/blood/oracle-entry-band.js";
 import { resolveEntryFundedBounds } from "../engine/adapter/entry-planning.js";
 import { MAX_SINGLE_POSITION_WIDTH_BINS } from "../engine/strategy-service.js";
-import { installPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.js";
+import { createPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import { executePaper } from "../engine/cycle/paper-execution.js";
@@ -374,7 +374,7 @@ describe("legacy single-sided position effective bounds", () => {
       },
     });
     const frame = asOwner<LivePoolFrame>({ poolAddress: "PillyPool" });
-    installPoolValuationHelpers(rt, frame);
+    Object.assign(frame, createPoolValuationHelpers(rt, frame));
 
     const pos = makePosition({
       positionId: "pilly-legacy",
@@ -586,7 +586,7 @@ async function trackPositionRangeAt(pos: PositionRecord, activeBinId: number) {
     },
   });
   const frame = asOwner<LivePoolFrame>({ poolAddress: pos.poolAddress });
-  installPoolValuationHelpers(rt, frame);
+  Object.assign(frame, createPoolValuationHelpers(rt, frame));
   const pool = makePool({ address: pos.poolAddress, activeBinId });
   return Effect.runPromise(frame.trackPositionRange(pos, pool));
 }
