@@ -26,6 +26,7 @@ import { createPostCycleGuardHelpers } from "./post-cycle-guards.js";
 import { createPostCycleWalletHelpers } from "./post-cycle-wallet.js";
 import { createPostCycleScanTailHelpers } from "./post-cycle-scan-tail.js";
 import { createPostCyclePrefetchHelpers } from "./post-cycle-prefetch.js";
+import { refreshDerivedMoney } from "./derived-money-audit.js";
 
 /**
  * Run diagnostics persistence (audit + pool snapshots) inside one SQLite
@@ -82,7 +83,7 @@ export function createPostCycleHelpers(rt: LiveProgramRuntime): PostCycleHelpers
       rt.refreshThresholdsAfterReload();
       // Slice 4: EXIT-sovereign DLMM Pro reconcile/monitor runs FIRST; a default-off empty book is a no-op.
       yield* runDlmmProLiveCycleHook(dlmmProLiveCycleHookInput(rt));
-      yield* rt.refreshDerivedMoney(); // AX-DERIVE (re-run below once the SOL price lands)
+      yield* refreshDerivedMoney(rt); // AX-DERIVE (re-run below once the SOL price lands)
       rt.coreDataFailuresThisCycle = 0;
       rt.cycleAppliedProposalIds = new Set<string>();
       yield* rt.flushPendingDailyBaselineWrite();

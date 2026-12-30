@@ -90,6 +90,12 @@ import { evaluateCapitalExitKernel } from "../blood-exit-ta-guard-kernels.js";
 import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import {
+  capitalPolicyFor,
+  effectiveMaxOpenPositions,
+  minEntrySizeUsdFor,
+  percentageEntryCeilingPctFor,
+} from "./runtime-capital.js";
 
 /** [rwa-market-closed] ENTER gate shared by every ENTER lane's tail. */
 function applyRwaMarketHoursEnterGate(
@@ -982,7 +988,7 @@ export function createDecisionRiskHelpers(
       yield* capEntrySizeToPercentageCeiling(
         decision,
         frame.portfolioValueUsd,
-        rt.percentageEntryCeilingPctFor(frame.portfolioValueUsd),
+        percentageEntryCeilingPctFor(rt, frame.portfolioValueUsd),
       );
       // AX-CAP final-size gate on every ENTER lane, after the percentage
       // ceiling so it sees the size that would actually be submitted. A
@@ -995,7 +1001,7 @@ export function createDecisionRiskHelpers(
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const verdict = evaluateCapitalPolicyGate({
-            policy: rt.capitalPolicyFor(frame.portfolioValueUsd),
+            policy: capitalPolicyFor(rt, frame.portfolioValueUsd),
             requestedSizeUsd: decision.positionSizeUsd ?? 0,
             existingExposureUsd: openExposureUsd(rt.trackedPositions.values()),
             tracked: [...rt.trackedPositions.values()],
@@ -1052,7 +1058,7 @@ export function createDecisionRiskHelpers(
           const topUp = resolveScaleInTopUp();
           if (topUp === null) return null;
           const verdict = evaluateCapitalPolicyGate({
-            policy: rt.capitalPolicyFor(frame.portfolioValueUsd),
+            policy: capitalPolicyFor(rt, frame.portfolioValueUsd),
             requestedSizeUsd: topUp.usd,
             existingExposureUsd: openExposureUsd(rt.trackedPositions.values()),
             tracked: [...rt.trackedPositions.values()],
@@ -1110,7 +1116,7 @@ export function createDecisionRiskHelpers(
       function checkMinTicketEnter(): Effect.Effect<{ done: boolean } | null, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
-          const minEntrySizeUsd = rt.minEntrySizeUsdFor(frame.portfolioValueUsd);
+          const minEntrySizeUsd = minEntrySizeUsdFor(rt, frame.portfolioValueUsd);
           if (!(yield* belowEnterMinTicketEffect(rt, frame, decision.positionSizeUsd))) {
             return null;
           }
@@ -1259,7 +1265,7 @@ export function createDecisionRiskHelpers(
           const reduced = applyMarketStageSizeMult(currentSize, policy.sizeMult);
           if (!(reduced > 0) || reduced >= currentSize) return null;
           if (yield* belowEnterMinTicketEffect(rt, frame, reduced)) {
-            const minEntrySizeUsd = rt.minEntrySizeUsdFor(frame.portfolioValueUsd);
+            const minEntrySizeUsd = minEntrySizeUsdFor(rt, frame.portfolioValueUsd);
             const reason = `[market-stage-throttle] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true size×${policy.sizeMult} ($${currentSize.toFixed(2)} -> $${reduced.toFixed(2)}) below minimum ticket $${minEntrySizeUsd.toFixed(2)} — ENTER skipped (size not raised; entry-only)`;
             logger.info(reason, { pool: frame.poolAddress, stage: rt.marketStageResult.stage });
             return yield* skipMarketStageEnter(
@@ -1461,7 +1467,7 @@ export function createDecisionRiskHelpers(
                 freeSolLamports: rt.entrySolBudgetLamports,
                 solPriceUsd: rt.entrySolPriceUsd,
                 poolHasSolLeg: hasNativeSolLeg(frame.pool),
-                minSizeUsd: rt.minEntrySizeUsdFor(frame.portfolioValueUsd),
+                minSizeUsd: minEntrySizeUsdFor(rt, frame.portfolioValueUsd),
                 minEntryLamports: rt.solMinEntryLamports,
                 wrapBufferLamports: rt.solWrapBufferLamports,
               })
@@ -1602,7 +1608,7 @@ export function createDecisionRiskHelpers(
             solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) !== true,
           positionSizeUsd: sizeUsd,
           capacityOk:
-            rt.trackedPositions.size + 2 <= rt.effectiveMaxOpenPositions() &&
+            rt.trackedPositions.size + 2 <= effectiveMaxOpenPositions(rt) &&
             poolPositions.length + 2 <=
               effectiveMaxPositionsPerPool(
                 rt.config.maxPositionsPerPool,
@@ -1615,7 +1621,7 @@ export function createDecisionRiskHelpers(
           halfWidth: entryPlan.halfWidthBins,
           tightMult: rt.config.ladderTightMult,
           wideMult: rt.config.ladderWideMult,
-          minLegUsd: rt.capitalPolicyFor(frame.portfolioValueUsd).minTicketUsd ?? undefined,
+          minLegUsd: capitalPolicyFor(rt, frame.portfolioValueUsd).minTicketUsd ?? undefined,
         });
       }
 

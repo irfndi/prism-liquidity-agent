@@ -18,7 +18,11 @@
  *   - both fall back to the static values with the policy off.
  */
 import { describe, expect, it } from "vitest";
-import { createStartupHelpers } from "../engine/cycle/startup-and-hydration.js";
+import {
+  maxEntrySizeUsdFor,
+  minEntrySizeUsdFor,
+  percentageEntryCeilingPctFor,
+} from "../engine/cycle/runtime-capital.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 
@@ -63,12 +67,11 @@ describe("runtime entry bounds — a live policy owns the ticket", () => {
       capitalPerPositionPct: 0.05,
       capitalDeployedPct: 0.8,
     });
-    Object.assign(rt, createStartupHelpers(rt));
     // fixed overhead 0.145 SOL x $58.65 = $8.50; floor = 8.50 x 2 / 0.995.
-    expect(await rt.maxEntrySizeUsdFor(127)).toBeCloseTo(17.09, 2);
-    expect(rt.minEntrySizeUsdFor(127)).toBeCloseTo(17.09, 2);
+    expect(await maxEntrySizeUsdFor(rt, 127)).toBeCloseTo(17.09, 2);
+    expect(minEntrySizeUsdFor(rt, 127)).toBeCloseTo(17.09, 2);
     // The floor and the ceiling now agree, so the book can deploy one ticket.
-    expect(await rt.maxEntrySizeUsdFor(127)).toBeGreaterThanOrEqual(rt.minEntrySizeUsdFor(127));
+    expect(await maxEntrySizeUsdFor(rt, 127)).toBeGreaterThanOrEqual(minEntrySizeUsdFor(rt, 127));
   });
 
   it("drops the global percentage ceiling while the policy is derived", () => {
@@ -77,16 +80,14 @@ describe("runtime entry bounds — a live policy owns the ticket", () => {
       capitalPerPositionPct: 0.05,
       capitalDeployedPct: 0.8,
     });
-    Object.assign(rt, createStartupHelpers(rt));
     // The finalized-decision clamp reads this; 5% of $127 ($6.35) would undo the
     // ticket the sizing path just produced.
-    expect(rt.percentageEntryCeilingPctFor(127)).toBeUndefined();
+    expect(percentageEntryCeilingPctFor(rt, 127)).toBeUndefined();
   });
 
   it("keeps the percentage ceiling and the static bounds with the policy off", async () => {
     const rt = stubRuntime({ capitalPolicyEnabled: false });
-    Object.assign(rt, createStartupHelpers(rt));
-    expect(await rt.maxEntrySizeUsdFor(127)).toBeCloseTo(6.35, 2);
-    expect(rt.percentageEntryCeilingPctFor(127)).toBe(0.05);
+    expect(await maxEntrySizeUsdFor(rt, 127)).toBeCloseTo(6.35, 2);
+    expect(percentageEntryCeilingPctFor(rt, 127)).toBe(0.05);
   });
 });

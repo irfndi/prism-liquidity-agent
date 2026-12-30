@@ -13,6 +13,7 @@ import { SNAPSHOT_PRUNE_INTERVAL_MS, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
 import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { effectiveMaxOpenPositions } from "./runtime-capital.js";
 
 type PostCycleAgentStateHelpers = Pick<
   LiveProgramRuntime,
@@ -101,7 +102,7 @@ export function createPostCycleAgentStateHelpers(
           unrealizedPnlUsd,
           realizedPnlUsd,
           openPositions: rt.trackedPositions.size,
-          maxPositions: rt.effectiveMaxOpenPositions(),
+          maxPositions: effectiveMaxOpenPositions(rt),
           walletBalanceUsd: reportedWalletBalanceUsd,
         },
         positions,

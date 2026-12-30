@@ -10,26 +10,9 @@ import {
   persistDailyEquityBaseline,
 } from "../autonomous-runtime.js";
 import { setBoundedMap } from "../bounded-collections.js";
-import {
-  type CapitalFixedOverhead,
-  type CapitalPolicy,
-  deriveCapitalPolicy,
-  openExposureUsd,
-  resolvePolicyEntryCeilingUsd,
-} from "../capital-policy.js";
 import { PositionRecord } from "../db-service.js";
-import { dynamicMinEntrySizeUsd, effectiveMinEntrySizeUsd } from "../entry-sizing.js";
-import { laneMaxSizeUsdKernel, maxEntrySizeUsdKernel } from "../blood-ticket-cap-kernels.js";
-import { SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS } from "../constants.js";
 import { classifyMarketStage } from "../market-stage.js";
-import { closeCostKnobsFromConfig } from "../close-costs.js";
-import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
-import {
-  deriveExpectedProfitMinNetUsd,
-  harvestGateFloorUsd,
-  type DerivedNumber,
-} from "../derived-money-path.js";
-import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
+import { initialDerivedMoney, initialDerivedMoneySnapshot } from "./runtime-capital.js";
 import { errorReporter } from "../error-reporter.js";
 import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
 import { parseJsonMetadata } from "../paper-ledger.js";
@@ -107,75 +90,10 @@ function resolveMicroSolConfig(cfg: AppConfig) {
   };
 }
 
-const LAMPORTS_PER_SOL = 1_000_000_000;
-
-/**
- * AX-CAP: measure the fixed per-entry overhead from the engine's own executor
- * budgets rather than a magic constant. Rent lock and wrap buffer are the
- * configured lamport reservations; the entry transaction buffer is the base +
- * priority fee allowance the live executor already requires. Every lamport
- * figure is priced at the cycle's validated SOL price — when no live price is
- * available the overhead is UNMEASURED and the policy refuses, rather than
- * pricing a zero overhead and admitting dust.
- */
-function measureFixedEntryOverheadUsd(rt: LiveProgramRuntime): CapitalFixedOverhead {
-  // Same price precedence as every other money path: a dynamic cycle price
-  // first, and — in PAPER only — the explicit fixture. Live with no dynamic
-  // price yields 0 and the components come back null, so the policy refuses
-  // instead of pricing overhead the executor would not actually charge.
-  const solPriceUsd = resolveCycleSolPriceUsd({
-    paperTrading: rt.config.paperTrading,
-    entrySolPriceUsd: rt.entrySolPriceUsd,
-    liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
-    paperFallbackSolPriceUsd: rt.config.solPriceUsd,
-  });
-  const toUsd = (lamports: number): number | null =>
-    solPriceUsd !== null && Number.isFinite(solPriceUsd) && solPriceUsd > 0
-      ? (lamports / LAMPORTS_PER_SOL) * solPriceUsd
-      : null;
-  return {
-    rentUsd: toUsd(rt.config.paperRentLockLamports ?? 45_000_000),
-    entryTxUsd: toUsd(Number(SOL_ENTRY_TRANSACTION_BUFFER_LAMPORTS)),
-    wrapUsd: toUsd(rt.config.solWrapBufferLamports ?? 50_000_000),
-    prepSlippagePct: rt.config.capitalPrepSlippagePct ?? 0.005,
-  };
-}
-
-function deriveCycleCapitalPolicy(rt: LiveProgramRuntime, equityUsd: number): CapitalPolicy {
-  return deriveCapitalPolicy({
-    // The switch is passed SEPARATELY from the percentages: an enabled policy
-    // with a missing or non-numeric percentage must refuse, not quietly fall
-    // back to the static limits.
-    enabled: rt.config.capitalPolicyEnabled === true,
-    equityUsd,
-    perPositionPct: rt.config.capitalPerPositionPct,
-    deployedPct: rt.config.capitalDeployedPct,
-    overhead: measureFixedEntryOverheadUsd(rt),
-    overheadMultiple: rt.config.capitalOverheadMultiple,
-    staticMinTicketUsd: Math.max(rt.entryFloorUsd(), rt.config.minEntrySizeUsd ?? 0),
-    staticTicketCeilingUsd: rt.config.maxEntrySizeUsd,
-    staticMaxPositions: rt.config.maxOpenPositions,
-  });
-}
-
 type StartupHelpers = Pick<
   LiveProgramRuntime,
-  | "entryFloorUsd"
   | "derivedMoney"
   | "derivedMoneySnapshot"
-  | "refreshDerivedMoney"
-  | "derivedHoldingDays"
-  | "expectedProfitMinNetUsdFor"
-  | "capitalPolicyFor"
-  | "currentEquityUsd"
-  | "capitalPolicyForCycle"
-  | "effectiveMaxOpenPositions"
-  | "capitalMinTicketUsd"
-  | "minEntrySizeUsdFor"
-  | "maxEntrySizeUsdFor"
-  | "percentageEntryCeilingPctFor"
-  | "launchPositionMaxSizeUsdFor"
-  | "runnerMaxSizeUsdFor"
   | "handleShutdownSignal"
   | "onSigint"
   | "onSigterm"
@@ -208,151 +126,12 @@ type StartupHelpers = Pick<
 >;
 
 export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
-  // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
-  const entryFloorUsd = () => rt.config.entrySizeFloorUsd;
-  // AX-DERIVE: the ENTER floor is one modeled round trip on the candidate
-  // ticket (read live, like every other config accessor here), so a SIGHUP
-  // reload moves it at the next call. Read per call, never memoized: the
-  // derivation is a few multiplications.
   // AX-DERIVE: the cycle's derived money-path inputs and snapshot. Seeded here
   // so a read before the first refresh (startup, doctor, harnesses) sees the
   // static fallbacks rather than undefined; `refreshDerivedMoney` republishes
   // them with measurements at cycle start and when the SOL price lands.
-  const staticGateFloorUsd = harvestGateFloorUsd({
-    harvestMinNetUsd: rt.config.harvestMinNetUsd,
-    harvestMaxCostPct: rt.config.harvestMaxCostPct,
-    harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
-  });
-  const derivedMoney = {
-    costs: closeCostKnobsFromConfig(rt.config),
-    gateFloorUsd: staticGateFloorUsd,
-    holdingDays: 0,
-  };
-  const seedStatic = (value: number, reason: string): DerivedNumber => ({
-    value,
-    binding: "static-fallback",
-    detail: `static ${value}`,
-    reason,
-  });
-  const derivedMoneySnapshot = {
-    claimInterval: seedStatic(
-      rt.config.feeClaimIntervalMs,
-      "not refreshed yet — the configured cadence stands",
-    ),
-    expectedProfitMinNet: seedStatic(
-      rt.config.expectedProfitMinNetUsd ?? 0,
-      "not refreshed yet — the configured allowance stands",
-    ),
-    rebalanceInterval: seedStatic(
-      rt.config.minRebalanceIntervalMs,
-      "not refreshed yet — the configured dwell stands",
-    ),
-    solMinEntry: seedStatic(rt.config.solMinEntryLamports ?? 0, "not refreshed yet"),
-    solGasReserve: seedStatic(rt.config.solGasReserveLamports ?? 0, "not refreshed yet"),
-  };
-  const refreshDerivedMoneyHelper = () => refreshDerivedMoney(rt);
-  // ONE holding-days identity: the ENTER gate and the audit row must price the
-  // same window, so both call `resolveExpectedProfitHoldingDays`.
-  const derivedHoldingDays = () => resolveExpectedProfitHoldingDays(rt.config);
-  const expectedProfitMinNetUsdFor = (input: {
-    readonly sizeUsd: number;
-    readonly holdingDays: number;
-  }) =>
-    deriveExpectedProfitMinNetUsd({
-      positionSizeUsd: input.sizeUsd,
-      holdingDays: input.holdingDays,
-      costs: closeCostKnobsFromConfig(rt.config),
-      configuredUsd: rt.config.expectedProfitMinNetUsd ?? 0,
-    });
-  // AX-CAP: derived fresh on every call, deliberately NOT memoized. Equity
-  // alone does not identify a policy — the measured overhead depends on the
-  // cycle SOL price (populated after the first wallet reconcile) and a SIGHUP
-  // hot reload can change any of the knobs at a cycle boundary. Caching on
-  // equity pins an "overhead-unmeasured" refusal for the whole cycle after the
-  // price lands, and pins stale tickets across a reload. The derivation is a
-  // handful of arithmetic operations, so recomputing is the cheap correct
-  // answer.
-  const capitalPolicyFor = (equityUsd: number): CapitalPolicy =>
-    deriveCycleCapitalPolicy(rt, equityUsd);
-  /** Equity for the slot gates: cash ledger + open marks, exactly as the risk
-   *  gates compute their portfolio value. */
-  const currentEquityUsd = (): number =>
-    (rt.config.paperTrading
-      ? Math.max(rt.paperCashUsd, 0) + rt.paperRentLockedUsd
-      : rt.lastWalletBalanceUsd) + openExposureUsd(rt.trackedPositions.values());
-  const capitalPolicyForCycle = (): CapitalPolicy => rt.capitalPolicyFor(currentEquityUsd());
-  const effectiveMaxOpenPositions = (): number =>
-    rt.capitalPolicyForCycle().maxPositions ?? rt.config.maxOpenPositions;
-  const capitalMinTicketUsd = (): number => rt.capitalPolicyForCycle().minTicketUsd ?? 0;
-  // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
-  // never raised. The static floor can be raised dynamically by a percentage
-  // of current equity; the dust floor still wins. Effective floor also bounds
-  // SOL-budget resizes below. AX-CAP raises it again to the measured-overhead
-  // floor when the derived policy is live (a clamp: never lowers the floor).
-  const minEntrySizeUsdFor = (equityUsd: number): number =>
-    Math.max(
-      effectiveMinEntrySizeUsd(
-        rt.entryFloorUsd(),
-        dynamicMinEntrySizeUsd({
-          equityUsd,
-          minEntrySizeUsd: rt.config.minEntrySizeUsd,
-          minEntrySizePct: rt.config.minEntrySizePct,
-        }),
-      ),
-      rt.capitalPolicyFor(equityUsd).minTicketUsd ?? 0,
-    );
-  // AX-CAP ticket ceiling: a DERIVED policy supplies the ticket itself (its
-  // per-position percentage against its measured-overhead floor), because the
-  // static percentage ceiling is a fixed fraction that falls below that floor on
-  // a small book and then refuses every entry. Off/refused keeps the percentage
-  // ceiling exactly as before.
-  const maxEntrySizeUsdFor = async (equityUsd: number): Promise<number> =>
-    resolvePolicyEntryCeilingUsd({
-      policy: rt.capitalPolicyFor(equityUsd),
-      percentageCeilingUsd: await maxEntrySizeUsdKernel({
-        equityUsd,
-        maxEntrySizeUsd: rt.config.maxEntrySizeUsd,
-        maxEntrySizePct: rt.config.maxEntrySizePct,
-      }),
-    });
-  // GLOBAL percentage ceiling: the un-derived growth control. A DERIVED policy
-  // already owns per-position sizing — its `perPositionPct` IS that percentage
-  // and its `minTicketUsd` is the measured-overhead floor — so re-applying the
-  // static percentage afterwards re-imposed the exact contradiction the derived
-  // ticket resolves: on a $127 book the shared execution tail clamped a $43.72
-  // policy ticket down to 5 % of equity ($6.35) and the capital-policy gate then
-  // refused that size as below its own floor, refusing every ENTER for the whole
-  // arm (HOME-363: 0 entries in 22 minutes).
-  const percentageEntryCeilingPctFor = (equityUsd: number): number | undefined =>
-    rt.capitalPolicyFor(equityUsd).status === "derived" ? undefined : rt.config.maxEntrySizePct;
-  // AX-CAP stage 2: lane ceilings get the same treatment as the ticket — a
-  // fraction of equity where configured. They stay the operator's deliberate
-  // choice of bet size, so the static dollar cap is the default and the
-  // percentage only replaces it when set.
-  //
-  // Deliberately NOT clamped by the derived ticket here: every lane ENTER and
-  // every scale-in top-up already passes the shared capital-policy gate, which
-  // owns the ticket and the deployment headroom.
-  const laneCeiling = (
-    equityUsd: number,
-    staticUsd: number | null | undefined,
-    pct: number | null | undefined,
-  ): Promise<number> => laneMaxSizeUsdKernel({ equityUsd, staticUsd, pct });
-  // The `?? default` terms are the exact fallbacks each lane used at its own
-  // call site before, kept here so an unset optional key still means "the
-  // documented default" and never "a zero cap".
-  const launchPositionMaxSizeUsdFor = (equityUsd: number): Promise<number> =>
-    laneCeiling(
-      equityUsd,
-      rt.config.launchPositionMaxSizeUsd ?? 100,
-      rt.config.launchPositionMaxSizePct,
-    );
-  const runnerMaxSizeUsdFor = (equityUsd: number): Promise<number> =>
-    laneCeiling(
-      equityUsd,
-      rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25,
-      rt.config.marketScanMintAuthorityRunnerMaxSizePct,
-    );
+  const derivedMoney = initialDerivedMoney(rt.config);
+  const derivedMoneySnapshot = initialDerivedMoneySnapshot(rt.config);
   const handleShutdownSignal = (signal: string): void => {
     rt.shutdownSignalCount += 1;
     if (rt.shutdownStarted) {
@@ -821,22 +600,8 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
       }
     });
   return {
-    entryFloorUsd,
     derivedMoney,
     derivedMoneySnapshot,
-    refreshDerivedMoney: refreshDerivedMoneyHelper,
-    derivedHoldingDays,
-    expectedProfitMinNetUsdFor,
-    capitalPolicyFor,
-    currentEquityUsd,
-    capitalPolicyForCycle,
-    effectiveMaxOpenPositions,
-    capitalMinTicketUsd,
-    minEntrySizeUsdFor,
-    maxEntrySizeUsdFor,
-    percentageEntryCeilingPctFor,
-    launchPositionMaxSizeUsdFor,
-    runnerMaxSizeUsdFor,
     handleShutdownSignal,
     onSigint,
     onSigterm,
@@ -1062,7 +827,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // `trackedPositions` undefined (the refresh reads equity through it) and the
     // snapshot unpublished until the first cycle — a silent no-op for a whole
     // startup. The cycle-start refresh still supersedes this one.
-    yield* rt.refreshDerivedMoney();
+    yield* refreshDerivedMoney(rt);
     // False until the first SUCCESSFUL live chain wallet read. The session-local
     // seed (config.paperPortfolioUsd, default $10,000) is fictional for live mode;
     // this flag keeps it from ever authorizing a live entry during an RPC outage

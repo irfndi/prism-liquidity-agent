@@ -13,6 +13,13 @@ import { failOpenPromise } from "../promise-seam.js";
 import { logger } from "./cycle-support.js";
 import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import {
+  effectiveMaxOpenPositions,
+  entryFloorUsd,
+  maxEntrySizeUsdFor,
+  minEntrySizeUsdFor,
+} from "./runtime-capital.js";
+import { refreshDerivedMoney } from "./derived-money-audit.js";
 
 type PostCycleWalletHelpers = Pick<
   LiveProgramRuntime,
@@ -158,17 +165,17 @@ export function createPostCycleWalletHelpers(rt: LiveProgramRuntime): PostCycleW
       const cycleEquityUsd = Math.max(rt.lastWalletBalanceUsd, 0) + openValueUsd;
       const entryCapConflicts = diagnoseEntryCapConflicts({
         minEntrySizeUsd: rt.config.minEntrySizeUsd,
-        entrySizeFloorUsd: rt.entryFloorUsd(),
+        entrySizeFloorUsd: entryFloorUsd(rt),
         minEntrySizePct: rt.config.minEntrySizePct,
-        maxOpenPositions: rt.effectiveMaxOpenPositions(),
+        maxOpenPositions: effectiveMaxOpenPositions(rt),
         maxEntrySizeUsd: rt.config.maxEntrySizeUsd,
         maxEntrySizePct: rt.config.maxEntrySizePct,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
         equityUsd: cycleEquityUsd,
-        minTicketOverrideUsd: rt.minEntrySizeUsdFor(cycleEquityUsd),
+        minTicketOverrideUsd: minEntrySizeUsdFor(rt, cycleEquityUsd),
         maxEntryOverrideUsd: yield* failOpenPromise(
           "cycle.entry-cap-blood",
-          () => rt.maxEntrySizeUsdFor(cycleEquityUsd),
+          () => maxEntrySizeUsdFor(rt, cycleEquityUsd),
           () => rt.config.maxEntrySizeUsd,
         ),
         hotWindowEnabled: rt.config.hotWindowEnabled,
@@ -246,7 +253,7 @@ export function createPostCycleWalletHelpers(rt: LiveProgramRuntime): PostCycleW
         // USD realized is unaffected.
         rt.liveCycleSolPriceUsd = solPriceOrNull(liveSolPrice);
         // AX-DERIVE: the lamport reserves are SOL-denominated — re-price them now.
-        yield* rt.refreshDerivedMoney();
+        yield* refreshDerivedMoney(rt);
         yield* resolveSolFundedBudget(liveSolPrice);
       } else {
         rt.entrySolBudgetKnown = false;

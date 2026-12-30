@@ -56,6 +56,7 @@ import type { MeteoraPoolStats } from "../services.js";
 import type { PoolMetrics, PoolState } from "../types.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { effectiveMaxOpenPositions } from "./runtime-capital.js";
 import {
   buildSystemOneShadowHeuristic,
   buildSystemOneShadowState,
@@ -357,7 +358,7 @@ export function createSystemOneAdvisoryHost(): AdvisoryHost {
           entryEligible: frame.entryEligible,
           poolExitFired: frame.poolExitFired,
           openPositionCount: rt.trackedPositions.size,
-          maxOpenPositions: rt.effectiveMaxOpenPositions(),
+          maxOpenPositions: effectiveMaxOpenPositions(rt),
         })
       )
         return frame.advisory.idleConsult;

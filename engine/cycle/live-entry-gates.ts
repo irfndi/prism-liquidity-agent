@@ -91,6 +91,7 @@ import * as Effect from "effect/Effect";
 import type { ChurnEntry } from "../churn-guard.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { effectiveMaxOpenPositions, entryFloorUsd, maxEntrySizeUsdFor } from "./runtime-capital.js";
 
 /**
  * True when this pool-cycle can consume the runner-lane geometry decisions:
@@ -885,20 +886,20 @@ export function createEntryGateHelpers(
       });
       const ticketCapUsd = yield* failOpenPromise(
         "cycle.entry-cap-blood",
-        () => rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
+        () => maxEntrySizeUsdFor(rt, frame.portfolioValueUsd),
         () => rt.config.maxEntrySizeUsd,
       );
       const faProposedSizeUsd = computeEntrySizeUsd({
         walletBalanceUsd: frame.walletBalanceUsd,
         tvlUsd: frame.pool.tvlUsd,
         maxSizeUsd: depthCapUsd === null ? ticketCapUsd : Math.min(ticketCapUsd, depthCapUsd),
-        floorUsd: rt.entryFloorUsd(),
+        floorUsd: entryFloorUsd(rt),
         walletFraction: rt.config.entrySizeWalletFraction,
         tvlFraction: rt.config.entrySizeTvlFraction,
         riskBudget: lpSizingCaps.riskBudget,
         fractionalKelly: lpSizingCaps.fractionalKelly,
       });
-      if (faProposedSizeUsd < rt.entryFloorUsd()) {
+      if (faProposedSizeUsd < entryFloorUsd(rt)) {
         yield* rt.audit
           .recordDecision({
             timestamp: Date.now(),
@@ -906,11 +907,11 @@ export function createEntryGateHelpers(
             poolAddress: frame.poolAddress,
             action: "ENTER",
             confidence: 0,
-            reasoning: `[entry-size] FA proposed size $${faProposedSizeUsd.toFixed(2)} below $${rt.entryFloorUsd()} floor`,
+            reasoning: `[entry-size] FA proposed size $${faProposedSizeUsd.toFixed(2)} below $${entryFloorUsd(rt)} floor`,
             metrics: frame.metrics,
             riskResult: {
               approved: false,
-              reason: `[entry-size] FA proposed $${faProposedSizeUsd.toFixed(2)} < floor $${rt.entryFloorUsd()}`,
+              reason: `[entry-size] FA proposed $${faProposedSizeUsd.toFixed(2)} < floor $${entryFloorUsd(rt)}`,
             },
             executed: false,
             paperTrading: rt.config.paperTrading,
@@ -923,7 +924,7 @@ export function createEntryGateHelpers(
         portfolioValueUsd: frame.portfolioValueUsd,
         openPositions: frame.openPositions,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-        maxOpenPositions: rt.effectiveMaxOpenPositions(),
+        maxOpenPositions: effectiveMaxOpenPositions(rt),
         poolAddress: frame.poolAddress,
         maxPositionsPerPool: rt.config.maxPositionsPerPool,
       };
@@ -1048,7 +1049,7 @@ export function createEntryGateHelpers(
       // normal-lane vetting.
       function normalEntryCapBlocked(): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
-          if (frame.openPositions.length >= rt.effectiveMaxOpenPositions()) return true;
+          if (frame.openPositions.length >= effectiveMaxOpenPositions(rt)) return true;
           const normalLaneCap = rt.config.normalLaneMaxOpenPositions ?? 0;
           if (normalLaneCap <= 0) return false;
           const openNormal = Array.from(rt.trackedPositions.values()).filter(

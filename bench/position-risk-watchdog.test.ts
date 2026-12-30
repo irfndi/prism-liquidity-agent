@@ -294,8 +294,6 @@ async function makeHarness(
       rugTokenBlockMs: config.rugTokenBlockMs,
       stablecoinMints: config.stablecoinMints,
     }),
-    capitalMinTicketUsd: () => 0,
-    effectiveMaxOpenPositions: () => config.maxOpenPositions,
   });
   installPositionRiskWatchdog(rt);
   return { rt, db, decisions, alerts, counters };

@@ -61,6 +61,13 @@ import type { SupportRangePlan } from "../support-range.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
+  effectiveMaxOpenPositions,
+  entryFloorUsd,
+  expectedProfitMinNetUsdFor,
+  maxEntrySizeUsdFor,
+  minEntrySizeUsdFor,
+} from "./runtime-capital.js";
+import {
   consultTokenRisksFailOpen,
   type EnterLaneContext,
   type NormalRotationPlan,
@@ -242,7 +249,7 @@ export function runNormalLaneStage(
       return Effect.gen(function* () {
         const ticketCapUsd = yield* failOpenPromise(
           "cycle.entry-cap-blood",
-          () => rt.maxEntrySizeUsdFor(frame.portfolioValueUsd),
+          () => maxEntrySizeUsdFor(rt, frame.portfolioValueUsd),
           () => rt.config.maxEntrySizeUsd,
         );
         const maxSizeUsd =
@@ -252,7 +259,7 @@ export function runNormalLaneStage(
             walletBalanceUsd: frame.walletBalanceUsd,
             tvlUsd: frame.pool.tvlUsd,
             maxSizeUsd,
-            floorUsd: rt.entryFloorUsd(),
+            floorUsd: entryFloorUsd(rt),
             walletFraction: rt.config.entrySizeWalletFraction,
             tvlFraction: rt.config.entrySizeTvlFraction,
             riskBudget: lane.lpSizingCaps.riskBudget,
@@ -280,7 +287,7 @@ export function runNormalLaneStage(
           walletBalanceUsd: frame.walletBalanceUsd,
           gasReserveUsd,
           remainingSlots,
-          minTicketUsd: rt.minEntrySizeUsdFor(frame.portfolioValueUsd),
+          minTicketUsd: minEntrySizeUsdFor(rt, frame.portfolioValueUsd),
           maxEntryUsd: maxSizeUsd,
           maxPoolAllocationUsd: Math.max(
             0,
@@ -296,7 +303,7 @@ export function runNormalLaneStage(
 
     function proposedNormalEntrySizeUsd(): Effect.Effect<number, never> {
       return normalEntrySizeUsdForSlots(
-        Math.max(0, rt.effectiveMaxOpenPositions() - rt.trackedPositions.size),
+        Math.max(0, effectiveMaxOpenPositions(rt) - rt.trackedPositions.size),
       );
     }
 
@@ -305,7 +312,7 @@ export function runNormalLaneStage(
       // sizes the replacement against that freed slot (slot-aware mode
       // returns 0 when remainingSlots = 0 and would otherwise block rotation).
       return normalEntrySizeUsdForSlots(
-        Math.max(1, rt.effectiveMaxOpenPositions() - rt.trackedPositions.size + 1),
+        Math.max(1, effectiveMaxOpenPositions(rt) - rt.trackedPositions.size + 1),
       );
     }
 
@@ -392,7 +399,7 @@ export function runNormalLaneStage(
         // AX-DERIVE: the minimum expected net is ONE modeled round trip on
         // this candidate's ticket (the point estimate's own error margin),
         // floored by EXPECTED_PROFIT_MIN_NET_USD.
-        const minNetUsd = rt.expectedProfitMinNetUsdFor({
+        const minNetUsd = expectedProfitMinNetUsdFor(rt, {
           sizeUsd,
           holdingDays: resolveExpectedProfitHoldingDays(rt.config),
         }).value;
@@ -580,7 +587,7 @@ export function runNormalLaneStage(
 
     function maybeRotateNormalAtLaneCap(): Effect.Effect<void, never> {
       if (rt.config.normalLaneRotationEnabled !== true) return Effect.void;
-      if (rt.trackedPositions.size < rt.effectiveMaxOpenPositions()) return Effect.void;
+      if (rt.trackedPositions.size < effectiveMaxOpenPositions(rt)) return Effect.void;
       return Effect.gen(function* () {
         const rotationProposedSizeUsd = yield* proposedNormalRotationSizeUsd();
         yield* maybeRotateForNormalCandidate(true, rotationProposedSizeUsd);
@@ -705,7 +712,7 @@ export function runNormalLaneStage(
             requiredCycles,
           })
         : null;
-      const maxOpenPositions = rt.effectiveMaxOpenPositions();
+      const maxOpenPositions = effectiveMaxOpenPositions(rt);
       const openLaunchPositions = Array.from(rt.trackedPositions.values()).filter(
         (position) => position.positionMode === "launch",
       ).length;
@@ -792,7 +799,7 @@ export function runNormalLaneStage(
       // letting allocation mislabel it "proposed $0 rounds to zero",
       // and skip its warning-memory upsert (transient wallet state,
       // not a pattern). Audit row only.
-      if (proposedSizeUsd < rt.entryFloorUsd()) {
+      if (proposedSizeUsd < entryFloorUsd(rt)) {
         // Slot-aware sizing returns 0 when the global open-position cap
         // is full; give normal-lane rotation its chance before treating
         // the zero size as a dust-floor skip.
@@ -804,11 +811,11 @@ export function runNormalLaneStage(
             poolAddress: frame.poolAddress,
             action: "ENTER",
             confidence: 0,
-            reasoning: `[entry-size] proposed size $${proposedSizeUsd.toFixed(2)} below $${rt.entryFloorUsd()} floor — wallet/TVL shares cannot fund a dust entry`,
+            reasoning: `[entry-size] proposed size $${proposedSizeUsd.toFixed(2)} below $${entryFloorUsd(rt)} floor — wallet/TVL shares cannot fund a dust entry`,
             metrics: frame.metrics,
             riskResult: {
               approved: false,
-              reason: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${rt.entryFloorUsd()}`,
+              reason: `[entry-size] proposed $${proposedSizeUsd.toFixed(2)} < floor $${entryFloorUsd(rt)}`,
             },
             executed: false,
             paperTrading: rt.config.paperTrading,
@@ -824,7 +831,7 @@ export function runNormalLaneStage(
         portfolioValueUsd: frame.portfolioValueUsd,
         openPositions: frame.openPositions,
         maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-        maxOpenPositions: rt.effectiveMaxOpenPositions(),
+        maxOpenPositions: effectiveMaxOpenPositions(rt),
         poolAddress: frame.poolAddress,
         maxPositionsPerPool: rt.config.maxPositionsPerPool,
       };
@@ -977,7 +984,7 @@ export function runNormalLaneStage(
           rt.advisoryHost !== null
             ? yield* rt.advisoryHost.resolveNormalEnter(rt, frame, {
                 fullSizeUsd: allocation.adjustedDepositUsd,
-                minSizeUsd: rt.entryFloorUsd(),
+                minSizeUsd: entryFloorUsd(rt),
                 checkExpectedProfit: (sizeUsd) =>
                   evaluateExpectedProfitGate(
                     rt,

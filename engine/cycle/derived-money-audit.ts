@@ -31,6 +31,7 @@ import { createLogger } from "../logger.js";
 import * as Effect from "effect/Effect";
 import { failOpenPromise } from "../promise-seam.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { currentEquityUsd, derivedHoldingDays, maxEntrySizeUsdFor } from "./runtime-capital.js";
 import {
   noteSentinelAuditRowWritten,
   sentinelAuditSignature,
@@ -129,7 +130,7 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
       harvestMaxCostPct: rt.config.harvestMaxCostPct,
       harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
     });
-    const holdingDays = rt.derivedHoldingDays();
+    const holdingDays = derivedHoldingDays(rt);
     const reserves = deriveSolReserves({
       entryOverheadLamportsSamples: samples.entryOverheadsLamports,
       prepTxFeeLamportsSamples: samples.prepTxFeeLamports,
@@ -145,7 +146,7 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
     const nowMs = Date.now();
     const ticketUsd = yield* failOpenPromise(
       "cycle.entry-cap-blood",
-      () => rt.maxEntrySizeUsdFor(rt.currentEquityUsd()),
+      () => maxEntrySizeUsdFor(rt, currentEquityUsd(rt)),
       () => rt.config.maxEntrySizeUsd,
     );
     rt.derivedMoney = { costs, gateFloorUsd, holdingDays };

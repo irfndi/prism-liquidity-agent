@@ -87,6 +87,7 @@ import type {
   PoolStatsOutcome,
 } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { currentEquityUsd, maxEntrySizeUsdFor } from "./runtime-capital.js";
 
 /** Lookback for the recent-warning-memory gate. */
 const RECENT_WARNING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1376,7 +1377,7 @@ export function createPoolScreeningHelpers(rt: LiveProgramRuntime): PoolScreenin
           : undefined;
       const ticketUsd = yield* failOpenPromise(
         "cycle.entry-cap-blood",
-        () => rt.maxEntrySizeUsdFor(rt.currentEquityUsd()),
+        () => maxEntrySizeUsdFor(rt, currentEquityUsd(rt)),
         () => rt.config.maxEntrySizeUsd,
       );
       return yield* Effect.tryPromise(() =>

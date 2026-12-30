@@ -272,7 +272,6 @@ describe("measured exit-impact wired into [entry-net-gate] (launch/runner)", () 
         paperTrading: true,
       },
       resolveEmpiricalTimeInRangePct: () => 1,
-      expectedProfitMinNetUsdFor: () => ({ value: 0 }),
       audit: {
         recordDecision: (row: unknown) =>
           Effect.sync(() => {

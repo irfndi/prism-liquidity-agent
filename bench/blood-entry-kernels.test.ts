@@ -620,9 +620,9 @@ function minTicketFixture(pct: number, minEntrySizeUsd: number, equityUsd: numbe
   // it declares for the live runtime and pool frame.
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions
   const rt = {
-    config: { minEntrySizeUsd, minEntrySizePct: pct },
-    entryFloorUsd: () => 0,
-    capitalPolicyFor: () => ({}),
+    config: { entrySizeFloorUsd: 0, minEntrySizeUsd, minEntrySizePct: pct },
+    entrySolPriceUsd: 0,
+    liveCycleSolPriceUsd: null,
   } as unknown as MinTicketRuntimeLike;
   // SAFETY: the gate only reads portfolioValueUsd and poolAddress from the frame.
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions
