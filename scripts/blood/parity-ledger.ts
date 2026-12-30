@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Diff } from "./parity-types.js";
+import { JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD } from "../../engine/jupiter-v2-evidence.js";
 import {
   canonicalLedgerSections,
   ledgerParityDocSchema,
@@ -41,12 +42,17 @@ import {
   type PaperDriftLedgerDoc,
 } from "./oracle-paper-drift-ledger.js";
 import {
+  canonicalHarnessLedgerSnapshotDocument,
+  harnessLedgerSnapshotDocSchema,
+  readHarnessLedgerSnapshotDoc,
+  type HarnessLedgerSnapshotDoc,
+} from "./oracle-harness-ledger-snapshot.js";
+import {
   canonicalStrategyScorecardLedgerDocument,
   readStrategyScorecardLedgerDoc,
   strategyScorecardLedgerDocSchema,
   type StrategyScorecardLedgerDoc,
 } from "./oracle-strategy-scorecard-ledger.js";
-
 import {
   canonicalReportLedgerDocument,
   canonicalReportSnapshotsDocument,
@@ -409,6 +415,39 @@ export function paperDriftLedgerParityDiffs(bin: string, dbPath: string): Diff[]
   return paperDriftLedgerDiffs(docText, readPaperDriftLedgerDoc(dbPath));
 }
 
+/** Compare a Blood harness-ledger-snapshot document against the TS oracle document. */
+export function harnessLedgerSnapshotDiffs(
+  docText: string,
+  want: HarnessLedgerSnapshotDoc,
+): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = harnessLedgerSnapshotDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the harness-ledger-snapshot schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalHarnessLedgerSnapshotDocument(parsed.data);
+  const wantText = canonicalHarnessLedgerSnapshotDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood harness-ledger-snapshot subcommand over a database and diff it against the TS oracle. */
+export function harnessLedgerSnapshotParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-harness-ledger-snapshot-parity-"));
+  const out = join(dir, "snapshot.json");
+  execFileSync(bin, ["harness-ledger-snapshot", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return harnessLedgerSnapshotDiffs(docText, readHarnessLedgerSnapshotDoc(dbPath));
+}
+
 /** Compare a Blood report-ledger document against the TS oracle document. */
 export function reportLedgerDiffs(docText: string, want: ReportLedgerDoc): Diff[] {
   let json: unknown;
@@ -483,4 +522,113 @@ export function reportSnapshotsParityDiffs(
     ...reportSnapshotsDiffs(windowText, readReportSnapshotsDoc(dbPath, pools, startMs, endMs)),
     ...reportSnapshotsDiffs(latestText, readReportLatestSnapshotsDoc(dbPath, pools)),
   ];
+}
+
+/** Which read-only ledger parity checks the gate should run. */
+export interface LedgerParitySelection {
+  readonly ledger: boolean;
+  readonly ledgerAudit: boolean;
+  readonly forensicsLedger: boolean;
+  readonly auditReplayLedger: boolean;
+  readonly paperDriftLedger: boolean;
+  readonly harnessLedgerSnapshot: boolean;
+  readonly reportLedger: boolean;
+  readonly strategyScorecard: boolean;
+  readonly jupiterV2Evidence: boolean;
+  readonly calibrationHoldoutLedger: boolean;
+  readonly promotionReadinessLedger: boolean;
+  readonly taxExportLedger: boolean;
+}
+
+/** One labelled ledger parity check result. */
+export interface LedgerParityRun {
+  readonly label: string;
+  readonly diffs: Diff[];
+}
+
+/** Run the selected read-only ledger parity checks over one ledger fixture. */
+export function ledgerParityRuns(
+  bin: string,
+  dbPath: string,
+  selection: LedgerParitySelection,
+): LedgerParityRun[] {
+  const checks: ReadonlyArray<{
+    readonly selected: boolean;
+    readonly label: string;
+    readonly run: () => Diff[];
+  }> = [
+    {
+      selected: selection.ledger,
+      label: "ledger-parity blood parity",
+      run: () => ledgerParityPixtureDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.ledgerAudit,
+      label: "ledger-audit blood parity",
+      run: () => ledgerAuditParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.forensicsLedger,
+      label: "forensics-ledger blood parity",
+      run: () => forensicsLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.auditReplayLedger,
+      label: "audit-replay-ledger blood parity",
+      run: () => auditReplayLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.paperDriftLedger,
+      label: "paper-drift-ledger blood parity",
+      run: () => paperDriftLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.harnessLedgerSnapshot,
+      label: "harness-ledger-snapshot blood parity",
+      run: () => harnessLedgerSnapshotParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.reportLedger,
+      label: "report-ledger blood parity",
+      run: () => reportLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.reportLedger,
+      label: "report-ledger snapshots blood parity",
+      run: () =>
+        reportSnapshotsParityDiffs(bin, dbPath, ["pool-a", "pool-b", "pool-e"], 0, 9999999999999),
+    },
+    {
+      selected: selection.strategyScorecard,
+      label: "strategy-scorecard-ledger parity",
+      run: () => strategyScorecardLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.jupiterV2Evidence,
+      label: "jupiter-v2-evidence blood parity",
+      run: () =>
+        jupiterV2EvidenceParityDiffs(bin, dbPath, JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD),
+    },
+    {
+      selected: selection.calibrationHoldoutLedger,
+      label: "calibration-holdout-ledger blood parity",
+      run: () => calibrationHoldoutLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.promotionReadinessLedger,
+      label: "promotion-readiness-ledger blood parity",
+      run: () => promotionReadinessLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.taxExportLedger,
+      label: "tax-export-ledger blood parity",
+      run: () => taxExportLedgerParityDiffs(bin, dbPath),
+    },
+  ];
+  return checks
+    .filter((check) => check.selected)
+    .map((check) => ({
+      label: check.label,
+      diffs: check.run(),
+    }));
 }
