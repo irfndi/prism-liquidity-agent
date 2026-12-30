@@ -262,24 +262,6 @@ function readRssBytes(pid: number | null): number | null {
   }
 }
 
-function readChildRssByBinary(parentPid: number, binary: string): number | null {
-  try {
-    const out = execFileSync("ps", ["-o", "pid=,rss=,args=", "--ppid", String(parentPid)], {
-      encoding: "utf8",
-      stdio: "pipe",
-    });
-    for (const line of out.split("\n")) {
-      if (!line.includes(binary)) continue;
-      const parts = line.trim().split(/\s+/);
-      const rssKb = Number(parts[1]);
-      if (Number.isFinite(rssKb) && rssKb > 0) return rssKb * 1024;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 const ITERATIONS = 200;
 const WARMUP = 20;
 
@@ -370,7 +352,7 @@ describe.skipIf(!hasBloodToolchain())("Blood DI sidecar spike", () => {
         medianMs: percentile(workerSamples, 0.5),
         p95Ms: percentile(workerSamples, 0.95),
       };
-      const workerRss = readChildRssByBinary(process.pid, binary);
+      const workerRss = readRssBytes(worker.activePid);
 
       const summary = {
         iterations: ITERATIONS,
@@ -389,6 +371,7 @@ describe.skipIf(!hasBloodToolchain())("Blood DI sidecar spike", () => {
       console.log(`blood-di-sidecar ${JSON.stringify(summary)}`);
 
       expect(sidecarRss).not.toBeNull();
+      expect(workerRss).not.toBeNull();
       expect(sidecarRss ?? Number.MAX_SAFE_INTEGER).toBeLessThan(64 * 1024 * 1024);
       expect(sidecarLatency.p95Ms).toBeLessThan(50);
       expect(workerLatency.p95Ms).toBeLessThan(50);
