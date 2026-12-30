@@ -1,0 +1,554 @@
+// Scoring / calibration / models golden integer kernels.
+//
+// Three pieces of the offline scoring surface cross into Blood only where
+// every decision is an exact integer/fixed-point comparison:
+//
+// 1. LP-score diagnostic classification (`engine/lp-score.ts`): neutral-band
+//    win/neutral/loss classification over pico-USD amounts, the weighted
+//    five-dimension centi score, the cohort-bias coverage guard, the
+//    sample-aware evidence level and the profit-source share classification.
+//    The transcendental dimension curves (exp/log/pow) and lever inverses stay
+//    TypeScript.
+// 2. System One observed-event calibration labels (`engine/systemone-calibration.ts`):
+//    drain / wash / spike labels over an already-windowed in-order snapshot
+//    series, compared as exact rationals over nano-USD amounts (no division).
+// 3. Promotion-readiness threshold checks (`engine/promotion-readiness.ts`):
+//    the five metric threshold decisions over nano-USD sums and integer ppm
+//    thresholds (`minProfitFactor`, `maxDrawdownPct` as a fraction ppm).
+//
+// Three oracles must agree: the TS float/predicate paths, the Lean twins in
+// `native/lean/PrismFormal/Kernels.lean` (laws in `Laws.lean`) and this file.
+namespace scoring_kernels
+
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+/// Full 64x64 -> 128-bit product from four 32-bit limb products.
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+/// 128-bit product scaled by a small factor; callers guarantee the result fits 128 bits.
+fn wide_scale(w: Wide, k: u64) -> Wide {
+    let lo_part = mul_wide(w.lo, k)
+    let hi_part = mul_wide(w.hi, k)
+    Wide { hi: hi_part.lo + lo_part.hi, lo: lo_part.lo }
+}
+
+fn wide_lt(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo < right.lo)
+}
+
+fn wide_le(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo <= right.lo)
+}
+
+fn wide_gt(left: Wide, right: Wide) -> bool {
+    left.hi > right.hi || (left.hi == right.hi && left.lo > right.lo)
+}
+
+fn wide_ge(left: Wide, right: Wide) -> bool {
+    left.hi > right.hi || (left.hi == right.hi && left.lo >= right.lo)
+}
+
+fn wide_from_u64(v: u64) -> Wide {
+    Wide { hi: 0, lo: v }
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+// ─── LP-score diagnostic kernels ────────────────────────────────────────────
+
+/// 0 win, 1 neutral, 2 loss. Neutral band is deposits × 1e-4 (exact cross-multiply).
+pub fn lp_win_class(pnl_negative: bool, pnl_pico: u64, deposits_pico: u64) -> u64 {
+    let over_band = wide_gt(mul_wide(pnl_pico, 10_000), wide_from_u64(deposits_pico))
+    if pnl_negative {
+        if over_band { 2 } else { 1 }
+    } else {
+        if over_band { 0 } else { 1 }
+    }
+}
+
+/// Weighted five-dimension score in centi, weights 30/20/20/15/15, half-up.
+pub fn lp_weighted_centi(
+    profit_centi: u64,
+    capital_centi: u64,
+    fee_centi: u64,
+    consistency_centi: u64,
+    loss_centi: u64,
+) -> u64 {
+    let sum = 30 * profit_centi
+        + 20 * capital_centi
+        + 20 * fee_centi
+        + 15 * consistency_centi
+        + 15 * loss_centi
+    (sum + 50) / 100
+}
+
+/// Cohort-bias guard: untrustworthy share <= 25% over a non-empty cohort.
+pub fn lp_coverage_complete(scored: u64, incomplete: u64, rent_unaccounted: u64) -> bool {
+    let untrustworthy = incomplete + rent_unaccounted
+    let denominator = scored + untrustworthy
+    denominator > 0 && wide_le(mul_wide(untrustworthy, 4), wide_from_u64(denominator))
+}
+
+/// Evidence level: 0 limited, 1 developing, 2 full (weeks >= 4, scored >= 10, complete).
+pub fn lp_evidence_level(active_weeks: u64, scored: u64, coverage_complete: bool) -> u64 {
+    if coverage_complete && active_weeks >= 4 && scored >= 10 {
+        2
+    } else if active_weeks >= 2 && scored >= 4 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Profit-source code: 0 fees, 1 rewards, 2 liquidity, 3 mixed, 4 no_profit.
+pub fn lp_profit_source(
+    net_positive: bool,
+    fees_nano: u64,
+    rewards_nano: u64,
+    liquidity_nano: u64,
+) -> u64 {
+    if !net_positive {
+        return 4
+    }
+    let total = fees_nano + rewards_nano + liquidity_nano
+    if total == 0 {
+        return 3
+    }
+    let top = fees_nano
+    let index: u64 = 0
+    if rewards_nano > top {
+        top = rewards_nano
+        index = 1
+    }
+    if liquidity_nano > top {
+        top = liquidity_nano
+        index = 2
+    }
+    if wide_ge(mul_wide(top, 10), mul_wide(total, 6)) {
+        index
+    } else {
+        3
+    }
+}
+
+// ─── System One observed-event labels ───────────────────────────────────────
+
+@derive(Copy, std.Json)
+pub struct LabelPoint {
+    pub source: u64,
+    pub tvl_known: bool,
+    pub tvl_nano: u64,
+    pub volume_known: bool,
+    pub volume_nano: u64,
+    pub fees_known: bool,
+    pub fees_nano: u64,
+}
+
+/// 0 unknown, 1 true, 2 false.
+pub fn drain_label(points: Vec<LabelPoint>) -> u64 {
+    let count: u64 = 0
+    let entry: u64 = 0
+    let peak: u64 = 0
+    let last: u64 = 0
+    for i in 0..points.len() {
+        let p = points[i]
+        if p.tvl_known && p.tvl_nano > 0 {
+            if count == 0 {
+                entry = p.tvl_nano
+            }
+            if p.tvl_nano > peak {
+                peak = p.tvl_nano
+            }
+            last = p.tvl_nano
+            count = count + 1
+        }
+    }
+    if count < 2 {
+        return 0
+    }
+    if wide_lt(mul_wide(last, 2), wide_from_u64(peak)) {
+        return 1
+    }
+    let last5 = mul_wide(last, 5)
+    if wide_ge(last5, mul_wide(entry, 4)) && wide_ge(last5, mul_wide(peak, 4)) {
+        return 2
+    }
+    0
+}
+
+pub fn wash_label(points: Vec<LabelPoint>) -> u64 {
+    let count: u64 = 0
+    let best_vol: u64 = 0
+    let best_tvl: u64 = 1
+    let last_vol: u64 = 0
+    let last_tvl: u64 = 1
+    for i in 0..points.len() {
+        let p = points[i]
+        let source_ok = p.source == 1 || p.source == 2
+        if source_ok && p.tvl_known && p.tvl_nano > 0 && p.volume_known {
+            let is_better = count == 0
+                || wide_gt(
+                    mul_wide(p.volume_nano, best_tvl),
+                    mul_wide(best_vol, p.tvl_nano),
+                )
+            if is_better {
+                best_vol = p.volume_nano
+                best_tvl = p.tvl_nano
+            }
+            last_vol = p.volume_nano
+            last_tvl = p.tvl_nano
+            count = count + 1
+        }
+    }
+    if count < 2 {
+        return 0
+    }
+    let peak_at_least_5 = wide_ge(mul_wide(best_vol, 1), mul_wide(best_tvl, 5))
+    let collapse = wide_le(
+        wide_scale(mul_wide(last_vol, best_tvl), 4),
+        mul_wide(best_vol, last_tvl),
+    )
+    if peak_at_least_5 && collapse {
+        return 1
+    }
+    if wide_lt(mul_wide(best_vol, 1), mul_wide(best_tvl, 2)) {
+        return 2
+    }
+    0
+}
+
+pub fn spike_label(points: Vec<LabelPoint>) -> u64 {
+    let count: u64 = 0
+    let best_fees: u64 = 0
+    let best_tvl: u64 = 1
+    let last_fees: u64 = 0
+    let last_tvl: u64 = 1
+    for i in 0..points.len() {
+        let p = points[i]
+        if p.source == 1 && p.tvl_known && p.tvl_nano > 0 && p.fees_known {
+            let is_better = count == 0
+                || wide_gt(
+                    mul_wide(p.fees_nano, best_tvl),
+                    mul_wide(best_fees, p.tvl_nano),
+                )
+            if is_better {
+                best_fees = p.fees_nano
+                best_tvl = p.tvl_nano
+            }
+            last_fees = p.fees_nano
+            last_tvl = p.tvl_nano
+            count = count + 1
+        }
+    }
+    if count < 2 {
+        return 0
+    }
+    // fee APR = fees * 36500 / tvl; >= 500% iff fees * 73 >= tvl.
+    let peak_spiked = wide_ge(mul_wide(best_fees, 73), wide_from_u64(best_tvl))
+    let collapse = wide_le(
+        wide_scale(mul_wide(last_fees, best_tvl), 4),
+        mul_wide(best_fees, last_tvl),
+    )
+    if peak_spiked && collapse {
+        return 1
+    }
+    // < 100% iff fees * 365 < tvl.
+    if wide_lt(mul_wide(best_fees, 365), wide_from_u64(best_tvl)) {
+        return 2
+    }
+    0
+}
+
+// ─── Promotion-readiness threshold checks ──────────────────────────────────
+
+/// Five promotion-readiness metric checks, exact over nano-USD and ppm thresholds.
+pub fn promotion_live_days_pass(live_span_known: bool, live_span_ms: u64, min_live_ms: u64) -> bool {
+    live_span_known && live_span_ms >= min_live_ms
+}
+
+pub fn promotion_priced_closes_pass(priced_closes: u64, min_priced_closes: u64) -> bool {
+    priced_closes >= min_priced_closes
+}
+
+pub fn promotion_profit_factor_pass(
+    priced_closes: u64,
+    gross_wins_nano: u64,
+    gross_losses_nano: u64,
+    min_profit_factor_ppm: u64,
+    profit_factor_unbounded: bool,
+) -> bool {
+    if priced_closes == 0 {
+        return false
+    }
+    if profit_factor_unbounded {
+        return true
+    }
+    if gross_losses_nano == 0 {
+        return false
+    }
+    wide_ge(
+        mul_wide(gross_wins_nano, 1_000_000),
+        mul_wide(min_profit_factor_ppm, gross_losses_nano),
+    )
+}
+
+pub fn promotion_mean_net_pnl_pass(
+    priced_closes: u64,
+    net_negative: bool,
+    net_abs_nano: u64,
+    min_mean_net_nano: u64,
+) -> bool {
+    if priced_closes == 0 || net_negative {
+        return false
+    }
+    wide_gt(
+        wide_from_u64(net_abs_nano),
+        mul_wide(min_mean_net_nano, priced_closes),
+    )
+}
+
+pub fn promotion_max_drawdown_pass(
+    drawdown_known: bool,
+    max_drawdown_nano: u64,
+    total_deposited_nano: u64,
+    max_drawdown_ppm: u64,
+) -> bool {
+    if !drawdown_known || total_deposited_nano == 0 {
+        return false
+    }
+    wide_le(
+        mul_wide(max_drawdown_nano, 1_000_000),
+        mul_wide(max_drawdown_ppm, total_deposited_nano),
+    )
+}
+
+// ─── Fixture I/O ───────────────────────────────────────────────────────────
+
+@derive(std.Json)
+pub struct WinClassCase {
+    pub name: str,
+    pub pnl_negative: bool,
+    pub pnl_pico: u64,
+    pub deposits_pico: u64,
+    pub expected: u64,
+}
+
+@derive(std.Json)
+pub struct WeightedCase {
+    pub name: str,
+    pub profit_centi: u64,
+    pub capital_centi: u64,
+    pub fee_centi: u64,
+    pub consistency_centi: u64,
+    pub loss_centi: u64,
+    pub expected: u64,
+}
+
+@derive(std.Json)
+pub struct CoverageCase {
+    pub name: str,
+    pub scored: u64,
+    pub incomplete: u64,
+    pub rent_unaccounted: u64,
+    pub active_weeks: u64,
+    pub expected_complete: bool,
+    pub expected_level: u64,
+    pub expected_ready: bool,
+}
+
+@derive(std.Json)
+pub struct ProfitSourceCase {
+    pub name: str,
+    pub net_positive: bool,
+    pub fees_nano: u64,
+    pub rewards_nano: u64,
+    pub liquidity_nano: u64,
+    pub expected: u64,
+}
+
+@derive(std.Json)
+pub struct PromotionCase {
+    pub name: str,
+    pub live_span_known: bool,
+    pub live_span_ms: u64,
+    pub min_live_ms: u64,
+    pub priced_closes: u64,
+    pub min_priced_closes: u64,
+    pub gross_wins_nano: u64,
+    pub gross_losses_nano: u64,
+    pub min_profit_factor_ppm: u64,
+    pub profit_factor_unbounded: bool,
+    pub net_negative: bool,
+    pub net_abs_nano: u64,
+    pub min_mean_net_nano: u64,
+    pub drawdown_known: bool,
+    pub max_drawdown_nano: u64,
+    pub total_deposited_nano: u64,
+    pub max_drawdown_ppm: u64,
+    pub expected_live_days: bool,
+    pub expected_priced_closes: bool,
+    pub expected_profit_factor: bool,
+    pub expected_mean_net_pnl: bool,
+    pub expected_max_drawdown: bool,
+}
+
+@derive(std.Json)
+pub struct LabelCase {
+    pub name: str,
+    pub points: Vec<LabelPoint>,
+    pub expected_drain: u64,
+    pub expected_wash: u64,
+    pub expected_spike: u64,
+}
+
+@derive(std.Json)
+pub struct ScoringFile {
+    pub win_class: Vec<WinClassCase>,
+    pub weighted: Vec<WeightedCase>,
+    pub coverage: Vec<CoverageCase>,
+    pub profit_source: Vec<ProfitSourceCase>,
+    pub promotion: Vec<PromotionCase>,
+    pub labels: Vec<LabelCase>,
+}
+
+fn push_name(mut out: std.bytes.Bytes, family: str, name: str) {
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<ScoringFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.win_class.len() {
+        let c = file.win_class[i]
+        if !first { out.push_str(",") } else { first = false }
+        push_name(mut out, "win_class", c.name)
+        out.push_str(",\"value\":")
+        out.push_u64(lp_win_class(c.pnl_negative, c.pnl_pico, c.deposits_pico))
+        out.push_str("}")
+    }
+    for i in 0..file.weighted.len() {
+        let c = file.weighted[i]
+        if !first { out.push_str(",") } else { first = false }
+        push_name(mut out, "weighted", c.name)
+        out.push_str(",\"value\":")
+        out.push_u64(lp_weighted_centi(
+            c.profit_centi,
+            c.capital_centi,
+            c.fee_centi,
+            c.consistency_centi,
+            c.loss_centi,
+        ))
+        out.push_str("}")
+    }
+    for i in 0..file.coverage.len() {
+        let c = file.coverage[i]
+        if !first { out.push_str(",") } else { first = false }
+        let complete = lp_coverage_complete(c.scored, c.incomplete, c.rent_unaccounted)
+        let level = lp_evidence_level(c.active_weeks, c.scored, complete)
+        push_name(mut out, "coverage", c.name)
+        out.push_str(",\"complete\":")
+        push_bool(mut out, complete)
+        out.push_str(",\"level\":")
+        out.push_u64(level)
+        out.push_str(",\"ready\":")
+        push_bool(mut out, complete && level == 2)
+        out.push_str("}")
+    }
+    for i in 0..file.profit_source.len() {
+        let c = file.profit_source[i]
+        if !first { out.push_str(",") } else { first = false }
+        push_name(mut out, "profit_source", c.name)
+        out.push_str(",\"value\":")
+        out.push_u64(lp_profit_source(
+            c.net_positive,
+            c.fees_nano,
+            c.rewards_nano,
+            c.liquidity_nano,
+        ))
+        out.push_str("}")
+    }
+    for i in 0..file.promotion.len() {
+        let c = file.promotion[i]
+        if !first { out.push_str(",") } else { first = false }
+        push_name(mut out, "promotion", c.name)
+        out.push_str(",\"live_days\":")
+        push_bool(mut out, promotion_live_days_pass(c.live_span_known, c.live_span_ms, c.min_live_ms))
+        out.push_str(",\"priced_closes\":")
+        push_bool(mut out, promotion_priced_closes_pass(c.priced_closes, c.min_priced_closes))
+        out.push_str(",\"profit_factor\":")
+        push_bool(mut out, promotion_profit_factor_pass(
+            c.priced_closes,
+            c.gross_wins_nano,
+            c.gross_losses_nano,
+            c.min_profit_factor_ppm,
+            c.profit_factor_unbounded,
+        ))
+        out.push_str(",\"mean_net_pnl\":")
+        push_bool(mut out, promotion_mean_net_pnl_pass(
+            c.priced_closes,
+            c.net_negative,
+            c.net_abs_nano,
+            c.min_mean_net_nano,
+        ))
+        out.push_str(",\"max_drawdown\":")
+        push_bool(mut out, promotion_max_drawdown_pass(
+            c.drawdown_known,
+            c.max_drawdown_nano,
+            c.total_deposited_nano,
+            c.max_drawdown_ppm,
+        ))
+        out.push_str("}")
+    }
+    for i in 0..file.labels.len() {
+        let c = file.labels[i]
+        if !first { out.push_str(",") } else { first = false }
+        push_name(mut out, "labels", c.name)
+        out.push_str(",\"drain\":")
+        out.push_u64(drain_label(c.points))
+        out.push_str(",\"wash\":")
+        out.push_u64(wash_label(c.points))
+        out.push_str(",\"spike\":")
+        out.push_u64(spike_label(c.points))
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
