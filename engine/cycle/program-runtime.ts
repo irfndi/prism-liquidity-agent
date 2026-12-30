@@ -16,6 +16,7 @@ import { ConfigService, ConfigLive } from "../config-service.js";
 import type { AppConfig } from "../config-service.js";
 import { loadAdvisoryHost } from "./advisory-host.js";
 import { recordConfigHistory } from "../config-history.js";
+import * as configEpochAttribution from "../config-epoch-attribution.js";
 import { recordDeployEpoch } from "../deploy-epochs.js";
 import { CopySignalLive } from "../copy-trading-signals.js";
 import { DbLive } from "../db-service.js";
@@ -216,6 +217,10 @@ export const program = Effect.gen(function* () {
   // sha) the last recorded one did not — a redeploy with no config change still
   // gets its own epoch. Analytics only, fail-open.
   yield* recordDeployEpoch({ db });
+  // Journal key-by-key non-secret config epoch diffs when the effective
+  // non-secret config hash changed (idempotent across identical restarts;
+  // secrets are stripped before hashing/persistence). Analytics only, fail-open.
+  yield* configEpochAttribution.recordConfigEpoch({ db });
   const revenueConfigSvc = yield* RevenueConfigService;
   const agentState = yield* AgentStateService;
   const httpStatusServer = yield* HttpStatusServerService;

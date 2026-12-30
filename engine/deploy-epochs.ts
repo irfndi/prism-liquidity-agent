@@ -24,7 +24,7 @@ import { epochSampleComparableKernel } from "./blood-epoch-kernels.js";
 import type { DbApi } from "./contracts/db.js";
 import { getCurrentVersion } from "./version.js";
 
-const DEPLOY_EPOCH_METADATA_PREFIX = "deploy_epoch:";
+export const DEPLOY_EPOCH_METADATA_PREFIX = "deploy_epoch:";
 const DEPLOY_EPOCH_MAX_MARKERS = 200;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -225,7 +225,8 @@ function startsNewDeployEpoch(previous: DeployEpochMarker | null, next: ReleaseI
   return shaChanged(previous.gitSha, next.gitSha) || shaChanged(previous.bundleSha, next.bundleSha);
 }
 
-function parseMarker(raw: string): DeployEpochMarker | null {
+/** Decode one persisted `deploy_epoch:*` metadata row (null on malformed JSON). */
+export function parseDeployEpochMarker(raw: string): DeployEpochMarker | null {
   try {
     const parsed = Schema.decodeUnknownSync(DeployEpochMarkerJsonSchema)(raw);
     return {
@@ -256,7 +257,7 @@ export function readDeployEpochs(
     Effect.map((rows) => {
       const markers: DeployEpochMarker[] = [];
       for (const raw of rows.values()) {
-        const parsed = parseMarker(raw);
+        const parsed = parseDeployEpochMarker(raw);
         if (parsed !== null) markers.push(parsed);
       }
       return sortMarkers(markers);
