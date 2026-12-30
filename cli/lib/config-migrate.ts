@@ -2,12 +2,14 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import {
+  admitConfigTomlValues,
   configTomlPath,
   configYamlPath,
   isEnvOnlyConfigTomlKey,
   parseConfigTomlText,
   parseLegacyConfigYamlText,
   parseDotEnvText,
+  PROCESS_ENV_AT_STARTUP,
 } from "../../engine/config-toml.js";
 import {
   pairedDataDirForConfigDir,
@@ -29,10 +31,23 @@ import {
   detectConfigVersion,
   CONFIG_VERSION_MARKER,
   isBreakingMigrationPath,
+  loadConfigSnapshot,
+  type AppConfig,
   type ConfigMigrationStep,
 } from "../../engine/config-service.js";
 import { FALLEN_ANGEL_PREREQ_MESSAGE } from "./config-layers.js";
-import { prismTomlPath, serializeTier0Toml } from "../../engine/config/prism-toml.js";
+import {
+  applyPrismTomlLayer,
+  parsePrismTomlText,
+  prismTomlPath,
+  serializeTier0Toml,
+} from "../../engine/config/prism-toml.js";
+import {
+  configFieldSnapshotValue,
+  planConfigReload,
+  type ConfigSnapshotValue,
+} from "../../engine/config/hot-reload.js";
+import * as Effect from "effect/Effect";
 import { expandTier0Preset } from "../../engine/config/tier0.js";
 import {
   TIER0_ENV_KEYS,
@@ -865,6 +880,21 @@ export interface MigrateOptions {
    *  exists, backed up on apply, then unlinked. */
   readonly yamlPath?: string | undefined;
   readonly preset?: Tier0Preset | undefined;
+  /** Refuse to apply when the effective AppConfig would differ after migration. */
+  readonly verifyEquivalent?: boolean | undefined;
+}
+
+interface MigrateEquivalenceDelta {
+  readonly field: string;
+  readonly before: string;
+  readonly after: string;
+}
+
+interface MigrateEquivalenceReport {
+  readonly equivalent: boolean;
+  readonly deltaCount: number;
+  readonly deltas: ReadonlyArray<MigrateEquivalenceDelta>;
+  readonly error: string | null;
 }
 
 export interface MigrateReport {
@@ -872,6 +902,7 @@ export interface MigrateReport {
   readonly applied: boolean;
   readonly backups: ReadonlyArray<string>;
   readonly alreadyMigrated: boolean;
+  readonly equivalence?: MigrateEquivalenceReport | undefined;
 }
 
 /** Refusal carrying the documented exit code 2 (needs-ack / no-backup / broken chain). */
@@ -1153,7 +1184,16 @@ function applyMigrate(
   return { applied: envApplied || tuningApplied || prismApplied, backups };
 }
 
-export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
+interface PreparedMigration {
+  readonly paths: MigratePaths;
+  readonly inventory: MigrateInventory;
+  readonly fromVersion: number;
+  readonly build: MigrateBuild;
+  readonly dryRun: boolean;
+  readonly alreadyMigrated: boolean;
+}
+
+function prepareMigration(opts: MigrateOptions): PreparedMigration {
   const paths = resolveMigratePaths(opts);
   const inventory = readMigrateInventory(opts, paths);
   const fromVersion = detectInventoryVersion(inventory);
@@ -1174,12 +1214,201 @@ export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
     !prismMissingForOutdated &&
     build.changes === 0 &&
     fromVersion >= CURRENT_CONFIG_VERSION;
-  assertMigrateAllowed(build, opts, fromVersion, dryRun, alreadyMigrated);
-  if (dryRun || alreadyMigrated) {
-    return { plan: build.plan, applied: false, backups: [], alreadyMigrated };
+  return { paths, inventory, fromVersion, build, dryRun, alreadyMigrated };
+}
+
+function finishPreparedMigration(prep: PreparedMigration, opts: MigrateOptions): MigrateReport {
+  assertMigrateAllowed(prep.build, opts, prep.fromVersion, prep.dryRun, prep.alreadyMigrated);
+  if (prep.dryRun || prep.alreadyMigrated) {
+    return {
+      plan: prep.build.plan,
+      applied: false,
+      backups: [],
+      alreadyMigrated: prep.alreadyMigrated,
+    };
   }
-  const { applied, backups } = applyMigrate(build, paths, inventory);
-  return { plan: build.plan, applied, backups, alreadyMigrated };
+  const { applied, backups } = applyMigrate(prep.build, prep.paths, prep.inventory);
+  return {
+    plan: prep.build.plan,
+    applied,
+    backups,
+    alreadyMigrated: prep.alreadyMigrated,
+  };
+}
+
+export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
+  return finishPreparedMigration(prepareMigration(opts), opts);
+}
+
+const SENSITIVE_EQUIVALENCE_FIELDS: ReadonlySet<string> = new Set([
+  "walletPrivateKey",
+  "heliusApiKey",
+  "solanaRpcUrl",
+  "solanaRpcFallbackUrl",
+  "solanaSendTxRpcUrl",
+  "txHistoryRpcUrl",
+  "txHistoryRpcFallbackUrl",
+  "telegramBotToken",
+  "alertDiscordWebhookUrl",
+  "alertSlackWebhookUrl",
+  "alertWebhookUrl",
+  "alertWebhookToken",
+  "copySignalsToken",
+  "blizzApiKey",
+  "githubToken",
+  "goPlusApiKey",
+  "jupiterApiKey",
+  "coingeckoApiKey",
+  "systemOneApiKey",
+  "geminiApiKey",
+  "opencodeApiKey",
+  "cloudflareApiToken",
+]);
+
+// oxlint-disable-next-line complexity -- redaction plus primitive/collection display branches.
+function displayConfigValue(field: string, value: ConfigSnapshotValue | undefined): string {
+  if (SENSITIVE_EQUIVALENCE_FIELDS.has(field)) {
+    return value === undefined || value === null || value === "" ? "<unset>" : "<redacted>";
+  }
+  if (value === undefined) return "<unset>";
+  if (value === null) return "<null>";
+  if (value instanceof Set) return JSON.stringify([...value]) ?? "<unserializable>";
+  try {
+    return JSON.stringify(value) ?? "<unserializable>";
+  } catch {
+    return "<unserializable>";
+  }
+}
+
+interface SimulatedLayerTexts {
+  readonly prismToml: string | null;
+  readonly dotEnv: string | null;
+  readonly configToml: string | null;
+}
+
+/**
+ * Build the runtime-shaped env record from layer texts without touching
+ * process.env, mirroring `engine/load-env.ts` precedence:
+ * prism.toml > process env > .env > config.toml.
+ */
+// oxlint-disable-next-line complexity -- ordered layer precedence plus unset-only fills.
+function envFromLayerTexts(texts: SimulatedLayerTexts, configDir: string) {
+  const env = { ...PROCESS_ENV_AT_STARTUP };
+  if (texts.prismToml !== null) {
+    const layer = parsePrismTomlText(texts.prismToml);
+    if (layer.parseError === null) applyPrismTomlLayer(layer.values, env, configDir);
+  }
+  if (texts.dotEnv !== null) {
+    for (const [key, value] of parseDotEnvText(texts.dotEnv)) {
+      if (env[key] === undefined || (env[key] === "" && !INTENTIONAL_EMPTY_KEYS.has(key))) {
+        env[key] = value;
+      }
+    }
+  }
+  if (texts.configToml !== null) {
+    const parsed = parseConfigTomlText(texts.configToml);
+    const admitted = admitConfigTomlValues(parsed.values);
+    for (const [key, value] of admitted.values) {
+      if (env[key] === undefined || (env[key] === "" && !INTENTIONAL_EMPTY_KEYS.has(key))) {
+        env[key] = value;
+      }
+    }
+  }
+  return env;
+}
+
+function diffConfigSnapshots(before: AppConfig, after: AppConfig): MigrateEquivalenceDelta[] {
+  const plan = planConfigReload(before, after);
+  const changed = plan.kind === "noop" ? [] : plan.changed;
+  return [...changed].sort().map((field) => ({
+    field,
+    before: displayConfigValue(field, configFieldSnapshotValue(before, field)),
+    after: displayConfigValue(field, configFieldSnapshotValue(after, field)),
+  }));
+}
+
+async function snapshotForTexts(texts: SimulatedLayerTexts, configDir: string): Promise<AppConfig> {
+  const env = envFromLayerTexts(texts, configDir);
+  return Effect.runPromise(loadConfigSnapshot(env));
+}
+
+/**
+ * Load the effective AppConfig before migration and after the simulated v3
+ * layout (prism.toml + slimmed .env/config.toml) and return every field delta.
+ */
+async function computeMigrateEquivalence(
+  opts: MigrateOptions,
+  prepared?: PreparedMigration,
+): Promise<MigrateEquivalenceReport> {
+  const prep = prepared ?? prepareMigration(opts);
+  if (prep.fromVersion >= CURRENT_CONFIG_VERSION) {
+    return { equivalent: true, deltaCount: 0, deltas: [], error: null };
+  }
+  const beforePrismText = existsSync(prep.paths.prismTomlPath)
+    ? readFileSync(prep.paths.prismTomlPath, "utf8")
+    : null;
+  const beforeTexts: SimulatedLayerTexts = {
+    prismToml: beforePrismText,
+    dotEnv: prep.inventory.envText ?? null,
+    configToml: prep.inventory.tomlText ?? null,
+  };
+  const afterTexts: SimulatedLayerTexts = {
+    prismToml: desiredPrismToml(prep.build),
+    dotEnv: serializeMigratedEnv(prep.build.envOut, prep.build.commentedDefaults),
+    configToml: serializeMigratedToml(prep.build.tomlOut),
+  };
+  try {
+    const before = await snapshotForTexts(beforeTexts, prep.paths.configDir);
+    const after = await snapshotForTexts(afterTexts, prep.paths.configDir);
+    const deltas = diffConfigSnapshots(before, after);
+    return {
+      equivalent: deltas.length === 0,
+      deltaCount: deltas.length,
+      deltas,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      equivalent: false,
+      deltaCount: 0,
+      deltas: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** Async migrate flow used by the CLI: verifies equivalence and can gate apply. */
+export async function runMigrateVerified(opts: MigrateOptions = {}): Promise<MigrateReport> {
+  const prep = prepareMigration(opts);
+  assertMigrateAllowed(prep.build, opts, prep.fromVersion, prep.dryRun, prep.alreadyMigrated);
+  const equivalence =
+    prep.fromVersion < CURRENT_CONFIG_VERSION
+      ? await computeMigrateEquivalence(opts, prep)
+      : undefined;
+  if (
+    opts.verifyEquivalent === true &&
+    !prep.dryRun &&
+    equivalence !== undefined &&
+    !equivalence.equivalent &&
+    opts.force !== true
+  ) {
+    if (equivalence.error !== null) {
+      throw new MigrateRefusedError(
+        `Refusing to migrate: equivalence verification failed (${equivalence.error}).`,
+      );
+    }
+    const lines = equivalence.deltas.map((d) => `  - ${d.field}: ${d.before} -> ${d.after}`);
+    throw new MigrateRefusedError(
+      [
+        "Refusing to migrate: the effective AppConfig would change after v2→v3 migration.",
+        ...lines,
+        "Review the deltas with --dry-run --verify-equivalent, or pass --force to apply anyway.",
+      ].join("\n"),
+    );
+  }
+  const base = finishPreparedMigration(prep, opts);
+  const report: MigrateReport = equivalence !== undefined ? { ...base, equivalence } : base;
+  return report;
 }
 
 function formatMigrateJson(report: MigrateReport): string {
@@ -1198,16 +1427,15 @@ function formatMigrateJson(report: MigrateReport): string {
   };
   const planWithPrism =
     report.plan.prism === undefined ? plan : { ...plan, prism: report.plan.prism };
-  return JSON.stringify(
-    {
-      plan: planWithPrism,
-      applied: report.applied,
-      alreadyMigrated: report.alreadyMigrated,
-      backups: report.backups,
-    },
-    null,
-    2,
-  );
+  const base = {
+    plan: planWithPrism,
+    applied: report.applied,
+    alreadyMigrated: report.alreadyMigrated,
+    backups: report.backups,
+  };
+  const payload =
+    report.equivalence === undefined ? base : { ...base, equivalence: report.equivalence };
+  return JSON.stringify(payload, null, 2);
 }
 
 function migrateMoveLines(plan: MigratePlan): string[] {
@@ -1233,6 +1461,19 @@ function prismPlanLines(prism: MigratePrismPlan): string[] {
 
 function sectionedLines(title: string, itemLines: ReadonlyArray<string>): string[] {
   return itemLines.length > 0 ? [title, ...itemLines] : [];
+}
+
+function equivalenceLines(equivalence: MigrateEquivalenceReport): string[] {
+  if (equivalence.error !== null) {
+    return ["Equivalence check: FAILED", `  error: ${equivalence.error}`];
+  }
+  if (equivalence.equivalent) {
+    return ["Equivalence check: OK — effective AppConfig is identical before and after migration."];
+  }
+  return [
+    `Equivalence check: ${equivalence.deltaCount} effective key delta(s) detected:`,
+    ...equivalence.deltas.map((d) => `  ${d.field}: ${d.before} -> ${d.after}`),
+  ];
 }
 
 function formatMigrateHuman(report: MigrateReport): string {
@@ -1274,6 +1515,9 @@ function formatMigrateHuman(report: MigrateReport): string {
       plan.warnings.map((w) => `  ${w}`),
     ),
   );
+  if (report.equivalence !== undefined) {
+    lines.push(...equivalenceLines(report.equivalence));
+  }
   if (report.alreadyMigrated) lines.push("Already migrated — nothing to do.");
   else if (report.applied)
     lines.push(`Applied. Backups: ${report.backups.join(", ") || "(none needed)"}`);

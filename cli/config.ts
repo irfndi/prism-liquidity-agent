@@ -7,7 +7,11 @@ import {
 import { showCommand } from "./lib/config-show.js";
 import { profileCommand } from "./lib/config-profile.js";
 import { getCommand, listCommand, setCommand, unsetCommand } from "./lib/config-settings.js";
-import { formatMigrateReport, MigrateRefusedError, runMigrate } from "./lib/config-migrate.js";
+import {
+  formatMigrateReport,
+  MigrateRefusedError,
+  runMigrateVerified,
+} from "./lib/config-migrate.js";
 import { runRollback } from "./lib/config-rollback.js";
 import { configHistoryCommand, recordConfigHistoryViaCli } from "./lib/config-history.js";
 import { resolveCliDbPath } from "./runtime.js";
@@ -79,6 +83,7 @@ interface MigrateActionOpts {
   force?: boolean;
   acknowledgeBreaking?: boolean;
   rollback?: boolean | string;
+  verifyEquivalent?: boolean;
 }
 
 function printRollbackReport(report: Awaited<ReturnType<typeof runRollback>>, json: boolean): void {
@@ -109,11 +114,12 @@ async function handleMigrateAction(opts: MigrateActionOpts): Promise<void> {
       }
       return;
     }
-    const report = runMigrate({
+    const report = await runMigrateVerified({
       from: opts.from,
       dryRun: opts.dryRun === true,
       force: opts.force === true,
       acknowledgeBreaking: opts.acknowledgeBreaking === true,
+      verifyEquivalent: opts.verifyEquivalent === true,
     });
     console.log(formatMigrateReport(report, { json: opts.json === true }));
     if (report.alreadyMigrated) console.log("Already migrated.");
@@ -151,6 +157,10 @@ const migrateCommand = new Command("migrate")
   .option(
     "--acknowledge-breaking",
     "Human acknowledgement for a breaking migration path (flag-only; agents must not pass silently)",
+  )
+  .option(
+    "--verify-equivalent",
+    "Load the effective AppConfig before and after the simulated v3 layout; refuse on any key delta (dry-run always prints the diff summary)",
   )
   .option(
     "--rollback [<timestamp>]",
