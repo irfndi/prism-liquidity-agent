@@ -58,6 +58,10 @@ import {
 } from "../position-loss-cap.js";
 import { evaluateLossMagnitudeKernel } from "../blood-exit-ta-guard-kernels.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
+import {
+  applyEmptyReapBaselineOutcome,
+  correctDailyBaselineForEmptyReap,
+} from "./daily-baseline-stage.js";
 import { EntryPrepService, type EntryPrepApi } from "../services.js";
 import { evaluateTpLadder, parseTpLadder } from "../tp-ladder.js";
 import { computeCooldownArmKernel, evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
@@ -857,7 +861,6 @@ interface WatchdogExecResult {
 }
 
 function watchdogEmptyReapHook(rt: LiveProgramRuntime) {
-  if (rt.correctDailyBaselineForEmptyReap === undefined) return {};
   return {
     onEmptyReap: ({
       markUsd,
@@ -868,11 +871,14 @@ function watchdogEmptyReapHook(rt: LiveProgramRuntime) {
       positionTimestampMs: number;
       positionId: string;
     }) =>
-      rt.correctDailyBaselineForEmptyReap({
+      correctDailyBaselineForEmptyReap(rt, {
         markUsd,
         positionTimestampMs,
         positionId,
-      }),
+      }).pipe(
+        Effect.tap((outcome) => Effect.sync(() => applyEmptyReapBaselineOutcome(rt, outcome))),
+        Effect.asVoid,
+      ),
   };
 }
 

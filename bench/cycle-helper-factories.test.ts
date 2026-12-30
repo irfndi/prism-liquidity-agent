@@ -185,18 +185,12 @@ const STARTUP_KEYS = [
   "onSigint",
   "onSigterm",
   "removeShutdownListeners",
-  "correctDailyBaselineForEmptyReap",
   "recordExecutionOutcome",
   "findBlockedToken",
   "readRouteProbeCache",
   "pruneRouteProbeCache",
   "writeRouteProbeCache",
   "pushBinHistory",
-  "evolveLaneThresholds",
-  "evolveLaneSignalWeights",
-  "flushPendingDailyBaselineWrite",
-  "queueDailyBaselinePersist",
-  "refreshThresholdsAfterReload",
 ] as const;
 
 const SCAN_UNIVERSE_KEYS = [

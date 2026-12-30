@@ -109,7 +109,7 @@ import type {
   StalePositionReadThresholds,
   StalePositionReadTracker,
 } from "../stale-position-read.js";
-import type { EvolvableThresholds, LaneId, LaneOutcomeRecord } from "../strategy-service.js";
+import type { EvolvableThresholds, LaneId } from "../strategy-service.js";
 import type { UniverseSafetyExclusion } from "../universe-safety-exclusion.js";
 import type { TaSignal } from "../ta-signals.js";
 import type { TokenRiskSignal } from "../token-risk-service.js";
@@ -326,15 +326,6 @@ export interface LiveProgramRuntime {
     readonly seedContributions?: DailyBaselineSeedContributions | undefined;
   } | null;
   dailyDrawdownPct: number;
-  flushPendingDailyBaselineWrite: () => Effect.Effect<void, never>;
-  queueDailyBaselinePersist: (
-    seedContributions: DailyBaselineSeedContributions | null,
-  ) => Effect.Effect<void, never>;
-  correctDailyBaselineForEmptyReap: (input: {
-    readonly markUsd: number;
-    readonly positionTimestampMs: number;
-    readonly positionId: string;
-  }) => Effect.Effect<void, never>;
   scanCount: number;
   /** Last written signature per sentinel audit row (see sentinel-audit.ts). */
   sentinelAuditLastRows: Map<string, { signature: string; writtenAt: number }>;
@@ -405,11 +396,7 @@ export interface LiveProgramRuntime {
   loadEvolvedThresholds: Effect.Effect<void, never, never>;
   laneThresholds: Record<LaneId, EvolvableThresholds>;
   evolvedLaneThresholds: Set<LaneId>;
-  refreshThresholdsAfterReload: () => void;
   loadLaneThresholds: Effect.Effect<void, never, never>;
-  evolveLaneThresholds: (
-    outcomes: ReadonlyArray<LaneOutcomeRecord>,
-  ) => Effect.Effect<void, never, never>;
   tryEvolveThresholds: Effect.Effect<void, never, never>;
   incrementEvolutionCount: Effect.Effect<void, never, never>;
   DEFAULT_SIGNAL_WEIGHTS: SignalWeights;
@@ -417,9 +404,6 @@ export interface LiveProgramRuntime {
   loadSignalWeights: Effect.Effect<void, never, never>;
   laneSignalWeights: Record<LaneId, SignalWeights>;
   loadLaneSignalWeights: Effect.Effect<void, never, never>;
-  evolveLaneSignalWeights: (
-    outcomes: ReadonlyArray<LaneOutcomeRecord>,
-  ) => Effect.Effect<void, never, never>;
   poolsToScan: string[];
   /** Pools a SCAN_CYCLE_BUDGET_MS-truncated sweep did not reach, in order. The
    *  next rebuild puts them at the head of the candidate tail so the sweep

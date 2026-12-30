@@ -4,10 +4,8 @@
  */
 
 import {
-  applyEmptyReapBaselineCorrection,
   loadDailyBaselineSeedContributions,
   loadDailyEquityBaseline,
-  persistDailyEquityBaseline,
 } from "../autonomous-runtime.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
@@ -32,24 +30,21 @@ import {
   EvolvableThresholds,
   LANE_IDS,
   LaneId,
-  LaneOutcomeRecord,
   computeSignalWeights,
   evolveThresholds,
   hydrateThresholds,
-  refreshConfigBackedThresholds,
   thresholdOverrideWarning,
   type ThresholdOverride,
 } from "../strategy-service.js";
 import { PoolState } from "../types.js";
 import {
   configThresholdsFrom,
-  laneIdOf,
   parseLaneThresholdsJson,
   parseSignalWeightsJson,
-  solBaselineAfterEmptyReapCorrection,
   todayIso,
 } from "./runtime-lane-helpers.js";
 import { MAX_TRACKED_POOL_STATE, logger } from "./cycle-support.js";
+import { evolveLaneSignalWeights, evolveLaneThresholds } from "./lane-evolution-stage.js";
 import { loadPaperCashLedger } from "./paper-execution.js";
 import {
   buildPositionSnapshots,
@@ -69,7 +64,6 @@ import { postEngineStatus } from "./proposal-dispatch.js";
 import { initScanUniverseState } from "./scan-universe.js";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import type { DailyBaselineSeedContributions } from "../autonomous-runtime.js";
 import type { AppConfig } from "../config-service.js";
 import type { EntryFailureBackoff } from "../entry-backoff.js";
 import type { PositionRangeStats } from "../range-stats.js";
@@ -94,18 +88,12 @@ type StartupHelpers = Pick<
   | "onSigint"
   | "onSigterm"
   | "removeShutdownListeners"
-  | "correctDailyBaselineForEmptyReap"
   | "recordExecutionOutcome"
   | "findBlockedToken"
   | "readRouteProbeCache"
   | "pruneRouteProbeCache"
   | "writeRouteProbeCache"
   | "pushBinHistory"
-  | "evolveLaneThresholds"
-  | "evolveLaneSignalWeights"
-  | "flushPendingDailyBaselineWrite"
-  | "queueDailyBaselinePersist"
-  | "refreshThresholdsAfterReload"
 >;
 
 export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
@@ -193,105 +181,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
     process.off("SIGINT", rt.onSigint);
     process.off("SIGTERM", rt.onSigterm);
   };
-  /** Retry the latest absolute baseline snapshot until metadata persistence succeeds. */
-  function flushPendingDailyBaselineWrite(): Effect.Effect<void, never> {
-    return Effect.gen(function* () {
-      const pending = rt.pendingDailyBaselineWrite;
-      if (pending === null) return;
-      const persisted = yield* persistDailyEquityBaseline(
-        rt.db,
-        rt.dailyBaselineScope,
-        pending.baseline,
-        pending.seedContributions,
-      );
-      if (persisted && rt.pendingDailyBaselineWrite === pending) {
-        rt.pendingDailyBaselineWrite = null;
-      }
-    });
-  }
-  /** Queue the current in-memory baseline as the absolute write to persist/retry. */
-  function queueDailyBaselinePersist(
-    seedContributions: DailyBaselineSeedContributions | null,
-  ): Effect.Effect<void, never> {
-    return Effect.gen(function* () {
-      rt.pendingDailyBaselineWrite = {
-        baseline: {
-          day: rt.dailyBaselineDay,
-          equityUsd: rt.dailyBaselineEquityUsd,
-          equitySol: rt.dailyBaselineEquitySol,
-          solPriceUsd: rt.dailyBaselineSolPriceUsd,
-        },
-        ...(seedContributions !== null ? { seedContributions } : undefined),
-      };
-      yield* rt.flushPendingDailyBaselineWrite();
-    });
-  }
-  // Empty-reap baseline correction: subtract the position's SEED-TIME
-  // contribution (persisted with the baseline) from today's baseline, once,
-  // on the matching baseline day. The position's latest fallback mark can
-  // change during the day, so subtracting it would over/under-correct the
-  // baseline. Legacy baselines without a persisted contribution map fall back
-  // to the previous mark + seed-instant timestamp guard. Metadata persistence
-  // failures retain the absolute in-memory snapshot and retry later without
-  // reapplying the subtraction.
-  const correctDailyBaselineForEmptyReap = (input: {
-    readonly markUsd: number;
-    readonly positionTimestampMs: number;
-    readonly positionId: string;
-  }): Effect.Effect<void, never> =>
-    Effect.gen(function* () {
-      const reapDayStart = new Date(Date.now()).setUTCHours(0, 0, 0, 0);
-      const reapDay = new Date(reapDayStart).toISOString().slice(0, 10);
-      if (reapDay !== rt.dailyBaselineDay) return;
-      const seedState =
-        rt.dailyBaselineSeedContributions !== null &&
-        rt.dailyBaselineSeedContributions.day === rt.dailyBaselineDay
-          ? rt.dailyBaselineSeedContributions
-          : null;
-      if (seedState !== null) {
-        if (!Object.prototype.hasOwnProperty.call(seedState.contributions, input.positionId)) {
-          return;
-        }
-        const seededContributionUsd = seedState.contributions[input.positionId];
-        const nextContributions = { ...seedState.contributions };
-        delete nextContributions[input.positionId];
-        rt.dailyBaselineSeedContributions = {
-          day: seedState.day,
-          contributions: nextContributions,
-        };
-        const corrected = applyEmptyReapBaselineCorrection({
-          baselineDay: rt.dailyBaselineDay,
-          baselineEquityUsd: rt.dailyBaselineEquityUsd,
-          reapDay,
-          reapMarkUsd: input.markUsd,
-          isEmptyReap: true,
-          positionTimestampMs: input.positionTimestampMs,
-          seededContributionUsd,
-        });
-        if (corrected.adjusted) rt.dailyBaselineEquityUsd = corrected.equityUsd;
-        if (corrected.adjusted) {
-          const nextSolBaseline = solBaselineAfterEmptyReapCorrection(rt, {
-            seededContributionUsd,
-            reapDay,
-            positionTimestampMs: input.positionTimestampMs,
-          });
-          if (nextSolBaseline !== null) rt.dailyBaselineEquitySol = nextSolBaseline;
-        }
-        yield* rt.queueDailyBaselinePersist(rt.dailyBaselineSeedContributions);
-        return;
-      }
-      const corrected = applyEmptyReapBaselineCorrection({
-        baselineDay: rt.dailyBaselineDay,
-        baselineEquityUsd: rt.dailyBaselineEquityUsd,
-        reapDay,
-        reapMarkUsd: input.markUsd,
-        isEmptyReap: true,
-        positionTimestampMs: input.positionTimestampMs,
-      });
-      if (!corrected.adjusted) return;
-      rt.dailyBaselineEquityUsd = corrected.equityUsd;
-      yield* rt.queueDailyBaselinePersist(null);
-    });
   const recordExecutionOutcome = (executed: boolean): void => {
     rt.consecutiveExecutionFailures = executed ? 0 : rt.consecutiveExecutionFailures + 1;
     if (!executed) rt.executionFailuresThisCycle++;
@@ -393,67 +282,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
   // position-known sites (thresholdsFor) and at ENTER/pre-filter sites via
   // the prospective lane (branch precedence classifier). The hard fee/IL
   // ENTER floor stays on the static config minimum by design.
-  /**
-   * Rebase config-backed thresholds after a cycle-boundary config reload.
-   * The screener reads `config` live, but these copies do not: without this a
-   * reloaded VOLUME_AUTH_THRESHOLD/MIN_BIN_UTILIZATION would admit a pool in
-   * the screener and then gate it out in `gatePoolQuality`. Provenance-marked
-   * values (persisted rows or an evolution pass) are preserved.
-   */
-  function refreshThresholdsAfterReload(): void {
-    const refreshed = refreshConfigBackedThresholds(
-      { global: rt.evolvedThresholds, lanes: rt.laneThresholds },
-      { globalEvolved: rt.globalThresholdsEvolved, evolvedLanes: rt.evolvedLaneThresholds },
-      configThresholdsFrom(rt),
-    );
-    rt.evolvedThresholds = refreshed.global;
-    for (const lane of LANE_IDS) rt.laneThresholds[lane] = refreshed.lanes[lane];
-  }
-  /** Per-lane evolution pass over the same outcome window as the global one. */
-  const evolveLaneThresholds = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
-    Effect.gen(function* () {
-      for (const lane of LANE_IDS) {
-        const laneOutcomes = outcomes.filter((o) => laneIdOf(o.positionMode) === lane);
-        const laneResult = evolveThresholds(laneOutcomes, rt.laneThresholds[lane], {
-          maxChangePct: rt.config.evolutionMaxChangePct,
-          minOutcomes: rt.config.evolutionInterval,
-        });
-        if (!laneResult.changed) continue;
-        rt.laneThresholds[lane] = laneResult.thresholds;
-        rt.evolvedLaneThresholds.add(lane);
-        yield* rt.db
-          .setMetadata(
-            `${EVOLVED_LANE_THRESHOLD_PREFIX}${lane}`,
-            JSON.stringify(laneResult.thresholds),
-          )
-          .pipe(Effect.catch(() => Effect.void));
-        logger.info("[threshold-evolution] Evolved lane thresholds", {
-          lane,
-          minFeeIlRatio: laneResult.thresholds.minFeeIlRatio.toFixed(3),
-          volumeAuthThreshold: laneResult.thresholds.volumeAuthThreshold.toFixed(3),
-          minBinUtilization: laneResult.thresholds.minBinUtilization.toFixed(3),
-        });
-      }
-    });
-  const evolveLaneSignalWeights = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
-    Effect.gen(function* () {
-      for (const lane of LANE_IDS) {
-        const laneOutcomes = outcomes.filter((o) => laneIdOf(o.positionMode) === lane);
-        const laneWeights = computeSignalWeights(laneOutcomes, rt.laneSignalWeights[lane], {
-          windowDays: rt.config.signalWeightWindowDays,
-          minOutcomes: rt.config.signalWeightMinOutcomes,
-          boostFactor: rt.config.signalWeightBoostFactor,
-          decayFactor: rt.config.signalWeightDecayFactor,
-          weightFloor: rt.config.signalWeightFloor,
-          weightCeiling: rt.config.signalWeightCeiling,
-        });
-        if (laneWeights.updatedAt === rt.laneSignalWeights[lane].updatedAt) continue;
-        rt.laneSignalWeights[lane] = laneWeights;
-        yield* rt.db
-          .setMetadata(`signal_weights:${lane}`, JSON.stringify(laneWeights))
-          .pipe(Effect.catch(() => Effect.void));
-      }
-    });
   return {
     derivedMoney,
     derivedMoneySnapshot,
@@ -461,18 +289,12 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
     onSigint,
     onSigterm,
     removeShutdownListeners,
-    correctDailyBaselineForEmptyReap,
     recordExecutionOutcome,
     findBlockedToken,
     readRouteProbeCache,
     pruneRouteProbeCache,
     writeRouteProbeCache,
     pushBinHistory,
-    evolveLaneThresholds,
-    evolveLaneSignalWeights,
-    flushPendingDailyBaselineWrite,
-    queueDailyBaselinePersist,
-    refreshThresholdsAfterReload,
   };
 }
 
@@ -894,8 +716,11 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
           });
         }
       }
-      yield* rt.evolveLaneThresholds(outcomes);
-      yield* rt.evolveLaneSignalWeights(outcomes);
+      const laneThresholdResult = yield* evolveLaneThresholds(rt, outcomes);
+      rt.laneThresholds = laneThresholdResult.laneThresholds;
+      rt.evolvedLaneThresholds = laneThresholdResult.evolvedLaneThresholds;
+      const laneSignalWeightResult = yield* evolveLaneSignalWeights(rt, outcomes);
+      rt.laneSignalWeights = laneSignalWeightResult.laneSignalWeights;
       yield* rt.db.setMetadata(rt.EVOLUTION_COUNT_KEY, "0").pipe(Effect.catch(() => Effect.void));
     });
     rt.incrementEvolutionCount = Effect.gen(function* () {

@@ -55,6 +55,10 @@ import type { RiskResult } from "../services.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import { capitalPolicyFor, effectiveMaxOpenPositions } from "./runtime-capital.js";
+import {
+  applyEmptyReapBaselineOutcome,
+  correctDailyBaselineForEmptyReap,
+} from "./daily-baseline-stage.js";
 
 interface ExitImpactExceededView {
   readonly impactPct: number | null;
@@ -299,11 +303,16 @@ export function createDecisionExecutionHelpers(
               memory: rt.memory,
               unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
               onEmptyReap: ({ markUsd, positionTimestampMs, positionId }) =>
-                rt.correctDailyBaselineForEmptyReap({
+                correctDailyBaselineForEmptyReap(rt, {
                   markUsd,
                   positionTimestampMs,
                   positionId,
-                }),
+                }).pipe(
+                  Effect.tap((outcome) =>
+                    Effect.sync(() => applyEmptyReapBaselineOutcome(rt, outcome)),
+                  ),
+                  Effect.asVoid,
+                ),
               ...rt.runnerDispatchDeps(decision.poolAddress),
               ...rt.harvestDispatchDeps(),
               ...rt.liveCostDispatchDeps(),
@@ -392,11 +401,16 @@ export function createDecisionExecutionHelpers(
               memory: rt.memory,
               unpricedExitWarnedPools: rt.unpricedExitWarnedPools,
               onEmptyReap: ({ markUsd, positionTimestampMs, positionId }) =>
-                rt.correctDailyBaselineForEmptyReap({
+                correctDailyBaselineForEmptyReap(rt, {
                   markUsd,
                   positionTimestampMs,
                   positionId,
-                }),
+                }).pipe(
+                  Effect.tap((outcome) =>
+                    Effect.sync(() => applyEmptyReapBaselineOutcome(rt, outcome)),
+                  ),
+                  Effect.asVoid,
+                ),
               ...rt.runnerDispatchDeps(decision.poolAddress),
               ...rt.harvestDispatchDeps(),
               ...rt.liveCostDispatchDeps(),
