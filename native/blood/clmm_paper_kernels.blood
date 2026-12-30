@@ -494,7 +494,7 @@ pub struct LaneCase {
     pub name: str,
     pub enabled: bool,
     pub paper: bool,
-    pub expected_runs: bool,
+    pub expected_runs: Option<bool>,
 }
 
 @derive(std.Json)
@@ -513,7 +513,7 @@ pub struct RaydiumCandidateCase {
     pub tvl_floor: u64,
     pub fee_apr_floor: u64,
     pub age_floor: u64,
-    pub expected_admitted: bool,
+    pub expected_admitted: Option<bool>,
 }
 
 @derive(std.Json)
@@ -536,7 +536,7 @@ pub struct OrcaCandidateCase {
     pub tvl_floor: u64,
     pub fee_apr_floor: u64,
     pub age_floor: u64,
-    pub expected_admitted: bool,
+    pub expected_admitted: Option<bool>,
 }
 
 @derive(std.Json)
@@ -585,7 +585,7 @@ pub struct DlmmProCandidateCase {
     pub min_fee_tvl30m_ppm: u64,
     pub min_fee_tvl1h_ppm: u64,
     pub min_base_fee_ppm: u64,
-    pub expected_admitted: bool,
+    pub expected_admitted: Option<bool>,
 }
 
 @derive(std.Json)
@@ -593,7 +593,7 @@ pub struct DlmmProMaxHoldCase {
     pub name: str,
     pub age_ms: u64,
     pub max_hold_ms: u64,
-    pub expected_hit: bool,
+    pub expected_hit: Option<bool>,
 }
 
 @derive(std.Json)
@@ -608,7 +608,7 @@ pub struct ExitCase {
     pub tp_bps: u64,
     pub age_ms: u64,
     pub max_hold_ms: u64,
-    pub expected_exit_code: u64,
+    pub expected_exit_code: Option<u64>,
 }
 
 @derive(std.Json)
@@ -621,7 +621,7 @@ pub struct CloseCostsCase {
     pub swap_bps: u64,
     pub conversion_bps: u64,
     pub tx_milli_c: u64,
-    pub expected_costs_c: u64,
+    pub expected_costs_c: Option<u64>,
 }
 
 @derive(std.Json)
@@ -631,8 +631,8 @@ pub struct RealizedCase {
     pub fees_c: u64,
     pub close_c: u64,
     pub deposit_c: u64,
-    pub expected_gain_c: u64,
-    pub expected_loss_c: u64,
+    pub expected_gain_c: Option<u64>,
+    pub expected_loss_c: Option<u64>,
 }
 
 @derive(std.Json)

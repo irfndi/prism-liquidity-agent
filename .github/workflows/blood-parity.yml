@@ -17,6 +17,9 @@ on:
     paths:
       - "native/blood/**"
       - "scripts/blood/**"
+      - "bench/blood-runtime-wire-contract.test.ts"
+      - "engine/blood-clmm-paper-kernels.ts"
+      - "engine/blood-kernel-probe.ts"
       - "bench/fixtures/ledger-parity-fixture.sqlite"
       - ".github/workflows/blood-parity.yml"
       - "engine/autonomous/settlement-execution.ts"
@@ -242,6 +245,14 @@ jobs:
         env:
           BLOOD_PARITY_REQUIRED: "1"
         run: bun run scripts/blood/parity.ts --build
+
+      - name: Real-binary runtime wire contract (production payloads)
+        # Replays every wired family's real TS production payload through
+        # `prism-blood-kernels serve`; a required run fails loudly when the
+        # binary is missing instead of skipping.
+        env:
+          BLOOD_PARITY_REQUIRED: "1"
+        run: bun --bun vitest run bench/blood-runtime-wire-contract.test.ts
 
       - name: Bandage static analysis (advisory)
         continue-on-error: true
