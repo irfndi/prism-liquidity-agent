@@ -16,6 +16,17 @@
  */
 import type { AppConfig } from "../../engine/config-service.js";
 
+/**
+ * What an unmodeled lane is blocked on:
+ * - `external-signal`: the lane's decision input comes from a live external
+ *   provider (GeckoTerminal OHLCV/TA, RugCheck) that captured snapshots do not
+ *   carry, so no replay seam exists without recording those signals.
+ * - `portfolio-geometry`: the lane compares NET APR across the whole book; the
+ *   replay driver runs independent per-pool portfolios with no cross-pool
+ *   incumbent to rank or rotate out.
+ */
+type UnmodeledReplayBlocker = "external-signal" | "portfolio-geometry";
+
 export interface UnmodeledReplayLane {
   readonly envVar: string;
   readonly field:
@@ -25,6 +36,7 @@ export interface UnmodeledReplayLane {
     | "marketScanRotationEnabled"
     | "normalLaneRotationEnabled";
   readonly label: string;
+  readonly blocker: UnmodeledReplayBlocker;
   /** Why the replay driver still cannot evaluate this lane offline. */
   readonly reason: string;
 }
@@ -35,6 +47,7 @@ export const UNMODELED_REPLAY_LANES: ReadonlyArray<UnmodeledReplayLane> = [
     envVar: "FALLEN_ANGEL_ENABLED",
     field: "fallenAngelEnabled",
     label: "fallen-angel",
+    blocker: "external-signal",
     reason:
       "needs external discovery signals (GeckoTerminal OHLCV drawdown/volatility + RugCheck report) absent from snapshots, plus the FA entry ladder/invalidation lifecycle",
   },
@@ -42,6 +55,7 @@ export const UNMODELED_REPLAY_LANES: ReadonlyArray<UnmodeledReplayLane> = [
     envVar: "SUPPORT_RANGE_ENABLED",
     field: "supportRangeEnabled",
     label: "support-range",
+    blocker: "external-signal",
     reason:
       "needs the external GeckoTerminal daily TA signal plus the 1h/15m OHLCV supertrend timeframes (`loadTaSignal` + `loadIntradaySignals`) and the persisted support-range metadata (`supportRangeMetaKey`) for the lifecycle exit; snapshots carry tick closes only, no OHLCV bars",
   },
@@ -49,6 +63,7 @@ export const UNMODELED_REPLAY_LANES: ReadonlyArray<UnmodeledReplayLane> = [
     envVar: "BONUS_STAGE_ENABLED",
     field: "bonusStageEnabled",
     label: "bonus-stage",
+    blocker: "external-signal",
     reason:
       "needs the external GeckoTerminal 1h/15m OHLCV supertrend support context (`loadIntradaySignals`) and the persisted bonus_stage:<position> metadata for the token-side hold/extend exit; snapshots carry tick closes only, no OHLCV bars (the bid-ask entry shape itself is modeled via ENTRY_STRATEGY_TYPE=bidask / NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED)",
   },
@@ -56,6 +71,7 @@ export const UNMODELED_REPLAY_LANES: ReadonlyArray<UnmodeledReplayLane> = [
     envVar: "MARKET_SCAN_ROTATION_ENABLED",
     field: "marketScanRotationEnabled",
     label: "market-scan-rotation",
+    blocker: "portfolio-geometry",
     reason:
       "rotation ranks held positions by portfolio-wide NET APR and force-exits the lowest to admit the challenger; the replay driver holds one position on one pool, with no second incumbent to compare against",
   },
@@ -63,6 +79,7 @@ export const UNMODELED_REPLAY_LANES: ReadonlyArray<UnmodeledReplayLane> = [
     envVar: "NORMAL_LANE_ROTATION_ENABLED",
     field: "normalLaneRotationEnabled",
     label: "normal-lane-rotation",
+    blocker: "portfolio-geometry",
     reason:
       "rotation ranks held positions by portfolio-wide NET APR and force-exits the lowest to admit the challenger; the replay driver holds one position on one pool, with no second incumbent to compare against",
   },

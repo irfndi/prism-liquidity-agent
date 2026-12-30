@@ -47,6 +47,16 @@ describe("backtest unmodeled replay lanes guard", () => {
     ]);
   });
 
+  it("classifies each unmodeled lane by its replay blocker", () => {
+    const byEnv = new Map(UNMODELED_REPLAY_LANES.map((lane) => [lane.envVar, lane]));
+    expect(byEnv.get("FALLEN_ANGEL_ENABLED")?.blocker).toBe("external-signal");
+    expect(byEnv.get("SUPPORT_RANGE_ENABLED")?.blocker).toBe("external-signal");
+    expect(byEnv.get("BONUS_STAGE_ENABLED")?.blocker).toBe("external-signal");
+    expect(byEnv.get("MARKET_SCAN_ROTATION_ENABLED")?.blocker).toBe("portfolio-geometry");
+    expect(byEnv.get("NORMAL_LANE_ROTATION_ENABLED")?.blocker).toBe("portfolio-geometry");
+    for (const lane of UNMODELED_REPLAY_LANES) expect(lane.reason.length).toBeGreaterThan(20);
+  });
+
   it("builds an actionable refusal for replay and a warning for synthetic", () => {
     const lanes = detectEnabledUnmodeledReplayLanes({
       fallenAngelEnabled: true,

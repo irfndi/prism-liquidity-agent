@@ -5,73 +5,44 @@
 
 import { feesMeasuredOf } from "../fee-known-replay.js";
 import { safetyPauseBlockReason } from "../autonomous-runtime.js";
-import { applyCopySignalBoost, applyCopySignalV2ToDecision } from "../copy-trading-signals.js";
 import { PositionRecord } from "../db-service.js";
 import { evaluateCapitalPolicyGate, openExposureUsd } from "../capital-policy.js";
 import { resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
 import { activeDepthCapUsdKernel } from "../blood-policy-gates.js";
-import { resolveCycleSolPriceUsd, hasNativeSolLeg } from "../entry-sol-budget.js";
-import { positionsForPool, proposalConsumedState } from "../execution-helpers.js";
-import { valueBinsUsd } from "../fee-capture.js";
-import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
-import { resolvePaperLadderSplit } from "../paper-ledger.js";
-import {
-  evaluateAgentProposal,
-  evaluateAgentRebalanceCapitalGates,
-  evaluatePaperValidation,
-} from "../risk-service.js";
-import { solBidResearchActive } from "../sol-bid-research.js";
+import { hasNativeSolLeg } from "../entry-sol-budget.js";
+import {} from "../fee-capture.js";
+import {} from "../config/derived-policy.js";
+import {} from "../paper-ledger.js";
+import { evaluatePaperValidation } from "../risk-service.js";
+import {} from "../sol-bid-research.js";
 import { effectiveMarketMinFeeApr } from "../market-gate.js";
 import {
   applyMarketStageSizeMult,
   type MarketStagePolicyDecision,
 } from "../market-stage-policy.js";
 import { resolveMarketStageEntryPolicyKernel } from "../blood-market-stage-kernels.js";
-import { estimateRecoveryProbability } from "../strategy-service.js";
+import {} from "../strategy-service.js";
 import { resolveStoredVersionPolicy } from "../version-policy.js";
-import { AgentDecision, AgentProposal, poolQuotePriceUsd, positivePriceOrNull } from "../types.js";
+import { AgentDecision } from "../types.js";
 import { resolveRangeBandDepthUsd } from "./active-band-depth.js";
 import { logger } from "./cycle-support.js";
-import { rebalanceIntervalMsForPosition } from "./derived-money-audit.js";
+import {} from "./derived-money-audit.js";
 import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
 import { belowEnterMinTicketEffect } from "./entry-min-ticket.js";
-import {
-  binCrowdingMetricsSummary,
-  crowdingLegsForExecutionPlan,
-  firstCrowdingBlocker,
-  isRunnerLaunchEntry,
-  resolveEntryGatePlan,
-  type GateEntryPlanResult,
-} from "./entry-geometry.js";
 import { targetPositionId } from "./live-exit-settlement.js";
+import { createDecisionProposalHelpers } from "./live-decision-proposal.js";
+import { resolveEnterGatePlan, runEnterQualityGates } from "./live-enter-quality-gates.js";
 import { rwaMarketHoursEnterBlockReason } from "./rwa-market-hours-gate.js";
+import { capEntrySizeToPercentageCeiling, minTicketCapDetail } from "./program-policy.js";
 import {
-  buildProposalToEvaluate,
-  capEntrySizeToPercentageCeiling,
-  commitProposalDecision,
-  driftHardFloorReason,
-  feeIlHardFloorReason,
-  launchDriftHardFloorReason,
-  minTicketCapDetail,
-  positionRangeChangedOrOpenedAt,
-  rebalanceDailyFeesUsd,
-  resolvePositionSharePct,
-  resolveRebalanceGatePosition,
-} from "./program-policy.js";
-import {
-  decisionChangesExecutableBehavior,
   finalizeAppliedProposalOrBlock,
   recordAppliedProposalRiskDenial,
-  retryBlockedProposalConsumption,
   unconsumedBlockedProposalSet,
 } from "./proposal-dispatch.js";
 import { resizeEnterToFreeSol } from "./sol-budget.js";
 import {
-  driftGateRejectedKernel,
   estimateEntrySolLamportsKernel,
-  prepareProposalWalletReserveKernel,
   resolveRiskWalletReserveKernel,
-  shouldHoldForSupervisedApprovalKernel,
   versionPolicyBlocksActionKernel,
   WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
   WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
@@ -80,19 +51,17 @@ import { opsRiskGuardsKernel } from "../blood-ops-market-guards-kernels.js";
 import { checkPerTokenPositionCap } from "../per-token-position-cap.js";
 import type { RiskOpsGuardOverrides } from "../contracts/strategy-and-risk.js";
 import { failOpenPromise } from "../promise-seam.js";
-import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
+import {} from "../strategy-service.js";
 import * as Effect from "effect/Effect";
-import type { ValuedBinUsd } from "../fee-capture.js";
-import type { PaperLadderSplit } from "../paper-ledger.js";
+import type {} from "../fee-capture.js";
+import type {} from "../paper-ledger.js";
 import type { RiskContext, RiskResult } from "../services.js";
 import { resolveStopLossOverride } from "./capital-exit-kernels.js";
 import { evaluateCapitalExitKernel } from "../blood-exit-ta-guard-kernels.js";
-import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
   capitalPolicyFor,
-  effectiveMaxOpenPositions,
   minEntrySizeUsdFor,
   percentageEntryCeilingPctFor,
 } from "./runtime-capital.js";
@@ -244,399 +213,10 @@ export function createDecisionRiskHelpers(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
 ): DecisionRiskHelpers {
+  const proposalHelpers = createDecisionProposalHelpers(rt, frame);
   // Supervised proposal resolve: latest approved DB-queue proposal for
   // this pool (autonomous mode never consults proposals).
-  function resolveQueuedProposal(now: number): Effect.Effect<AgentProposal | null, never> {
-    return Effect.gen(function* () {
-      if (rt.config.agentProposalMode !== "supervised") return null;
-      // SAFETY: the catch fallback is an empty list satisfying ReadonlyArray<AgentProposal>.
-      const proposals = yield* rt.db
-        .listProposals({ poolAddress: frame.poolAddress, statuses: ["approved"] })
-        .pipe(Effect.catch(() => Effect.succeed([] as ReadonlyArray<AgentProposal>)));
-      const found =
-        rt.findPendingProposal(proposals, frame.poolAddress, rt.config.agentProposalStaleMs, now) ??
-        null;
-      if (found === null || rt.cycleAppliedProposalIds.has(found.proposalId)) return null;
-      // A proposal whose execution dispatched but whose consumption never
-      // became durable is blocked: retry consumption here and never
-      // re-dispatch it this cycle (recovery cleans the row/marker up; a
-      // second execution would duplicate the position).
-      const blockedProposalIds = unconsumedBlockedProposalSet(rt);
-      if (blockedProposalIds.has(found.proposalId)) {
-        const cleared = yield* retryBlockedProposalConsumption(
-          rt.db,
-          blockedProposalIds,
-          found.proposalId,
-          found.action,
-        );
-        logger.warn(
-          cleared
-            ? "Blocked proposal consumption retried successfully — proposal will not be re-dispatched"
-            : "Blocked proposal consumption still failing — proposal remains blocked from re-dispatch (fail closed)",
-          { pool: frame.poolAddress, proposalId: found.proposalId },
-        );
-        return null;
-      }
-      // A row whose consumption failed to delete/reject can still read
-      // `approved`; the durable consumed marker keeps it from replaying. A
-      // FAILED marker read is unknown, not permission (fail closed): skip
-      // the proposal this cycle rather than re-dispatch an entry that may
-      // already exist on-chain.
-      const consumed = yield* proposalConsumedState(rt.db, found.proposalId);
-      if (consumed === "unknown") {
-        logger.warn("Consumed-marker lookup failed — skipping proposal this cycle (fail closed)", {
-          pool: frame.poolAddress,
-          proposalId: found.proposalId,
-        });
-      }
-      if (consumed !== "not_consumed") return null;
-      // Atomic pre-execution claim: two dispatch workers (or a crash-retry)
-      // must not both execute the same approved proposal.
-      const claimed = yield* rt.db
-        .claimProposalExecution(found.proposalId, now)
-        .pipe(Effect.catch(() => Effect.succeed(false)));
-      return claimed ? found : null;
-    });
-  }
-  // Proposal apply: validate an adopted proposal and apply its adjustment.
-  function applyDecisionProposal(
-    decision: AgentDecision,
-    agentProposal: AgentProposal,
-    now: number,
-  ): Effect.Effect<
-    {
-      decision: AgentDecision;
-      preApplyDecision: AgentDecision | undefined;
-      proposalValidated: boolean;
-      appliedAgentProposal: boolean;
-      appliedQueuedProposalId: string | undefined;
-    },
-    never
-  > {
-    return Effect.gen(function* () {
-      let current = decision;
-      let preApplyDecision: AgentDecision | undefined;
-      let proposalValidated = false;
-      let appliedAgentProposal = false;
-      let appliedQueuedProposalId: string | undefined;
-
-      // Supervised commit: apply the validated adjustment.
-      function commitProposalAdjustment(
-        adjustedDecision: AgentDecision,
-      ): Effect.Effect<void, never> {
-        return Effect.gen(function* () {
-          logger.info("Agent proposal applied", {
-            pool: frame.poolAddress,
-            from: decision.action,
-            to: adjustedDecision.action,
-          });
-          preApplyDecision = decision;
-          // Proposal hard-floor (0.2.27): a proposal-applied ENTER must
-          // not bypass the engine's deterministic hard rejections. The
-          // harness (full/supervised) may only operate WITHIN the same
-          // safety envelope the deterministic chain enforces — it can
-          // downgrade, resize, or echo, but it cannot enter a pool the
-          // engine would hard-reject (drift, fee/IL, launch drift).
-          // Re-run the same predicates against the ADJUSTED decision;
-          // any hit forces HOLD with an audited reason.
-          const hardRejectReason =
-            feeIlHardFloorReason(
-              rt.config.ilProtectionEnabled,
-              feesMeasuredOf(frame.metrics),
-              frame.feeIlRatio,
-              rt.config.minFeeIlRatio,
-            ) ??
-            driftHardFloorReason(
-              rt.launchScanPools.has(frame.poolAddress),
-              frame.isMarketRunner(frame.poolAddress),
-              frame.netDriftBins,
-              rt.config.marketScanMaxNegativeDriftBins,
-              yield* Effect.tryPromise(() =>
-                driftGateRejectedKernel(
-                  frame.netDriftBins,
-                  rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
-                  { pool: frame.poolAddress },
-                ),
-              ).pipe(Effect.catch(() => Effect.succeed(true))),
-            ) ??
-            launchDriftHardFloorReason(
-              rt.config.launchScanEnabled,
-              frame.netDriftBins,
-              rt.config.marketScanRunnerMinDriftBins,
-            );
-          const committed = commitProposalDecision({
-            deterministic: decision,
-            adjusted: adjustedDecision,
-            hardFloorReason: hardRejectReason,
-          });
-          if (committed.hardFloorBlocked) {
-            logger.warn("Agent proposal ENTER blocked by hard floor — forcing HOLD", {
-              pool: frame.poolAddress,
-              reason: hardRejectReason,
-            });
-            yield* rt.audit
-              .recordDecision({
-                timestamp: Date.now(),
-                cycleId: frame.cycleId,
-                poolAddress: frame.poolAddress,
-                action: "HOLD",
-                confidence: 0,
-                reasoning: committed.decision.reasoning,
-                metrics: frame.metrics,
-                riskResult: {
-                  approved: false,
-                  reason: `[proposal-hard-floor] ${hardRejectReason}`,
-                },
-                executed: false,
-                paperTrading: rt.config.paperTrading,
-              })
-              .pipe(Effect.catch(() => Effect.void));
-          }
-          current = committed.decision;
-          proposalValidated = true;
-          if (decisionChangesExecutableBehavior(decision, current, rt.config.confidenceThreshold)) {
-            appliedAgentProposal = true;
-          }
-
-          // Queued proposals are retained until execution succeeds (or
-          // the applied decision is a non-executing HOLD) so a
-          // transient failure can be retried on the next cycle.
-          // Deterministic risk denials reject/drop the proposal earlier.
-          // No-op echoes still set the id so the queue entry is consumed.
-          appliedQueuedProposalId = agentProposal.proposalId;
-          rt.cycleAppliedProposalIds.add(agentProposal.proposalId);
-        });
-      }
-
-      const proposalToEvaluate = buildProposalToEvaluate(
-        agentProposal,
-        decision.action,
-        decision.confidence,
-      );
-      const proposalWalletReserve = yield* failOpenPromise(
-        "cycle.proposal.wallet-reserve-blood",
-        () =>
-          prepareProposalWalletReserveKernel(
-            {
-              portfolioValueUsd: frame.portfolioValueUsd,
-              agentProposalMaxPositionSizePct: rt.config.agentProposalMaxPositionSizePct,
-              maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-              proposedDepositUsd: proposalToEvaluate.positionSizeUsd,
-              action: proposalToEvaluate.action,
-              poolAddress: proposalToEvaluate.poolAddress,
-              openPositions: frame.openPositions.map((position) => ({
-                id: position.id,
-                poolAddress: position.poolAddress,
-                currentValueUsd: position.currentValueUsd,
-              })),
-              maxOpenPositions: rt.config.maxOpenPositions,
-              maxPositionsPerPool: rt.config.maxPositionsPerPool,
-            },
-            { pool: frame.poolAddress },
-          ),
-        () => ({ agentMaxSizeUsd: 0, perPoolCapUsd: 0, unavailable: true }),
-      );
-      let validation = evaluateAgentProposal(
-        proposalToEvaluate,
-        {
-          openPositions: frame.openPositions,
-          portfolioValueUsd: frame.portfolioValueUsd,
-          recentPnlUsd: frame.recentPnlUsd,
-          poolAddress: frame.poolAddress,
-          originalDecision: decision,
-          activeBinId: frame.pool.activeBinId,
-          candidateTokenMints: [frame.pool.tokenX, frame.pool.tokenY],
-        },
-        rt.config,
-        proposalWalletReserve,
-      );
-
-      // Re-run deterministic capital-protection gates for agent REBALANCE
-      // so advisors cannot skip min-interval / gas / recovery policy.
-      // The gated position is the adjusted decision's target (inherited
-      // from the deterministic decision by proposal validation).
-      validation = yield* checkProposalRebalanceGates(validation, decision, now);
-
-      function checkProposalRebalanceGates(
-        validation: ReturnType<typeof evaluateAgentProposal>,
-        decision: AgentDecision,
-        now: number,
-      ): Effect.Effect<ReturnType<typeof evaluateAgentProposal>, never> {
-        return Effect.gen(function* () {
-          const gatePos = resolveRebalanceGatePosition(
-            validation.adjustedDecision?.positionId,
-            decision.positionId,
-            rt.trackedPositions,
-          );
-          if (!(
-            validation.valid &&
-            validation.adjustedDecision?.action === "REBALANCE" &&
-            gatePos !== undefined
-          )) {
-            return validation;
-          }
-          const positionCenter = (gatePos.lowerBinId + gatePos.upperBinId) / 2;
-          const oorGraceExpired = gatePos.oorCycleCount >= rt.config.oorGracePeriodCycles;
-          const recoveryProb = estimateRecoveryProbability(
-            frame.recoveryBins,
-            Math.abs(frame.pool.activeBinId - positionCenter),
-          );
-          const positionSharePct = resolvePositionSharePct(
-            frame.pool.tvlUsd,
-            gatePos.currentValueUsd,
-          );
-          const positionDailyFeesUsd = rebalanceDailyFeesUsd({
-            paperTrading: rt.config.paperTrading,
-            feesMeasured: feesMeasuredOf(frame.metrics),
-            fees24hUsd: frame.pool.fees24hUsd,
-            positionSharePct,
-          });
-          const capitalGate = evaluateAgentRebalanceCapitalGates({
-            now,
-            lastRebalanceAt: positionRangeChangedOrOpenedAt(gatePos),
-            // AX-DERIVE: same derived dwell as the deterministic rebalance
-            // path, so an advisor cannot rebalance on a shorter clock than the
-            // engine's own break-even identity allows.
-            minRebalanceIntervalMs: rebalanceIntervalMsForPosition(
-              rt,
-              gatePos,
-              now,
-              gatePos.lowerBinId <= frame.pool.activeBinId &&
-                frame.pool.activeBinId <= gatePos.upperBinId,
-            ).value,
-            oorGraceExpired,
-            minIntervalFloorMs: rt.config.rebalanceGraceFloorMs ?? 3_600_000,
-            rebalanceGasCostSol: rt.config.rebalanceGasCostSol,
-            solPriceUsd: resolveCycleSolPriceUsd({
-              paperTrading: rt.config.paperTrading,
-              entrySolPriceUsd: rt.entrySolPriceUsd,
-              liveCycleSolPriceUsd: rt.liveCycleSolPriceUsd,
-              paperFallbackSolPriceUsd: rt.config.solPriceUsd,
-            }),
-            positionDailyFeesUsd,
-            minDaysOfFeesPaidAhead: rt.config.gasAwareMinDaysOfFeesPaidAhead,
-            recoveryProbability: recoveryProb,
-            oorRecoveryHoldThreshold: rt.config.oorRecoveryHoldThreshold,
-          });
-          if (!capitalGate.approved) {
-            return { valid: false, reason: capitalGate.reason };
-          }
-          return validation;
-        });
-      }
-
-      function recordProposalRejection(reason: string | undefined): Effect.Effect<void, never> {
-        return Effect.gen(function* () {
-          logger.warn("Agent proposal rejected", {
-            pool: frame.poolAddress,
-            reason,
-          });
-          yield* rt.memory
-            .upsert({
-              category: "warning",
-              content: `Agent proposal rejected for ${frame.poolAddress}: ${reason}`,
-              poolAddress: frame.poolAddress,
-            })
-            .pipe(Effect.catch(() => Effect.void));
-          yield* rt.db
-            .setProposalStatus(agentProposal.proposalId, "rejected")
-            .pipe(Effect.catch(() => Effect.void));
-          yield* rt.agentState
-            .setAgentPolicy({ lastProposalAt: now })
-            .pipe(Effect.catch(() => Effect.void));
-        });
-      }
-
-      if (validation.valid && validation.adjustedDecision) {
-        yield* commitProposalAdjustment(validation.adjustedDecision);
-        yield* rt.agentState
-          .setAgentPolicy({ lastProposalAt: now })
-          .pipe(Effect.catch(() => Effect.void));
-      } else {
-        yield* recordProposalRejection(validation.reason);
-      }
-      return {
-        decision: current,
-        preApplyDecision,
-        proposalValidated,
-        appliedAgentProposal,
-        appliedQueuedProposalId,
-      };
-    });
-  }
-  // Supervised mode: hold ENTER/REBALANCE without an approved proposal.
-  function checkSupervisedHold(
-    decision: AgentDecision,
-    appliedQueuedProposalId: string | undefined,
-  ): Effect.Effect<AgentDecision, never> {
-    return Effect.gen(function* () {
-      let current = decision;
-      const holds = yield* failOpenPromise(
-        "cycle.supervised-hold-blood",
-        () =>
-          shouldHoldForSupervisedApprovalKernel(
-            rt.config.agentProposalMode,
-            appliedQueuedProposalId !== undefined,
-            decision.action,
-            { pool: frame.poolAddress },
-          ),
-        () => false,
-      );
-      if (holds) {
-        logger.info("Supervised mode: holding decision pending approved proposal", {
-          pool: frame.poolAddress,
-          action: decision.action,
-        });
-        current = {
-          ...decision,
-          action: "HOLD",
-          reasoning: `Supervised mode: awaiting approved proposal (held ${decision.action}: ${decision.reasoning})`,
-        };
-      }
-      return current;
-    });
-  }
-  // Copy-signal boost: bounded advisory confidence boost (never EXIT).
-  function applyCopySignalBoostStep(decision: AgentDecision): Effect.Effect<AgentDecision, never> {
-    return Effect.gen(function* () {
-      let current = decision;
-      const copySignalResult =
-        rt.copySignalsOption._tag === "Some"
-          ? yield* rt.copySignalsOption.value.getBoost(frame.poolAddress, Date.now())
-          : { boost: 0, wallets: [], ignored: 0 };
-      if (copySignalResult.boost > 0 && decision.action !== "EXIT") {
-        current = applyCopySignalBoost(
-          decision,
-          copySignalResult,
-          rt.config.copySignalsMaxBoost ?? 0.05,
-        );
-        logger.info("Applied bounded copy-trading signal boost", {
-          pool: frame.poolAddress,
-          boost: copySignalResult.boost,
-          wallets: copySignalResult.wallets.length,
-          ignored: copySignalResult.ignored,
-          paperTrading: rt.config.paperTrading,
-        });
-      }
-      // Verified v2: ENTER weight clamps the explicit size DOWN to the local
-      // cap; creator EXIT is an annotated hint only. A local EXIT decision is
-      // returned untouched (sovereignty) and risk evaluation still runs next.
-      const beforeV2 = current;
-      current = applyCopySignalV2ToDecision(current, copySignalResult);
-      if (
-        copySignalResult.v2?.creatorExitHint === true &&
-        beforeV2.action !== "EXIT" &&
-        current !== beforeV2
-      ) {
-        logger.warn(
-          "Verified copy-signal v2 creator EXIT hint — advisory only, local decision stands",
-          { pool: frame.poolAddress, seq: copySignalResult.v2.seq },
-        );
-      }
-      return current;
-    });
-  }
-  // Risk evaluation: ctx + evaluate + resize + denial (denied skips execution).
+  // proposal/overlay helpers live in live-decision-proposal.ts
   function evaluateDecisionRisk(
     decision: AgentDecision,
     pos: PositionRecord | undefined,
@@ -1187,7 +767,7 @@ export function createDecisionRiskHelpers(
             rt.config.entrySizeActiveBinDepthFraction,
           );
           if (!(fraction > 0)) return null;
-          const planResult = resolveGateEntryPlanForPool();
+          const planResult = resolveEnterGatePlan({ rt, frame, decision });
           if (!planResult.ok) return null;
           const depthUsd = yield* resolveRangeBandDepthUsd(
             rt,
@@ -1523,280 +1103,17 @@ export function createDecisionRiskHelpers(
       const solGate = yield* checkEnterSolReserve();
       if (solGate) return solGate;
 
-      // ─── v0.8 opt-in ENTER quality gates ─────────────────────────────
-      // All three are capacity-style skips (audited + warning memory, no
-      // entry-failure backoff, applied proposals retained for retry), and
-      // all are ENTER-only by contract: EXIT never consults them.
-      function skipForQualityGate(
-        reason: string,
-        memoryContent: string,
-      ): Effect.Effect<{ done: boolean }, never> {
-        return Effect.gen(function* () {
-          yield* rt.audit
-            .recordDecision({
-              timestamp: Date.now(),
-              cycleId: frame.cycleId,
-              poolAddress: frame.poolAddress,
-              action: "ENTER",
-              confidence: decision.confidence,
-              reasoning: reason,
-              metrics: frame.metrics,
-              riskResult: { approved: false, reason },
-              executed: false,
-              paperTrading: rt.config.paperTrading,
-            })
-            .pipe(Effect.catch(() => Effect.void));
-          yield* rt.memory
-            .upsert({ category: "warning", content: memoryContent, poolAddress: frame.poolAddress })
-            .pipe(Effect.catch(() => Effect.void));
-          yield* finalizeAppliedProposalOrBlock(
-            rt.db,
-            unconsumedBlockedProposalSet(rt),
-            appliedQueuedProposalId,
-            false,
-            decision.action,
-          );
-          frame.finalDecisions.push(decision);
-          return { done: true };
-        });
-      }
-
-      /** Geometry the dispatch will use (same resolvers; no drift). */
-      function resolveGateEntryPlanForPool(): GateEntryPlanResult {
-        const runnerPool = frame.isMarketRunner(frame.poolAddress);
-        const researchRunnerEntry =
-          solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) &&
-          decision.positionMode === "launch" &&
-          (rt.launchScanPools.has(frame.poolAddress) || runnerPool);
-        return resolveEntryGatePlan({
-          decision,
-          pool: frame.pool,
-          rangeHalfWidth: frame.rangeHalfWidth,
-          runnerEntry:
-            isRunnerLaunchEntry(
-              frame.bloodEntryKernels?.runnerProvenance?.[
-                decision.positionMode === "launch" ? "launch" : "notLaunch"
-              ],
-            ) || researchRunnerEntry,
-          config: rt.config,
-          strategy: rt.strategy,
-          bloodDecisions: frame.bloodEntryKernels,
-        });
-      }
-
-      /**
-       * Ranges the PAPER dispatcher would actually fund. With LADDER_ENABLED
-       * an ENTER splits into a tight + wide leg of half size each, so a
-       * single-range crowding verdict would describe a position that is
-       * never opened. Mirrors `paperLadderPlan` (eligibility + capacity)
-       * and returns null when no split applies.
-       */
-      function resolveGatePaperLadderSplit(
-        sizeUsd: number,
-        entryPlan: GateEntryPlan,
-      ): PaperLadderSplit | null {
-        if (rt.config.paperTrading !== true) return null;
-        const poolPositions = positionsForPool(rt.trackedPositions, frame.poolAddress);
-        const liveExited = poolPositions.some(
-          (p) => p.paperExitedAt != null && p.positionPubKey != null,
-        );
-        return resolvePaperLadderSplit({
-          eligible:
-            rt.config.ladderEnabled === true &&
-            !liveExited &&
-            !entryPlan.explicitBounds &&
-            solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) !== true,
-          positionSizeUsd: sizeUsd,
-          capacityOk:
-            rt.trackedPositions.size + 2 <= effectiveMaxOpenPositions(rt) &&
-            poolPositions.length + 2 <=
-              effectiveMaxPositionsPerPool(
-                rt.config.maxPositionsPerPool,
-                rt.config.ladderEnabled === true,
-              ),
-          // SCREEN the width dispatch actually funds: the runner sell ladder
-          // and any other lane geometry replace the normal half-width, and
-          // splitting the normal width screened bins the dispatch never
-          // touches (a verdict on a position that is never opened).
-          halfWidth: entryPlan.halfWidthBins,
-          tightMult: rt.config.ladderTightMult,
-          wideMult: rt.config.ladderWideMult,
-          minLegUsd: capitalPolicyFor(rt, frame.portfolioValueUsd).minTicketUsd ?? undefined,
-        });
-      }
-
-      /** One range the crowding gate must screen (single or ladder leg). */
-      function crowdingLegsFor(
-        entryPlan: GateEntryPlan,
-        sizeUsd: number,
-        ladderSplit: PaperLadderSplit | null,
-      ): ReadonlyArray<CrowdingLeg> {
-        return crowdingLegsForExecutionPlan({
-          bounds: entryPlan.explicitBounds
-            ? { lowerBinId: entryPlan.lowerBinId, upperBinId: entryPlan.upperBinId }
-            : undefined,
-          dipOffsetBins: entryPlan.dipOffsetBins,
-          halfWidthBins: entryPlan.halfWidthBins,
-          positionSizeUsd: sizeUsd,
-          ladderSplit,
-          strategy: rt.strategy,
-          pool: frame.pool,
-        });
-      }
-
-      function binCrowdingBlocker(
-        legs: ReadonlyArray<CrowdingLeg>,
-        valuedBins: ReadonlyArray<ValuedBinUsd> | null,
-      ): ReturnType<typeof firstCrowdingBlocker> {
-        return firstCrowdingBlocker({
-          legs,
-          valuedBins,
-          config: rt.config,
-          activeBinId: frame.pool.activeBinId,
-          coverageLowerBinId: frame.cycleBinArray?.lowerBinId ?? null,
-          coverageUpperBinId: frame.cycleBinArray?.upperBinId ?? null,
-        });
-      }
-
-      /**
-       * Infeasible explicit below-market band (paper SOL deep-bid research or
-       * the hot-window single-sided SOL bid): capacity-style skip BEFORE any
-       * range-screening gate, so no gate ever screens — and no dispatcher ever
-       * funds — the normal range this entry would otherwise fall back to.
-       * Unconditional (not tied to the crowding toggle): an entry whose band
-       * cannot cover the requested depth within the width cap is never
-       * approved, whatever else is enabled.
-       */
-      function checkSolBidBandEnter(): Effect.Effect<{ done: boolean } | null, never> {
-        return Effect.gen(function* () {
-          if (decision.action !== "ENTER") return null;
-          const planResult = resolveGateEntryPlanForPool();
-          if (planResult.ok) return null;
-          const reason = `${planResult.reason} — ENTER skipped (requested below-market bid band is infeasible; refusing to fund the normal entry range)`;
-          return yield* skipForQualityGate(
-            reason,
-            `Entry skipped for ${frame.poolAddress}: ${reason} — the approved bid band cannot be funded as specified.`,
-          );
-        });
-      }
-
-      function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
-        return Effect.gen(function* () {
-          if (decision.action !== "ENTER") return null;
-          if (rt.config.binCrowdingEnabled !== true) return null;
-          const sizeUsd = decision.positionSizeUsd;
-          if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
-          const planResult = resolveGateEntryPlanForPool();
-          // Infeasible band: checkSolBidBandEnter already skipped this entry
-          // above, so there is no funded range left to screen.
-          if (!planResult.ok) return null;
-          const entryPlan: GateEntryPlan = planResult.plan;
-          const valuedBins = yield* resolveGateValuedBins();
-          const ladderSplit = resolveGatePaperLadderSplit(sizeUsd, entryPlan);
-          const blocker = binCrowdingBlocker(
-            crowdingLegsFor(entryPlan, sizeUsd, ladderSplit),
-            valuedBins,
-          );
-          if (blocker === null) return null;
-          const legLabel = ladderSplit === null ? "" : ` ${blocker.label} leg`;
-          const reason = `[bin-crowding]${legLabel} ${blocker.reason}`;
-          return yield* skipForQualityGate(
-            reason,
-            `Entry skipped for ${frame.poolAddress}: ${reason} (${binCrowdingMetricsSummary(blocker.metrics)}) — incumbents already hold the bins this range would occupy.`,
-          );
-        });
-      }
-
-      function checkSiblingRouteEnter(): Effect.Effect<{ done: boolean } | null, never> {
-        return Effect.gen(function* () {
-          if (decision.action !== "ENTER") return null;
-          if (frame.siblingGuard.vampWarning !== null) {
-            yield* rt.audit
-              .recordDecision({
-                timestamp: Date.now(),
-                cycleId: frame.cycleId,
-                poolAddress: frame.poolAddress,
-                action: "ENTER",
-                confidence: decision.confidence,
-                reasoning: frame.siblingGuard.vampWarning,
-                metrics: frame.metrics,
-                riskResult: { approved: true, reason: frame.siblingGuard.vampWarning },
-                executed: false,
-                paperTrading: rt.config.paperTrading,
-              })
-              .pipe(Effect.catch(() => Effect.void));
-            yield* rt.memory
-              .upsert({
-                category: "warning",
-                content: frame.siblingGuard.vampWarning,
-                poolAddress: frame.poolAddress,
-              })
-              .pipe(Effect.catch(() => Effect.void));
-          }
-          if (!frame.siblingGuard.skipEnter) return null;
-          return yield* skipForQualityGate(
-            frame.siblingGuard.reason,
-            `Entry skipped for ${frame.poolAddress}: ${frame.siblingGuard.reason} (a cheaper-fee sibling dominates the pair route)`,
-          );
-        });
-      }
-
-      function checkDynamicFeeRegimeEnter(): Effect.Effect<{ done: boolean } | null, never> {
-        return Effect.gen(function* () {
-          if (decision.action !== "ENTER") return null;
-          if (!frame.dynamicFeeRegime.blockEnter) return null;
-          const reason = `[dynamic-fee] ${frame.dynamicFeeRegime.enterBlockReason ?? frame.dynamicFeeRegime.reason}`;
-          return yield* skipForQualityGate(
-            reason,
-            `Entry skipped for ${frame.poolAddress}: ${reason} — entry economics would ride a transient fee spike or a dead fee regime.`,
-          );
-        });
-      }
-
-      function resolveGateValuedBins(): Effect.Effect<ReadonlyArray<ValuedBinUsd> | null, never> {
-        if (
-          frame.cycleBinArray == null ||
-          frame.cycleBinArray.reservesKnown === false ||
-          frame.cycleBinArray.bins.length === 0
-        ) {
-          return Effect.succeed(null);
-        }
-        const priceX = positivePriceOrNull(frame.pool.tokenXPriceUsd);
-        const priceY = poolQuotePriceUsd(frame.pool);
-        if (priceX == null || priceY == null) return Effect.succeed(null);
-        return Effect.gen(function* () {
-          const decX = yield* rt.adapter
-            .getTokenDecimals(frame.pool.tokenX)
-            .pipe(Effect.catch(() => Effect.succeed(null)));
-          const decY = yield* rt.adapter
-            .getTokenDecimals(frame.pool.tokenY)
-            .pipe(Effect.catch(() => Effect.succeed(null)));
-          return valueBinsUsd({
-            bins: frame.cycleBinArray.bins,
-            tokenXPriceUsd: priceX,
-            tokenYPriceUsd: priceY,
-            tokenXDecimals: decX,
-            tokenYDecimals: decY,
-          });
-        });
-      }
-
-      const solBidBandGate = yield* checkSolBidBandEnter();
-      if (solBidBandGate) return solBidBandGate;
-      const siblingGate = yield* checkSiblingRouteEnter();
-      if (siblingGate) return siblingGate;
-      const dynamicFeeGate = yield* checkDynamicFeeRegimeEnter();
-      if (dynamicFeeGate) return dynamicFeeGate;
-      const crowdingGate = yield* checkBinCrowdingEnter();
-      if (crowdingGate) return crowdingGate;
-      return { done: false };
+      const tailGate = yield* runEnterQualityGates({
+        rt,
+        frame,
+        decision,
+        appliedQueuedProposalId,
+      });
+      return tailGate?.done === true ? { done: true } : { done: false };
     });
   }
   return {
-    resolveQueuedProposal,
-    applyDecisionProposal,
-    checkSupervisedHold,
-    applyCopySignalBoostStep,
+    ...proposalHelpers,
     evaluateDecisionRisk,
     prepareEnterExecution,
   };

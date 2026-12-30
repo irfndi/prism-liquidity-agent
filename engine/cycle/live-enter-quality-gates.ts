@@ -1,0 +1,351 @@
+/**
+ * v0.8 opt-in ENTER quality gates (bid band, sibling route, dynamic-fee
+ * regime, bin crowding) split out of live-decision-risk.ts.
+ */
+
+import * as Effect from "effect/Effect";
+
+import { positionsForPool } from "../execution-helpers.js";
+import { valueBinsUsd } from "../fee-capture.js";
+import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
+import { resolvePaperLadderSplit } from "../paper-ledger.js";
+import { solBidResearchActive } from "../sol-bid-research.js";
+import { AgentDecision, poolQuotePriceUsd, positivePriceOrNull } from "../types.js";
+import {
+  binCrowdingMetricsSummary,
+  crowdingLegsForExecutionPlan,
+  firstCrowdingBlocker,
+  isRunnerLaunchEntry,
+  resolveEntryGatePlan,
+  type GateEntryPlanResult,
+} from "./entry-geometry.js";
+import {
+  finalizeAppliedProposalOrBlock,
+  unconsumedBlockedProposalSet,
+} from "./proposal-dispatch.js";
+import { capitalPolicyFor, effectiveMaxOpenPositions } from "./runtime-capital.js";
+import type { ValuedBinUsd } from "../fee-capture.js";
+import type { PaperLadderSplit } from "../paper-ledger.js";
+import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
+import type { LivePoolFrame } from "./live-pool-types.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+
+export interface EnterQualityGateContext {
+  rt: EnterQualityGateRuntime;
+  frame: EnterQualityGateFrame;
+  decision: AgentDecision;
+  appliedQueuedProposalId: string | undefined;
+}
+
+type EnterQualityGateRuntime = Pick<
+  LiveProgramRuntime,
+  | "config"
+  | "strategy"
+  | "audit"
+  | "memory"
+  | "db"
+  | "adapter"
+  | "trackedPositions"
+  | "launchScanPools"
+  | "cycleAppliedProposalIds"
+  | "unconsumedAppliedProposalIds"
+  | "paperCashUsd"
+  | "paperRentLockedUsd"
+  | "lastWalletBalanceUsd"
+  | "entrySolPriceUsd"
+  | "liveCycleSolPriceUsd"
+>;
+
+type EnterQualityGateFrame = Pick<
+  LivePoolFrame,
+  | "poolAddress"
+  | "pool"
+  | "cycleId"
+  | "metrics"
+  | "finalDecisions"
+  | "rangeHalfWidth"
+  | "bloodEntryKernels"
+  | "isMarketRunner"
+  | "siblingGuard"
+  | "dynamicFeeRegime"
+  | "cycleBinArray"
+  | "portfolioValueUsd"
+>;
+
+/** Geometry the dispatch will use (same resolvers; no drift). */
+export function resolveEnterGatePlan(
+  ctx: Pick<EnterQualityGateContext, "rt" | "frame" | "decision">,
+): GateEntryPlanResult {
+  const { rt, frame, decision } = ctx;
+  const runnerPool = frame.isMarketRunner(frame.poolAddress);
+  const researchRunnerEntry =
+    solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) &&
+    decision.positionMode === "launch" &&
+    (rt.launchScanPools.has(frame.poolAddress) || runnerPool);
+  return resolveEntryGatePlan({
+    decision,
+    pool: frame.pool,
+    rangeHalfWidth: frame.rangeHalfWidth,
+    runnerEntry:
+      isRunnerLaunchEntry(
+        frame.bloodEntryKernels?.runnerProvenance?.[
+          decision.positionMode === "launch" ? "launch" : "notLaunch"
+        ],
+      ) || researchRunnerEntry,
+    config: rt.config,
+    strategy: rt.strategy,
+    bloodDecisions: frame.bloodEntryKernels,
+  });
+}
+
+export function runEnterQualityGates(
+  ctx: EnterQualityGateContext,
+): Effect.Effect<{ done: boolean } | null, never> {
+  const { rt, frame, decision, appliedQueuedProposalId } = ctx;
+  return Effect.gen(function* () {
+    // ─── v0.8 opt-in ENTER quality gates ─────────────────────────────
+    // All three are capacity-style skips (audited + warning memory, no
+    // entry-failure backoff, applied proposals retained for retry), and
+    // all are ENTER-only by contract: EXIT never consults them.
+    function skipForQualityGate(
+      reason: string,
+      memoryContent: string,
+    ): Effect.Effect<{ done: boolean }, never> {
+      return Effect.gen(function* () {
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: decision.confidence,
+            reasoning: reason,
+            metrics: frame.metrics,
+            riskResult: { approved: false, reason },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        yield* rt.memory
+          .upsert({ category: "warning", content: memoryContent, poolAddress: frame.poolAddress })
+          .pipe(Effect.catch(() => Effect.void));
+        yield* finalizeAppliedProposalOrBlock(
+          rt.db,
+          unconsumedBlockedProposalSet(rt),
+          appliedQueuedProposalId,
+          false,
+          decision.action,
+        );
+        frame.finalDecisions.push(decision);
+        return { done: true };
+      });
+    }
+
+    /**
+     * Ranges the PAPER dispatcher would actually fund. With LADDER_ENABLED
+     * an ENTER splits into a tight + wide leg of half size each, so a
+     * single-range crowding verdict would describe a position that is
+     * never opened. Mirrors `paperLadderPlan` (eligibility + capacity)
+     * and returns null when no split applies.
+     */
+    function resolveGatePaperLadderSplit(
+      sizeUsd: number,
+      entryPlan: GateEntryPlan,
+    ): PaperLadderSplit | null {
+      if (rt.config.paperTrading !== true) return null;
+      const poolPositions = positionsForPool(rt.trackedPositions, frame.poolAddress);
+      const liveExited = poolPositions.some(
+        (p) => p.paperExitedAt != null && p.positionPubKey != null,
+      );
+      return resolvePaperLadderSplit({
+        eligible:
+          rt.config.ladderEnabled === true &&
+          !liveExited &&
+          !entryPlan.explicitBounds &&
+          solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) !== true,
+        positionSizeUsd: sizeUsd,
+        capacityOk:
+          rt.trackedPositions.size + 2 <= effectiveMaxOpenPositions(rt) &&
+          poolPositions.length + 2 <=
+            effectiveMaxPositionsPerPool(
+              rt.config.maxPositionsPerPool,
+              rt.config.ladderEnabled === true,
+            ),
+        // SCREEN the width dispatch actually funds: the runner sell ladder
+        // and any other lane geometry replace the normal half-width, and
+        // splitting the normal width screened bins the dispatch never
+        // touches (a verdict on a position that is never opened).
+        halfWidth: entryPlan.halfWidthBins,
+        tightMult: rt.config.ladderTightMult,
+        wideMult: rt.config.ladderWideMult,
+        minLegUsd: capitalPolicyFor(rt, frame.portfolioValueUsd).minTicketUsd ?? undefined,
+      });
+    }
+
+    /** One range the crowding gate must screen (single or ladder leg). */
+    function crowdingLegsFor(
+      entryPlan: GateEntryPlan,
+      sizeUsd: number,
+      ladderSplit: PaperLadderSplit | null,
+    ): ReadonlyArray<CrowdingLeg> {
+      return crowdingLegsForExecutionPlan({
+        bounds: entryPlan.explicitBounds
+          ? { lowerBinId: entryPlan.lowerBinId, upperBinId: entryPlan.upperBinId }
+          : undefined,
+        dipOffsetBins: entryPlan.dipOffsetBins,
+        halfWidthBins: entryPlan.halfWidthBins,
+        positionSizeUsd: sizeUsd,
+        ladderSplit,
+        strategy: rt.strategy,
+        pool: frame.pool,
+      });
+    }
+
+    function binCrowdingBlocker(
+      legs: ReadonlyArray<CrowdingLeg>,
+      valuedBins: ReadonlyArray<ValuedBinUsd> | null,
+    ): ReturnType<typeof firstCrowdingBlocker> {
+      return firstCrowdingBlocker({
+        legs,
+        valuedBins,
+        config: rt.config,
+        activeBinId: frame.pool.activeBinId,
+        coverageLowerBinId: frame.cycleBinArray?.lowerBinId ?? null,
+        coverageUpperBinId: frame.cycleBinArray?.upperBinId ?? null,
+      });
+    }
+
+    /**
+     * Infeasible explicit below-market band (paper SOL deep-bid research or
+     * the hot-window single-sided SOL bid): capacity-style skip BEFORE any
+     * range-screening gate, so no gate ever screens — and no dispatcher ever
+     * funds — the normal range this entry would otherwise fall back to.
+     * Unconditional (not tied to the crowding toggle): an entry whose band
+     * cannot cover the requested depth within the width cap is never
+     * approved, whatever else is enabled.
+     */
+    function checkSolBidBandEnter(): Effect.Effect<{ done: boolean } | null, never> {
+      return Effect.gen(function* () {
+        if (decision.action !== "ENTER") return null;
+        const planResult = resolveEnterGatePlan({ rt, frame, decision });
+        if (planResult.ok) return null;
+        const reason = `${planResult.reason} — ENTER skipped (requested below-market bid band is infeasible; refusing to fund the normal entry range)`;
+        return yield* skipForQualityGate(
+          reason,
+          `Entry skipped for ${frame.poolAddress}: ${reason} — the approved bid band cannot be funded as specified.`,
+        );
+      });
+    }
+
+    function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
+      return Effect.gen(function* () {
+        if (decision.action !== "ENTER") return null;
+        if (rt.config.binCrowdingEnabled !== true) return null;
+        const sizeUsd = decision.positionSizeUsd;
+        if (sizeUsd === undefined || !(sizeUsd > 0)) return null;
+        const planResult = resolveEnterGatePlan({ rt, frame, decision });
+        // Infeasible band: checkSolBidBandEnter already skipped this entry
+        // above, so there is no funded range left to screen.
+        if (!planResult.ok) return null;
+        const entryPlan: GateEntryPlan = planResult.plan;
+        const valuedBins = yield* resolveGateValuedBins();
+        const ladderSplit = resolveGatePaperLadderSplit(sizeUsd, entryPlan);
+        const blocker = binCrowdingBlocker(
+          crowdingLegsFor(entryPlan, sizeUsd, ladderSplit),
+          valuedBins,
+        );
+        if (blocker === null) return null;
+        const legLabel = ladderSplit === null ? "" : ` ${blocker.label} leg`;
+        const reason = `[bin-crowding]${legLabel} ${blocker.reason}`;
+        return yield* skipForQualityGate(
+          reason,
+          `Entry skipped for ${frame.poolAddress}: ${reason} (${binCrowdingMetricsSummary(blocker.metrics)}) — incumbents already hold the bins this range would occupy.`,
+        );
+      });
+    }
+
+    function checkSiblingRouteEnter(): Effect.Effect<{ done: boolean } | null, never> {
+      return Effect.gen(function* () {
+        if (decision.action !== "ENTER") return null;
+        if (frame.siblingGuard.vampWarning !== null) {
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: decision.confidence,
+              reasoning: frame.siblingGuard.vampWarning,
+              metrics: frame.metrics,
+              riskResult: { approved: true, reason: frame.siblingGuard.vampWarning },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: frame.siblingGuard.vampWarning,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+        }
+        if (!frame.siblingGuard.skipEnter) return null;
+        return yield* skipForQualityGate(
+          frame.siblingGuard.reason,
+          `Entry skipped for ${frame.poolAddress}: ${frame.siblingGuard.reason} (a cheaper-fee sibling dominates the pair route)`,
+        );
+      });
+    }
+
+    function checkDynamicFeeRegimeEnter(): Effect.Effect<{ done: boolean } | null, never> {
+      return Effect.gen(function* () {
+        if (decision.action !== "ENTER") return null;
+        if (!frame.dynamicFeeRegime.blockEnter) return null;
+        const reason = `[dynamic-fee] ${frame.dynamicFeeRegime.enterBlockReason ?? frame.dynamicFeeRegime.reason}`;
+        return yield* skipForQualityGate(
+          reason,
+          `Entry skipped for ${frame.poolAddress}: ${reason} — entry economics would ride a transient fee spike or a dead fee regime.`,
+        );
+      });
+    }
+
+    function resolveGateValuedBins(): Effect.Effect<ReadonlyArray<ValuedBinUsd> | null, never> {
+      if (
+        frame.cycleBinArray == null ||
+        frame.cycleBinArray.reservesKnown === false ||
+        frame.cycleBinArray.bins.length === 0
+      ) {
+        return Effect.succeed(null);
+      }
+      const priceX = positivePriceOrNull(frame.pool.tokenXPriceUsd);
+      const priceY = poolQuotePriceUsd(frame.pool);
+      if (priceX == null || priceY == null) return Effect.succeed(null);
+      return Effect.gen(function* () {
+        const decX = yield* rt.adapter
+          .getTokenDecimals(frame.pool.tokenX)
+          .pipe(Effect.catch(() => Effect.succeed(null)));
+        const decY = yield* rt.adapter
+          .getTokenDecimals(frame.pool.tokenY)
+          .pipe(Effect.catch(() => Effect.succeed(null)));
+        return valueBinsUsd({
+          bins: frame.cycleBinArray.bins,
+          tokenXPriceUsd: priceX,
+          tokenYPriceUsd: priceY,
+          tokenXDecimals: decX,
+          tokenYDecimals: decY,
+        });
+      });
+    }
+
+    const solBidBandGate = yield* checkSolBidBandEnter();
+    if (solBidBandGate) return solBidBandGate;
+    const siblingGate = yield* checkSiblingRouteEnter();
+    if (siblingGate) return siblingGate;
+    const dynamicFeeGate = yield* checkDynamicFeeRegimeEnter();
+    if (dynamicFeeGate) return dynamicFeeGate;
+    const crowdingGate = yield* checkBinCrowdingEnter();
+    if (crowdingGate) return crowdingGate;
+    return { done: false };
+  });
+}
