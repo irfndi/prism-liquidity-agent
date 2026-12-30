@@ -217,6 +217,29 @@ export interface BacktestConfig {
   hotWindowSolBidTopOffsetPct?: number | undefined;
   hotWindowSolBidRunawayPct?: number | undefined;
   hotWindowSolBidExitOnBelowRange?: boolean | undefined;
+  /**
+   * Normal-lane take-profit target (`TAKE_PROFIT_ENABLED` / `TAKE_PROFIT_PCT`):
+   * a normal-lane ENTER arms the single-rung TP ladder
+   * (`resolveNormalEnterTpLadder` at entry price × (1 + pct)) and the held
+   * position EXITs with a `[tp-target]` reason once the tick price reaches it
+   * AND the projected net PnL clears `takeProfitMinNetUsd` (0 disables the
+   * floor). Absent/false = no ladder, byte-identical to the pre-lane replay.
+   */
+  takeProfitEnabled?: boolean | undefined;
+  takeProfitPct?: number | undefined;
+  takeProfitMinNetUsd?: number | undefined;
+  /**
+   * TP re-arm (`TP_REARM_ENABLED`): a verified winning `[tp-target]` close
+   * skips the pool cooldown and arms a re-arm window; the next normal ENTER
+   * inside the window is a below-market single-sided Y bid ladder
+   * (`planTpRearm` dip offset, `TP_REARM_DIP_PCT`). Absent/false = the plain
+   * exit cooldown and the symmetric entry band.
+   */
+  tpRearmEnabled?: boolean | undefined;
+  tpRearmWindowMs?: number | undefined;
+  tpRearmDipPct?: number | undefined;
+  /** Win-reentry realized-net floor gating both TP re-arm and its skipped cooldown. */
+  winReentryMinNetUsd?: number | undefined;
   /** W3-FIDELITY: execution-reality model knobs (shared with paper trading). */
   paperSwapCostPct?: number | undefined;
   paperTxCostUsd?: number | undefined;
