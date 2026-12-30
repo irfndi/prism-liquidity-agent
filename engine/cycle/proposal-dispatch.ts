@@ -9,39 +9,9 @@ import { markProposalConsumed } from "../execution-helpers.js";
 import { rebalanceParamsEqual } from "../risk-service.js";
 import { parseJsonMetadata } from "../paper-ledger.js";
 import { resolvePrismApiBaseUrl, resolvePrismCredentialsFile } from "../paths.js";
-import { type DbApi, type MeteoraPoolStats } from "../services.js";
-import {
-  type SystemOneJudgments,
-  type SystemOneQuestionSelectionOptions,
-} from "../systemone-contract.js";
-import {
-  type SystemOneBudgetReservationNotice,
-  type SystemOneConfigLike,
-} from "../systemone-service.js";
-import {
-  ActionType,
-  AgentDecision,
-  PoolMetrics,
-  PoolState,
-  TokenCandidateRecord,
-} from "../types.js";
+import { type DbApi } from "../services.js";
+import { ActionType, AgentDecision, TokenCandidateRecord } from "../types.js";
 import { logger, statusLogger } from "./cycle-support.js";
-import { fetchSystemOneVerdict } from "./systemone-runtime.js";
-import {
-  applyAdvisorySizeMicro,
-  NO_ADVISORY_PLUGINS,
-  runAdvisoryPlugins,
-  type AdvisoryPlugin,
-} from "./advisory-plugin.js";
-import { systemOneStressAdvisoryPlugin } from "./systemone-advisory.js";
-import {
-  buildQuantizedAccountFacts,
-  buildQuantizedDecisionPolicy,
-  buildQuantizedPoolContext,
-  buildQuantizedPoolFacts,
-  quantizeMicroUsd,
-} from "./quantized-pool-context.js";
-import { microUsdToUsd } from "../fixed-usd.js";
 import * as Effect from "effect/Effect";
 import { existsSync, readFileSync } from "fs";
 import { isSecureEndpointUrl } from "../endpoint-url.js";
@@ -165,156 +135,23 @@ export function postEngineStatus(
   );
 }
 
-/** Owner contract for the normal-lane ENTER sizing inputs (halve gate). */
-export interface NormalEnterSizeInput {
-  readonly poolAddress: string;
-  readonly pool: PoolState;
-  readonly metrics: PoolMetrics;
-  readonly volatilityStddev: number;
-  readonly netDriftBins: number;
-  readonly recentBinCount: number;
+/** Owner contract for the default-off normal-lane ENTER sizing baseline. */
+export interface BaselineNormalEnterSizeInput {
   readonly fullSizeUsd: number;
-  readonly systemOneConsult: { readonly fromCache: boolean };
-  readonly systemOneJudgments: SystemOneJudgments | null;
-  /** False while the persisted budget ledger is unreadable (defer paid calls). */
-  readonly paidConsultAllowed?: boolean | undefined;
-  readonly paperTrading: boolean | undefined;
-  readonly halveEnabled: boolean | undefined;
-  readonly threshold: number;
-  readonly systemOneConfig: SystemOneConfigLike;
-  readonly datapiStats?:
-    | Pick<
-        MeteoraPoolStats,
-        | "tokenXVerified"
-        | "tokenYVerified"
-        | "tokenXFreezeAuthorityDisabled"
-        | "tokenYFreezeAuthorityDisabled"
-      >
-    | null
-    | undefined;
-  readonly oorState?: string | null | undefined;
-  readonly rangeHalfWidthBins?: number | null | undefined;
-  readonly cooldownActive?: boolean | undefined;
-  readonly recentPoolLossStreak?: number | undefined;
-  readonly exitImpactPct?: number | null | undefined;
-  /** On-chain freeze authority observed for either leg (null/undefined = unknown). */
-  readonly onChainFreezeEnabled?: boolean | null | undefined;
-  /** Optional question selection scope; folded into the cache key. */
-  readonly questionOptions?: SystemOneQuestionSelectionOptions | undefined;
-  /** Durable budget-reservation sink for the fresh re-consult. */
-  readonly reserveBudget?:
-    | ((notice: SystemOneBudgetReservationNotice) => void | Promise<void>)
-    | undefined;
-  readonly releaseBudgetReservation?: ((requestId: string) => void | Promise<void>) | undefined;
-  /** Halve floor (micro profiles); defaults to ENTRY_SIZE_FLOOR_USD. */
-  readonly minSizeUsd?: number | undefined;
-  /** Optional extra advisory plugins (default: none; systemone is built in). */
-  readonly advisoryPlugins?: ReadonlyArray<AdvisoryPlugin> | undefined;
   readonly checkExpectedProfit: (sizeUsd: number) => Effect.Effect<boolean, never>;
 }
 
-/** Normal-lane ENTER sizing result: null = expected-profit blocked. */
-export interface NormalEnterSize {
-  readonly positionSizeUsd: number;
-  readonly halved: boolean;
-  readonly stress: number;
-  readonly judgments: SystemOneJudgments | null;
-  readonly consultedFresh: boolean;
-  /** Failed fresh re-consult verdict (kept for persistence, never sized the entry). */
-  readonly failedRefreshJudgments: SystemOneJudgments | null;
-}
-
-/** Normal-lane ENTER sizing: expected-profit on the FULL size (null = blocked),
- *  then the paper-only SystemOne stress halve. Fresh re-consult ONLY when
- *  paperTrading === true && halveEnabled === true — pure shadow mode and live
- *  mode never spend an extra call. */
-export function resolveNormalEnterSize(
-  input: NormalEnterSizeInput,
-): Effect.Effect<NormalEnterSize | null, never> {
-  // oxlint-disable-next-line complexity -- expected-profit + cached/fresh re-consult + halve sequence.
+/** Normal-lane ENTER sizing baseline: expected-profit on the FULL size
+ *  (null = blocked), no advisory sizing. The default-off path runs only this. */
+export function resolveBaselineNormalEnterSize(
+  input: BaselineNormalEnterSizeInput,
+): Effect.Effect<
+  { readonly positionSizeUsd: number; readonly halved: boolean; readonly stress: number } | null,
+  never
+> {
   return Effect.gen(function* () {
     if (yield* input.checkExpectedProfit(input.fullSizeUsd)) return null;
-    let halveJudgments = input.systemOneJudgments;
-    let consultedFresh = false;
-    let failedRefreshJudgments: SystemOneJudgments | null = null;
-    const reconsultAllowed =
-      input.paidConsultAllowed !== false &&
-      input.paperTrading === true &&
-      input.halveEnabled === true &&
-      input.systemOneConsult.fromCache &&
-      input.systemOneJudgments !== null &&
-      input.systemOneJudgments.ok;
-    if (reconsultAllowed) {
-      const fresh = yield* fetchSystemOneVerdict({
-        poolAddress: input.poolAddress,
-        pool: input.pool,
-        metrics: input.metrics,
-        volatilityStddev: input.volatilityStddev,
-        netDriftBins: input.netDriftBins,
-        recentBinCount: input.recentBinCount,
-        systemOneConfig: input.systemOneConfig,
-        datapiStats: input.datapiStats,
-        oorState: input.oorState,
-        rangeHalfWidthBins: input.rangeHalfWidthBins,
-        cooldownActive: input.cooldownActive,
-        recentPoolLossStreak: input.recentPoolLossStreak,
-        exitImpactPct: input.exitImpactPct,
-        onChainFreezeEnabled: input.onChainFreezeEnabled,
-        questionOptions: input.questionOptions,
-        refreshCachePolicy: "preserve-success",
-        reserveBudget: input.reserveBudget,
-        releaseBudgetReservation: input.releaseBudgetReservation,
-      });
-      if (fresh !== null) {
-        if (fresh.ok) {
-          halveJudgments = fresh;
-          consultedFresh = true;
-        } else {
-          failedRefreshJudgments = fresh;
-        }
-      }
-    }
-    // Optional advisory seam: systemone stress-halve is an AdvisoryPlugin
-    // (default-off), never a core decision field (#889 Slice 1).
-    const advisoryContext = buildQuantizedPoolContext({
-      pool: buildQuantizedPoolFacts({
-        poolAddress: input.poolAddress,
-        pool: input.pool,
-        metrics: input.metrics,
-        netDriftBins: input.netDriftBins,
-      }),
-      account: buildQuantizedAccountFacts(
-        { portfolioValueUsd: input.fullSizeUsd, proposedSizeUsd: input.fullSizeUsd },
-        input.poolAddress,
-      ),
-      policy: buildQuantizedDecisionPolicy({}),
-    });
-    const fullSizeMicro = quantizeMicroUsd(input.fullSizeUsd);
-    const advisoryVerdicts = runAdvisoryPlugins(
-      [
-        systemOneStressAdvisoryPlugin({
-          paperTrading: input.paperTrading,
-          halveEnabled: input.halveEnabled,
-          threshold: input.threshold,
-          minSizeUsd: input.minSizeUsd,
-          judgments: halveJudgments,
-        }),
-        ...(input.advisoryPlugins ?? NO_ADVISORY_PLUGINS),
-      ],
-      { context: advisoryContext, sizeMicro: fullSizeMicro },
-    );
-    const adjustedSizeMicro = applyAdvisorySizeMicro(fullSizeMicro, advisoryVerdicts);
-    const halved = advisoryVerdicts.length > 0;
-    const positionSizeUsd =
-      halved && adjustedSizeMicro !== null ? microUsdToUsd(adjustedSizeMicro) : input.fullSizeUsd;
-    return {
-      positionSizeUsd,
-      halved,
-      stress: halveJudgments?.regimeStressNoul ?? 0,
-      judgments: halveJudgments,
-      consultedFresh,
-      failedRefreshJudgments,
-    };
+    return { positionSizeUsd: input.fullSizeUsd, halved: false, stress: 0 };
   });
 }
 

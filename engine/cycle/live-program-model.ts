@@ -10,7 +10,6 @@ import type {
 } from "../bonus-stage.js";
 import type { PositionRecord } from "../db-service.js";
 import type { AdapterApi, MeteoraPoolStats } from "../services.js";
-import type { SystemOneJudgments } from "../systemone-contract.js";
 import type { TaSignal } from "../ta-signals.js";
 import type { AgentDecision, PoolState } from "../types.js";
 import type * as Effect from "effect/Effect";
@@ -142,28 +141,6 @@ export interface LifecycleExit {
 export interface LaunchFees1h {
   readonly currentFees1hUsd: number | null;
   readonly peakFees1hUsd: number | null;
-}
-
-export interface SystemOneConsult {
-  readonly judgments: SystemOneJudgments | null;
-  readonly fromCache: boolean;
-  readonly cacheAgeMs: number | null;
-  readonly verdictId: number | null;
-}
-
-/**
- * Cached shadow consult captured for this cycle so an executed ENTER in any
- * lane (normal/runner/launch/hot) can persist a from_cache
- * consumption row and link its outcome even when the inline sizing path
- * never consumed the cache entry.
- */
-export interface SystemOneCachedConsultContext {
-  readonly judgments: SystemOneJudgments;
-  readonly cacheAgeMs: number | null;
-  readonly cacheKey: string;
-  readonly statsSource: string | null;
-  readonly feesMeasured: boolean;
-  readonly threshold: number;
 }
 
 export interface BonusStageSupportContext {

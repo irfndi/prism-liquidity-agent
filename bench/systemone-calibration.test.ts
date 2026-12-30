@@ -13,8 +13,11 @@ import {
   readSystemOneReportRows,
   type SystemOneReportVerdictRow,
 } from "../engine/systemone-report.js";
-import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
-import { createPoolSupportHelpers } from "../engine/cycle/live-pool-support.js";
+import { buildSystemOneReportKernel } from "../engine/systemone-report-kernel.js";
+import {
+  createSystemOneAdvisoryHost,
+  seedSystemOneCachedConsult,
+} from "../engine/cycle/systemone-plugin.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { SystemOneJudgments } from "../engine/systemone-contract.js";
 import { makePosition } from "./helpers.js";
@@ -338,6 +341,8 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
   });
 
   it("stamps snapshot-derived labels at close and scores a non-null Brier from the DB", async () => {
+    // The close-annotation hook is registered by the advisory plugin host.
+    createSystemOneAdvisoryHost();
     const openedAt = Date.now() - 3_600_000;
     const effect = Effect.gen(function* () {
       const db = yield* DbService;
@@ -434,9 +439,8 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
   });
 
   function fakeRuntime(db: import("../engine/services.js").DbApi) {
-    // SAFETY: createPoolSupportHelpers only builds rt.* helpers and the
-    // recordEntered path reads just config/db/the two System One maps set
-    // below; every other runtime member stays untouched by this fixture.
+    // SAFETY: the advisory host reads just config/db; every other runtime
+    // member stays untouched by this fixture.
     // oxlint-disable-next-line anti-slop/no-chained-type-assertions
     const rt = {
       config: {
@@ -448,13 +452,8 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
         systemOneStressHalveThreshold: 0.35,
       },
       db,
-      systemOneCycleEnteredPositions: new Map<
-        string,
-        { positionId: string; ladderPairId: string | null }
-      >(),
-      systemOneCycleCachedConsults: new Map(),
+      advisoryHost: createSystemOneAdvisoryHost(),
     } as unknown as LiveProgramRuntime;
-    Object.assign(rt, createPoolSupportHelpers(rt));
     return rt;
   }
 
@@ -487,14 +486,16 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
         providerAttempted: true,
       });
       const rt = fakeRuntime(db);
-      yield* rt.recordEnteredPositionForSystemOne({
+      const host = rt.advisoryHost;
+      if (host === null) throw new Error("missing advisory host");
+      yield* host.recordEnteredPosition(rt, {
         cycleId: "cycle-link",
         poolAddress: POOL,
         positionIds: ["link-pos-a"],
         ladderPairId: undefined,
         sizingVerdictId: null,
       });
-      yield* rt.recordEnteredPositionForSystemOne({
+      yield* host.recordEnteredPosition(rt, {
         cycleId: "cycle-link",
         poolAddress: POOL,
         positionIds: ["link-pos-b"],
@@ -518,7 +519,9 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
       const db = yield* DbService;
       yield* db.savePosition(makePosition({ positionId: "cache-pos", poolAddress: POOL }));
       const rt = fakeRuntime(db);
-      rt.systemOneCycleCachedConsults.set(`cycle-cache:${POOL}`, {
+      const host = rt.advisoryHost;
+      if (host === null) throw new Error("missing advisory host");
+      seedSystemOneCachedConsult(host, `cycle-cache:${POOL}`, {
         judgments: cachedJudgments,
         cacheAgeMs: 120_000,
         cacheKey: "cache-key-1",
@@ -526,7 +529,7 @@ describe("System One observed labels DB round-trip + ENTER linkage", () => {
         feesMeasured: true,
         threshold: 0.35,
       });
-      yield* rt.recordEnteredPositionForSystemOne({
+      yield* host.recordEnteredPosition(rt, {
         cycleId: "cycle-cache",
         poolAddress: POOL,
         positionIds: ["cache-pos"],

@@ -425,19 +425,31 @@ describe("consultSystemOneJudgments", () => {
   });
 });
 
-describe("systemOneStressHalvesSize (paper-only soft gate)", () => {
+describe("paper-only stress halve gate (resolveSystemOneStressHalve)", () => {
+  async function stressHalves(
+    judgments: { ok: boolean; regimeStressNoul: number | null } | null,
+    threshold: number,
+  ): Promise<boolean> {
+    const { resolveSystemOneStressHalve } = await import("../engine/cycle/systemone-runtime.js");
+    return resolveSystemOneStressHalve({
+      paperTrading: true,
+      halveEnabled: true,
+      threshold,
+      judgments,
+      fullSizeUsd: 100,
+    }).halved;
+  }
+
   it("halves on stress at/above threshold with ok:true", async () => {
-    const { systemOneStressHalvesSize } = await import("../engine/program.js");
-    expect(systemOneStressHalvesSize({ ok: true, regimeStressNoul: 0.35 }, 0.35)).toBe(true);
-    expect(systemOneStressHalvesSize({ ok: true, regimeStressNoul: 0.61 }, 0.35)).toBe(true);
+    expect(await stressHalves({ ok: true, regimeStressNoul: 0.35 }, 0.35)).toBe(true);
+    expect(await stressHalves({ ok: true, regimeStressNoul: 0.61 }, 0.35)).toBe(true);
   });
 
   it("fails open below threshold, on !ok, null, or NaN stress", async () => {
-    const { systemOneStressHalvesSize } = await import("../engine/program.js");
-    expect(systemOneStressHalvesSize({ ok: true, regimeStressNoul: 0.34 }, 0.35)).toBe(false);
-    expect(systemOneStressHalvesSize({ ok: false, regimeStressNoul: 0.9 }, 0.35)).toBe(false);
-    expect(systemOneStressHalvesSize({ ok: true, regimeStressNoul: null }, 0.35)).toBe(false);
-    expect(systemOneStressHalvesSize({ ok: true, regimeStressNoul: Number.NaN }, 0.35)).toBe(false);
-    expect(systemOneStressHalvesSize(null, 0.35)).toBe(false);
+    expect(await stressHalves({ ok: true, regimeStressNoul: 0.34 }, 0.35)).toBe(false);
+    expect(await stressHalves({ ok: false, regimeStressNoul: 0.9 }, 0.35)).toBe(false);
+    expect(await stressHalves({ ok: true, regimeStressNoul: null }, 0.35)).toBe(false);
+    expect(await stressHalves({ ok: true, regimeStressNoul: Number.NaN }, 0.35)).toBe(false);
+    expect(await stressHalves(null, 0.35)).toBe(false);
   });
 });

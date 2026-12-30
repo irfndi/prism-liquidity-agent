@@ -37,20 +37,10 @@ export function initPostCycleState(rt: LiveProgramRuntime): Effect.Effect<void, 
     // at the end of every cycle so throughput is measurable, not guessed.
     rt.sessionEntriesExecuted = 0;
     rt.sessionExitsExecuted = 0;
-    rt.systemOneGateHydration = {
-      budgetHydrated: false,
-      breakerRestored: false,
-      verdictCacheHydrated: false,
-    };
-    rt.systemOneBatchQueue = null;
+    rt.advisoryHost?.resetCycleState(rt);
     // Issue #598: no settlement_overdue arm is unpersisted at startup — the
     // startup hydration already loaded the persisted pause row.
     rt.settlementPauseWritePending = false;
-    rt.systemOneCycleEnteredPositions = new Map<
-      string,
-      { readonly positionId: string; readonly ladderPairId: string | null }
-    >();
-    rt.systemOneCycleCachedConsults = new Map();
     // ─── Periodic fee claiming ─────────────────────────────────────────────────
 
     // Negative claim-poll cache, PROGRAM-scoped (must outlive one claimAllFees

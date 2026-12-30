@@ -1,6 +1,5 @@
 /** Normal fee-harvesting ENTER lane: vetting, rotation, sizing and ENTER push. */
 
-import { feesMeasuredOf } from "../fee-known-replay.js";
 import { PositionRecord } from "../db-service.js";
 import { computeEntrySizeUsd, computeSlotAwareEntrySizeUsd } from "../entry-sizing.js";
 import { resolveCycleSolPriceUsd } from "../entry-sol-budget.js";
@@ -19,6 +18,7 @@ import {
   shouldRotate,
 } from "../market-runner.js";
 import { resolveFrameValuedBins } from "./active-band-depth.js";
+import { resolveBaselineNormalEnterSize } from "./proposal-dispatch.js";
 import { evaluateExpectedProfitGate } from "./entry-economic-gates.js";
 import { belowEnterMinTicketEffect } from "./entry-min-ticket.js";
 import { resolveRunnerSlotClaim, runnerSlotClaimFor } from "./runner-slot-claim.js";
@@ -56,13 +56,6 @@ import {
   resolveTpLadderSpread,
   tokenRiskScreeningEnabled,
 } from "./program-policy.js";
-import { resolveNormalEnterSize } from "./proposal-dispatch.js";
-import {
-  persistSystemOneVerdict,
-  stampSystemOneVerdictConsumption,
-  systemOneBreakerStateKeyForConfig,
-  systemOneGateNeedsHydration,
-} from "./systemone-runtime.js";
 import * as Effect from "effect/Effect";
 import type { SupportRangePlan } from "../support-range.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
@@ -974,135 +967,40 @@ export function runNormalLaneStage(
         // A measured zero is rejectable (zero income never covers
         // costs); only unmeasurable fees fail open.
 
-        // Paper-only SystemOne stress soft gate: halve (never veto) the normal
-        // ENTER when stress >= threshold. Expected-profit runs on the
-        // FULL size first (profit math must not see a halved size that
-        // passes costs the full size would fail); the halve applies
-        // after, floored at ENTRY_SIZE_FLOOR_USD. Flag-gated, paper
-        // only, normal lane only; fail-open on !ok/null stress. A-tune→
-        // B-validate: stress>=0.35 kept PF 3.53 vs base 1.74 (split B).
-        // Fresh re-consult when the shadow verdict came from cache: the
-        // halve is the ONLY behavioral consumer, so it alone gets
-        // today's inputs (a stress crossing inside the TTL window flips
-        // the halve exactly as a fresh shadow consult would). Fail-open:
-        // a failed re-consult keeps the cached verdict, never blocks.
-        const enterSize = yield* resolveNormalEnterSize({
-          poolAddress: frame.poolAddress,
-          pool: frame.pool,
-          metrics: frame.metrics,
-          volatilityStddev: frame.volatilityStddev,
-          netDriftBins: frame.netDriftBins,
-          recentBinCount: frame.recentBins.length,
-          fullSizeUsd: allocation.adjustedDepositUsd,
-          systemOneConsult: frame.advisory.consult,
-          systemOneJudgments: frame.advisory.judgments,
-          paidConsultAllowed: !systemOneGateNeedsHydration(
-            rt.systemOneGateHydration,
-            systemOneBreakerStateKeyForConfig(rt.config),
-          ),
-          paperTrading: rt.config.paperTrading,
-          halveEnabled: rt.config.systemOneStressHalveEnabled,
-          threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
-          systemOneConfig: rt.config,
-          datapiStats: frame.datapiStats,
-          oorState: frame.advisory.oorState,
-          rangeHalfWidthBins: frame.rangeHalfWidth,
-          cooldownActive: frame.advisory.cooldownActive,
-          recentPoolLossStreak: frame.advisory.lossStreak ?? undefined,
-          exitImpactPct: null,
-          onChainFreezeEnabled: frame.advisory.onChainFreezeEnabled,
-          reserveBudget: rt.reserveSystemOneBudget,
-          releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
-          minSizeUsd: rt.entryFloorUsd(),
-          checkExpectedProfit: (sizeUsd) =>
-            evaluateExpectedProfitGate(
-              rt,
-              frame,
-              sizeUsd,
-              undefined,
-              normalEntrySingleSidedSide !== undefined,
-              belowSpotBidAskPlan,
-            ).pipe(Effect.map((result) => result.blocked)),
-        });
-        // Only a path that actually attempted a consultation may write
-        // breaker metadata; a cache-only sizing pass did no provider I/O.
-        if (
-          enterSize !== null &&
-          (enterSize.consultedFresh || enterSize.failedRefreshJudgments !== null)
-        ) {
-          yield* rt.persistSystemOneGateStateIfReady();
-        }
+        // Paper-only System One stress soft gate lives behind the advisory
+        // plugin host (`#889`): the default-off path runs only the
+        // expected-profit gate on the FULL size. Expected-profit runs on the
+        // full size first (profit math must not see a halved size that passes
+        // costs the full size would fail); the host applies the halve after,
+        // floored at the entry floor, and owns its verdict persistence.
+        const enterSize =
+          rt.advisoryHost !== null
+            ? yield* rt.advisoryHost.resolveNormalEnter(rt, frame, {
+                fullSizeUsd: allocation.adjustedDepositUsd,
+                minSizeUsd: rt.entryFloorUsd(),
+                checkExpectedProfit: (sizeUsd) =>
+                  evaluateExpectedProfitGate(
+                    rt,
+                    frame,
+                    sizeUsd,
+                    undefined,
+                    normalEntrySingleSidedSide !== undefined,
+                    belowSpotBidAskPlan,
+                  ).pipe(Effect.map((result) => result.blocked)),
+              })
+            : yield* resolveBaselineNormalEnterSize({
+                fullSizeUsd: allocation.adjustedDepositUsd,
+                checkExpectedProfit: (sizeUsd) =>
+                  evaluateExpectedProfitGate(
+                    rt,
+                    frame,
+                    sizeUsd,
+                    undefined,
+                    normalEntrySingleSidedSide !== undefined,
+                    belowSpotBidAskPlan,
+                  ).pipe(Effect.map((result) => result.blocked)),
+              });
         if (enterSize === null) return true;
-        const systemOneThreshold = rt.config.systemOneStressHalveThreshold ?? 0.35;
-        const systemOneCacheKey = frame.advisory.cacheKey;
-        if (enterSize.failedRefreshJudgments !== null) {
-          yield* persistSystemOneVerdict(
-            {
-              db: rt.db,
-              cycleId: frame.cycleId,
-              poolAddress: frame.poolAddress,
-              statsSource: frame.pool.statsSource ?? null,
-              feesMeasured: feesMeasuredOf(frame.metrics),
-              fromCache: false,
-              cacheAgeMs: null,
-              judgments: enterSize.failedRefreshJudgments,
-              halveApplied: false,
-              threshold: systemOneThreshold,
-              cacheKey: systemOneCacheKey,
-            },
-            rt.config,
-          );
-        }
-        let sizingVerdictId: number | null = null;
-        if (enterSize.judgments !== null) {
-          if (enterSize.consultedFresh) {
-            sizingVerdictId = yield* persistSystemOneVerdict(
-              {
-                db: rt.db,
-                cycleId: frame.cycleId,
-                poolAddress: frame.poolAddress,
-                statsSource: frame.pool.statsSource ?? null,
-                feesMeasured: feesMeasuredOf(frame.metrics),
-                fromCache: false,
-                cacheAgeMs: null,
-                judgments: enterSize.judgments,
-                halveApplied: enterSize.halved,
-                threshold: systemOneThreshold,
-                cacheKey: systemOneCacheKey,
-              },
-              rt.config,
-            );
-          } else if (frame.advisory.consult.fromCache) {
-            sizingVerdictId = yield* persistSystemOneVerdict(
-              {
-                db: rt.db,
-                cycleId: frame.cycleId,
-                poolAddress: frame.poolAddress,
-                statsSource: frame.pool.statsSource ?? null,
-                feesMeasured: feesMeasuredOf(frame.metrics),
-                fromCache: true,
-                cacheAgeMs: frame.advisory.consult.cacheAgeMs,
-                judgments: enterSize.judgments,
-                halveApplied: enterSize.halved,
-                threshold: systemOneThreshold,
-              },
-              rt.config,
-            );
-          } else if (frame.advisory.consult.verdictId !== null) {
-            const consumed = yield* stampSystemOneVerdictConsumption({
-              db: rt.db,
-              verdictId: frame.advisory.consult.verdictId,
-              halveApplied: enterSize.halved,
-              stressScore: enterSize.judgments?.regimeStressNoul ?? null,
-              threshold: systemOneThreshold,
-            });
-            // Link only a row whose consumption fields actually landed;
-            // an unconfirmed update must not produce a linked row that
-            // reports halve_applied=false. ENTER itself stays fail-open.
-            sizingVerdictId = consumed ? frame.advisory.consult.verdictId : null;
-          }
-        }
-        frame.advisory.sizingVerdictIdForEnter = sizingVerdictId;
         const positionSizeUsd = enterSize.positionSizeUsd;
         // Halved sizes carry the [systemone-stress-halve] reasoning tag below —
         // no separate log branch (keeps the generator under the

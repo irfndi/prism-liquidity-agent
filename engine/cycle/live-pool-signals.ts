@@ -3,7 +3,6 @@
  * the live evaluatePool kernel.
  */
 
-import { feesMeasuredOf } from "../fee-known-replay.js";
 import { evaluateBonusStage, evaluateBonusStageSupport } from "../bonus-stage.js";
 import {
   DEFAULT_WIN_REENTRY_COOLDOWN_MS,
@@ -26,8 +25,6 @@ import {
   normalizeGeckoOhlcvToPoolPrice,
 } from "../gecko-ohlcv-service.js";
 import { failOpenPromise } from "../promise-seam.js";
-import { driftGateRejectedKernel } from "../blood-policy-kernels.js";
-import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
 import {
   evaluateSupportRangeLifecycleExit,
   parseSupportRangeEntryMeta,
@@ -37,9 +34,6 @@ import {
   supportRangeMaxWidthBins,
   supportRangeMetaKey,
 } from "../support-range.js";
-import { selectSystemOneQuestionsForPool } from "../systemone-contract.js";
-import { systemOneCachedVerdictWithAge } from "../systemone-gate.js";
-import { resolveSystemOneTarget } from "../systemone-service.js";
 import { TA_EXHAUSTION_MIN_POINTS } from "../ta-exhaustion.js";
 import { TA_SIGNAL_MIN_POINTS, assessTaSignal } from "../ta-signals.js";
 import { AgentDecision, PoolCooldown, PoolState } from "../types.js";
@@ -54,18 +48,6 @@ import {
 import { classifyExitCooldownTrigger, resolveFeeDensityPpmPerDay } from "./program-policy.js";
 import { computeCooldownArmKernel } from "./blood-exit-pipeline.js";
 import { armCooldownFailClosed } from "./cooldown-arm-fail-closed.js";
-import {
-  buildSystemOneShadowHeuristic,
-  buildSystemOneShadowState,
-  fetchSystemOneVerdict,
-  logSystemOneShadowVerdict,
-  persistSystemOneVerdict,
-  systemOneBreakerStateKeyForConfig,
-  systemOneCacheKeyForPool,
-  systemOneGateNeedsHydration,
-  systemOneShadowDisagrees,
-  systemOneShadowSkipped,
-} from "./systemone-runtime.js";
 import * as Effect from "effect/Effect";
 import type { BonusStageTimeframe, BonusStageVerdict } from "../bonus-stage.js";
 import type {
@@ -80,7 +62,6 @@ import type {
   BonusStageSupportContext,
   LifecycleExit,
   SupportRangeTaContext,
-  SystemOneConsult,
 } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
@@ -131,201 +112,6 @@ export function createPoolSignalsHelpers(
     // Launch Mode v2: launch-gated pools are managed pools once the
     // execution lane is enabled (empty set on the default path).
     rt.launchScanPools.has(frame.poolAddress);
-  // Cached adapter read (1h mint-authority TTL): on-chain freeze authority
-  // closes the Data-API-null/disabled gap for the freeze-token question scope.
-  function resolveOnChainFreezeEnabled(): Effect.Effect<boolean | null, never> {
-    return Effect.gen(function* () {
-      const [resultX, resultY] = yield* Effect.all(
-        [
-          Effect.result(rt.adapter.getMintAuthorities(frame.pool.tokenX)),
-          Effect.result(rt.adapter.getMintAuthorities(frame.pool.tokenY)),
-        ],
-        { concurrency: 2 },
-      );
-      if (resultX._tag === "Success" && resultX.success.freezeAuthority != null) return true;
-      if (resultY._tag === "Success" && resultY.success.freezeAuthority != null) return true;
-      return resultX._tag === "Success" && resultY._tag === "Success" ? false : null;
-    });
-  }
-  // Module-scope fetch (below): consult + store under one cache key so
-  // the shadow path and the ENTER-slot fresh re-consult share it.
-  function runSystemOneShadowLog(): Effect.Effect<SystemOneConsult, never> {
-    // oxlint-disable-next-line complexity -- guard/cache/fetch/persist/disagreement logging sequence.
-    return Effect.gen(function* () {
-      const target = resolveSystemOneTarget(rt.config);
-      if (
-        systemOneShadowSkipped({
-          ready: target.ready,
-          entryEligible: frame.entryEligible,
-          poolExitFired: frame.poolExitFired,
-          openPositionCount: rt.trackedPositions.size,
-          maxOpenPositions: rt.effectiveMaxOpenPositions(),
-        })
-      )
-        return frame.advisory.idleConsult;
-      frame.advisory.oorState =
-        frame.poolPositions.length === 0
-          ? null
-          : frame.poolPositions.some(
-                (p) =>
-                  frame.pool.activeBinId < p.lowerBinId || frame.pool.activeBinId > p.upperBinId,
-              )
-            ? "out_of_range"
-            : "in_range";
-      const cooldown = yield* rt.db
-        .getPoolCooldown(frame.poolAddress)
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      frame.advisory.cooldownActive = cooldown !== null && cooldown.cooldownUntil > Date.now();
-      frame.advisory.onChainFreezeEnabled = yield* resolveOnChainFreezeEnabled();
-      const state = buildSystemOneShadowState({
-        poolAddress: frame.poolAddress,
-        pool: frame.pool,
-        metrics: frame.metrics,
-        volatilityStddev: frame.volatilityStddev,
-        netDriftBins: frame.netDriftBins,
-        recentBinCount: frame.recentBins.length,
-        datapiStats: frame.datapiStats,
-        oorState: frame.advisory.oorState,
-        rangeHalfWidthBins: frame.rangeHalfWidth,
-        cooldownActive: frame.advisory.cooldownActive,
-        recentPoolLossStreak: frame.advisory.lossStreak ?? undefined,
-        exitImpactPct: null,
-        onChainFreezeEnabled: frame.advisory.onChainFreezeEnabled,
-      });
-      const questionIds = selectSystemOneQuestionsForPool(state);
-      const cacheKey = systemOneCacheKeyForPool({
-        config: rt.config,
-        pool: frame.pool,
-        metrics: frame.metrics,
-        netDriftBins: frame.netDriftBins,
-        volatilityStddev: frame.volatilityStddev,
-        oorState: frame.advisory.oorState,
-        questionIds,
-      });
-      frame.advisory.cacheKey = cacheKey;
-      const cached = systemOneCachedVerdictWithAge(
-        cacheKey,
-        Date.now(),
-        rt.config.systemOneCacheTtlMs ?? 45 * 60_000,
-        undefined,
-        rt.config.systemOneSharedCachePath,
-      );
-      if (cached !== null) {
-        rt.systemOneCycleCachedConsults.set(`${frame.cycleId}:${frame.poolAddress}`, {
-          judgments: cached.judgments,
-          cacheAgeMs: cached.ageMs,
-          cacheKey,
-          statsSource: frame.pool.statsSource ?? null,
-          feesMeasured: feesMeasuredOf(frame.metrics),
-          threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
-        });
-        return {
-          judgments: cached.judgments,
-          fromCache: true,
-          cacheAgeMs: cached.ageMs,
-          verdictId: null,
-        };
-      }
-      if (
-        systemOneGateNeedsHydration(
-          rt.systemOneGateHydration,
-          systemOneBreakerStateKeyForConfig(rt.config),
-        )
-      ) {
-        return frame.advisory.idleConsult;
-      }
-      const driftReject = yield* Effect.tryPromise(() =>
-        driftGateRejectedKernel(
-          frame.netDriftBins,
-          rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS,
-          { pool: frame.poolAddress },
-        ),
-      ).pipe(Effect.catch(() => Effect.succeed(true)));
-      const heuristic = yield* failOpenPromise(
-        "cycle.systemone-shadow-heuristic-blood",
-        () =>
-          buildSystemOneShadowHeuristic({
-            entryStrategyType: rt.config.entryStrategyType,
-            volatilityStddev: frame.volatilityStddev,
-            volatilityExitStddev: rt.config.volatilityExitStddev,
-            volatilityExitPriceBps: rt.config.volatilityExitPriceBps,
-            binStep: frame.pool.binStep,
-            netDriftBins: frame.netDriftBins,
-            driftReject,
-          }),
-        () => ({ deposit: "spot" as const, driftReject }),
-      );
-      if (rt.systemOneBatchQueue !== null) {
-        rt.systemOneBatchQueue.set(cacheKey, {
-          poolAddress: frame.poolAddress,
-          cacheKey,
-          state,
-          heuristic,
-          metrics: {
-            feeIlRatio: frame.metrics.feeIlRatio,
-            volumeAuthenticity: frame.metrics.volumeAuthenticity,
-            binUtilization: frame.metrics.binUtilization,
-          },
-          statsSource: frame.pool.statsSource ?? null,
-          feesMeasured: feesMeasuredOf(frame.metrics),
-          threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
-        });
-        return frame.advisory.idleConsult;
-      }
-      const judgments = yield* fetchSystemOneVerdict({
-        poolAddress: frame.poolAddress,
-        pool: frame.pool,
-        metrics: frame.metrics,
-        volatilityStddev: frame.volatilityStddev,
-        netDriftBins: frame.netDriftBins,
-        recentBinCount: frame.recentBins.length,
-        systemOneConfig: rt.config,
-        datapiStats: frame.datapiStats,
-        oorState: frame.advisory.oorState,
-        rangeHalfWidthBins: frame.rangeHalfWidth,
-        cooldownActive: frame.advisory.cooldownActive,
-        recentPoolLossStreak: frame.advisory.lossStreak ?? undefined,
-        exitImpactPct: null,
-        onChainFreezeEnabled: frame.advisory.onChainFreezeEnabled,
-        reserveBudget: rt.reserveSystemOneBudget,
-        releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
-      });
-      yield* rt.persistSystemOneGateStateIfReady();
-      if (judgments === null) return frame.advisory.idleConsult;
-      const verdictId = yield* persistSystemOneVerdict(
-        {
-          db: rt.db,
-          cycleId: frame.cycleId,
-          poolAddress: frame.poolAddress,
-          statsSource: frame.pool.statsSource ?? null,
-          feesMeasured: feesMeasuredOf(frame.metrics),
-          fromCache: false,
-          cacheAgeMs: null,
-          judgments,
-          halveApplied: false,
-          threshold: rt.config.systemOneStressHalveThreshold ?? 0.35,
-          cacheKey,
-        },
-        rt.config,
-      );
-      if (!judgments.ok) {
-        return { judgments, fromCache: false, cacheAgeMs: null, verdictId };
-      }
-      const disagrees = systemOneShadowDisagrees(judgments, heuristic);
-      logSystemOneShadowVerdict(frame.poolAddress, judgments, heuristic, frame.metrics, disagrees);
-      if (!disagrees) {
-        return { judgments, fromCache: false, cacheAgeMs: null, verdictId };
-      }
-      yield* rt.memory
-        .upsert({
-          category: "pattern",
-          content: `SystemOne shadow disagree ${frame.poolAddress}: systemOne-deposit=${judgments.depositPick} heuristic-deposit=${heuristic.deposit} toxic=${judgments.toxicFlowNoul} stress=${judgments.regimeStressNoul}`,
-          poolAddress: frame.poolAddress,
-        })
-        .pipe(Effect.catch(() => Effect.void));
-      return { judgments, fromCache: false, cacheAgeMs: null, verdictId };
-    });
-  }
   // TA/support OHLCV must be tokenY-per-tokenX (same orientation as
   // pool.currentPrice), not Gecko's default USD: request quote-token
   // candles and validate returned base/quote mints against the adapter
@@ -860,7 +646,10 @@ export function createPoolSignalsHelpers(
           ),
       );
     });
-  frame.advisory.runShadowLog = runSystemOneShadowLog;
+  frame.advisory.runShadowLog = () =>
+    rt.advisoryHost !== null
+      ? rt.advisoryHost.runShadowLog(rt, frame)
+      : Effect.succeed(frame.advisory.idleConsult);
   return {
     isStaleRead,
     poolHasStaleRead,

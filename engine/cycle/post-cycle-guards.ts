@@ -61,6 +61,7 @@ export function createPostCycleGuardHelpers(rt: LiveProgramRuntime): PostCycleGu
       db: rt.db,
       config: rt.config,
       poolsToScan: rt.poolsToScan,
+      advisoryNeedsLedger: rt.advisoryHost?.needsClosedLedger(rt) ?? false,
     });
   }
   // ── Regime gate: once-per-cycle herding assessment ──────────────────

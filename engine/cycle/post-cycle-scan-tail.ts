@@ -18,10 +18,6 @@ import { AgentCycle } from "../types.js";
 import { logger } from "./cycle-support.js";
 import { computeCycleUnrealizedPnl, isSafetyPauseArmed } from "./program-policy.js";
 import { postEngineStatus } from "./proposal-dispatch.js";
-import {
-  createSystemOneBatchQueue,
-  systemOneSizingConsumesFreshVerdicts,
-} from "./systemone-runtime.js";
 import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import { prefetchTrackedPositionPrices } from "./post-cycle-prefetch.js";
@@ -110,10 +106,7 @@ export function createPostCycleScanTailHelpers(rt: LiveProgramRuntime): PostCycl
       // multi-pool scans batch eligible cache misses at the scan boundary.
       // Deferred batch verdicts arrive AFTER sizing; a sizing-enabled scan
       // must consult inline per pool so the halve applies the same cycle.
-      rt.systemOneBatchQueue = createSystemOneBatchQueue(
-        rt.poolsToScan.length,
-        systemOneSizingConsumesFreshVerdicts(rt.config),
-      );
+      if (rt.advisoryHost !== null) rt.advisoryHost.beginScanCycle(rt, rt.poolsToScan.length);
       const candidatePoolAddresses = rt.poolsToScan.filter(
         (poolAddress) => !heldPoolAddresses.has(poolAddress),
       );
@@ -184,7 +177,7 @@ export function createPostCycleScanTailHelpers(rt: LiveProgramRuntime): PostCycl
       // Scan-boundary batch flush: all deterministic exits/decisions for this
       // cycle have run; one batched request covers every eligible cache miss
       // and each result is cached, persisted, and linked back to its pool.
-      yield* rt.flushSystemOneBatchQueue(cycle.cycleId);
+      if (rt.advisoryHost !== null) yield* rt.advisoryHost.flushBatch(rt, cycle.cycleId);
       // Both skip reasons are capacity, not data failures: a skipped new pool
       // leaves the core-data denominator and leads the next cycle's tail.
       cycle.poolsBudgetSkipped = cycleBudgetSkipped + rpcReserveSkipped;

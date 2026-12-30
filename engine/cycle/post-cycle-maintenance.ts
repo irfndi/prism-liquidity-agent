@@ -18,11 +18,6 @@ import { AgentCycle } from "../types.js";
 import { settleWireMeterResponses, snapshotAndResetWireBytes } from "../wire-meter.js";
 import { recordCyclePolicyAuditRows } from "./cycle-policy-audit.js";
 import { logger } from "./cycle-support.js";
-import {
-  hydrateSystemOneIfEnabled,
-  systemOneBreakerStateKeyForConfig,
-  systemOneTargetReady,
-} from "./systemone-runtime.js";
 import { randomUUID } from "crypto";
 import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
@@ -100,17 +95,11 @@ export function createPostCycleHelpers(rt: LiveProgramRuntime): PostCycleHelpers
         if (entry.scanCount < rt.scanCount - 1) rt.poolFeeAprByAddress.delete(addr);
       }
       rt.assessCycleHerding();
-      // Disabled/unready System One does no storage I/O: a scan that cannot
-      // consult must not depend on the verdict ledger or breaker metadata.
-      yield* hydrateSystemOneIfEnabled(
-        rt.db,
-        rt.systemOneGateHydration,
-        systemOneTargetReady(rt.config),
-        rt.config.systemOneCacheTtlMs ?? 45 * 60_000,
-        systemOneBreakerStateKeyForConfig(rt.config),
-      );
-      rt.systemOneCycleEnteredPositions.clear();
-      rt.systemOneCycleCachedConsults.clear();
+      // Advisory plugin state: default-off host is null (no storage I/O).
+      if (rt.advisoryHost !== null) {
+        yield* rt.advisoryHost.hydrate(rt);
+        rt.advisoryHost.clearCycleBookkeeping(rt);
+      }
       const closedLedgerForCycle = yield* rt.readClosedLedgerForCycle();
       const systemOneLossStreaks = closedLedgerForCycle.available
         ? yield* Effect.tryPromise(() =>

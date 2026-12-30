@@ -20,7 +20,7 @@ import {
   runOne,
   serializeJson,
 } from "./context.js";
-import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
+import { runPositionCloseHooks } from "./close-hooks.js";
 
 /** First EXIT event row for a position (audit-order: oldest created_at). */
 interface ExitEventDbRow {
@@ -382,7 +382,7 @@ export function createSettlementStore(
             stampFinalizedSettlementJobs(db, input);
             // Finalization re-stamps observed labels when the initial close
             // raced ahead of snapshot capture (idempotent: first stamp wins).
-            stampSystemOneObservedLabelsForPosition(db, input.positionId, input.finalizedAt);
+            runPositionCloseHooks(db, input.positionId, input.finalizedAt);
           })();
         },
         catch: (error) =>

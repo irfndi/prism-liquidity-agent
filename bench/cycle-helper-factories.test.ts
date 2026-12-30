@@ -179,7 +179,6 @@ const POOL_SUPPORT_KEYS = [
   "resolvePoolDriftMetrics",
   "resolveEntryStrategySpec",
   "resolveTailPosition",
-  "recordEnteredPositionForSystemOne",
   "processDecisionTail",
 ] as const;
 

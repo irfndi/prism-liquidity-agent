@@ -15,7 +15,6 @@ import type {
   PoolStateExitContext,
   RunnerNetBleed,
   SupportRangeTaContext,
-  SystemOneConsult,
 } from "./live-program-model.js";
 import type { SiblingGuardVerdict } from "./sibling-guard.js";
 import type { PositionRecord } from "../db-service.js";
@@ -30,7 +29,7 @@ import type { MeteoraPoolStats, RiskResult } from "../services.js";
 import type { PairRoutePool } from "../sibling-pool.js";
 import type { LaneId } from "../strategy-service.js";
 import type { SupportRangePlan } from "../support-range.js";
-import type { SystemOneJudgments } from "../systemone-contract.js";
+import type { AdvisoryConsult, AdvisoryJudgments } from "./advisory-plugin.js";
 import type { QuantizedPoolContext, QuantizedPoolFacts } from "./quantized-pool-context.js";
 import type { TaEntryDip, TaSignal } from "../ta-signals.js";
 import type {
@@ -49,14 +48,14 @@ import * as Effect from "effect/Effect";
 export interface PoolAdvisoryFrame {
   lossStreaks: ReadonlyMap<string, number> | null;
   lossStreak: number | null;
-  idleConsult: SystemOneConsult;
+  idleConsult: AdvisoryConsult;
   oorState: string | null;
   cooldownActive: boolean;
   onChainFreezeEnabled: boolean | null;
   cacheKey: string;
-  runShadowLog: () => Effect.Effect<SystemOneConsult, never>;
-  consult: SystemOneConsult;
-  judgments: SystemOneJudgments | null;
+  runShadowLog: () => Effect.Effect<AdvisoryConsult, never>;
+  consult: AdvisoryConsult;
+  judgments: AdvisoryJudgments | null;
   sizingVerdictIdForEnter: number | null;
 }
 
@@ -64,7 +63,7 @@ export interface PoolAdvisoryFrame {
 export function createPoolAdvisoryFrame(
   lossStreaks: ReadonlyMap<string, number> | null = null,
 ): PoolAdvisoryFrame {
-  const idle: SystemOneConsult = {
+  const idle: AdvisoryConsult = {
     judgments: null,
     fromCache: false,
     cacheAgeMs: null,

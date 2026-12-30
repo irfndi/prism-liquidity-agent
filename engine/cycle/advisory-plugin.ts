@@ -10,6 +10,20 @@
  */
 import type { QuantizedPoolContext } from "./quantized-pool-context.js";
 
+/** Neutral advisory judgment facts the core path may carry (no plugin types). */
+export interface AdvisoryJudgments {
+  readonly ok: boolean;
+  readonly regimeStressNoul: number | null;
+}
+
+/** Advisory consult outcome recorded on the per-pool frame. */
+export interface AdvisoryConsult {
+  readonly judgments: AdvisoryJudgments | null;
+  readonly fromCache: boolean;
+  readonly cacheAgeMs: number | null;
+  readonly verdictId: number | null;
+}
+
 export interface AdvisoryInput {
   readonly context: QuantizedPoolContext;
   /** Size the advisory is asked to adjust (micro-USD); null = no size yet. */

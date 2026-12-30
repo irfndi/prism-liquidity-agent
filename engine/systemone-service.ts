@@ -53,10 +53,7 @@ import {
 } from "./systemone-gate.js";
 import {
   chunkSystemOneQuestions,
-  defaultSystemOneModelForProvider,
   loadModelsDevCapabilities,
-  normalizeSystemOneModelId,
-  normalizeSystemOneProvider,
   resolveSystemOneModelCapabilities,
   type ModelsDevCatalog,
   type SystemOneCapabilityOverrides,
@@ -68,66 +65,19 @@ import {
 export { SYSTEMONE_DISABLED, SYSTEMONE_POOL_QUESTION_IDS } from "./systemone-contract.js";
 export type { SystemOneJudgments, SystemOnePoolState } from "./systemone-contract.js";
 
-const SYSTEMONE_DEFAULT_TIMEOUT_MS = 10_000;
-
 const TEST_ENV = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 const logger = createLogger("systemone-service");
 
-export interface SystemOneConfigLike {
-  readonly systemOneEnabled?: boolean | undefined;
-  readonly systemOneProvider?: string | undefined;
-  readonly systemOneModel?: string | undefined;
-  readonly systemOneBaseUrl?: string | undefined;
-  readonly systemOneApiKey?: string | undefined;
-  readonly geminiApiKey?: string | undefined;
-  readonly opencodeApiKey?: string | undefined;
-  readonly opencodeOrgId?: string | undefined;
-  readonly cloudflareAccountId?: string | undefined;
-  readonly cloudflareApiToken?: string | undefined;
-  readonly systemOneTimeoutMs?: number | undefined;
-  readonly systemOneModelsDevEnabled?: boolean | undefined;
-  readonly systemOneMaxQuestionsPerCall?: number | undefined;
-  readonly systemOneMaxContextTokens?: number | undefined;
-  readonly systemOneMaxCallsPerHour?: number | undefined;
-  readonly systemOneDailyBudgetUsd?: number | undefined;
-  readonly systemOneCacheTtlMs?: number | undefined;
-  readonly systemOneSharedCachePath?: string | undefined;
-}
+import {
+  isLocalBaseUrl,
+  resolveSystemOneTarget,
+  type ResolvedSystemOneTarget,
+  type SystemOneConfigLike,
+  type SystemOneEnv,
+} from "./config/advisory-settings.js";
 
-interface SystemOneEnv {
-  readonly CLOUDFLARE_ACCOUNT_ID?: string | undefined;
-  readonly CLOUDFLARE_API_TOKEN?: string | undefined;
-  readonly GEMINI_API_KEY?: string | undefined;
-  readonly OPENCODE_API_KEY?: string | undefined;
-  readonly OPENCODE_ORG_ID?: string | undefined;
-  readonly SYSTEMONE_API_KEY?: string | undefined;
-  readonly SYSTEMONE_PROVIDER?: string | undefined;
-  readonly SYSTEMONE_MODEL?: string | undefined;
-  readonly SYSTEMONE_BASE_URL?: string | undefined;
-  readonly SYSTEMONE_MODELS_DEV_ENABLED?: string | undefined;
-  readonly [key: string]: string | undefined;
-}
-
-interface ResolvedSystemOneTarget {
-  readonly enabled: boolean;
-  readonly provider: SystemOneProtocol;
-  /** Selected provider alias before protocol normalization (e.g. ollama/openrouter). */
-  readonly providerIdentity: string;
-  readonly model: string;
-  readonly baseUrl: string;
-  readonly accountId: string;
-  readonly apiToken: string;
-  readonly apiKey: string;
-  readonly opencodeOrgId: string;
-  readonly timeoutMs: number;
-  readonly missingCredentials: ReadonlyArray<string>;
-  readonly ready: boolean;
-}
-
-function trimField(configured: string | undefined, env: SystemOneEnv, envKey: string): string {
-  if (configured !== undefined) return configured.trim();
-  return (env[envKey] ?? "").trim();
-}
+export { resolveSystemOneTarget };
+export type { ResolvedSystemOneTarget, SystemOneConfigLike };
 
 function envNumberOverride(
   configured: number | undefined,
@@ -152,124 +102,6 @@ function envBoolDefault(
   if (["1", "true", "yes", "on", "y"].includes(raw)) return true;
   if (["0", "false", "no", "off", "n"].includes(raw)) return false;
   return fallback;
-}
-
-// oxlint-disable-next-line complexity -- explicit alias precedence + model-family default endpoint mapping.
-function compatDefaultBaseUrl(model: string, rawProviderHint: string): string {
-  const hint = rawProviderHint.trim().toLowerCase().replace(/_/g, "-");
-  if (hint.includes("ollama")) return "http://127.0.0.1:11434/v1/chat/completions";
-  if (hint.includes("typesafe")) return "https://api.typesafe.ai/v1/systemone";
-  if (hint.includes("openrouter")) return "https://openrouter.ai/api/v1/chat/completions";
-  const id = normalizeSystemOneModelId(model);
-  if (id === "nemotron-3.5-decision" || id.startsWith("ollama")) {
-    return "http://127.0.0.1:11434/v1/chat/completions";
-  }
-  if (id === "jev-1.14") return "https://api.typesafe.ai/v1/systemone";
-  if (
-    id === "gpt-6-luna" ||
-    id.startsWith("glide") ||
-    id.startsWith("subq") ||
-    id.startsWith("drex") ||
-    id.startsWith("perplexity")
-  ) {
-    return "https://openrouter.ai/api/v1/chat/completions";
-  }
-  return "https://api.typesafe.ai/v1/systemone";
-}
-
-function defaultBaseUrl(
-  provider: SystemOneProtocol,
-  model: string,
-  rawProviderHint: string,
-): string {
-  if (provider === "opencode-go") return "https://opencode.ai/inference/go/systemone/v1";
-  if (provider === "gemini-decisions") return "https://generativelanguage.googleapis.com";
-  if (provider === "systemone-compat") return compatDefaultBaseUrl(model, rawProviderHint);
-  return "";
-}
-
-function isLocalBaseUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
-  } catch {
-    return false;
-  }
-}
-
-// oxlint-disable-next-line complexity -- provider matrix: credentials/base-url/readiness resolution in one place.
-export function resolveSystemOneTarget(
-  config: SystemOneConfigLike,
-  env: SystemOneEnv = process.env,
-): ResolvedSystemOneTarget {
-  const rawProvider = config.systemOneProvider ?? env.SYSTEMONE_PROVIDER ?? "cloudflare-workers-ai";
-  const providerIdentity = rawProvider.trim().toLowerCase().replace(/_/g, "-");
-  const provider = normalizeSystemOneProvider(rawProvider);
-  const rawModel = trimField(config.systemOneModel, env, "SYSTEMONE_MODEL");
-  const model = rawModel === "" ? defaultSystemOneModelForProvider(provider) : rawModel;
-  const accountId =
-    config.cloudflareAccountId === undefined
-      ? (env.CLOUDFLARE_ACCOUNT_ID ?? "").trim()
-      : config.cloudflareAccountId.trim();
-  const apiToken =
-    config.cloudflareApiToken === undefined
-      ? (env.CLOUDFLARE_API_TOKEN ?? "").trim()
-      : config.cloudflareApiToken.trim();
-  const genericKey = trimField(config.systemOneApiKey, env, "SYSTEMONE_API_KEY");
-  const geminiKey =
-    config.geminiApiKey === undefined
-      ? (env.GEMINI_API_KEY ?? "").trim()
-      : config.geminiApiKey.trim();
-  const opencodeApiKey = trimField(config.opencodeApiKey, env, "OPENCODE_API_KEY");
-  const opencodeOrgId = trimField(config.opencodeOrgId, env, "OPENCODE_ORG_ID");
-  const apiKey =
-    provider === "gemini-decisions"
-      ? geminiKey || genericKey
-      : provider === "cloudflare-workers-ai"
-        ? apiToken
-        : provider === "opencode-go"
-          ? opencodeApiKey || genericKey
-          : genericKey;
-  const configuredBase = trimField(config.systemOneBaseUrl, env, "SYSTEMONE_BASE_URL");
-  const baseUrl =
-    configuredBase === "" ? defaultBaseUrl(provider, model, rawProvider) : configuredBase;
-  const timeoutMs =
-    config.systemOneTimeoutMs !== undefined &&
-    Number.isFinite(config.systemOneTimeoutMs) &&
-    config.systemOneTimeoutMs > 0
-      ? config.systemOneTimeoutMs
-      : SYSTEMONE_DEFAULT_TIMEOUT_MS;
-  const missing: string[] = [];
-  if (provider === "cloudflare-workers-ai") {
-    if (accountId === "") missing.push("CLOUDFLARE_ACCOUNT_ID");
-    if (apiToken === "") missing.push("CLOUDFLARE_API_TOKEN");
-  } else if (provider === "gemini-decisions") {
-    if (apiKey === "") missing.push("GEMINI_API_KEY");
-  } else if (provider === "opencode-go") {
-    if (apiKey === "") missing.push("OPENCODE_API_KEY");
-  } else {
-    // Readiness keys off the RESOLVED endpoint, never the model profile: a
-    // local built-in model pointed at a hosted override still needs a key.
-    const local = isLocalBaseUrl(baseUrl);
-    if (!local && apiKey === "") missing.push("SYSTEMONE_API_KEY");
-    if (baseUrl === "") missing.push("SYSTEMONE_BASE_URL");
-  }
-  const enabled = config.systemOneEnabled === true;
-  return {
-    enabled,
-    provider,
-    providerIdentity: providerIdentity === "" ? provider : providerIdentity,
-    model,
-    baseUrl,
-    accountId,
-    apiToken,
-    apiKey,
-    opencodeOrgId,
-    timeoutMs,
-    missingCredentials: missing,
-    ready: enabled && missing.length === 0,
-  };
 }
 
 function appendEndpointPath(baseUrl: string, leaf: string): string {

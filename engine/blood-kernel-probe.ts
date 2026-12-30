@@ -43,7 +43,6 @@ import { resolveNormalBelowSpotBidAskPlanKernel } from "./blood-normal-bidask-ke
 import { opsRiskGuardsKernel } from "./blood-ops-market-guards-kernels.js";
 import {
   authorizeCompanionCommandKernel,
-  buildSystemOneReportKernel,
   clampedPriorityFeeKernel,
   driftGateRejectedKernel,
   laneCapAllowsKernel,
@@ -52,6 +51,7 @@ import {
   versionPolicyBlocksActionKernel,
 } from "./blood-policy-kernels.js";
 import { evaluatePoolScoreKernel } from "./blood-pool-score-kernels.js";
+import { buildSystemOneReportKernel } from "./systemone-report-kernel.js";
 import { evaluateSettlementProbePlanKernel } from "./blood-probe-kernels.js";
 import { evaluateStatsSourceComparableKernel } from "./blood-provenance-kernels.js";
 import { adjustedRebalanceBenefitCentsKernel } from "./blood-rebalance-force-kernels.js";
