@@ -55,6 +55,11 @@ import {
   type StrategyScorecardPosition,
   type StrategyScorecardReport,
 } from "../engine/strategy-scorecard.js";
+import {
+  buildEpochAttributionReport,
+  EpochAttributionReadError,
+  renderEpochAttributionReport,
+} from "../engine/config-epoch-attribution.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -832,6 +837,7 @@ interface ForensicsCommandOptions {
   /** v0.26.0-compatible alias: `--paper-drift --paper-db <path>`. */
   readonly paperDb?: string;
   readonly liveDb?: string;
+  readonly epochAttribution?: boolean;
 }
 
 export function resolveReconcileWallet(explicit: string | undefined): string {
@@ -973,6 +979,49 @@ function printForensicsOutputs(
   );
 }
 
+const EPOCH_ATTRIBUTION_UNSUPPORTED_FLAGS: ReadonlyArray<{
+  readonly flag: string;
+  readonly isPresent: (opts: ForensicsCommandOptions, command: Command) => boolean;
+}> = [
+  { flag: "--reconcile", isPresent: (opts) => opts.reconcile === true },
+  { flag: "--strategy-scorecard", isPresent: (opts) => opts.strategyScorecard !== undefined },
+  { flag: "--paper-drift", isPresent: (opts) => opts.paperDrift !== undefined },
+  { flag: "--paper-db", isPresent: (opts) => opts.paperDb !== undefined },
+  { flag: "--window", isPresent: (opts) => opts.window !== undefined },
+  { flag: "--all", isPresent: (opts) => opts.all === true },
+  { flag: "--out", isPresent: (opts) => opts.out !== undefined },
+  { flag: "--wallet", isPresent: (opts) => opts.wallet !== undefined },
+  { flag: "--live-db", isPresent: (opts) => opts.liveDb !== undefined },
+  {
+    flag: "--top",
+    isPresent: (_opts, command) => command.getOptionValueSource("top") === "cli",
+  },
+];
+
+function unsupportedEpochAttributionFlags(
+  opts: ForensicsCommandOptions,
+  command: Command,
+): string[] {
+  return EPOCH_ATTRIBUTION_UNSUPPORTED_FLAGS.filter((entry) => entry.isPresent(opts, command)).map(
+    (entry) => entry.flag,
+  );
+}
+
+function runEpochAttributionCommand(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+  command: Command,
+): void {
+  const unsupported = unsupportedEpochAttributionFlags(opts, command);
+  if (unsupported.length > 0) {
+    throw new Error(`--epoch-attribution cannot be combined with ${unsupported.join(", ")}`);
+  }
+  const report = buildEpochAttributionReport({ kind: "sqlite", dbPath });
+  console.log(
+    opts.json === true ? JSON.stringify(report, null, 2) : renderEpochAttributionReport(report),
+  );
+}
+
 async function runReconcileCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
@@ -1102,13 +1151,21 @@ export const forensicsCommand = new Command("forensics")
   )
   .option("--paper-db <path>", "Paper/shadow SQLite database path (alias for --paper-drift <path>)")
   .option("--live-db <path>", "Live SQLite database path (defaults to --db with --paper-drift)")
-  // oxlint-disable-next-line complexity -- subcommand dispatch across four output modes.
-  .action(async (opts: ForensicsCommandOptions) => {
+  .option(
+    "--epoch-attribution",
+    "Read-only deploy/config epoch attribution over the config_history and deploy_epoch journals",
+  )
+  // oxlint-disable-next-line complexity -- subcommand dispatch across five output modes.
+  .action(async (opts: ForensicsCommandOptions, command: Command) => {
     const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
     const parsedWindow = opts.window === undefined ? Number.NaN : Number(opts.window);
     const parsedTop = Number(opts.top);
     const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
     try {
+      if (opts.epochAttribution === true) {
+        runEpochAttributionCommand(opts, dbPath, command);
+        return;
+      }
       if (opts.strategyScorecard !== undefined) {
         runStrategyScorecardCommand(opts, dbPath, parsedWindow);
         return;
@@ -1139,7 +1196,13 @@ export const forensicsCommand = new Command("forensics")
         opts.json === true,
       );
     } catch (error) {
-      console.error(`forensics failed: ${error instanceof Error ? error.message : String(error)}`);
-      process.exitCode = opts.reconcile === true ? 2 : 1;
+      const message =
+        error instanceof EpochAttributionReadError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      console.error(`forensics failed: ${message}`);
+      process.exitCode = opts.reconcile === true && opts.epochAttribution !== true ? 2 : 1;
     }
   });
