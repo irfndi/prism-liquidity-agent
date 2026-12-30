@@ -1117,8 +1117,10 @@ describe("Companion v1 API and SSE", () => {
   it("exposes the Blood kernel shadow soak counters on /v1/capabilities", async () => {
     const previousWorkerFlag = process.env.PRISM_BLOOD_KERNEL_WORKER;
     const previousShadowFlag = process.env.PRISM_BLOOD_KERNEL_SHADOW;
+    const previousSupervisorFlag = process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR;
     delete process.env.PRISM_BLOOD_KERNEL_WORKER;
     delete process.env.PRISM_BLOOD_KERNEL_SHADOW;
+    delete process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR;
     resetBloodKernelShadowStats();
     try {
       await withServer(readModel(), async (base) => {
@@ -1137,6 +1139,11 @@ describe("Companion v1 API and SSE", () => {
             lastMismatchAt: string | null;
             p95LatencyMs: number;
             latencySamples: number;
+            supervisorEnabled: boolean;
+            correlationId: string | null;
+            circuitOpen: boolean;
+            rejectedPending: number;
+            sidecarRssKb: number | null;
           };
         };
         expect(body.bloodKernel).toBeDefined();
@@ -1148,6 +1155,11 @@ describe("Companion v1 API and SSE", () => {
           fallbacks: 0,
           lastMismatchFamily: null,
           lastMismatchAt: null,
+          supervisorEnabled: false,
+          correlationId: null,
+          circuitOpen: false,
+          rejectedPending: 0,
+          sidecarRssKb: null,
         });
         expect(body.bloodKernel?.p95LatencyMs).toBeGreaterThanOrEqual(0);
         expect(body.bloodKernel?.latencySamples).toBeGreaterThanOrEqual(0);
@@ -1157,6 +1169,43 @@ describe("Companion v1 API and SSE", () => {
       else process.env.PRISM_BLOOD_KERNEL_WORKER = previousWorkerFlag;
       if (previousShadowFlag === undefined) delete process.env.PRISM_BLOOD_KERNEL_SHADOW;
       else process.env.PRISM_BLOOD_KERNEL_SHADOW = previousShadowFlag;
+      if (previousSupervisorFlag === undefined) delete process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR;
+      else process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR = previousSupervisorFlag;
+    }
+  });
+
+  it("reports the Blood sidecar supervisor as enabled, with null telemetry until it runs", async () => {
+    const previousSupervisorFlag = process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR;
+    process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR = "1";
+    resetBloodKernelShadowStats();
+    try {
+      await withServer(readModel(), async (base) => {
+        const response = await fetchJson(base, "/v1/capabilities");
+        expect(response.status).toBe(200);
+        // SAFETY: the server builds this body from the frozen capabilities contract asserted above.
+        const body = (await response.json()) as {
+          bloodKernel?: {
+            supervisorEnabled: boolean;
+            correlationId: string | null;
+            circuitOpen: boolean;
+            restarts: number;
+            rejectedPending: number;
+            sidecarRssKb: number | null;
+          };
+        };
+        expect(body.bloodKernel).toBeDefined();
+        expect(body.bloodKernel).toMatchObject({
+          supervisorEnabled: true,
+          correlationId: null,
+          circuitOpen: false,
+          restarts: 0,
+          rejectedPending: 0,
+          sidecarRssKb: null,
+        });
+      });
+    } finally {
+      if (previousSupervisorFlag === undefined) delete process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR;
+      else process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR = previousSupervisorFlag;
     }
   });
 

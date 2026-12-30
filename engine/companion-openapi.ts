@@ -316,6 +316,11 @@ const schemas = {
           "latencySamples",
           "loggedMismatches",
           "suppressedMismatches",
+          "supervisorEnabled",
+          "correlationId",
+          "circuitOpen",
+          "rejectedPending",
+          "sidecarRssKb",
           "families",
         ],
         properties: {
@@ -331,6 +336,11 @@ const schemas = {
           latencySamples: { type: "integer", minimum: 0 },
           loggedMismatches: { type: "integer", minimum: 0 },
           suppressedMismatches: { type: "integer", minimum: 0 },
+          supervisorEnabled: { type: "boolean" },
+          correlationId: { type: ["string", "null"] },
+          circuitOpen: { type: "boolean" },
+          rejectedPending: { type: "integer", minimum: 0 },
+          sidecarRssKb: { type: ["integer", "null"], minimum: 0 },
           families: {
             type: "object",
             description:
