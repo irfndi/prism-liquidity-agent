@@ -18,7 +18,7 @@
 import { classifyPoolStockExposure, type PoolStockExposure } from "./stock-lookalike.js";
 import { isUsEquityMarketOpen } from "./market-hours.js";
 import { isValidSolanaPublicKey } from "./solana-public-key.js";
-import type { StatsSource } from "./types.js";
+import type { StatsProvenance } from "./types.js";
 
 export type RwaIssuer = "backed-xstocks" | "ondo" | "operator";
 export type RwaAssetClass = "equity" | "etf" | "treasury" | "commodity";
@@ -108,7 +108,7 @@ export function parseRwaMintsAllowlist(raw: string): RwaMintAllowlistParse {
 export type RwaSessionPosture = "off-hours-only" | "market-hours-only" | "always";
 
 export interface RwaPoolStats {
-  readonly statsSource?: StatsSource | "unknown" | null | undefined;
+  readonly statsSource?: StatsProvenance | null | undefined;
   readonly tvlUsd?: number | null | undefined;
   readonly fees24hUsd?: number | null | undefined;
 }
@@ -138,12 +138,21 @@ export type RwaPaperEligibilityReason =
   | "market-hours-closed"
   | "market-hours-open";
 
-export interface RwaPaperEligibilityVerdict {
-  readonly eligible: boolean;
-  readonly reason: RwaPaperEligibilityReason;
-  readonly classification: RwaPoolVerdict;
-  readonly feeAprPct: number | null;
-}
+export type RwaPaperEligibilityRejectionReason = Exclude<RwaPaperEligibilityReason, "eligible">;
+
+export type RwaPaperEligibilityVerdict =
+  | {
+      readonly eligible: true;
+      readonly reason: "eligible";
+      readonly classification: RwaVerifiedVerdict;
+      readonly feeAprPct: number;
+    }
+  | {
+      readonly eligible: false;
+      readonly reason: RwaPaperEligibilityRejectionReason;
+      readonly classification: RwaPoolVerdict;
+      readonly feeAprPct: number | null;
+    };
 
 /** Narrow-Spot paper lane defaults (#576): quiet-market thesis. */
 export const RWA_PAPER_DEFAULT_MIN_TVL_USD = 50_000;
@@ -180,8 +189,18 @@ function nonEmptyMint(mint: string | null | undefined): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
+function isValidStructuredMint(value: string): boolean {
+  // Structured entries can come from operator JSON/TOML, so verify the
+  // runtime value is a string before validating it as a Solana public key.
+  return (
+    Object.prototype.toString.call(value) === "[object String]" && isValidSolanaPublicKey(value)
+  );
+}
+
 function findEntry(entries: ReadonlyArray<RwaAssetEntry>, mint: string): RwaAssetEntry | null {
+  if (!isValidSolanaPublicKey(mint)) return null;
   for (const entry of entries) {
+    if (!isValidStructuredMint(entry.mint)) continue;
     if (entry.mint === mint) return entry;
   }
   return null;
@@ -202,7 +221,7 @@ function operatorDefaultEntry(mint: string, symbol: string | null | undefined): 
 }
 
 function resolveVerifiedLeg(input: RwaPoolInput, view: LegView): MatchedLeg | null {
-  if (view.mint === null) return null;
+  if (view.mint === null || !isValidSolanaPublicKey(view.mint)) return null;
   const registry = input.registry ?? RWA_BUILTIN_REGISTRY;
   const registryEntry = findEntry(registry, view.mint);
   if (registryEntry !== null) {
@@ -237,13 +256,16 @@ function isMatchedLeg(candidate: MatchedLeg | null): candidate is MatchedLeg {
 
 function detectLookalike(
   input: RwaPoolInput,
+  views: ReadonlyArray<LegView>,
   verified: ReadonlyArray<MatchedLeg>,
 ): PoolStockExposure {
   const officialMints = new Set<string>();
   for (const matched of verified) officialMints.add(matched.mint);
+  const mintForLeg = (leg: RwaMatchedLeg): string | null =>
+    views.find((view) => view.leg === leg)?.mint ?? null;
   return classifyPoolStockExposure({
-    tokenXMint: input.tokenXMint,
-    tokenYMint: input.tokenYMint,
+    tokenXMint: mintForLeg("x"),
+    tokenYMint: mintForLeg("y"),
     tokenXSymbol: input.tokenXSymbol,
     tokenYSymbol: input.tokenYSymbol,
     rwaMints: officialMints,
@@ -262,7 +284,8 @@ function verifiedVerdict(
     matchedLegs: matched.map((item) => item.leg),
     matchedMints: matched.map((item) => item.mint),
     entries,
-    requiresUsEquityHours: entries.some((entry) => entry.requiresUsEquityHours),
+    requiresUsEquityHours:
+      entries.length === 0 || entries.some((entry) => entry.requiresUsEquityHours !== false),
     lookalikeLeg: exposure.lookalikeLeg,
     lookalikeSymbol: exposure.lookalikeSymbol,
     matchedTicker: first?.underlyingTicker ?? exposure.matchedTicker ?? null,
@@ -275,10 +298,9 @@ function verifiedVerdict(
  * allowlist); a ticker match alone classifies as `stock-lookalike`.
  */
 export function classifyRwaPool(input: RwaPoolInput): RwaPoolVerdict {
-  const verified = legViews(input)
-    .map((view) => resolveVerifiedLeg(input, view))
-    .filter(isMatchedLeg);
-  const exposure = detectLookalike(input, verified);
+  const views = legViews(input);
+  const verified = views.map((view) => resolveVerifiedLeg(input, view)).filter(isMatchedLeg);
+  const exposure = detectLookalike(input, views, verified);
   if (verified.length > 0) return verifiedVerdict(verified, exposure);
   if (exposure.isStockLookalike) {
     return {
@@ -342,6 +364,10 @@ function validateBuffer(buffer: number | undefined): number | null {
   return resolved;
 }
 
+function isValidSessionPosture(posture: string): posture is RwaSessionPosture {
+  return posture === "off-hours-only" || posture === "market-hours-only" || posture === "always";
+}
+
 function evaluateSession(
   requiresUsEquityHours: boolean,
   nowMs: number | null | undefined,
@@ -351,6 +377,7 @@ function evaluateSession(
   if (!isValidTimestamp(nowMs)) return "invalid-timestamp";
   const resolvedBuffer = validateBuffer(buffer);
   if (resolvedBuffer === null) return "invalid-session-config";
+  if (!isValidSessionPosture(posture)) return "invalid-session-config";
   if (!requiresUsEquityHours || posture === "always") return "allowed";
   const marketOpen = isUsEquityMarketOpen(nowMs, resolvedBuffer);
   if (posture === "off-hours-only") return marketOpen ? "market-hours-open" : "allowed";
@@ -360,7 +387,7 @@ function evaluateSession(
 
 function rejected(
   classification: RwaPoolVerdict,
-  reason: RwaPaperEligibilityReason,
+  reason: RwaPaperEligibilityRejectionReason,
   feeAprPct: number | null = null,
 ): RwaPaperEligibilityVerdict {
   return { eligible: false, reason, classification, feeAprPct };

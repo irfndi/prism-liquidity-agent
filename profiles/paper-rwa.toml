@@ -1,7 +1,9 @@
 # prism-config-version: 2
 # paper-rwa — PAPER-ONLY RWA / tokenized-equity narrow-Spot lane
 # (Issue #576 Slice 1). Thesis: tokenized equities / pre-IPO pools on a quiet
-# market (narrow Spot, off-hours guard on), never ticker-only impersonators.
+# market (narrow Spot), never ticker-only impersonators. The RWA market-hours
+# guard below is enabled: off-hours ENTERs are blocked and open positions are
+# flagged for EXIT while the US equity session is closed.
 #
 # PAPER-ONLY BY CONSTRUCTION: PAPER_TRADING=true is pinned here, the profile
 # filename is paper-*, and prism config profile refuses paper-* profiles on a

@@ -142,17 +142,24 @@ describe("transport pacer", () => {
   });
 
   it("does not slow a healthy stream below the interval", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(0);
     const pacer = createTransportPacer({ readIntervalMs: () => 20, slot: { nextRpcStartAt: 0 } });
-    const started = Date.now();
-    for (let i = 0; i < 3; i += 1) {
-      await pacer.reserve();
-    }
+    const dispatchedAt: number[] = [];
+    const dispatch = (): Promise<void> =>
+      pacer.reserve().then(() => {
+        dispatchedAt.push(Date.now());
+      });
+    const pending = Promise.all([dispatch(), dispatch(), dispatch()]);
+    await vi.advanceTimersByTimeAsync(40);
+    await pending;
     // Three back-to-back reservations cost two intervals, not three: the first
-    // slot is available immediately. The bound rejects doubled spacing (~80 ms)
-    // while leaving the correct ~40 ms a 30 ms margin under CI load.
-    const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(2 * 20 - 5);
-    expect(elapsed).toBeLessThan(2 * 20 + 30);
+    // slot is available immediately. Fake timers make the spacing exact and
+    // remove CI wall-clock jitter from the upper bound.
+    expect(dispatchedAt).toHaveLength(3);
+    expect(dispatchedAt[0]).toBe(0);
+    expect(dispatchedAt[1]).toBe(20);
+    expect(dispatchedAt[2]).toBe(40);
   });
 
   it("is inert when pacing is disabled (interval 0)", async () => {

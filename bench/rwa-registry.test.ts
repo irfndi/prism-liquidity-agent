@@ -38,6 +38,7 @@ import {
   type RwaAssetEntry,
   type RwaPoolInput,
   type RwaPoolStats,
+  type RwaSessionPosture,
 } from "../engine/rwa-registry.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -216,6 +217,74 @@ describe("classifyRwaPool (mint provenance first, ticker imitation second)", () 
     if (verdict.kind !== "verified-rwa") throw new Error("expected verified-rwa");
     expect(verdict.requiresUsEquityHours).toBe(false);
   });
+
+  it("fails closed when requiresUsEquityHours is omitted or non-boolean", () => {
+    for (const value of [undefined, null, "false", 0]) {
+      // SAFETY: simulates an operator-supplied JSON/TOML entry whose runtime field shape is untrusted.
+      const entry = JSON.parse(
+        JSON.stringify({ ...xstockEntry(TEST_MINT_A), requiresUsEquityHours: value }),
+      ) as RwaAssetEntry;
+      const verdict = classifyRwaPool({
+        tokenXMint: TEST_MINT_A,
+        tokenYMint: USDC_MINT,
+        tokenXSymbol: "TSLAx",
+        tokenYSymbol: "USDC",
+        rwaAssets: [entry],
+      });
+      expect(verdict.kind, String(value)).toBe("verified-rwa");
+      if (verdict.kind !== "verified-rwa") throw new Error("expected verified-rwa");
+      expect(verdict.requiresUsEquityHours, String(value)).toBe(true);
+    }
+  });
+
+  it("requires US-equity hours when matched entries mix true and false", () => {
+    const verdict = classifyRwaPool({
+      tokenXMint: TEST_MINT_A,
+      tokenYMint: TEST_MINT_B,
+      tokenXSymbol: "TSLAx",
+      tokenYSymbol: "OUSG",
+      rwaAssets: [
+        xstockEntry(TEST_MINT_A, { requiresUsEquityHours: true }),
+        xstockEntry(TEST_MINT_B, {
+          symbol: "OUSG",
+          underlyingTicker: "OUSG",
+          issuer: "ondo",
+          assetClass: "treasury",
+          requiresUsEquityHours: false,
+        }),
+      ],
+    });
+    expect(verdict.kind).toBe("verified-rwa");
+    if (verdict.kind !== "verified-rwa") throw new Error("expected verified-rwa");
+    expect(verdict.requiresUsEquityHours).toBe(true);
+  });
+
+  it("never matches malformed structured or pool-leg mints", () => {
+    const invalidEntry = xstockEntry("not-a-valid-mint");
+    for (const entries of [{ rwaAssets: [invalidEntry] }, { registry: [invalidEntry] }] as const) {
+      const verdict = classifyRwaPool({
+        tokenXMint: "not-a-valid-mint",
+        tokenYMint: USDC_MINT,
+        tokenXSymbol: "TSLAx",
+        tokenYSymbol: "USDC",
+        ...entries,
+      });
+      expect(verdict.kind).toBe("stock-lookalike");
+    }
+  });
+
+  it("uses the same normalized mint for provenance and lookalike classification", () => {
+    const verdict = classifyRwaPool({
+      tokenXMint: ` ${TEST_MINT_A} `,
+      tokenYMint: USDC_MINT,
+      tokenXSymbol: "TSLAx",
+      tokenYSymbol: "USDC",
+      rwaMints: new Set([TEST_MINT_A]),
+    });
+    expect(verdict.kind).toBe("verified-rwa");
+    if (verdict.kind !== "verified-rwa") throw new Error("expected verified-rwa");
+    expect(verdict.lookalikeLeg).toBeNull();
+  });
 });
 
 describe("evaluateRwaPaperEligibility (narrow-Spot paper lane thesis)", () => {
@@ -331,6 +400,44 @@ describe("evaluateRwaPaperEligibility (narrow-Spot paper lane thesis)", () => {
     expect(
       evaluateRwaPaperEligibility({ pool, stats: datapiStats(), nowMs: Number.NaN }).reason,
     ).toBe("invalid-timestamp");
+    // A corrupt runtime posture fails closed even for a 24/7 asset.
+    // SAFETY: simulates a corrupt runtime posture string that bypasses the TS union.
+    const corruptPosture = JSON.parse(JSON.stringify("weekend-only")) as RwaSessionPosture;
+    const badPosture = evaluateRwaPaperEligibility({
+      pool,
+      stats: datapiStats(),
+      nowMs: CLOSED_WEEKEND_NOW,
+      sessionPosture: corruptPosture,
+    });
+    expect(badPosture.eligible).toBe(false);
+    expect(badPosture.reason).toBe("invalid-session-config");
+  });
+
+  it("fails closed with US-equity hours when requiresUsEquityHours is missing from structured input", () => {
+    // SAFETY: simulates an operator-supplied JSON/TOML entry with the field omitted.
+    const entry = JSON.parse(
+      JSON.stringify({ ...xstockEntry(TEST_MINT_A), requiresUsEquityHours: undefined }),
+    ) as RwaAssetEntry;
+    const pool: RwaPoolInput = {
+      tokenXMint: TEST_MINT_A,
+      tokenYMint: USDC_MINT,
+      tokenXSymbol: "TSLAx",
+      tokenYSymbol: "USDC",
+      rwaAssets: [entry],
+    };
+    const open = evaluateRwaPaperEligibility({
+      pool,
+      stats: datapiStats(),
+      nowMs: OPEN_NOW,
+    });
+    expect(open.eligible).toBe(false);
+    expect(open.reason).toBe("market-hours-open");
+    const closed = evaluateRwaPaperEligibility({
+      pool,
+      stats: datapiStats(),
+      nowMs: CLOSED_WEEKEND_NOW,
+    });
+    expect(closed.eligible).toBe(true);
   });
 
   it("always rejects stock-lookalike and non-rwa pools", () => {

@@ -583,6 +583,12 @@ export function isScanCycleCompleteLine(args: ReadonlyArray<unknown>): boolean {
   return typeof line === "string" && line.endsWith("Scan cycle complete");
 }
 
+const DEFAULT_PROGRAM_CYCLE_FALLBACK_MS = 10_000;
+// A caller's short sleep budget is a floor for the wait-for-signal fallback, not
+// a hard cap: under coverage/parallel load a real cycle can take several
+// seconds, and returning on an early fallback hands the test a partial cycle.
+const MIN_PROGRAM_CYCLE_FALLBACK_MS = 10_000;
+
 /**
  * Run the scan `program` until it finishes the requested number of scan
  * cycles (observed through its "Scan cycle complete" log line), then interrupt
@@ -593,7 +599,10 @@ export function runProgramCycle<R, E>(
   programEffect: Effect.Effect<void, E, R>,
   options: RunProgramCycleOptions = {},
 ): Effect.Effect<void, E, R> {
-  const fallbackMs = options.fallbackMs ?? 2_000;
+  const fallbackMs = Math.max(
+    options.fallbackMs ?? DEFAULT_PROGRAM_CYCLE_FALLBACK_MS,
+    MIN_PROGRAM_CYCLE_FALLBACK_MS,
+  );
   const targetCycles = options.cycles ?? 1;
   const settleMs = options.settleMs ?? 25;
 

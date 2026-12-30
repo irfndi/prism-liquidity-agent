@@ -11,7 +11,7 @@ import * as fc from "fast-check";
 import {
   flattenConfigToml,
   flattenLegacyConfigYaml,
-  parseConfigTomlText,
+  parseConfigTomlTextTs,
 } from "../engine/config-toml.js";
 
 const SEED = 424242;
@@ -41,12 +41,16 @@ function expectWellFormedLayer(layer: {
 }
 
 describe("property/fuzz: config-toml parsing never throws and stays warn-consistent", () => {
-  it("parseConfigTomlText never throws on arbitrary input and fails open consistently", async () => {
+  it("parseConfigTomlTextTs never throws on arbitrary input and fails open consistently", async () => {
+    // Fuzz the pure TS parser/flattener directly: the Blood-primary wrapper
+    // spawns a frame process per call (its parity is covered by
+    // bench/config-document.test.ts), which turns 500 fuzz parses into
+    // minutes of process spawning on CI.
     await fc.assert(
       fc.property(fc.string({ maxLength: 250 }), (text) => {
-        const first = parseConfigTomlText(text);
+        const first = parseConfigTomlTextTs(text);
         expectWellFormedLayer(first);
-        const second = parseConfigTomlText(text);
+        const second = parseConfigTomlTextTs(text);
         expect([...second.values.entries()]).toEqual([...first.values.entries()]);
         expect(second.warnings).toEqual(first.warnings);
       }),
