@@ -84,6 +84,7 @@ import { executePaper } from "./paper-execution.js";
 import { classifyExitCooldownTrigger, shouldPaperExitGoLive } from "./program-policy.js";
 import { estimatePositionValue, quoteAdjustedHodlUsd } from "./position-mark.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { capitalMinTicketUsd, effectiveMaxOpenPositions } from "./runtime-capital.js";
 
 /**
  * Per-runtime loss-cap breach observations for the opt-in confirmation
@@ -934,8 +935,8 @@ function dispatchWatchdogPaperExit(
       ladderEnabled: false,
       ladderTightMult: rt.config.ladderTightMult ?? 0.6,
       ladderWideMult: rt.config.ladderWideMult ?? 1.6,
-      paperLadderMinLegUsd: rt.capitalMinTicketUsd(),
-      maxOpenPositions: rt.effectiveMaxOpenPositions(),
+      paperLadderMinLegUsd: capitalMinTicketUsd(rt),
+      maxOpenPositions: effectiveMaxOpenPositions(rt),
       maxPositionsPerPool: rt.config.maxPositionsPerPool,
       poolStateFresh: true,
       ...rt.runnerDispatchDeps(decision.poolAddress),

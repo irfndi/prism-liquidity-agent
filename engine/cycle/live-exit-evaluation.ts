@@ -130,6 +130,7 @@ import type {
   PoolStateExitContext,
 } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { launchPositionMaxSizeUsdFor } from "./runtime-capital.js";
 
 /** Wall-clock confirmation window label for the trailing-stop EXIT reasoning. */
 function trailingStopWindowLabel(config: {
@@ -691,7 +692,7 @@ export function createExitEvaluationHelpers(
         walletUsd: cashUsd,
         sizePct: rt.config.launchRunnerScaleInSizePct ?? 0.25,
         poolCapUsd,
-        maxTopUpUsd: await rt.launchPositionMaxSizeUsdFor(portfolioValueUsd),
+        maxTopUpUsd: await launchPositionMaxSizeUsdFor(rt, portfolioValueUsd),
       });
     }
 

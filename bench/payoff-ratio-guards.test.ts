@@ -327,7 +327,6 @@ function makeGateStub(options: {
   const rt = asOwner<LiveProgramRuntime>({
     config,
     resolveEmpiricalTimeInRangePct: () => 1,
-    expectedProfitMinNetUsdFor: () => ({ value: 0 }),
     audit: {
       recordDecision: (row: unknown) =>
         Effect.sync(() => {

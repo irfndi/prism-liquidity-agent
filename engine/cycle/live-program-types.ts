@@ -5,7 +5,6 @@
  */
 
 import type { DailyBaselineSeedContributions, DailyEquityBaseline } from "../autonomous-runtime.js";
-import type { CapitalPolicy } from "../capital-policy.js";
 import type { AppConfig } from "../config-service.js";
 import type { AdvisoryConsult } from "./advisory-plugin.js";
 import type { AutonomousExecutionContext } from "./execution-context.js";
@@ -166,7 +165,6 @@ export interface LiveProgramRuntime {
    *  SOL_GAS_RESERVE_LAMPORTS. */
   solGasReserveLamports: bigint;
   solWrapBufferLamports: bigint;
-  entryFloorUsd: () => number;
   /** AX-DERIVE: the inputs the per-position derivations share for this cycle. */
   derivedMoney: {
     costs: import("../hold-policy.js").CloseCostKnobs;
@@ -176,48 +174,6 @@ export interface LiveProgramRuntime {
   };
   /** The cycle's `[derived-money]` audit row snapshot. */
   derivedMoneySnapshot: import("../derived-money-path.js").DerivedMoneySnapshot;
-  /** Recompute + publish the snapshot (called at cycle start and when the SOL
-   *  price lands). */
-  refreshDerivedMoney: () => Effect.Effect<void, never>;
-  /** The holding period the expected-profit gate prices fees over. */
-  derivedHoldingDays: () => number;
-  /**
-   * AX-CAP: the cycle's derived capital policy for `equityUsd` (memoized per
-   * equity value, so one derivation serves every pool in a cycle). Returns
-   * `"off"` when the percentages are unset and `"refused"` on degenerate
-   * input, so callers fall back to their static value via `??`.
-   */
-  capitalPolicyFor: (equityUsd: number) => CapitalPolicy;
-  /** The policy for the CURRENT cycle equity (cash ledger + open marks). */
-  capitalPolicyForCycle: () => CapitalPolicy;
-  /**
-   * The derived minimum ticket for the current cycle (0 when the policy is off),
-   * for call sites that need the floor without threading equity through.
-   */
-  capitalMinTicketUsd: () => number;
-  /**
-   * Effective position cap: the derived `maxPositions` when the policy is
-   * live, else the static `MAX_OPEN_POSITIONS`. This — not the raw config
-   * value — is what every slot gate must read.
-   */
-  effectiveMaxOpenPositions: () => number;
-  /** AX-DERIVE: the ENTER minimum expected net for a candidate of this size —
-   *  one modeled round trip, floored by EXPECTED_PROFIT_MIN_NET_USD. */
-  expectedProfitMinNetUsdFor: (input: {
-    readonly sizeUsd: number;
-    readonly holdingDays: number;
-  }) => import("../derived-money-path.js").DerivedNumber;
-  minEntrySizeUsdFor: (equityUsd: number) => number;
-  maxEntrySizeUsdFor: (equityUsd: number) => Promise<number>;
-  /** Global ENTER percentage ceiling (`MAX_ENTRY_SIZE_PCT`) for this equity, or
-   *  `undefined` while a DERIVED capital policy owns per-position sizing. */
-  percentageEntryCeilingPctFor: (equityUsd: number) => number | undefined;
-  /** Equity the capital accessors measure against: cash ledger + open marks. */
-  currentEquityUsd: () => number;
-  /** AX-CAP stage 2: lane ceilings (launch / runner), each equity-scaled when
-   *  its percentage knob is set and never above the ticket ceiling. */
-  launchPositionMaxSizeUsdFor: (equityUsd: number) => Promise<number>;
-  runnerMaxSizeUsdFor: (equityUsd: number) => Promise<number>;
   adapter: import("../services.js").AdapterApi;
   executionWalletAddress: string | null;
   autonomousExecution: AutonomousExecutionContext | null;

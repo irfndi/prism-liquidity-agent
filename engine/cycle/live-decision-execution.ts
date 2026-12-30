@@ -54,6 +54,7 @@ import * as Effect from "effect/Effect";
 import type { RiskResult } from "../services.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { capitalPolicyFor, effectiveMaxOpenPositions } from "./runtime-capital.js";
 
 interface ExitImpactExceededView {
   readonly impactPct: number | null;
@@ -349,8 +350,8 @@ export function createDecisionExecutionHelpers(
               ladderTightMult: rt.config.ladderTightMult ?? 0.6,
               ladderWideMult: rt.config.ladderWideMult ?? 1.6,
               paperLadderMinLegUsd:
-                rt.capitalPolicyFor(frame.portfolioValueUsd).minTicketUsd ?? undefined,
-              maxOpenPositions: rt.effectiveMaxOpenPositions(),
+                capitalPolicyFor(rt, frame.portfolioValueUsd).minTicketUsd ?? undefined,
+              maxOpenPositions: effectiveMaxOpenPositions(rt),
               maxPositionsPerPool: rt.config.maxPositionsPerPool,
               poolStateFresh: frame.poolStateFresh,
               ...rt.runnerDispatchDeps(decision.poolAddress),

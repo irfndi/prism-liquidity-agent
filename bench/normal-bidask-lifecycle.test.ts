@@ -571,7 +571,7 @@ function gateStub(minNetValue: number) {
     feeCaptureHarvestCostUsd: 0.01,
     feeCaptureConversionCostPct: 0.05,
     harvestTxCostUsdEst: 0.001,
-    expectedProfitMinNetUsd: 0,
+    expectedProfitMinNetUsd: minNetValue,
     expectedProfitMinRiskRewardRatio: 0,
     singleSidedMaxPositionLossPct: 0.6,
     maxPositionLossPct: 0.35,
@@ -584,11 +584,6 @@ function gateStub(minNetValue: number) {
   const rt = asOwner<LiveProgramRuntime>({
     config,
     resolveEmpiricalTimeInRangePct: () => 1,
-    expectedProfitMinNetUsdFor: () => ({
-      value: minNetValue,
-      binding: "static-floor",
-      detail: "test",
-    }),
     audit: { recordDecision: () => Effect.void },
   });
   // SAFETY: the frame carries every pool/metrics input the gate reads; the

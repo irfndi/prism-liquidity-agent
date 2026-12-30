@@ -35,6 +35,12 @@ import * as Effect from "effect/Effect";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
+  effectiveMaxOpenPositions,
+  launchPositionMaxSizeUsdFor,
+  percentageEntryCeilingPctFor,
+  runnerMaxSizeUsdFor,
+} from "./runtime-capital.js";
+import {
   capLaunchSizeToActiveDepth,
   capitalTicketCeilingUsd,
   consultTokenRisksFailOpen,
@@ -98,7 +104,7 @@ export function runLaunchLaneStage(
           poolTvlUsd: frame.pool.tvlUsd,
           maxSizeUsd: yield* failOpenPromise(
             "cycle.launch-lane-cap-blood",
-            () => rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
+            () => launchPositionMaxSizeUsdFor(rt, frame.portfolioValueUsd),
             () => rt.config.launchPositionMaxSizeUsd ?? 100,
           ),
           portfolioValueUsd: frame.portfolioValueUsd,
@@ -241,7 +247,7 @@ export function runLaunchLaneStage(
     if (!isLaunchPool) return Effect.succeed(false);
     return Effect.gen(function* () {
       const totalOpenPositions = rt.trackedPositions.size;
-      const portfolioFull = totalOpenPositions >= rt.effectiveMaxOpenPositions();
+      const portfolioFull = totalOpenPositions >= effectiveMaxOpenPositions(rt);
       // [launch-drift-gate] a launch/runner candidate that is itself
       // a sustained decliner is rejected with an explicit audit row —
       // the same drift floor the normal lane enforces, applied to the
@@ -319,7 +325,7 @@ export function runLaunchLaneStage(
         // with the uncapped normal entry sizing.
         const launchBlockReason = launchCapFull
           ? `${openLaunchPositions} launch positions >= cap ${launchMaxOpenPositions}`
-          : `portfolio full ${totalOpenPositions}/${rt.effectiveMaxOpenPositions()}`;
+          : `portfolio full ${totalOpenPositions}/${effectiveMaxOpenPositions(rt)}`;
         yield* rt.audit
           .recordDecision({
             timestamp: Date.now(),
@@ -403,7 +409,7 @@ export function runLaunchLaneStage(
         poolTvlUsd: frame.pool.tvlUsd,
         maxSizeUsd: yield* failOpenPromise(
           "cycle.launch-lane-cap-blood",
-          () => rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
+          () => launchPositionMaxSizeUsdFor(rt, frame.portfolioValueUsd),
           () => rt.config.launchPositionMaxSizeUsd ?? 100,
         ),
         walletFraction: rt.config.entrySizeWalletFraction,
@@ -426,7 +432,7 @@ export function runLaunchLaneStage(
         return Effect.gen(function* () {
           const capUsd = yield* failOpenPromise(
             "cycle.runner-lane-cap-blood",
-            () => rt.runnerMaxSizeUsdFor(frame.portfolioValueUsd),
+            () => runnerMaxSizeUsdFor(rt, frame.portfolioValueUsd),
             () => rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25,
           );
           const mintCap = applyMintAuthorityRunnerCap(
@@ -501,7 +507,7 @@ export function runLaunchLaneStage(
           portfolioValueUsd: frame.portfolioValueUsd,
           openPositions: frame.openPositions,
           maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
-          maxOpenPositions: rt.effectiveMaxOpenPositions(),
+          maxOpenPositions: effectiveMaxOpenPositions(rt),
           poolAddress: frame.poolAddress,
           maxPositionsPerPool: rt.config.maxPositionsPerPool,
         };
@@ -559,7 +565,7 @@ export function runLaunchLaneStage(
           // funded, and net yield per dollar falls with size (the harvest
           // cost is fixed). Clamping first keeps the floor evaluated
           // against the size that is actually deployed.
-          const launchCeilingPct = rt.percentageEntryCeilingPctFor(frame.portfolioValueUsd);
+          const launchCeilingPct = percentageEntryCeilingPctFor(rt, frame.portfolioValueUsd);
           const launchSizeCappedUsd = yield* failOpenPromise(
             "launch.percentage-ceiling-blood",
             () =>

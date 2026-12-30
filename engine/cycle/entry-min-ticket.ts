@@ -23,17 +23,21 @@ import { failOpenPromise } from "../promise-seam.js";
 import * as Effect from "effect/Effect";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { capitalPolicyFor, entryFloorUsd } from "./runtime-capital.js";
 
-type MinTicketRuntime = Pick<LiveProgramRuntime, "config" | "entryFloorUsd" | "capitalPolicyFor">;
+type MinTicketRuntime = Pick<
+  LiveProgramRuntime,
+  "config" | "entrySolPriceUsd" | "liveCycleSolPriceUsd"
+>;
 type MinTicketFrame = Pick<LivePoolFrame, "portfolioValueUsd" | "poolAddress">;
 
 function minTicketInputFor(rt: MinTicketRuntime, frame: MinTicketFrame): MinTicketFloorInput {
   return {
-    entrySizeFloorUsd: rt.entryFloorUsd(),
+    entrySizeFloorUsd: entryFloorUsd(rt),
     minEntrySizeUsd: rt.config.minEntrySizeUsd,
     minEntrySizePct: rt.config.minEntrySizePct,
     equityUsd: frame.portfolioValueUsd,
-    extraFloorUsd: rt.capitalPolicyFor(frame.portfolioValueUsd).minTicketUsd,
+    extraFloorUsd: capitalPolicyFor(rt, frame.portfolioValueUsd).minTicketUsd,
   };
 }
 

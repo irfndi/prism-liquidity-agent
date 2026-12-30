@@ -36,6 +36,7 @@ import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import { computePositionNetDailyPct } from "./program-policy.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { expectedProfitMinNetUsdFor } from "./runtime-capital.js";
 
 export type EntryEconomicGateResult =
   | { readonly blocked: false }
@@ -467,7 +468,7 @@ export function evaluateExpectedProfitGate(
       timeInRangePct: expectedTimeInRangePct,
       activeBinShare,
     });
-    const derivedMinNetUsd = rt.expectedProfitMinNetUsdFor({
+    const derivedMinNetUsd = expectedProfitMinNetUsdFor(rt, {
       sizeUsd: positionSizeUsd,
       holdingDays,
     });

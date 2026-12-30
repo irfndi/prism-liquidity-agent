@@ -21,6 +21,7 @@ import { createPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.
 import { createPostCycleHelpers } from "../engine/cycle/post-cycle-maintenance.js";
 import { createScanUniverseHelpers } from "../engine/cycle/scan-universe.js";
 import { createStartupHelpers } from "../engine/cycle/startup-and-hydration.js";
+import { entryFloorUsd } from "../engine/cycle/runtime-capital.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { PositionRecord } from "../engine/db-service.js";
@@ -183,22 +184,8 @@ const POOL_SUPPORT_KEYS = [
 ] as const;
 
 const STARTUP_KEYS = [
-  "entryFloorUsd",
   "derivedMoney",
   "derivedMoneySnapshot",
-  "refreshDerivedMoney",
-  "derivedHoldingDays",
-  "expectedProfitMinNetUsdFor",
-  "capitalPolicyFor",
-  "currentEquityUsd",
-  "capitalPolicyForCycle",
-  "effectiveMaxOpenPositions",
-  "capitalMinTicketUsd",
-  "minEntrySizeUsdFor",
-  "maxEntrySizeUsdFor",
-  "percentageEntryCeilingPctFor",
-  "launchPositionMaxSizeUsdFor",
-  "runnerMaxSizeUsdFor",
   "handleShutdownSignal",
   "onSigint",
   "onSigterm",
@@ -518,7 +505,7 @@ describe("cycle helper factories (#889 slice 4)", () => {
     expect(helpers.derivedMoney).toBeTypeOf("object");
     expect(helpers.derivedMoneySnapshot).toBeTypeOf("object");
     Object.assign(rt, helpers);
-    expect(rt.entryFloorUsd()).toBe(42);
+    expect(entryFloorUsd(rt)).toBe(42);
     expect(rt.todayIso()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 });

@@ -17,6 +17,7 @@ import { CAPITAL_POLICY_AUDIT_POOL, formatCapitalPolicyAuditRow } from "../capit
 import { createLogger } from "../logger.js";
 import * as Effect from "effect/Effect";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { capitalPolicyForCycle } from "./runtime-capital.js";
 import {
   noteSentinelAuditRowWritten,
   sentinelAuditSignature,
@@ -30,7 +31,7 @@ export function recordCapitalPolicyAuditRow(
   cycleId: string,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
-    const row = formatCapitalPolicyAuditRow(rt.capitalPolicyForCycle());
+    const row = formatCapitalPolicyAuditRow(capitalPolicyForCycle(rt));
     logger.info(row, { cycleId });
     const nowMs = Date.now();
     const signature = sentinelAuditSignature(cycleId, row);

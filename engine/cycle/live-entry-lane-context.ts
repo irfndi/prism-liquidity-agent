@@ -18,6 +18,7 @@ import { logger } from "./cycle-support.js";
 import * as Effect from "effect/Effect";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { capitalPolicyFor } from "./runtime-capital.js";
 
 /**
  * Token-risk consult for the ENTER gates that fails OPEN on transport failure.
@@ -45,7 +46,7 @@ export function consultTokenRisksFailOpen(
 
 /** AX-CAP: the derived per-position ticket as an ENTER ceiling (infinity when off). */
 export function capitalTicketCeilingUsd(rt: LiveProgramRuntime, equityUsd: number): number {
-  return rt.capitalPolicyFor(equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY;
+  return capitalPolicyFor(rt, equityUsd).ticketUsd ?? Number.POSITIVE_INFINITY;
 }
 
 export interface NormalRotationPlan {
