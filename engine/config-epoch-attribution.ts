@@ -1,0 +1,895 @@
+/**
+ * Persistent non-secret `config_epoch` journal (key-by-key config diffs) and a
+ * read-only epoch attribution report over deploy epochs, config epochs, closed
+ * positions and EXIT audit rows.
+ *
+ * Every stored key is filtered through a secret-safe key pattern and every
+ * value is redacted as a config value before hashing or persistence, so
+ * credentials can never land in the SQLite `metadata` table. Attribution is
+ * diagnostic only: it never drives trading and never fabricates a $0 PnL for
+ * an unpriced (`realized_pnl_usd IS NULL`) close.
+ */
+import { createHash } from "node:crypto";
+import { Database } from "bun:sqlite";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { buildNonSecretConfigSnapshot } from "./bug-bundle.js";
+import { loadConfigTomlValues, redactConfigValue } from "./config-toml.js";
+import type { DbApi } from "./contracts/db.js";
+import {
+  DEPLOY_EPOCH_METADATA_PREFIX,
+  parseDeployEpochMarker,
+  type DeployEpochMarker,
+} from "./deploy-epochs.js";
+import { exitReasonTag } from "./exit-reason.js";
+import { getPrismConfigDir } from "./paths.js";
+import { getCurrentVersion } from "./version.js";
+
+const CONFIG_EPOCH_METADATA_PREFIX = "config_epoch:";
+const CONFIG_EPOCH_MAX_RECORDS = 200;
+
+/**
+ * Defense-in-depth key filter: any key that could carry a credential, URL or
+ * wallet material is stripped before hashing, diffing or persistence even when
+ * a caller passes an unfiltered snapshot.
+ */
+const FORBIDDEN_CONFIG_KEY_PATTERN = /KEY|TOKEN|SECRET|URL|ENDPOINT|PASSWORD|PRIVATE|WALLET|RPC/i;
+
+const EPOCH_ATTRIBUTION_NOTE =
+  "diagnostic only — closed positions are attributed to the deploy/config epoch active at CLOSE time (half-open [startedAtMs, nextStartedAtMs)); realized_pnl_usd NULL closes count as unpriced and are never zero-filled; feeRetentionPct = 100 * netPnlUsd / grossFeesUsd and is null when gross fees are zero or there are no priced closes";
+
+export interface ConfigKeyChange {
+  readonly key: string;
+  readonly before: string | null;
+  readonly after: string | null;
+}
+
+export interface ConfigEpochDiff {
+  readonly configHash: string;
+  readonly changedKeys: ReadonlyArray<string>;
+  readonly diff: ReadonlyArray<ConfigKeyChange>;
+  readonly snapshot: Readonly<Record<string, string>>;
+}
+
+export interface ConfigEpochRecord {
+  readonly epochId: string;
+  readonly configHash: string;
+  readonly parentEpochId: string | null;
+  readonly startedAtMs: number;
+  readonly changedKeys: ReadonlyArray<string>;
+  readonly diff: ReadonlyArray<ConfigKeyChange>;
+  readonly prismVersion: string;
+  readonly snapshot: Readonly<Record<string, string>>;
+}
+
+const ConfigKeyChangeSchema = Schema.Struct({
+  key: Schema.String,
+  before: Schema.NullOr(Schema.String),
+  after: Schema.NullOr(Schema.String),
+});
+
+const ConfigEpochRecordJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    epochId: Schema.String,
+    configHash: Schema.String,
+    parentEpochId: Schema.NullOr(Schema.String),
+    startedAtMs: Schema.Number,
+    changedKeys: Schema.Array(Schema.String),
+    diff: Schema.Array(ConfigKeyChangeSchema),
+    prismVersion: Schema.String,
+    snapshot: Schema.Record(Schema.String, Schema.String),
+  }),
+);
+
+function sanitizeConfigSnapshot(snapshot: Readonly<Record<string, string>>) {
+  const clean: Record<string, string> = {};
+  for (const key of Object.keys(snapshot).sort()) {
+    if (FORBIDDEN_CONFIG_KEY_PATTERN.test(key)) continue;
+    const value = snapshot[key];
+    if (value === undefined) continue;
+    clean[key] = redactConfigValue(key, value);
+  }
+  return clean;
+}
+
+function configSnapshotHash(snapshot: Readonly<Record<string, string>>): string {
+  const canonical = Object.keys(snapshot)
+    .sort()
+    .map((key) => [key, snapshot[key] ?? ""] as const);
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
+function diffConfigSnapshots(
+  previous: Readonly<Record<string, string>>,
+  next: Readonly<Record<string, string>>,
+): ConfigKeyChange[] {
+  const keys = [...new Set([...Object.keys(previous), ...Object.keys(next)])].sort();
+  const changes: ConfigKeyChange[] = [];
+  for (const key of keys) {
+    const before = previous[key] ?? null;
+    const after = next[key] ?? null;
+    if (before === after) continue;
+    changes.push({ key, before, after });
+  }
+  return changes;
+}
+
+/**
+ * Secret-safe deterministic snapshot diff: forbidden keys are stripped, values
+ * are redacted, keys are sorted, and the SHA-256 hash is computed over the
+ * canonical sorted [key, value] pairs.
+ */
+export function computeConfigEpochDiff(
+  previous: Readonly<Record<string, string>>,
+  current: Readonly<Record<string, string>>,
+): ConfigEpochDiff {
+  const previousClean = sanitizeConfigSnapshot(previous);
+  const currentClean = sanitizeConfigSnapshot(current);
+  const diff = diffConfigSnapshots(previousClean, currentClean);
+  return {
+    configHash: configSnapshotHash(currentClean),
+    changedKeys: diff.map((change) => change.key),
+    diff,
+    snapshot: currentClean,
+  };
+}
+
+/** Decode one persisted `config_epoch:*` metadata row (null on malformed JSON). */
+function parseConfigEpochRecord(raw: string): ConfigEpochRecord | null {
+  try {
+    const parsed = Schema.decodeUnknownSync(ConfigEpochRecordJsonSchema)(raw);
+    const snapshot = sanitizeConfigSnapshot(parsed.snapshot);
+    const diff = parsed.diff
+      .filter((change) => !FORBIDDEN_CONFIG_KEY_PATTERN.test(change.key))
+      .map((change) => ({ key: change.key, before: change.before, after: change.after }));
+    return {
+      epochId: parsed.epochId,
+      configHash: parsed.configHash,
+      parentEpochId: parsed.parentEpochId,
+      startedAtMs: parsed.startedAtMs,
+      changedKeys: diff.map((change) => change.key),
+      diff,
+      prismVersion: parsed.prismVersion,
+      snapshot,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sortConfigEpochs(records: ConfigEpochRecord[]): ConfigEpochRecord[] {
+  return records.sort((left, right) =>
+    left.startedAtMs === right.startedAtMs
+      ? left.epochId.localeCompare(right.epochId)
+      : left.startedAtMs - right.startedAtMs,
+  );
+}
+
+/** Recorded config epochs, oldest first. Fail-open to an empty list. */
+export function readConfigEpochs(
+  db: Pick<DbApi, "getMetadataByPrefix">,
+): Effect.Effect<ReadonlyArray<ConfigEpochRecord>, never> {
+  return db.getMetadataByPrefix(CONFIG_EPOCH_METADATA_PREFIX).pipe(
+    Effect.map((rows) => {
+      const records: ConfigEpochRecord[] = [];
+      for (const raw of rows.values()) {
+        const parsed = parseConfigEpochRecord(raw);
+        if (parsed !== null) records.push(parsed);
+      }
+      return sortConfigEpochs(records);
+    }),
+    Effect.catch(() => Effect.succeed<ReadonlyArray<ConfigEpochRecord>>([])),
+  );
+}
+
+function currentNonSecretConfigSnapshot(): Record<string, string> {
+  let tomlValues: Record<string, string> = {};
+  try {
+    tomlValues = Object.fromEntries(loadConfigTomlValues(getPrismConfigDir()).values);
+  } catch {
+    tomlValues = {};
+  }
+  return buildNonSecretConfigSnapshot([process.env, tomlValues]);
+}
+
+function pruneConfigEpochs(
+  db: Pick<DbApi, "deleteMetadata">,
+  records: ReadonlyArray<ConfigEpochRecord>,
+): Effect.Effect<void, never> {
+  if (records.length <= CONFIG_EPOCH_MAX_RECORDS) return Effect.void;
+  const excess = records.length - CONFIG_EPOCH_MAX_RECORDS;
+  return Effect.forEach(
+    records.slice(0, excess),
+    (record) =>
+      db
+        .deleteMetadata(`${CONFIG_EPOCH_METADATA_PREFIX}${record.epochId}`)
+        .pipe(Effect.catch(() => Effect.void)),
+    { discard: true },
+  );
+}
+
+export interface RecordConfigEpochInput {
+  readonly db: Pick<DbApi, "getMetadataByPrefix" | "setMetadata" | "deleteMetadata">;
+  readonly snapshot?: Readonly<Record<string, string>> | undefined;
+  readonly prismVersion?: string | undefined;
+  readonly now?: number | undefined;
+}
+
+function buildConfigEpochRecord(input: {
+  readonly latest: ConfigEpochRecord | null;
+  readonly diff: ConfigEpochDiff;
+  readonly now: number;
+  readonly prismVersion: string;
+}): ConfigEpochRecord {
+  return {
+    epochId: `${input.now}-${input.diff.configHash.slice(0, 8)}`,
+    configHash: input.diff.configHash,
+    parentEpochId: input.latest?.epochId ?? null,
+    startedAtMs: input.now,
+    changedKeys: input.diff.changedKeys,
+    diff: input.diff.diff,
+    prismVersion: input.prismVersion,
+    snapshot: input.diff.snapshot,
+  };
+}
+
+/**
+ * Write a `config_epoch:<startedAtMs>-<shortHash>` metadata record only when
+ * the non-secret config hash changed vs the latest persisted record. Identical
+ * restarts write nothing; a metadata failure fails open to null.
+ */
+export function recordConfigEpoch(
+  input: RecordConfigEpochInput,
+): Effect.Effect<ConfigEpochRecord | null, never> {
+  return Effect.gen(function* () {
+    const existing = yield* readConfigEpochs(input.db);
+    const latest = existing.at(-1) ?? null;
+    const currentSnapshot = input.snapshot ?? currentNonSecretConfigSnapshot();
+    const diff = computeConfigEpochDiff(latest?.snapshot ?? {}, currentSnapshot);
+    if (latest !== null && latest.configHash === diff.configHash) return null;
+    const record = buildConfigEpochRecord({
+      latest,
+      diff,
+      now: input.now ?? Date.now(),
+      prismVersion: input.prismVersion ?? getCurrentVersion(),
+    });
+    yield* input.db.setMetadata(
+      `${CONFIG_EPOCH_METADATA_PREFIX}${record.epochId}`,
+      JSON.stringify(record),
+    );
+    yield* pruneConfigEpochs(input.db, [...existing, record]);
+    return record;
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
+}
+
+// ─── Read-only epoch attribution ────────────────────────────────────────────
+
+export interface EpochAttributionPositionRow {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly openedAtMs: number;
+  readonly closedAtMs: number | null;
+  readonly realizedPnlUsd: number | null;
+  readonly cumulativeFeesClaimedUsd: number;
+}
+
+export interface EpochAttributionAuditRow {
+  readonly positionId: string | null;
+  readonly action: string;
+  readonly reasoning: string;
+  readonly timestamp: number;
+  readonly executed: boolean;
+}
+
+export interface ExitTagBreakdownEntry {
+  readonly tag: string;
+  readonly count: number;
+  readonly wins: number;
+  readonly netPnlUsd: number | null;
+  readonly feesUsd: number;
+}
+
+export interface RepeatLoserPoolEntry {
+  readonly poolAddress: string;
+  readonly losingCloses: number;
+  readonly closedCount: number;
+  readonly netPnlUsd: number;
+  readonly losingPnlUsd: number;
+  readonly feesUsd: number;
+}
+
+export interface EpochAttributionMetrics {
+  readonly closedCount: number;
+  readonly pricedCount: number;
+  readonly unpricedCount: number;
+  readonly wins: number;
+  readonly winRatePct: number | null;
+  readonly netPnlUsd: number | null;
+  readonly grossFeesUsd: number;
+  readonly priceIlDragUsd: number | null;
+  readonly feeRetentionPct: number | null;
+  readonly exitTagBreakdown: ReadonlyArray<ExitTagBreakdownEntry>;
+  readonly repeatLoserPools: ReadonlyArray<RepeatLoserPoolEntry>;
+}
+
+export interface DeployEpochAttribution extends EpochAttributionMetrics {
+  readonly epochId: string;
+  readonly epochIndex: number;
+  readonly prismVersion: string;
+  readonly gitSha: string | null;
+  readonly bundleSha: string | null;
+  readonly startedAtMs: number;
+  readonly endedAtMs: number | null;
+}
+
+export interface ConfigEpochAttribution extends EpochAttributionMetrics {
+  readonly epochId: string;
+  readonly epochIndex: number;
+  readonly prismVersion: string;
+  readonly parentEpochId: string | null;
+  readonly configHash: string;
+  readonly startedAtMs: number;
+  readonly endedAtMs: number | null;
+  readonly changedKeys: ReadonlyArray<string>;
+  readonly diff: ReadonlyArray<ConfigKeyChange>;
+}
+
+export interface EpochAttributionReport {
+  readonly generatedAtMs: number;
+  readonly deployEpochs: ReadonlyArray<DeployEpochAttribution>;
+  readonly configEpochs: ReadonlyArray<ConfigEpochAttribution>;
+  readonly note: string;
+}
+
+export interface EpochAttributionRowsInput {
+  readonly deployEpochs: ReadonlyArray<DeployEpochMarker>;
+  readonly configEpochs: ReadonlyArray<ConfigEpochRecord>;
+  readonly positions: ReadonlyArray<EpochAttributionPositionRow>;
+  readonly auditRows: ReadonlyArray<EpochAttributionAuditRow>;
+  readonly generatedAtMs?: number | undefined;
+}
+
+export interface EpochAttributionSqliteInput {
+  readonly dbPath: string;
+  readonly generatedAtMs?: number | undefined;
+}
+
+export type EpochAttributionInput = EpochAttributionRowsInput | EpochAttributionSqliteInput;
+
+interface ClosedPositionRow {
+  readonly positionId: string;
+  readonly poolAddress: string;
+  readonly closedAtMs: number;
+  readonly realizedPnlUsd: number | null;
+  readonly feesUsd: number;
+}
+
+interface TagAccumulator {
+  count: number;
+  wins: number;
+  netPnlUsd: number | null;
+  feesUsd: number;
+}
+
+interface PoolAccumulator {
+  closedCount: number;
+  losingCloses: number;
+  netPnlUsd: number;
+  losingPnlUsd: number;
+  feesUsd: number;
+}
+
+interface EpochAccumulator {
+  closedCount: number;
+  pricedCount: number;
+  wins: number;
+  netPnlUsd: number | null;
+  grossFeesUsd: number;
+  readonly tags: Map<string, TagAccumulator>;
+  readonly pools: Map<string, PoolAccumulator>;
+}
+
+function finiteNumberOrNull(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) ? value : null;
+}
+
+function finiteNumberOrZero(value: number | null | undefined): number {
+  return value !== null && value !== undefined && Number.isFinite(value) ? value : 0;
+}
+
+function toClosedPositions(
+  positions: ReadonlyArray<EpochAttributionPositionRow>,
+): ClosedPositionRow[] {
+  const closed: ClosedPositionRow[] = [];
+  for (const position of positions) {
+    if (position.closedAtMs === null || !Number.isFinite(position.closedAtMs)) continue;
+    closed.push({
+      positionId: position.positionId,
+      poolAddress: position.poolAddress,
+      closedAtMs: position.closedAtMs,
+      realizedPnlUsd: finiteNumberOrNull(position.realizedPnlUsd),
+      feesUsd: finiteNumberOrZero(position.cumulativeFeesClaimedUsd),
+    });
+  }
+  return closed;
+}
+
+interface ExitTagCandidate {
+  readonly tag: string;
+  readonly executed: boolean;
+  readonly timestamp: number;
+}
+
+function shouldReplaceExitTag(current: ExitTagCandidate, next: EpochAttributionAuditRow): boolean {
+  if (current.executed !== next.executed) return next.executed;
+  return next.timestamp >= current.timestamp;
+}
+
+function buildExitTagIndex(
+  auditRows: ReadonlyArray<EpochAttributionAuditRow>,
+): ReadonlyMap<string, string> {
+  const selected = new Map<string, ExitTagCandidate>();
+  for (const row of auditRows) {
+    if (row.action !== "EXIT") continue;
+    if (row.positionId === null || row.positionId.length === 0) continue;
+    const current = selected.get(row.positionId);
+    if (current !== undefined && !shouldReplaceExitTag(current, row)) continue;
+    selected.set(row.positionId, {
+      tag: exitReasonTag(row.reasoning),
+      executed: row.executed,
+      timestamp: row.timestamp,
+    });
+  }
+  const tags = new Map<string, string>();
+  for (const [positionId, candidate] of selected) tags.set(positionId, candidate.tag);
+  return tags;
+}
+
+function emptyEpochAccumulator(): EpochAccumulator {
+  return {
+    closedCount: 0,
+    pricedCount: 0,
+    wins: 0,
+    netPnlUsd: null,
+    grossFeesUsd: 0,
+    tags: new Map(),
+    pools: new Map(),
+  };
+}
+
+function tagAccumulatorFor(acc: EpochAccumulator, tag: string): TagAccumulator {
+  const existing = acc.tags.get(tag);
+  if (existing !== undefined) return existing;
+  const created: TagAccumulator = { count: 0, wins: 0, netPnlUsd: null, feesUsd: 0 };
+  acc.tags.set(tag, created);
+  return created;
+}
+
+function poolAccumulatorFor(acc: EpochAccumulator, poolAddress: string): PoolAccumulator {
+  const existing = acc.pools.get(poolAddress);
+  if (existing !== undefined) return existing;
+  const created: PoolAccumulator = {
+    closedCount: 0,
+    losingCloses: 0,
+    netPnlUsd: 0,
+    losingPnlUsd: 0,
+    feesUsd: 0,
+  };
+  acc.pools.set(poolAddress, created);
+  return created;
+}
+
+function accumulateClosedPosition(
+  acc: EpochAccumulator,
+  position: ClosedPositionRow,
+  tagIndex: ReadonlyMap<string, string>,
+): void {
+  acc.closedCount += 1;
+  const tag = tagIndex.get(position.positionId) ?? "unknown";
+  const tagAcc = tagAccumulatorFor(acc, tag);
+  tagAcc.count += 1;
+  const poolAcc = poolAccumulatorFor(acc, position.poolAddress);
+  poolAcc.closedCount += 1;
+  const pnl = position.realizedPnlUsd;
+  if (pnl === null) return;
+  acc.pricedCount += 1;
+  acc.netPnlUsd = (acc.netPnlUsd ?? 0) + pnl;
+  acc.grossFeesUsd += position.feesUsd;
+  if (pnl > 0) {
+    acc.wins += 1;
+    tagAcc.wins += 1;
+  }
+  tagAcc.netPnlUsd = (tagAcc.netPnlUsd ?? 0) + pnl;
+  tagAcc.feesUsd += position.feesUsd;
+  poolAcc.netPnlUsd += pnl;
+  poolAcc.feesUsd += position.feesUsd;
+  if (pnl < 0) {
+    poolAcc.losingCloses += 1;
+    poolAcc.losingPnlUsd += pnl;
+  }
+}
+
+function exitTagBreakdownOf(acc: EpochAccumulator): ExitTagBreakdownEntry[] {
+  return [...acc.tags.entries()]
+    .map(([tag, entry]) => ({
+      tag,
+      count: entry.count,
+      wins: entry.wins,
+      netPnlUsd: entry.netPnlUsd,
+      feesUsd: entry.feesUsd,
+    }))
+    .sort((left, right) =>
+      left.count === right.count ? left.tag.localeCompare(right.tag) : right.count - left.count,
+    );
+}
+
+function repeatLoserPoolsOf(acc: EpochAccumulator): RepeatLoserPoolEntry[] {
+  return [...acc.pools.entries()]
+    .filter(([, entry]) => entry.losingCloses >= 2)
+    .map(([poolAddress, entry]) => ({
+      poolAddress,
+      losingCloses: entry.losingCloses,
+      closedCount: entry.closedCount,
+      netPnlUsd: entry.netPnlUsd,
+      losingPnlUsd: entry.losingPnlUsd,
+      feesUsd: entry.feesUsd,
+    }))
+    .sort((left, right) =>
+      left.netPnlUsd === right.netPnlUsd
+        ? left.poolAddress.localeCompare(right.poolAddress)
+        : left.netPnlUsd - right.netPnlUsd,
+    );
+}
+
+function metricsOf(acc: EpochAccumulator): EpochAttributionMetrics {
+  const netPnlUsd = acc.netPnlUsd;
+  const hasPriced = acc.pricedCount > 0;
+  const priceIlDragUsd = netPnlUsd === null ? null : netPnlUsd - acc.grossFeesUsd;
+  const feeRetentionPct =
+    !hasPriced || netPnlUsd === null || acc.grossFeesUsd <= 0
+      ? null
+      : (100 * netPnlUsd) / acc.grossFeesUsd;
+  return {
+    closedCount: acc.closedCount,
+    pricedCount: acc.pricedCount,
+    unpricedCount: acc.closedCount - acc.pricedCount,
+    wins: acc.wins,
+    winRatePct: hasPriced ? (acc.wins / acc.pricedCount) * 100 : null,
+    netPnlUsd,
+    grossFeesUsd: acc.grossFeesUsd,
+    priceIlDragUsd,
+    feeRetentionPct,
+    exitTagBreakdown: exitTagBreakdownOf(acc),
+    repeatLoserPools: repeatLoserPoolsOf(acc),
+  };
+}
+
+function closedInWindow(closedAtMs: number, startMs: number, endMs: number | null): boolean {
+  if (closedAtMs < startMs) return false;
+  return endMs === null || closedAtMs < endMs;
+}
+
+function aggregateWindow(
+  positions: ReadonlyArray<ClosedPositionRow>,
+  tagIndex: ReadonlyMap<string, string>,
+  startMs: number,
+  endMs: number | null,
+): EpochAttributionMetrics {
+  const acc = emptyEpochAccumulator();
+  for (const position of positions) {
+    if (!closedInWindow(position.closedAtMs, startMs, endMs)) continue;
+    accumulateClosedPosition(acc, position, tagIndex);
+  }
+  return metricsOf(acc);
+}
+
+function attributeDeployEpochs(
+  markers: ReadonlyArray<DeployEpochMarker>,
+  positions: ReadonlyArray<ClosedPositionRow>,
+  tagIndex: ReadonlyMap<string, string>,
+): DeployEpochAttribution[] {
+  const sorted = [...markers].sort((left, right) =>
+    left.startedAtMs === right.startedAtMs
+      ? left.epochId.localeCompare(right.epochId)
+      : left.startedAtMs - right.startedAtMs,
+  );
+  return sorted.map((marker, index) => {
+    const endMs = sorted[index + 1]?.startedAtMs ?? null;
+    return {
+      epochId: marker.epochId,
+      epochIndex: index + 1,
+      prismVersion: marker.prismVersion,
+      gitSha: marker.gitSha,
+      bundleSha: marker.bundleSha,
+      startedAtMs: marker.startedAtMs,
+      endedAtMs: endMs,
+      ...aggregateWindow(positions, tagIndex, marker.startedAtMs, endMs),
+    };
+  });
+}
+
+function attributeConfigEpochs(
+  records: ReadonlyArray<ConfigEpochRecord>,
+  positions: ReadonlyArray<ClosedPositionRow>,
+  tagIndex: ReadonlyMap<string, string>,
+): ConfigEpochAttribution[] {
+  const sorted = sortConfigEpochs([...records]);
+  return sorted.map((record, index) => {
+    const endMs = sorted[index + 1]?.startedAtMs ?? null;
+    return {
+      epochId: record.epochId,
+      epochIndex: index + 1,
+      prismVersion: record.prismVersion,
+      parentEpochId: record.parentEpochId,
+      configHash: record.configHash,
+      startedAtMs: record.startedAtMs,
+      endedAtMs: endMs,
+      changedKeys: record.changedKeys,
+      diff: record.diff,
+      ...aggregateWindow(positions, tagIndex, record.startedAtMs, endMs),
+    };
+  });
+}
+
+function tableExists(db: Database, table: string): boolean {
+  // SAFETY: sqlite_master rows carry the projected integer `present` column.
+  const row = db
+    .query("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { present?: number } | null;
+  return row?.present === 1;
+}
+
+function hasColumn(db: Database, table: string, column: string): boolean {
+  // SAFETY: PRAGMA table_info rows always carry a `name` TEXT column.
+  const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return rows.some((row) => row.name === column);
+}
+
+function columnExpr(db: Database, table: string, column: string): string {
+  return hasColumn(db, table, column) ? column : "NULL";
+}
+
+function openReadonlyDatabase(dbPath: string): Database {
+  try {
+    return new Database(dbPath, { readonly: true });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`epoch attribution database is unreadable: ${dbPath} (${detail})`);
+  }
+}
+
+interface MetadataSqlRow {
+  readonly key: string;
+  readonly value: string;
+}
+
+function readMetadataRows(db: Database, prefix: string): Map<string, string> {
+  const rows = new Map<string, string>();
+  if (
+    !tableExists(db, "metadata") ||
+    !hasColumn(db, "metadata", "key") ||
+    !hasColumn(db, "metadata", "value")
+  ) {
+    return rows;
+  }
+  // SAFETY: metadata rows carry TEXT key/value columns; the SELECT projects them verbatim.
+  const selected = db
+    .query("SELECT key, value FROM metadata WHERE substr(key, 1, ?) = ?")
+    .all(prefix.length, prefix) as MetadataSqlRow[];
+  for (const row of selected) rows.set(row.key, row.value);
+  return rows;
+}
+
+function parseDeployEpochsFromRows(rows: ReadonlyMap<string, string>): DeployEpochMarker[] {
+  const markers: DeployEpochMarker[] = [];
+  for (const raw of rows.values()) {
+    const parsed = parseDeployEpochMarker(raw);
+    if (parsed !== null) markers.push(parsed);
+  }
+  return markers;
+}
+
+function parseConfigEpochsFromRows(rows: ReadonlyMap<string, string>): ConfigEpochRecord[] {
+  const records: ConfigEpochRecord[] = [];
+  for (const raw of rows.values()) {
+    const parsed = parseConfigEpochRecord(raw);
+    if (parsed !== null) records.push(parsed);
+  }
+  return records;
+}
+
+interface ClosedColumnSql {
+  readonly expr: string;
+  readonly condition: string;
+}
+
+function closedColumnSql(db: Database): ClosedColumnSql | null {
+  const hasClosed = hasColumn(db, "positions", "closed_at");
+  const hasPaperExited = hasColumn(db, "positions", "paper_exited_at");
+  if (!hasClosed && !hasPaperExited) return null;
+  if (hasClosed && hasPaperExited) {
+    return {
+      expr: "COALESCE(closed_at, paper_exited_at)",
+      condition: "(closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)",
+    };
+  }
+  const column = hasClosed ? "closed_at" : "paper_exited_at";
+  return { expr: column, condition: `${column} IS NOT NULL` };
+}
+
+interface PositionSqlRow {
+  readonly position_id: string | null;
+  readonly pool_address: string | null;
+  readonly timestamp: number | null;
+  readonly closed_at: number | null;
+  readonly realized_pnl_usd: number | null;
+  readonly cumulative_fees_claimed_usd: number | null;
+}
+
+function readAttributionPositions(db: Database): EpochAttributionPositionRow[] {
+  if (
+    !tableExists(db, "positions") ||
+    !hasColumn(db, "positions", "position_id") ||
+    !hasColumn(db, "positions", "pool_address")
+  ) {
+    return [];
+  }
+  const closed = closedColumnSql(db);
+  if (closed === null) return [];
+  const sql = `SELECT position_id, pool_address,
+        ${columnExpr(db, "positions", "timestamp")} AS timestamp,
+        ${closed.expr} AS closed_at,
+        ${columnExpr(db, "positions", "realized_pnl_usd")} AS realized_pnl_usd,
+        ${columnExpr(db, "positions", "cumulative_fees_claimed_usd")} AS cumulative_fees_claimed_usd
+      FROM positions
+      WHERE ${closed.condition}
+      ORDER BY ${closed.expr} ASC, rowid ASC`;
+  // SAFETY: the SELECT list is fixed and matches PositionSqlRow field-for-field (or NULL literals).
+  const rows = db.query(sql).all() as PositionSqlRow[];
+  return rows.map((row) => ({
+    positionId: row.position_id ?? "",
+    poolAddress: row.pool_address ?? "",
+    openedAtMs: finiteNumberOrZero(row.timestamp),
+    closedAtMs: finiteNumberOrNull(row.closed_at),
+    realizedPnlUsd: finiteNumberOrNull(row.realized_pnl_usd),
+    cumulativeFeesClaimedUsd: finiteNumberOrZero(row.cumulative_fees_claimed_usd),
+  }));
+}
+
+interface AuditSqlRow {
+  readonly position_id: string | null;
+  readonly action: string | null;
+  readonly reasoning: string | null;
+  readonly timestamp: number | null;
+  readonly executed: number | boolean | null;
+}
+
+function readAttributionAuditRows(db: Database): EpochAttributionAuditRow[] {
+  if (!tableExists(db, "audit") || !hasColumn(db, "audit", "action")) return [];
+  const sql = `SELECT ${columnExpr(db, "audit", "position_id")} AS position_id,
+        action AS action,
+        ${columnExpr(db, "audit", "reasoning")} AS reasoning,
+        ${columnExpr(db, "audit", "timestamp")} AS timestamp,
+        ${columnExpr(db, "audit", "executed")} AS executed
+      FROM audit
+      WHERE action = 'EXIT'
+      ORDER BY ${columnExpr(db, "audit", "timestamp")} ASC, rowid ASC`;
+  // SAFETY: the SELECT list is fixed and matches AuditSqlRow field-for-field (or NULL literals).
+  const rows = db.query(sql).all() as AuditSqlRow[];
+  return rows.map((row) => ({
+    positionId: row.position_id,
+    action: row.action ?? "",
+    reasoning: row.reasoning ?? "",
+    timestamp: finiteNumberOrZero(row.timestamp),
+    executed: Boolean(row.executed),
+  }));
+}
+
+function readEpochAttributionRows(dbPath: string): EpochAttributionRowsInput {
+  const db = openReadonlyDatabase(dbPath);
+  try {
+    return {
+      deployEpochs: parseDeployEpochsFromRows(readMetadataRows(db, DEPLOY_EPOCH_METADATA_PREFIX)),
+      configEpochs: parseConfigEpochsFromRows(readMetadataRows(db, CONFIG_EPOCH_METADATA_PREFIX)),
+      positions: readAttributionPositions(db),
+      auditRows: readAttributionAuditRows(db),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Build the read-only epoch attribution report. Accepts either a SQLite path
+ * (opened `readonly: true`, never migrated or mutated) or pure in-memory rows.
+ */
+export function buildEpochAttributionReport(input: EpochAttributionInput): EpochAttributionReport {
+  const rows = "dbPath" in input ? readEpochAttributionRows(input.dbPath) : input;
+  const positions = toClosedPositions(rows.positions);
+  const tagIndex = buildExitTagIndex(rows.auditRows);
+  return {
+    generatedAtMs: input.generatedAtMs ?? Date.now(),
+    deployEpochs: attributeDeployEpochs(rows.deployEpochs, positions, tagIndex),
+    configEpochs: attributeConfigEpochs(rows.configEpochs, positions, tagIndex),
+    note: EPOCH_ATTRIBUTION_NOTE,
+  };
+}
+
+function formatUsd(value: number | null): string {
+  if (value === null) return "n/a";
+  const sign = value < 0 ? "-" : "";
+  return `${sign}$${Math.abs(value).toFixed(2)}`;
+}
+
+function formatPct(value: number | null, digits = 1): string {
+  return value === null ? "n/a" : `${value.toFixed(digits)}%`;
+}
+
+function formatTimestamp(ms: number | null): string {
+  return ms === null ? "open" : new Date(ms).toISOString();
+}
+
+function formatValue(value: string | null): string {
+  return value === null ? "null" : JSON.stringify(value);
+}
+
+function renderMetricsLines(metrics: EpochAttributionMetrics, indent: string): string[] {
+  const tags = metrics.exitTagBreakdown.map(
+    (entry) =>
+      `${entry.tag}: ${entry.count} (${entry.wins}W, net ${formatUsd(entry.netPnlUsd)}, fees ${formatUsd(entry.feesUsd)})`,
+  );
+  const losers = metrics.repeatLoserPools.map(
+    (pool) =>
+      `${pool.poolAddress}: ${pool.losingCloses} losing closes, net ${formatUsd(pool.netPnlUsd)}, fees ${formatUsd(pool.feesUsd)}`,
+  );
+  return [
+    `${indent}closes ${metrics.closedCount} (priced ${metrics.pricedCount}, unpriced ${metrics.unpricedCount}) | wins ${metrics.wins} | win rate ${formatPct(metrics.winRatePct)}`,
+    `${indent}net PnL ${formatUsd(metrics.netPnlUsd)} | gross fees ${formatUsd(metrics.grossFeesUsd)} | price/IL drag ${formatUsd(metrics.priceIlDragUsd)} | fee retention ${formatPct(metrics.feeRetentionPct)}`,
+    `${indent}exit tags: ${tags.length > 0 ? tags.join("; ") : "none"}`,
+    `${indent}repeat loser pools: ${losers.length > 0 ? losers.join("; ") : "none"}`,
+  ];
+}
+
+function renderDeployEpoch(epoch: DeployEpochAttribution): string[] {
+  const identity = [
+    `v${epoch.prismVersion}`,
+    epoch.gitSha ?? "sha unknown",
+    epoch.bundleSha === null ? null : `bundle ${epoch.bundleSha}`,
+  ].filter((part): part is string => part !== null);
+  return [
+    `  ${epoch.epochIndex}. ${epoch.epochId} [${identity.join(", ")}] ${formatTimestamp(epoch.startedAtMs)} -> ${formatTimestamp(epoch.endedAtMs)}`,
+    ...renderMetricsLines(epoch, "     "),
+  ];
+}
+
+function renderConfigEpoch(epoch: ConfigEpochAttribution): string[] {
+  const changes = epoch.diff.map(
+    (change) => `${change.key}: ${formatValue(change.before)} -> ${formatValue(change.after)}`,
+  );
+  return [
+    `  ${epoch.epochIndex}. ${epoch.epochId} [hash ${epoch.configHash.slice(0, 12)}, parent ${epoch.parentEpochId ?? "none"}, v${epoch.prismVersion}] ${formatTimestamp(epoch.startedAtMs)} -> ${formatTimestamp(epoch.endedAtMs)}`,
+    `     changed keys: ${changes.length > 0 ? changes.join("; ") : "none"}`,
+    ...renderMetricsLines(epoch, "     "),
+  ];
+}
+
+/** Crisp deterministic text rendering beside the JSON report. */
+export function renderEpochAttributionReport(report: EpochAttributionReport): string {
+  const lines: string[] = [
+    `Epoch attribution report (generated ${formatTimestamp(report.generatedAtMs)})`,
+    `  deploy epochs: ${report.deployEpochs.length} | config epochs: ${report.configEpochs.length}`,
+  ];
+  if (report.deployEpochs.length === 0 && report.configEpochs.length === 0) {
+    lines.push("  no epochs recorded yet");
+  }
+  if (report.deployEpochs.length > 0) {
+    lines.push("", "Deploy epochs:");
+    for (const epoch of report.deployEpochs) lines.push(...renderDeployEpoch(epoch));
+  }
+  if (report.configEpochs.length > 0) {
+    lines.push("", "Config epochs:");
+    for (const epoch of report.configEpochs) lines.push(...renderConfigEpoch(epoch));
+  }
+  lines.push("", `note: ${report.note}`);
+  return lines.join("\n");
+}
