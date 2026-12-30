@@ -17,6 +17,7 @@ import { RPC_PACING_TIMEOUT_HEADROOM_MS, resolveRpcMinIntervalMs } from "../../r
 import { recordConfigWarning } from "../warnings.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
 import { EURC_MINT } from "../../depeg-liquidity-detector.js";
+import { DEFAULT_ALLOWED_QUOTE_MINTS } from "../../quote-allowlist.js";
 
 function solanaRpcUrlFromLayer(configured: string, isTest: boolean): string {
   if (configured !== "") return configured;
@@ -485,6 +486,12 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         ].join(","),
       ),
     );
+    // Default = SOL + USDC + USDT + PYUSD + EURC. An explicit empty value
+    // (ALLOWED_QUOTE_MINTS=) is present, not absent, so it disables the
+    // quote-token allowlist entirely (legacy profiles keep admitting^^).
+    const allowedQuoteMintsRaw = yield* Config.String("ALLOWED_QUOTE_MINTS").pipe(
+      Effect.orElseSucceed(() => DEFAULT_ALLOWED_QUOTE_MINTS.join(",")),
+    );
     const depegAbsoluteUsd = yield* validatedNumber("DEPEG_ABSOLUTE_USD", 0.001, 0.02);
     const depegRelativePct = yield* validatedNumber("DEPEG_RELATIVE_PCT", 0.001, 0.02);
     const liquidityDrainPct = yield* validatedNumber("LIQUIDITY_DRAIN_PCT", 0.01, 0.9);
@@ -581,6 +588,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       },
       watchlistPoolsRaw,
       stablecoinMintsRaw,
+      allowedQuoteMintsRaw,
     };
   });
 }

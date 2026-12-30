@@ -313,6 +313,20 @@ export function loadStrategySection(
     );
     const exitImpactMaxPct = yield* validatedNumber("EXIT_IMPACT_MAX_PCT", 0, 0.05, 1);
     const exitImpactMaxPctExplicit = yield* configKeyProvided("EXIT_IMPACT_MAX_PCT");
+    // Wave 5 Net-EV entry scorer (opt-in, default off for paper A/B first):
+    // netEvUsd = expectedFeeCaptureUsd − expectedIlUsd − measuredRoundTripCostUsd.
+    // Rejects below NET_EV_MIN_USD or when the fee/cost ratio is under
+    // NET_EV_MIN_FEE_TO_COST_RATIO; fails closed (`unknown-ev`) when fees or
+    // costs are unmeasured.
+    const netEvEntryGateEnabled = yield* validatedBoolean("NET_EV_ENTRY_GATE_ENABLED", false);
+    const netEvMinUsd = yield* validatedNumber("NET_EV_MIN_USD", 0, 0.05, 100);
+    const netEvMinFeeToCostRatio = yield* validatedNumber(
+      "NET_EV_MIN_FEE_TO_COST_RATIO",
+      0,
+      1.5,
+      100,
+    );
+    const netEvHoldHours = yield* validatedNumber("NET_EV_HOLD_HOURS", 1, 4, 4);
     const solMinEntryLamports = yield* validatedNumber(
       "SOL_MIN_ENTRY_LAMPORTS",
       0,
@@ -821,6 +835,10 @@ export function loadStrategySection(
       exitImpactNormalLaneEnabled,
       exitImpactMaxPct,
       ...exitImpactFlagsFor(exitImpactMaxPctExplicit),
+      netEvEntryGateEnabled,
+      netEvMinUsd,
+      netEvMinFeeToCostRatio,
+      netEvHoldHours,
       solMinEntryLamports,
       solGasReserveLamports,
       solWrapBufferLamports,

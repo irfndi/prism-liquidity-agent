@@ -58,11 +58,13 @@ export const CONFIG_YAML_FILENAME = "config.yaml";
  * db-config's applySingleDbOverride must NOT skip them.
  * - STABLECOIN_MINTS: `""` disables the stablecoin allowlist entirely
  *   (config-service: "An explicit empty value ... disables the allowlist").
+ * - ALLOWED_QUOTE_MINTS: `""` disables the quote-token allowlist entirely.
  * - WALLET_PRIVATE_KEY: blank counts as absent and falls through to the
  *   keystore wallet (loadWalletPrivateKey) — setup writes it empty.
  * Every other key treats `""` as unset and falls through to the next layer.
  */
 export const INTENTIONAL_EMPTY_KEYS: ReadonlySet<string> = new Set([
+  "ALLOWED_QUOTE_MINTS",
   "STABLECOIN_MINTS",
   "HEDGE_SHADOW_ALLOWLIST_MINTS",
   "WALLET_PRIVATE_KEY",

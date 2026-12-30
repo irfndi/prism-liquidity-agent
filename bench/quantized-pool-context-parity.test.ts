@@ -38,6 +38,7 @@ import {
   buildQuantizedPositionFacts,
   quantizeMicroUsd,
 } from "../engine/cycle/quantized-pool-context.js";
+import { USDC_MINT } from "../engine/constants.js";
 import { makeBinArray, makeDatapiStats, makePool } from "./helpers.js";
 import type { PoolMetrics } from "../engine/types.js";
 
@@ -49,7 +50,7 @@ function makeBoundary(poolOverrides: Partial<ReturnType<typeof makePool>> = {}):
   const pool = makePool({
     address: POOL,
     tokenX: SOL_MINT,
-    tokenY: "FakeToken1111111111111111111111111111111111",
+    tokenY: USDC_MINT,
     tokenXSymbol: "SOL",
     tokenYSymbol: "USDC",
     tvlUsd: 200_000,
@@ -180,7 +181,7 @@ function scenarioMetrics(poolOverrides: Partial<ReturnType<typeof makePool>> = {
   const pool = makePool({
     address: POOL,
     tokenX: SOL_MINT,
-    tokenY: "FakeToken1111111111111111111111111111111111",
+    tokenY: USDC_MINT,
     tokenXSymbol: "SOL",
     tokenYSymbol: "USDC",
     tvlUsd: 200_000,

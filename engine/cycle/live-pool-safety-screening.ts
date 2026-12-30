@@ -13,6 +13,7 @@ import {
 } from "../market-gate.js";
 import { addBoundedSet } from "../bounded-collections.js";
 import { classifyPoolStockExposure } from "../stock-lookalike.js";
+import { evaluateQuoteAllowlist } from "../quote-allowlist.js";
 import { MAX_TRACKED_POOL_STATE } from "./cycle-support.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { consultTokenRisks } from "../token-risk-service.js";
@@ -205,6 +206,30 @@ export function createSafetyScreeningHelpers(rt: SafetyScreeningRuntime): Safety
           rejections: yield* rejectForSafety(blacklistReason),
           mintAuthorityRunnerExempt: false,
           preRunnerRejection: false,
+          universeSafetyExclusion: null,
+        };
+      }
+      // 1a. Quote-token allowlist: the quote leg (token Y) must be an
+      //     allowlisted quote mint (default SOL + USDC + USDT + PYUSD + EURC). Rejects
+      //     exotic quote pools (SOL/HYPE, memecoin/SPCX, meme/meme) with an audited
+      //     `[quote-allowlist]` decision before any capital is risked. An
+      //     explicit empty allowlist disables the gate (legacy compatibility).
+      //     Config-dependent (never a persisted universe exclusion).
+      const quoteAllowlist = evaluateQuoteAllowlist({
+        tokenX: pool.tokenX,
+        tokenY: pool.tokenY,
+        tokenXSymbol: pool.tokenXSymbol,
+        tokenYSymbol: pool.tokenYSymbol,
+        allowedQuoteMints: rt.config.allowedQuoteMints,
+      });
+      if (!quoteAllowlist.allowed) {
+        return {
+          rejections: yield* rejectForSafety(
+            quoteAllowlist.reason ??
+              "[quote-allowlist] quote leg (token Y) is not an allowlisted quote mint",
+          ),
+          mintAuthorityRunnerExempt: false,
+          preRunnerRejection: true,
           universeSafetyExclusion: null,
         };
       }
