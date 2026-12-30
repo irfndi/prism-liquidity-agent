@@ -25,6 +25,7 @@ import type {
   BacktestConfig,
   BacktestConfigReport,
   BacktestPoolReport,
+  BacktestResultWithPassiveBenchmarks,
   HistoryTick,
   NamedBacktestConfig,
   StressScenarioResult,
@@ -230,22 +231,28 @@ function resolveSyntheticRandomness(seed: number | undefined): readonly [() => n
 }
 
 /** Multi-seed robustness sweep for one pool (synthetic source only). */
-function runSeededSweep(
+async function runSeededSweep(
   poolAddress: string,
   days: number,
   seeds: ReadonlyArray<number>,
   configs: ReadonlyArray<NamedBacktestConfig>,
-): void {
+): Promise<void> {
   const endMs = Date.UTC(2020, 0, 1);
-  const seededResults = seeds.flatMap((seed) => {
+  const seededResults: Array<{
+    name: string;
+    seed: number;
+    result: BacktestResultWithPassiveBenchmarks;
+    passiveBenchmarks: BacktestResultWithPassiveBenchmarks["passiveBenchmarks"];
+  }> = [];
+  for (const seed of seeds) {
     const ticks = generateMockHistory(poolAddress, days, 100_000, createSeededRandom(seed), endMs);
-    return configs.map(({ name, cfg }) => {
+    for (const { name, cfg } of configs) {
       // Synthetic fixtures accrue their modeled fees by design (see
       // accrueUnmeasuredFees) — parity rules apply to replay ticks only.
-      const result = runBacktestFromTicks(ticks, { ...cfg, accrueUnmeasuredFees: true });
-      return { name, seed, result, passiveBenchmarks: result.passiveBenchmarks };
-    });
-  });
+      const result = await runBacktestFromTicks(ticks, { ...cfg, accrueUnmeasuredFees: true });
+      seededResults.push({ name, seed, result, passiveBenchmarks: result.passiveBenchmarks });
+    }
+  }
   const aggregates = aggregateBacktestResults(seededResults);
   const table = aggregates.map((summary) => ({
     Config: summary.name,
@@ -295,25 +302,27 @@ async function loadBacktestTicks(
 }
 
 /** B10: run the full 3×3 slippage × fee-haircut stress grid on one config. */
-export function runStressGrid(
+export async function runStressGrid(
   ticks: ReadonlyArray<HistoryTick>,
   cfg: BacktestConfig,
   scenarios: ReadonlyArray<StressScenario> = buildStressGrid(),
-): ReadonlyArray<StressScenarioResult> {
+): Promise<ReadonlyArray<StressScenarioResult>> {
   if (ticks.length === 0) return [];
-  return scenarios.map((scenario) => {
-    const result = runBacktestFromTicks(ticks, {
+  const results: StressScenarioResult[] = [];
+  for (const scenario of scenarios) {
+    const result = await runBacktestFromTicks(ticks, {
       ...cfg,
       slippageMultiplier: scenario.slippageMultiplier,
       feeHaircutPct: scenario.feeHaircutPct,
     });
-    return {
+    results.push({
       scenario,
       netPnlUsd: result.netPnlUsd,
       totalFeesUsd: result.totalFeesUsd,
       profitFactor: summarizeTradeOutcomes(result.tradePnls).profitFactor,
-    };
-  });
+    });
+  }
+  return results;
 }
 
 /**
@@ -321,11 +330,12 @@ export function runStressGrid(
  * strictly on the chronological train split; the winning config is frozen and
  * evaluated once on the held-out test split.
  */
-export function runWalkForwardBacktest(
+// oxlint-disable-next-line complexity -- walk-forward split + config ranking branches.
+export async function runWalkForwardBacktest(
   ticks: ReadonlyArray<HistoryTick>,
   configs: ReadonlyArray<{ readonly name: string; readonly cfg: BacktestConfig }>,
   trainRatio = 0.7,
-): WalkForwardBacktest {
+): Promise<WalkForwardBacktest> {
   const split = walkForwardSplit(ticks, trainRatio);
   if (configs.length === 0) {
     return {
@@ -337,14 +347,16 @@ export function runWalkForwardBacktest(
       testResult: null,
     };
   }
-  const trainRuns =
-    split.train.length > 0
-      ? configs.map(({ name, cfg }) => ({
-          name,
-          cfg,
-          result: runBacktestFromTicks(split.train, cfg),
-        }))
-      : [];
+  const trainRuns: Array<{
+    name: string;
+    cfg: BacktestConfig;
+    result: BacktestResultWithPassiveBenchmarks;
+  }> = [];
+  if (split.train.length > 0) {
+    for (const { name, cfg } of configs) {
+      trainRuns.push({ name, cfg, result: await runBacktestFromTicks(split.train, cfg) });
+    }
+  }
   const ranked = rankBacktestResults(
     trainRuns.map(({ name, result }) => ({
       name,
@@ -355,7 +367,8 @@ export function runWalkForwardBacktest(
   const bestName = ranked[0]?.name ?? configs[0]!.name;
   const best = configs.find((c) => c.name === bestName) ?? configs[0]!;
   const trainRun = trainRuns.find((r) => r.name === bestName);
-  const testResult = split.test.length > 0 ? runBacktestFromTicks(split.test, best.cfg) : null;
+  const testResult =
+    split.test.length > 0 ? await runBacktestFromTicks(split.test, best.cfg) : null;
   return {
     splitIndex: split.splitIndex,
     trainTicks: split.train.length,
@@ -379,7 +392,7 @@ export async function processBacktestPool(
   jsonMode = false,
 ): Promise<BacktestPoolReport | null> {
   if (source === "synthetic" && seeds !== undefined) {
-    runSeededSweep(poolAddress, days, seeds, configs);
+    await runSeededSweep(poolAddress, days, seeds, configs);
     return null;
   }
   const ticks = await loadBacktestTicks(poolAddress, source, days, dbPath, seed, jsonMode);
@@ -388,25 +401,30 @@ export async function processBacktestPool(
     name,
     cfg: source === "synthetic" ? { ...cfg, accrueUnmeasuredFees: true } : cfg,
   }));
-  const results = effectiveConfigs.map(({ name, cfg }) => {
-    const result = runBacktestFromTicks(ticks, cfg);
-    return { name, cfg, result };
-  });
-  const configReports: BacktestConfigReport[] = results.map(({ name, cfg, result }) => {
+  const results: Array<{
+    name: string;
+    cfg: BacktestConfig;
+    result: BacktestResultWithPassiveBenchmarks;
+  }> = [];
+  for (const { name, cfg } of effectiveConfigs) {
+    results.push({ name, cfg, result: await runBacktestFromTicks(ticks, cfg) });
+  }
+  const configReports: BacktestConfigReport[] = [];
+  for (const { name, cfg, result } of results) {
     const netPnlCi = blockBootstrapNetPnlCi(result.tradePnls);
     const profitFactorCi = blockBootstrapProfitFactorCi(result.tradePnls);
-    const stressGrid = runStressGrid(ticks, cfg);
-    return {
+    const stressGrid = await runStressGrid(ticks, cfg);
+    configReports.push({
       name,
       result,
       netPnlCi,
       profitFactorCi,
       stressGrid,
-    };
-  });
+    });
+  }
   const walkForward =
     ticks.length >= 2
-      ? runWalkForwardBacktest(
+      ? await runWalkForwardBacktest(
           ticks,
           effectiveConfigs.map(({ name, cfg }) => ({ name, cfg })),
         )

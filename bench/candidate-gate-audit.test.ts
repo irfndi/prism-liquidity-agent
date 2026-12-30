@@ -96,11 +96,11 @@ const PASSING: Parameters<typeof evaluateCandidateGates> = [
 ];
 
 describe("evaluateCandidateGates (pure verdict)", () => {
-  it("passes a fully-qualifying candidate with no failures", () => {
+  it("passes a fully-qualifying candidate with no failures", async () => {
     expect(evaluateCandidateGates(...PASSING)).toEqual({ passed: true, failures: [] });
   });
 
-  it("fails every leg sitting exactly on its strict floor, except the inclusive volume-auth floor", () => {
+  it("fails every leg sitting exactly on its strict floor, except the inclusive volume-auth floor", async () => {
     // fee/IL at exactly 1.5x, binUtil at exactly 0.4, TVL at exactly 2x stay
     // STRICT. The volume-auth leg is INCLUSIVE: its floor is the operator's
     // ENTRY_VOLUME_AUTH_MIN, and a score sitting exactly on it must qualify —
@@ -120,7 +120,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
     expect(byLeg.get("tvlUsd")).toEqual({ leg: "tvlUsd", actual: 50_000, required: 50_000 });
   });
 
-  it("passes each leg just above its floor (per-leg isolation)", () => {
+  it("passes each leg just above its floor (per-leg isolation)", async () => {
     const cases: Array<Parameters<typeof evaluateCandidateGates>> = [
       [true, 1.81, 1.2, true, 0.9, 0.8, true, 0.6, 100_000, 25_000],
       [true, 2.5, 1.2, true, 0.81, 0.8, true, 0.6, 100_000, 25_000],
@@ -132,7 +132,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
     }
   });
 
-  it("skips the fee/IL leg entirely when fees are unmeasured, but fails closed on unknown volume/bin provenance", () => {
+  it("skips the fee/IL leg entirely when fees are unmeasured, but fails closed on unknown volume/bin provenance", async () => {
     // Modeled fee/IL (gecko/heuristic) never votes: ratio 0 still passes.
     expect(
       evaluateCandidateGates(false, 0, 1.2, true, 0.9, 0.8, true, 0.6, 100_000, 25_000),
@@ -172,7 +172,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
     expect(unknownBin.failures).toEqual([{ leg: "binUtilization", actual: 0.9, required: 0.4 }]);
   });
 
-  it("treats the volume-auth floor as an operand: the same print passes the floor it names and fails a higher one", () => {
+  it("treats the volume-auth floor as an operand: the same print passes the floor it names and fails a higher one", async () => {
     // The second half of the unaddressable-threshold bug: with a strict `>` the
     // floor's own value could never qualify (0.70 could not admit a 0.70 print),
     // so the only way to admit the 0.70 cohort was an off-by-one threshold
@@ -208,7 +208,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
     ]);
   });
 
-  it("is decision-identical to the legacy boolean across the boundary grid", () => {
+  it("is decision-identical to the legacy boolean across the boundary grid", async () => {
     const ratios = [0, 1.79, 1.8, 1.81, 2.5];
     const auths = [0.79, 0.8, 0.81, 0.9];
     const binUtils = [0.39, 0.4, 0.41, 0.6];
@@ -244,7 +244,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
     expect(combos).toBe(2560);
   });
 
-  it("treats NaN prints as failures, never as passes", () => {
+  it("treats NaN prints as failures, never as passes", async () => {
     const verdict = evaluateCandidateGates(
       true,
       Number.NaN,
@@ -263,7 +263,7 @@ describe("evaluateCandidateGates (pure verdict)", () => {
 });
 
 describe("formatCandidateGateFailures", () => {
-  it("renders concrete actual/required pairs per leg (strict legs use <=, inclusive volume floor uses <)", () => {
+  it("renders concrete actual/required pairs per leg (strict legs use <=, inclusive volume floor uses <)", async () => {
     const failures: CandidateGateFailure[] = [
       { leg: "feeIlRatio", actual: 1.2, required: 1.8 },
       { leg: "volumeAuthenticity", actual: 0.7, required: 0.8 },
@@ -274,7 +274,7 @@ describe("formatCandidateGateFailures", () => {
     );
   });
 
-  it("names unknown provenance when a failing print already exceeds the floor", () => {
+  it("names unknown provenance when a failing print already exceeds the floor", async () => {
     const failures: CandidateGateFailure[] = [
       { leg: "volumeAuthenticity", actual: 0.95, required: 0.8 },
       { leg: "binUtilization", actual: 0.9, required: 0.4 },
@@ -284,7 +284,7 @@ describe("formatCandidateGateFailures", () => {
     );
   });
 
-  it("treats equality at the inclusive volume floor as unmeasured provenance", () => {
+  it("treats equality at the inclusive volume floor as unmeasured provenance", async () => {
     // The volume floor is inclusive, so a measured 0.85 passes a 0.85 floor;
     // a failure at equality can only be an unknown-provenance rejection.
     const failures: CandidateGateFailure[] = [
@@ -295,7 +295,7 @@ describe("formatCandidateGateFailures", () => {
     );
   });
 
-  it("renders an empty failure list as an empty string", () => {
+  it("renders an empty failure list as an empty string", async () => {
     expect(formatCandidateGateFailures([])).toBe("");
   });
 });
@@ -336,8 +336,8 @@ const replayBase = {
 } as const;
 
 describe("evaluateReplayPool candidate-gate audit", () => {
-  it("names the failing leg with actual/required in the [candidate-gate] reasoning", () => {
-    const result = evaluateReplayPool({
+  it("names the failing leg with actual/required in the [candidate-gate] reasoning", async () => {
+    const result = await evaluateReplayPool({
       ...replayBase,
       position: undefined,
       openPositions: [],
@@ -353,8 +353,8 @@ describe("evaluateReplayPool candidate-gate audit", () => {
     );
   });
 
-  it("honors the configured ENTER floor (ENTRY_VOLUME_AUTH_MIN) in the replay kernel", () => {
-    const result = evaluateReplayPool({
+  it("honors the configured ENTER floor (ENTRY_VOLUME_AUTH_MIN) in the replay kernel", async () => {
+    const result = await evaluateReplayPool({
       ...replayBase,
       position: undefined,
       openPositions: [],
@@ -369,8 +369,12 @@ describe("evaluateReplayPool candidate-gate audit", () => {
     );
   });
 
-  it("keeps the ENTER decision identical when the candidate passes", () => {
-    const result = evaluateReplayPool({ ...replayBase, position: undefined, openPositions: [] });
+  it("keeps the ENTER decision identical when the candidate passes", async () => {
+    const result = await evaluateReplayPool({
+      ...replayBase,
+      position: undefined,
+      openPositions: [],
+    });
     expect(result.decision.action).toBe("ENTER");
     expect(result.riskApproved).toBe(true);
     expect(result.decision.reasoning).not.toContain("[candidate-gate]");

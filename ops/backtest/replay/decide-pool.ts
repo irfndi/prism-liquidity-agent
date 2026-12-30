@@ -1,11 +1,11 @@
 /**
  * Offline replay decision core over `QuantizedPoolContext` (#889 Slice 1).
  *
- * This core is synchronous by design (offline backtest/recorded-cycle replay)
- * and therefore cannot await the Blood worker. It supplies frozen replay
- * verdicts to the shared gates in `engine/cycle/decide-pool.ts` and lives under
- * `ops/backtest/replay/` so production code never silently falls back to the
- * TypeScript copies.
+ * This core stays synchronous: its `decide-guards` kernels resolve through the
+ * batched Blood seam (`./kernel-batch.ts` + `./decide-guards-blood.ts`), while
+ * the remaining frozen replay mirrors supply the other families until they move
+ * onto the same seam. It lives under `ops/backtest/replay/` so production code
+ * never silently falls back to the TypeScript copies.
  */
 import { entryConfidenceForMetrics } from "../../../engine/strategy-service.js";
 import {
@@ -29,16 +29,11 @@ import {
   type TrailingExitGateVerdict,
 } from "../../../engine/cycle/decide-pool.js";
 import { replayTrailingDrawdownBreached } from "./capital-exit.js";
-import {
-  exitLadderWinnerFrozen,
-  holdBiasInRangeNonUnderwaterFrozen,
-  ilDominanceFiresFrozen,
-  lossCapBreachedFrozen,
-  nextTrailingBreachCountFrozen,
-  preCandidateRejectCodeFrozen,
-  trailingConfirmFiresFrozen,
-  yieldRegressionDecisionForContext,
-} from "./decide-guards.js";
+import type {
+  HoldBiasInput,
+  ReplayDecideGuards,
+  YieldRegressionDecision,
+} from "./decide-guards-blood.js";
 import {
   bpsToFraction,
   milliToRate,
@@ -136,36 +131,47 @@ export function evaluateReplayVolumeAuthExit(context: QuantizedPoolContext): Exi
   return evaluateVolumeAuthExit(context, { fires });
 }
 
-export function evaluateReplayFeeIlExit(context: QuantizedPoolContext): ExitGateVerdict {
-  const { pool, policy, position } = context;
+function holdBiasInputForPosition(
+  context: QuantizedPoolContext,
+  position: NonNullable<QuantizedPoolContext["position"]>,
+): HoldBiasInput {
+  return {
+    enabled: context.policy.holdBiasEnabled,
+    outOfRange: position.outOfRange,
+    known: position.currentValueMicro !== null && position.depositedMicro !== null,
+    currentMicro: position.currentValueMicro ?? 0n,
+    depositedMicro: position.depositedMicro ?? 0n,
+  };
+}
+
+export function evaluateReplayFeeIlExit(
+  context: QuantizedPoolContext,
+  guards: ReplayDecideGuards,
+): ExitGateVerdict {
+  const { pool, position } = context;
   const flags = feeIlExitGateFlags(context);
   const fires = pool.feeIlModel === null ? false : replayFeeIlExitFires(pool.feeIlModel, flags);
   const holdBiasSuppressed =
     position === null
       ? false
-      : holdBiasInRangeNonUnderwaterFrozen({
-          enabled: policy.holdBiasEnabled,
-          outOfRange: position.outOfRange,
-          known: position.currentValueMicro !== null && position.depositedMicro !== null,
-          currentMicro: position.currentValueMicro ?? 0n,
-          depositedMicro: position.depositedMicro ?? 0n,
-        });
+      : guards.holdBiasSuppressed(holdBiasInputForPosition(context, position));
   return evaluateFeeIlExit(context, { fires, holdBiasSuppressed });
 }
 
 export function evaluateReplayTrailingStopExit(
   context: QuantizedPoolContext,
+  guards: ReplayDecideGuards,
 ): TrailingExitGateVerdict {
   const input = trailingDrawdownGuardInput(context);
   const breached = input === null ? false : replayTrailingDrawdownBreached(input);
   const position = context.position;
   const isLaunch = position?.positionMode === "launch";
-  const breachCount = nextTrailingBreachCountFrozen(
+  const breachCount = guards.nextTrailingBreachCount(
     isLaunch,
     breached,
     position?.trailingBreachCount ?? 0,
   );
-  const confirmFires = trailingConfirmFiresFrozen(
+  const confirmFires = guards.trailingConfirmFires(
     isLaunch,
     breached,
     breachCount,
@@ -311,7 +317,7 @@ function evaluateFeeDecayExit(context: QuantizedPoolContext): ExitGateVerdict {
  *  fee-IL → yield-regression → trailing), short-circuiting so the trailing
  *  counter transitions only when trailing is actually reached. */
 // oxlint-disable-next-line complexity -- ordered short-circuit exit chain over quantized verdicts.
-function evaluateEconomicExitChain(context: QuantizedPoolContext) {
+function evaluateEconomicExitChain(context: QuantizedPoolContext, guards: ReplayDecideGuards) {
   const position = context.position;
   const prevBreach = position?.trailingBreachCount ?? 0;
   const volumeAuth = evaluateReplayVolumeAuthExit(context);
@@ -321,17 +327,23 @@ function evaluateEconomicExitChain(context: QuantizedPoolContext) {
   const feeIl =
     volumeAuth.fires || feeDecay.fires
       ? noExit("fee-il", CONFIDENCE_EXIT_FEE_IL_PPM)
-      : evaluateReplayFeeIlExit(context);
+      : evaluateReplayFeeIlExit(context, guards);
+  const yieldDecision: YieldRegressionDecision =
+    position === null
+      ? { fires: false, suppressedByHoldBias: false }
+      : guards.yieldRegression({
+          mature: economicExitMature(context, position),
+          isLaunch: position.positionMode === "launch",
+          datapi: context.pool.statsSource === "datapi",
+          currentAprBps: context.pool.feeAprPctBps,
+          entryAprBps: position.entryAprPctBps,
+          regressionPpm: context.policy.yieldRegressionPpm,
+          holdBias: holdBiasInputForPosition(context, position),
+        });
   const yieldRegression =
     volumeAuth.fires || feeDecay.fires || feeIl.fires
       ? noExit("yield-regression", CONFIDENCE_EXIT_CRITICAL_PPM)
-      : evaluateYieldRegressionExit(
-          context,
-          yieldRegressionDecisionForContext({
-            context,
-            mature: context.position !== null && economicExitMature(context, context.position),
-          }),
-        );
+      : evaluateYieldRegressionExit(context, yieldDecision);
   const trailingReached = !(
     volumeAuth.fires ||
     feeDecay.fires ||
@@ -339,7 +351,7 @@ function evaluateEconomicExitChain(context: QuantizedPoolContext) {
     yieldRegression.fires
   );
   const trailing: TrailingExitGateVerdict = trailingReached
-    ? evaluateReplayTrailingStopExit(context)
+    ? evaluateReplayTrailingStopExit(context, guards)
     : {
         ...noExit("trailing-stop", CONFIDENCE_EXIT_STRONG_PPM),
         breachCount: prevBreach,
@@ -362,7 +374,10 @@ function resolveHotWindowReason(context: QuantizedPoolContext): string | null {
   return evaluateHotWindowExitVerdict(context).reasoning;
 }
 
-function resolveLossCapReason(context: QuantizedPoolContext): string | null {
+function resolveLossCapReason(
+  context: QuantizedPoolContext,
+  guards: ReplayDecideGuards,
+): string | null {
   const { position, policy } = context;
   if (position === null || policy.maxPositionLossBps === null) return null;
   const floorBps = Math.min(policy.maxPositionLossBps, 10_000);
@@ -377,7 +392,7 @@ function resolveLossCapReason(context: QuantizedPoolContext): string | null {
     return null;
   }
   if (
-    !lossCapBreachedFrozen({
+    !guards.lossCapBreached({
       valid: true,
       depositedMicro: position.depositedMicro,
       currentMicro: position.currentValueMicro,
@@ -482,7 +497,10 @@ function replayTaNetPnlUsd(context: QuantizedPoolContext, ageMs: number): number
 }
 
 // oxlint-disable-next-line complexity -- IL-dominance quantized guard ladder.
-function resolveIlDominanceReason(context: QuantizedPoolContext): string | null {
+function resolveIlDominanceReason(
+  context: QuantizedPoolContext,
+  guards: ReplayDecideGuards,
+): string | null {
   const { position, policy } = context;
   if (!policy.ilProtectionEnabled || position === null) return null;
   if (!position.outOfRange) return null;
@@ -498,7 +516,7 @@ function resolveIlDominanceReason(context: QuantizedPoolContext): string | null 
   if (factorPpm === null || minMicro === null) return null;
   const feesMicro = position.cumulativeFeesMicro;
   if (
-    !ilDominanceFiresFrozen({
+    !guards.ilDominanceFires({
       enabled: true,
       outOfRange: true,
       known: true,
@@ -627,9 +645,12 @@ function resolveExpectedProfitReject(
   };
 }
 
-function resolvePreCandidateGateReject(context: QuantizedPoolContext): EnterGateReject | null {
+function resolvePreCandidateGateReject(
+  context: QuantizedPoolContext,
+  guards: ReplayDecideGuards,
+): EnterGateReject | null {
   const { pool, policy } = context;
-  const code = preCandidateRejectCodeFrozen(
+  const code = guards.preCandidateRejectCode(
     policy.taEnterBlocked,
     driftEnterGateRejected(context),
     evaluateReplayFeeIlEnterFloorRejected(context),
@@ -666,7 +687,7 @@ interface PreparedEnter {
 }
 
 // oxlint-disable-next-line complexity -- ENTER sizing/gate preparation sequence.
-function prepareEnter(context: QuantizedPoolContext): PreparedEnter {
+function prepareEnter(context: QuantizedPoolContext, guards: ReplayDecideGuards): PreparedEnter {
   const metrics = metricsView(context.pool);
   const confidence = entryConfidenceForMetrics(metrics, {
     referenceBins: context.policy.momentumReferenceBins ?? 20,
@@ -674,7 +695,7 @@ function prepareEnter(context: QuantizedPoolContext): PreparedEnter {
   });
   const confidencePpm = quantizePpm(confidence);
   const candidate = evaluateReplayEnterCandidate(context);
-  const preGateReject = resolvePreCandidateGateReject(context);
+  const preGateReject = resolvePreCandidateGateReject(context, guards);
   if (preGateReject !== null) {
     return {
       confidencePpm,
@@ -748,7 +769,10 @@ function emptyExitSummary(trailingBreachCount: number): DecidePoolExitSummary {
 }
 
 // oxlint-disable-next-line complexity -- ordered exit-context resolution across hot-window/deterministic/economic chains.
-function resolveExitContext(context: QuantizedPoolContext): ResolvedExitContext {
+function resolveExitContext(
+  context: QuantizedPoolContext,
+  guards: ReplayDecideGuards,
+): ResolvedExitContext {
   const position = context.position;
   if (position === null) {
     return {
@@ -772,10 +796,10 @@ function resolveExitContext(context: QuantizedPoolContext): ResolvedExitContext 
       hotWindowOwnsPool: true,
     };
   }
-  const lossCapReason = resolveLossCapReason(context);
+  const lossCapReason = resolveLossCapReason(context, guards);
   const taReason = lossCapReason !== null ? null : resolveTaExitReason(context);
   const ilDominanceReason =
-    lossCapReason !== null || taReason !== null ? null : resolveIlDominanceReason(context);
+    lossCapReason !== null || taReason !== null ? null : resolveIlDominanceReason(context, guards);
   const priorDeterministic =
     lossCapReason !== null || taReason !== null || ilDominanceReason !== null;
   const chain = priorDeterministic
@@ -792,14 +816,14 @@ function resolveExitContext(context: QuantizedPoolContext): ResolvedExitContext 
         fired: null,
         trailingBreachCount: position.trailingBreachCount,
       }
-    : evaluateEconomicExitChain(context);
+    : evaluateEconomicExitChain(context, guards);
   const volumeAuthReason = chain.volumeAuth.fires ? chain.volumeAuth.reasoning : null;
   const feeDecayReason = chain.feeDecay.fires ? chain.feeDecay.reasoning : null;
   const feeIlReason = chain.feeIl.fires ? chain.feeIl.reasoning : null;
   const yieldReason = chain.yieldRegression.fires ? chain.yieldRegression.reasoning : null;
   const trailingReason = chain.trailing.fires ? chain.trailing.reasoning : null;
   // Confidence ladder in live chain order (only one reason fires).
-  const winner = exitLadderWinnerFrozen({
+  const winner = guards.exitLadderWinner({
     lossCap: lossCapReason !== null,
     ta: taReason !== null,
     ilDominance: ilDominanceReason !== null,
@@ -896,9 +920,12 @@ function tagRiskRejection(reason: string): string {
  * verdict, trailing breach counter) and the structured verdicts the live
  * covered slice shares.
  */
-export function decidePool(context: QuantizedPoolContext): DecidePoolResult {
-  const exitContext = resolveExitContext(context);
-  const prepared = prepareEnter(context);
+export function decidePool(
+  context: QuantizedPoolContext,
+  guards: ReplayDecideGuards,
+): DecidePoolResult {
+  const exitContext = resolveExitContext(context, guards);
+  const prepared = prepareEnter(context, guards);
   const exitConfidencePpm = exitContext.summary.exitConfidencePpm;
   const confidencePpm = exitConfidencePpm ?? prepared.confidencePpm;
   const action = exitContext.action;

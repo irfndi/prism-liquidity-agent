@@ -2,7 +2,7 @@
 // (`native/blood/decide_guard_kernels.blood`).
 //
 // Oracle: the frozen synchronous replay guards in
-// `ops/backtest/replay/decide-guards.ts` (extracted verbatim from the shared
+// `scripts/blood/oracle-decide-guards.ts` (extracted verbatim from the shared
 // quantized gates in `engine/cycle/decide-pool.ts` and the offline replay core).
 // Regenerate with: bun run scripts/blood/gen-decide-guard-fixtures.ts
 
@@ -20,7 +20,7 @@ import {
   trailingConfirmFiresFrozen,
   yieldRegressionDecisionFrozen,
   type HotWindowExitInput,
-} from "../../ops/backtest/replay/decide-guards.js";
+} from "./oracle-decide-guards.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),

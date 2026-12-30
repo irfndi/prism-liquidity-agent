@@ -34,7 +34,7 @@ const BASE_CONFIG: BacktestConfig = {
 };
 
 describe("backtest drift-exit cooldown", () => {
-  it("arms the re-entry cooldown after a drift exit", () => {
+  it("arms the re-entry cooldown after a drift exit", async () => {
     const start = 1_800_000_000_000;
     const tenMinutes = 10 * 60 * 1000;
     const snapshots = [
@@ -45,8 +45,8 @@ describe("backtest drift-exit cooldown", () => {
       makeSnapshot({ timestamp: start + 4 * tenMinutes, activeBinId: 5000, currentPrice: 150 }),
     ];
     const ticks = snapshotsToTicks(snapshots);
-    const without = runBacktestFromTicks(ticks, BASE_CONFIG);
-    const withCooldown = runBacktestFromTicks(ticks, {
+    const without = await runBacktestFromTicks(ticks, BASE_CONFIG);
+    const withCooldown = await runBacktestFromTicks(ticks, {
       ...BASE_CONFIG,
       minReentryCooldownMs: 60 * 60 * 1000,
     });

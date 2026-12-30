@@ -133,7 +133,7 @@ function spawnCli(
 }
 
 describe("execution-reality model", () => {
-  it("entry overhead separates non-refundable costs from the refundable rent lock", () => {
+  it("entry overhead separates non-refundable costs from the refundable rent lock", async () => {
     const e = modelEntryOverhead({
       positionSizeUsd: 1000,
       swapCostPct: 0.005,
@@ -151,7 +151,7 @@ describe("execution-reality model", () => {
     expect(e.solPriceSource).toBe("provided");
   });
 
-  it("entry overhead tags the static paper SOL price when none is provided", () => {
+  it("entry overhead tags the static paper SOL price when none is provided", async () => {
     const e = modelEntryOverhead({ positionSizeUsd: 1000, solPriceUsd: undefined });
     expect(e.solPriceSource).toBe("static-default");
     expect(e.rentLockUsd).toBeCloseTo((45_000_000 / 1_000_000_000) * 150, 12);
@@ -160,7 +160,7 @@ describe("execution-reality model", () => {
     );
   });
 
-  it("exit shortfall skips major-only exits, prices non-major depth/binStep, and chunks dyadically", () => {
+  it("exit shortfall skips major-only exits, prices non-major depth/binStep, and chunks dyadically", async () => {
     const major = modelExitSettlementShortfall({
       positionValueUsd: 1000,
       nonMajorLegValueUsd: 0,
@@ -201,7 +201,7 @@ describe("execution-reality model", () => {
     expect(huge.extraSettlementTxCount).toBe(huge.chunks - 1);
   });
 
-  it("fee conversion is zero when compounded or major-only, non-zero only when swapping non-major fees", () => {
+  it("fee conversion is zero when compounded or major-only, non-zero only when swapping non-major fees", async () => {
     expect(
       modelFeeConversionCost({
         grossFeesUsd: 100,
@@ -252,7 +252,7 @@ describe("execution-reality model", () => {
     );
   });
 
-  it("isPaperParityProfile flags realistic profiles vs idealized sandbox", () => {
+  it("isPaperParityProfile flags realistic profiles vs idealized sandbox", async () => {
     const parity = isPaperParityProfile({
       paperTrading: true,
       runnerSwapCostPct: 0.005,
@@ -298,7 +298,7 @@ describe("execution-reality model", () => {
 });
 
 describe("B1 applyEconomicRebalance equity conservation", () => {
-  it("realizes the full directional loss on every −10% rebalance (never erased/re-based away)", () => {
+  it("realizes the full directional loss on every −10% rebalance (never erased/re-based away)", async () => {
     // Pure kernel: two consecutive −10% rebalances must compound the loss.
     let portfolio = 10_000;
     let positionSize = 1_000;
@@ -321,7 +321,7 @@ describe("B1 applyEconomicRebalance equity conservation", () => {
     expect(positionSize).toBeLessThan(820);
   });
 
-  it("multi-step −10% drawdown backtest carries the loss into net PnL and ilAndLvrUsd", () => {
+  it("multi-step −10% drawdown backtest carries the loss into net PnL and ilAndLvrUsd", async () => {
     const steps = [150, 135, 121.5];
     const activeBins = [5000, 4895, 4789];
     const snapshots: PoolSnapshot[] = [];
@@ -337,7 +337,7 @@ describe("B1 applyEconomicRebalance equity conservation", () => {
         }),
       );
     });
-    const result = runBacktestFromTicks(snapshotsToTicks(snapshots), {
+    const result = await runBacktestFromTicks(snapshotsToTicks(snapshots), {
       ...BASE_CONFIG,
       minHoldTicks: 1,
       driftThreshold: 0.5,
@@ -373,7 +373,7 @@ describe("P2 paper accrual fidelity", () => {
     valuedBins: [{ binId: 5000, usd: 1000 / 11 }],
   };
 
-  it("measured tier prefers conservative min(raw24h, stableDailyFeesUsd)", () => {
+  it("measured tier prefers conservative min(raw24h, stableDailyFeesUsd)", async () => {
     const conservative = resolvePaperAccrualShare({ ...base, stableDailyFeesUsd: 120 });
     expect(conservative.source).toBe("measured");
     expect(conservative.share).toBeCloseTo(0.5, 12);
@@ -384,7 +384,7 @@ describe("P2 paper accrual fidelity", () => {
     expect(rawOnly.baseFeesUsd).toBe(300);
   });
 
-  it("tick 0 / elapsed <= 0 accrues zero (no free first-tick fee credit)", () => {
+  it("tick 0 / elapsed <= 0 accrues zero (no free first-tick fee credit)", async () => {
     expect(computePaperFeeAccrualUsd({ ...base, firstCycle: true, elapsedMs: 0 })).toBe(0);
     expect(computePaperFeeAccrualUsd({ ...base, firstCycle: false, elapsedMs: 0 })).toBe(0);
     const positive = computePaperFeeAccrualDetailed({
@@ -395,7 +395,7 @@ describe("P2 paper accrual fidelity", () => {
     expect(positive.resolution?.baseFeesUsd).toBe(120);
   });
 
-  it("distribution-aware active-bin share: curve concentrates at active, bidask weights edges", () => {
+  it("distribution-aware active-bin share: curve concentrates at active, bidask weights edges", async () => {
     const common = {
       positionSizeUsd: 1000,
       lowerBinId: 4980,
@@ -413,7 +413,7 @@ describe("P2 paper accrual fidelity", () => {
     expect(bidask!.positionPerBinUsd).toBeLessThan(spot!.positionPerBinUsd);
   });
 
-  it("farm rewards accrue separately from swap fees (never folded into fee share/base)", () => {
+  it("farm rewards accrue separately from swap fees (never folded into fee share/base)", async () => {
     expect(
       paperFarmRewardsAccrualUsd({
         farmAprPct: 20,
@@ -603,15 +603,15 @@ describe("B6/B10 walk-forward + stress grid + bootstrap", () => {
     },
   ];
 
-  it("walkForwardSplit is chronological and future data never changes earlier train decisions", () => {
+  it("walkForwardSplit is chronological and future data never changes earlier train decisions", async () => {
     const split = walkForwardSplit([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.7);
     expect(split.train).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(split.test).toEqual([8, 9, 10]);
     expect(walkForwardSplit([1], 0.7).test).toEqual([]);
   });
 
-  it("B6 config selection fits strictly on train and future-tick edits cannot change it", () => {
-    const first = runWalkForwardBacktest(ticks, configs, 0.7);
+  it("B6 config selection fits strictly on train and future-tick edits cannot change it", async () => {
+    const first = await runWalkForwardBacktest(ticks, configs, 0.7);
     expect(first.selectedConfig).toBeTruthy();
     expect(first.trainTicks).toBeGreaterThan(0);
     expect(first.testTicks).toBeGreaterThan(0);
@@ -626,16 +626,16 @@ describe("B6/B10 walk-forward + stress grid + bootstrap", () => {
             pool: existingPoolWithPrice(tick.pool, tick.pool.currentPrice * 1.5),
           },
     );
-    const second = runWalkForwardBacktest(mutated, configs, 0.7);
+    const second = await runWalkForwardBacktest(mutated, configs, 0.7);
     expect(second.selectedConfig).toBe(first.selectedConfig);
     expect(second.trainResult?.netPnlUsd).toBe(first.trainResult?.netPnlUsd);
     expect(second.trainResult?.totalFeesUsd).toBe(first.trainResult?.totalFeesUsd);
   });
 
-  it("stress grid is monotonic across 1×/2×/3× slippage and 0/25/50% fee haircuts", () => {
+  it("stress grid is monotonic across 1×/2×/3× slippage and 0/25/50% fee haircuts", async () => {
     expect(buildStressGrid()).toHaveLength(9);
     const cfg = { ...configs[0]!.cfg, maxEntrySizeUsd: 500 };
-    const grid = runStressGrid(ticks, cfg);
+    const grid = await runStressGrid(ticks, cfg);
     const at = (mult: number, haircut: number) =>
       grid.find(
         (g) => g.scenario.slippageMultiplier === mult && g.scenario.feeHaircutPct === haircut,
@@ -650,7 +650,7 @@ describe("B6/B10 walk-forward + stress grid + bootstrap", () => {
     }
   });
 
-  it("block-bootstrap CIs are deterministic and bracket the point estimate", () => {
+  it("block-bootstrap CIs are deterministic and bracket the point estimate", async () => {
     const pnls = [5, -3, 8, 2, -1, 4, -2, 6, 1, -4];
     const net = blockBootstrapNetPnlCi(pnls, { resamples: 200, seed: 7 });
     expect(net.low).not.toBeNull();
@@ -899,7 +899,7 @@ describe("prism audit-replay --json live-cohort calibration", () => {
     }
   }, 60_000);
 
-  it("renders the human report through the Blood binary when it resolves", () => {
+  it("renders the human report through the Blood binary when it resolves", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-audit-replay-human-"));
     try {
       const goldenPath = path.join(
@@ -928,7 +928,7 @@ describe("prism audit-replay --json live-cohort calibration", () => {
 });
 
 describe("backtest --json output", () => {
-  it("emits decomposition, walk-forward, bootstrap CI, and stress grid", () => {
+  it("emits decomposition, walk-forward, bootstrap CI, and stress grid", async () => {
     const run = spawnCli(
       [
         "backtest",
@@ -945,7 +945,13 @@ describe("backtest --json output", () => {
       // Synthetic ticks print ~0.15-0.3%/day fees; under the capped active-bin
       // share a 1-day holding horizon cannot amortize the round trip, so use
       // the config's 30-day maximum horizon to keep the report exercised.
-      { EXPECTED_PROFIT_HOLDING_MS: String(30 * 86_400_000) },
+      {
+        EXPECTED_PROFIT_HOLDING_MS: String(30 * 86_400_000),
+        // Replay is Blood-primary (decide-guards): the sandboxed CLI needs the
+        // same test shim/binary the in-process tests resolve.
+        PRISM_BLOOD_BIN:
+          process.env.PRISM_BLOOD_BIN ?? path.join(os.tmpdir(), "missing-prism-blood-kernels"),
+      },
     );
     expect(run.exitCode, run.stderr).toBe(0);
     // SAFETY: backtest --json emits the structured report shape asserted below.
@@ -985,7 +991,7 @@ function existingPoolWithPrice(
 
 // Keep computeFidelityCalibration direct pure-path coverage alongside the CLI E2E.
 describe("computeFidelityCalibration pure fallbacks", () => {
-  it("falls back to paper-cohort fee ratio when live exit metadata has no modeled fees", () => {
+  it("falls back to paper-cohort fee ratio when live exit metadata has no modeled fees", async () => {
     const report = computeFidelityCalibration(
       [
         {

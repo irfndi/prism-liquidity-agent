@@ -50,7 +50,7 @@ const baseFeeDecayInput = {
 } as const;
 
 describe("fee-decay pure kernel (#575)", () => {
-  it("measures only datapi 1h fees (fee/TVL ratio percent -> USD) and fails closed", () => {
+  it("measures only datapi 1h fees (fee/TVL ratio percent -> USD) and fails closed", async () => {
     expect(measureFeeDecayFees1h("datapi", 3.47, 53_000)).toBeCloseTo(1_839.1, 9);
     expect(measureFeeDecayFees1h("datapi", 0, 53_000)).toBe(0);
     expect(measureFeeDecayFees1h("geckoterminal", 3.47, 53_000)).toBeNull();
@@ -63,7 +63,7 @@ describe("fee-decay pure kernel (#575)", () => {
     expect(measureFeeDecayFees1h("datapi", 3.47, Number.NaN)).toBeNull();
   });
 
-  it("tracks a monotone per-position peak and preserves it on unmeasured readings", () => {
+  it("tracks a monotone per-position peak and preserves it on unmeasured readings", async () => {
     expect(updateFeeDecayPeak(null, 12)).toBe(12);
     expect(updateFeeDecayPeak(12, 13)).toBe(13);
     expect(updateFeeDecayPeak(13, 5)).toBe(13);
@@ -81,7 +81,7 @@ describe("fee-decay pure kernel (#575)", () => {
     expect(updateFeeDecayPeak(null, null)).toBeNull();
   });
 
-  it("classifies launch/hot-window lanes out and normal (incl. fallen-angel) in", () => {
+  it("classifies launch/hot-window lanes out and normal (incl. fallen-angel) in", async () => {
     expect(isFeeDecayNormalLane("launch")).toBe(false);
     expect(isFeeDecayNormalLane("hot-window")).toBe(false);
     expect(isFeeDecayNormalLane("normal")).toBe(true);
@@ -90,7 +90,7 @@ describe("fee-decay pure kernel (#575)", () => {
     expect(isFeeDecayNormalLane("fallen-angel")).toBe(true);
   });
 
-  it("fires strictly below decayPct of the peak after min age, with a positive-cent peak", () => {
+  it("fires strictly below decayPct of the peak after min age, with a positive-cent peak", async () => {
     expect(feeDecayExitFires(baseFeeDecayInput)).toBe(true);
     expect(feeDecayExitFires({ ...baseFeeDecayInput, currentFees1hUsd: 25 })).toBe(false);
     expect(feeDecayExitFires({ ...baseFeeDecayInput, currentFees1hUsd: 0 })).toBe(true);
@@ -123,7 +123,7 @@ describe("fee-decay pure kernel (#575)", () => {
     ).toBe(true);
   });
 
-  it("respects hold bias only for in-range non-underwater positions", () => {
+  it("respects hold bias only for in-range non-underwater positions", async () => {
     expect(feeDecayExitFires({ ...baseFeeDecayInput, holdBiasEnabled: true })).toBe(false);
     expect(feeDecayExitFires({ ...baseFeeDecayInput, holdBiasEnabled: true, inRange: false })).toBe(
       true,
@@ -134,7 +134,7 @@ describe("fee-decay pure kernel (#575)", () => {
     expect(feeDecayExitFires({ ...baseFeeDecayInput, holdBiasEnabled: false })).toBe(true);
   });
 
-  it("formats the reasoning detail and classifies the exit as a low-yield cooldown", () => {
+  it("formats the reasoning detail and classifies the exit as a low-yield cooldown", async () => {
     const detail = describeFeeDecayExit({
       currentFees1hUsd: 25,
       peakFees1hUsd: 100,
@@ -148,7 +148,7 @@ describe("fee-decay pure kernel (#575)", () => {
     );
   });
 
-  it("classifies a position loss-cap exit as its own long cooldown", () => {
+  it("classifies a position loss-cap exit as its own long cooldown", async () => {
     expect(
       classifyExitCooldownTrigger(
         "[position-loss-cap] mark PnL $-5.12 (-10.2% of deposit) ≤ -10% floor",
@@ -158,7 +158,7 @@ describe("fee-decay pure kernel (#575)", () => {
     ).toBe("loss-cap");
   });
 
-  it("classifies an IL-dominance exit as an escalating OOR cooldown", () => {
+  it("classifies an IL-dominance exit as an escalating OOR cooldown", async () => {
     expect(
       classifyExitCooldownTrigger(
         "[il-dominance] $6.05 IL exceeds 2× cumulative fees ($3.02) while out of range",
@@ -220,74 +220,79 @@ const replayBase = {
 } as const;
 
 describe("fee-decay replay kernel parity (#575)", () => {
-  it("fires [fee-decay] at confidence 0.8 and fails closed on missing/unknown inputs", () => {
-    const fired = evaluateReplayPool({ ...replayBase, position: replayPosition });
+  it("fires [fee-decay] at confidence 0.8 and fails closed on missing/unknown inputs", async () => {
+    const fired = await evaluateReplayPool({ ...replayBase, position: replayPosition });
     expect(fired.decision.action).toBe("EXIT");
     expect(fired.decision.confidence).toBe(0.8);
     expect(fired.decision.reasoning).toContain("[fee-decay]");
 
-    const disabled = evaluateReplayPool({
+    const disabled = await evaluateReplayPool({
       ...replayBase,
       position: replayPosition,
       feeDecayExitEnabled: false,
     });
     expect(disabled.decision.action).toBe("HOLD");
-    const noCurrent = evaluateReplayPool({
+    const noCurrent = await evaluateReplayPool({
       ...replayBase,
       position: replayPosition,
       feeDecayCurrentFees1hUsd: null,
     });
     expect(noCurrent.decision.action).toBe("HOLD");
-    const noPeak = evaluateReplayPool({
+    const noPeak = await evaluateReplayPool({
       ...replayBase,
       position: replayPosition,
       feeDecayPeakFees1hUsd: null,
     });
     expect(noPeak.decision.action).toBe("HOLD");
-    const immature = evaluateReplayPool({
+    const immature = await evaluateReplayPool({
       ...replayBase,
       position: replayPosition,
       positionAgeMs: 899_999,
     });
     expect(immature.decision.action).toBe("HOLD");
-    const missingAge = evaluateReplayPool({
+    const missingAge = await evaluateReplayPool({
       ...replayBase,
       position: replayPosition,
       positionAgeMs: undefined,
     });
     expect(missingAge.decision.action).toBe("HOLD");
     expect(
-      evaluateReplayPool({ ...replayBase, position: replayPosition, feeDecayCurrentFees1hUsd: 25 })
-        .decision.action,
+      (
+        await evaluateReplayPool({
+          ...replayBase,
+          position: replayPosition,
+          feeDecayCurrentFees1hUsd: 25,
+        })
+      ).decision.action,
     ).toBe("HOLD");
   });
 
-  it("excludes launch and hot-window lanes; respects hold bias", () => {
-    const launch = evaluateReplayPool({
+  it("excludes launch and hot-window lanes; respects hold bias", async () => {
+    const launch = await evaluateReplayPool({
       ...replayBase,
       position: { ...replayPosition, positionMode: "launch" as const },
     });
     expect(launch.decision.action).toBe("HOLD");
-    const hot = evaluateReplayPool({
+    const hot = await evaluateReplayPool({
       ...replayBase,
       position: { ...replayPosition, positionMode: "hot-window" as const },
     });
     expect(hot.decision.action).toBe("HOLD");
 
-    const suppressed = evaluateReplayPool({
+    const suppressed = await evaluateReplayPool({
       ...replayBase,
       position: replayPosition,
       holdBiasEnabled: true,
     });
     expect(suppressed.decision.action).toBe("HOLD");
-    const oor = evaluateReplayPool({
+    const oor = await evaluateReplayPool({
       ...replayBase,
       position: { ...replayPosition, outOfRange: true },
       holdBiasEnabled: true,
     });
     expect(oor.decision.action).toBe("EXIT");
     expect(oor.decision.reasoning).toContain("[fee-decay]");
-    const underwater = evaluateReplayPool({
+    const underwater = await evaluateReplayPool({
       ...replayBase,
       position: { ...replayPosition, currentValueUsd: 800, highestValueUsd: 1_000 },
       trailingStopPct: 0.9,
@@ -297,16 +302,16 @@ describe("fee-decay replay kernel parity (#575)", () => {
     expect(underwater.decision.reasoning).toContain("[fee-decay]");
   });
 
-  it("respects exit precedence and leaves the trailing breach counter untouched", () => {
+  it("respects exit precedence and leaves the trailing breach counter untouched", async () => {
     // Higher-precedence TA/IL/volume-auth exits still win over fee-decay.
-    const volumeAuth = evaluateReplayPool({
+    const volumeAuth = await evaluateReplayPool({
       ...replayBase,
       position: replayPosition,
       metrics: { ...replayMetrics, volumeAuthenticity: 0.5 },
     });
     expect(volumeAuth.decision.reasoning).toContain("[volume-authenticity]");
 
-    const il = evaluateReplayPool({
+    const il = await evaluateReplayPool({
       ...replayBase,
       position: {
         ...replayPosition,
@@ -319,7 +324,7 @@ describe("fee-decay replay kernel parity (#575)", () => {
 
     // Fee-decay (0.8) preempts slower fee/IL (0.75), yield-regression (1),
     // and the trailing stop; the trailing breach counter passes through.
-    const feeDecayFirst = evaluateReplayPool({
+    const feeDecayFirst = await evaluateReplayPool({
       ...replayBase,
       trailingStopPct: 0.1,
       trailingBreachCount: 1,
@@ -385,7 +390,7 @@ describe("fee-decay replay driver wiring (#575)", () => {
     feeDecayExitMinAgeMs: 0,
   });
 
-  it("fires only after a post-entry high-to-low measured datapi 1h fee decay", () => {
+  it("fires only after a post-entry high-to-low measured datapi 1h fee decay", async () => {
     const series = [
       { ratio1h: 7.2 },
       { ratio1h: 7.2 },
@@ -394,18 +399,18 @@ describe("fee-decay replay driver wiring (#575)", () => {
       { ratio1h: 0.72 },
       { ratio1h: 0.72 },
     ];
-    const on = runBacktestFromTicks(ticks(series), config(true));
+    const on = await runBacktestFromTicks(ticks(series), config(true));
     expect(on.exitsByReason?.["fee-decay"] ?? 0).toBeGreaterThan(0);
-    const off = runBacktestFromTicks(ticks(series), config(false));
+    const off = await runBacktestFromTicks(ticks(series), config(false));
     expect(off.exitsByReason?.["fee-decay"] ?? 0).toBe(0);
   });
 
-  it("never seeds the peak from pre-entry fees and never fires on unmeasured sources", () => {
+  it("never seeds the peak from pre-entry fees and never fires on unmeasured sources", async () => {
     const lowOnly = ticks(Array.from({ length: 6 }, () => ({ ratio1h: 0.72 })));
-    const seededLow = runBacktestFromTicks(lowOnly, config(true));
+    const seededLow = await runBacktestFromTicks(lowOnly, config(true));
     expect(seededLow.exitsByReason?.["fee-decay"] ?? 0).toBe(0);
 
-    const gecko = runBacktestFromTicks(
+    const gecko = await runBacktestFromTicks(
       ticks([
         { ratio1h: 7.2, statsSource: "geckoterminal" },
         { ratio1h: 7.2, statsSource: "geckoterminal" },

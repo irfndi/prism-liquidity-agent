@@ -69,13 +69,13 @@ const POSITION: ReplayPosition = {
 };
 
 /** Replay lane verdict: did the replay EXIT path tag `[fee-il]`? */
-function replayFeeIlFires(input: {
+async function replayFeeIlFires(input: {
   readonly feeIlRatio: number;
   readonly feesMeasured: boolean;
   readonly binUtilizationKnown: boolean;
   readonly mature: boolean;
-}): boolean {
-  const result = evaluateReplayPool({
+}): Promise<boolean> {
+  const result = await evaluateReplayPool({
     poolAddress: "pool-a",
     activeBinId: 100,
     metrics: metricsWith(
@@ -138,7 +138,7 @@ const RATIOS = [0.1, 0.49, FEE_IL_EXIT_FLOOR - 0.001, FEE_IL_EXIT_FLOOR, 0.5001,
 const BOOLS = [true, false] as const;
 
 describe("feeIlExitFires — the shared rule", () => {
-  it("fires iff measured AND mature AND bins known AND ratio below the floor", () => {
+  it("fires iff measured AND mature AND bins known AND ratio below the floor", async () => {
     for (const feesMeasured of BOOLS) {
       for (const mature of BOOLS) {
         for (const binUtilizationKnown of BOOLS) {
@@ -155,7 +155,7 @@ describe("feeIlExitFires — the shared rule", () => {
     }
   });
 
-  it("excludes an unknown/non-finite ratio", () => {
+  it("excludes an unknown/non-finite ratio", async () => {
     for (const feeIlRatio of [null, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(
         feeIlExitFires({
@@ -168,7 +168,7 @@ describe("feeIlExitFires — the shared rule", () => {
     }
   });
 
-  it("is exclusive at the floor (the Lean kernel's ratio < floor, not <=)", () => {
+  it("is exclusive at the floor (the Lean kernel's ratio < floor, not <=)", async () => {
     const at = { feesMeasured: true, mature: true, binUtilizationKnown: true };
     expect(feeIlExitFires({ ...at, feeIlRatio: FEE_IL_EXIT_FLOOR })).toBe(false);
     expect(feeIlExitFires({ ...at, feeIlRatio: FEE_IL_EXIT_FLOOR - 0.001 })).toBe(true);
@@ -179,14 +179,14 @@ describe("feeIlExitFires — the shared rule", () => {
  *  trip of ~$5.00 swap + $0.002 tx + the per-day harvest rate. */
 const CLOSE_COSTS = { swapCostPct: 0.005, harvestCostUsd: 0.01, txCostUsd: 0.001 } as const;
 
-function replayFeeIlFiresWithCosts(input: {
+async function replayFeeIlFiresWithCosts(input: {
   readonly accruedFeesUsd: number;
   readonly yieldMature?: boolean;
   readonly closeCosts?: typeof CLOSE_COSTS | undefined;
   readonly minYieldExitAgeMs?: number;
   readonly ageMs?: number;
-}): boolean {
-  const result = evaluateReplayPool({
+}): Promise<boolean> {
+  const result = await evaluateReplayPool({
     poolAddress: "pool-a",
     activeBinId: 100,
     metrics: metricsWith(0.1, "datapi", true),
@@ -217,10 +217,10 @@ function replayFeeIlFiresWithCosts(input: {
 describe("economic maturity is cost-aware on the replay side too (live parity)", () => {
   // Two days old, $1000 deployed: one round trip at the knobs above is ~$5.02,
   // so the break-even hold is $5.02 × 2d / accruedFees.
-  it("holds an immature position even when the caller asserted mature", () => {
+  it("holds an immature position even when the caller asserted mature", async () => {
     // $5 accrued over 2d → break-even ≈ 2.0d+, i.e. not yet covered.
     expect(
-      replayFeeIlFiresWithCosts({
+      await replayFeeIlFiresWithCosts({
         accruedFeesUsd: 5,
         yieldMature: true,
         closeCosts: CLOSE_COSTS,
@@ -229,9 +229,9 @@ describe("economic maturity is cost-aware on the replay side too (live parity)",
     ).toBe(false);
   });
 
-  it("exits once accrued fees cover one round trip well inside the position's age", () => {
+  it("exits once accrued fees cover one round trip well inside the position's age", async () => {
     expect(
-      replayFeeIlFiresWithCosts({
+      await replayFeeIlFiresWithCosts({
         accruedFeesUsd: 100,
         yieldMature: false,
         closeCosts: CLOSE_COSTS,
@@ -240,7 +240,7 @@ describe("economic maturity is cost-aware on the replay side too (live parity)",
     ).toBe(true);
   });
 
-  it("treats a non-finite maturity setting as the 12 h default, not as zero", () => {
+  it("treats a non-finite maturity setting as the 12 h default, not as zero", async () => {
     // A programmatic `runBacktestFromTicks` caller can hand over NaN/Infinity.
     // `resolveExitMaturityMs` sanitizes a non-finite fallback to zero, which
     // would make a fee-free position mature at once; the kernel normalizes to
@@ -248,7 +248,7 @@ describe("economic maturity is cost-aware on the replay side too (live parity)",
     // One hour old, no fees: below the 12 h default, so not mature.
     for (const minYieldExitAgeMs of [Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(
-        replayFeeIlFiresWithCosts({
+        await replayFeeIlFiresWithCosts({
           accruedFeesUsd: 0,
           closeCosts: CLOSE_COSTS,
           minYieldExitAgeMs,
@@ -259,7 +259,7 @@ describe("economic maturity is cost-aware on the replay side too (live parity)",
     }
     // Past the default: mature, so the same position exits.
     expect(
-      replayFeeIlFiresWithCosts({
+      await replayFeeIlFiresWithCosts({
         accruedFeesUsd: 0,
         closeCosts: CLOSE_COSTS,
         minYieldExitAgeMs: Number.NaN,
@@ -268,14 +268,14 @@ describe("economic maturity is cost-aware on the replay side too (live parity)",
     ).toBe(true);
   });
 
-  it("keeps the caller's verdict when no close-cost model is supplied", () => {
-    expect(replayFeeIlFiresWithCosts({ accruedFeesUsd: 5, yieldMature: true })).toBe(true);
-    expect(replayFeeIlFiresWithCosts({ accruedFeesUsd: 5, yieldMature: false })).toBe(false);
+  it("keeps the caller's verdict when no close-cost model is supplied", async () => {
+    expect(await replayFeeIlFiresWithCosts({ accruedFeesUsd: 5, yieldMature: true })).toBe(true);
+    expect(await replayFeeIlFiresWithCosts({ accruedFeesUsd: 5, yieldMature: false })).toBe(false);
   });
 });
 
 describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule", () => {
-  it("replay lane matches the predicate across the (measured × bins-known × ratio) grid", () => {
+  it("replay lane matches the predicate across the (measured × bins-known × ratio) grid", async () => {
     for (const feesMeasured of BOOLS) {
       for (const binUtilizationKnown of BOOLS) {
         for (const feeIlRatio of RATIOS) {
@@ -285,7 +285,7 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
             binUtilizationKnown,
           });
           expect(
-            replayFeeIlFires({ feeIlRatio, feesMeasured, binUtilizationKnown, mature: true }),
+            await replayFeeIlFires({ feeIlRatio, feesMeasured, binUtilizationKnown, mature: true }),
             `replay feesMeasured=${feesMeasured} binsKnown=${binUtilizationKnown} ratio=${feeIlRatio}`,
           ).toBe(expected);
         }
@@ -313,8 +313,8 @@ describe("fee/IL EXIT — the replay and launch lanes agree with the shared rule
 
   it("replay lane additionally holds the exit until the position is mature; launch has no maturity warmup", async () => {
     const immature = { feeIlRatio: 0.1, feesMeasured: true, binUtilizationKnown: true };
-    expect(replayFeeIlFires({ ...immature, mature: false })).toBe(false);
-    expect(replayFeeIlFires({ ...immature, mature: true })).toBe(true);
+    expect(await replayFeeIlFires({ ...immature, mature: false })).toBe(false);
+    expect(await replayFeeIlFires({ ...immature, mature: true })).toBe(true);
     // The launch lane's downside is owned by its timebox from cycle one, so it
     // passes `mature: true` by construction (see engine/blood-launch-exit-kernels.ts).
     expect(await launchFeeIlFires(immature)).toBe(true);
@@ -343,17 +343,17 @@ describe("fee/IL EXIT — no lane may restate the floor", () => {
       .map(({ line, index }) => `${relPath}:${index + 1}: ${line.trim()}`);
   }
 
-  it("flags a private floor comparison (negative control)", () => {
+  it("flags a private floor comparison (negative control)", async () => {
     expect(PRIVATE_FLOOR.test("if (frame.feeIlRatio < 0.5) {")).toBe(true);
     expect(PRIVATE_FLOOR.test("if (isFeeIlBreached(input.feeIlRatio)) {")).toBe(false);
   });
 
-  it("finds no fee/IL floor comparison anywhere under engine/ except the shared module", () => {
+  it("finds no fee/IL floor comparison anywhere under engine/ except the shared module", async () => {
     const found = [...sourceFiles("engine"), ...sourceFiles("cli")].flatMap(offenders);
     expect(found.filter((hit) => !hit.startsWith(`${OWNER}:`))).toEqual([]);
   });
 
-  it("wires live lanes through the Blood primary and replay through the frozen copy", () => {
+  it("wires live lanes through the Blood primary and replay through the frozen copy", async () => {
     // Replay core keeps the frozen integer copy; live dispatch goes through
     // the Blood `fee-il` kernel with the frozen copy only as the document.
     expect(

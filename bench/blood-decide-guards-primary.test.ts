@@ -21,7 +21,7 @@ import {
   holdBiasInRangeNonUnderwaterFrozen,
   hotWindowExitCodeFrozen,
   trailingConfirmFiresFrozen,
-} from "../ops/backtest/replay/decide-guards.js";
+} from "../scripts/blood/oracle-decide-guards.js";
 import { evaluateLiveTrailingStopExit } from "../engine/cycle/capital-exit-kernels.js";
 import {
   BloodKernelWorker,

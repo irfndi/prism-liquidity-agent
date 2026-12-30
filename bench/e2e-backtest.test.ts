@@ -13,6 +13,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
+import { bloodBinaryPath } from "../engine/blood-binary-path.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, "..", "cli", "index.ts");
@@ -68,8 +69,7 @@ function spawnSeededBacktest(jsonMode: boolean) {
   // data dirs to the checkout regardless of HOME. So also pin
   // PRISM_INSTALL_DIR to an empty sandbox dir (not a source install, so the
   // resolver falls back to the env config/data dirs) and point those at the
-  // sandbox too. PRISM_BLOOD_BIN names a missing path so binary resolution
-  // fails closed deterministically regardless of the developer's machine.
+  // sandbox too.
   const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "prism-e2e-home-"));
   const sandboxInstall = path.join(isolatedHome, "install");
   fs.mkdirSync(sandboxInstall, { recursive: true });
@@ -79,7 +79,12 @@ function spawnSeededBacktest(jsonMode: boolean) {
     NO_COLOR: "1",
     HOME: isolatedHome,
     PRISM_INSTALL_DIR: sandboxInstall,
-    PRISM_BLOOD_BIN: path.join(isolatedHome, "missing-prism-blood-kernels"),
+    // Replay is Blood-primary in --json mode: the spawned CLI needs the
+    // resolved binary (real toolchain or test shim). The text renderer path
+    // keeps the intentionally missing binary to assert its error contract.
+    PRISM_BLOOD_BIN: jsonMode
+      ? (bloodBinaryPath(process.env) ?? path.join(isolatedHome, "missing-prism-blood-kernels"))
+      : path.join(isolatedHome, "missing-prism-blood-kernels"),
     PRISM_CONFIG_DIR: path.join(isolatedHome, ".config", "prism"),
     PRISM_DATA_DIR: path.join(isolatedHome, ".local", "share", "prism"),
   })) {

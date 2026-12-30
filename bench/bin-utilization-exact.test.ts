@@ -43,7 +43,7 @@ function seeded(seed: number): () => number {
 }
 
 describe("binUtilizationThresholdBps conversion", () => {
-  it("maps bps-grid thresholds exactly", () => {
+  it("maps bps-grid thresholds exactly", async () => {
     expect(binUtilizationThresholdBps(0)).toBe(0);
     expect(binUtilizationThresholdBps(0.3)).toBe(3000);
     expect(binUtilizationThresholdBps(0.4)).toBe(4000);
@@ -53,7 +53,7 @@ describe("binUtilizationThresholdBps conversion", () => {
     expect(binUtilizationThresholdBps(0.39999)).toBe(4000);
   });
 
-  it("documents the off-bps-grid band where integer and float legitimately differ", () => {
+  it("documents the off-bps-grid band where integer and float legitimately differ", async () => {
     // 0.40001 rounds to 4000 bps; a ratio inside the half-bp band
     // (0.4, 0.40001] compares as above 0.4 in integer but below the configured
     // 0.40001 in float. Only ratios within 0.5 bp of an off-grid threshold can
@@ -66,7 +66,7 @@ describe("binUtilizationThresholdBps conversion", () => {
 });
 
 describe("seeded integer-vs-float sweep", () => {
-  it("agrees for every count pair on the bps grid", () => {
+  it("agrees for every count pair on the bps grid", async () => {
     const thresholdsBps = [0, 1, 100, 1000, 2500, 3000, 3333, 4000, 5000, 6000, 7500, 9000, 10_000];
     for (let total = 1; total <= 120; total += 1) {
       for (let active = 0; active <= total; active += 1) {
@@ -86,7 +86,7 @@ describe("seeded integer-vs-float sweep", () => {
     }
   });
 
-  it("agrees on a seeded sweep across large totals and bps-grid thresholds", () => {
+  it("agrees on a seeded sweep across large totals and bps-grid thresholds", async () => {
     const rand = seeded(0x7f11);
     for (let i = 0; i < 20_000; i += 1) {
       const total = 1 + Math.floor(rand() * 100_000);
@@ -99,7 +99,7 @@ describe("seeded integer-vs-float sweep", () => {
     }
   });
 
-  it("keeps zero total, zero active, full utilization and exact boundaries exact", () => {
+  it("keeps zero total, zero active, full utilization and exact boundaries exact", async () => {
     expect(binUtilizationBelowBps(0, 0, 3000)).toBe(false);
     expect(binUtilizationAboveBps(0, 0, 4000)).toBe(false);
     expect(binUtilizationBelowBps(10, 0, 3000)).toBe(false);
@@ -142,7 +142,7 @@ describe("integer counts on the production path", () => {
     };
   }
 
-  it("computeMetrics carries the integer count pair alongside the scalar", () => {
+  it("computeMetrics carries the integer count pair alongside the scalar", async () => {
     const metrics = DLMMStrategy.computeMetrics(
       makePool(),
       partialBinArray(12, 40),
@@ -157,7 +157,7 @@ describe("integer counts on the production path", () => {
     expect(metrics.binUtilizationKnown).toBe(true);
   });
 
-  it("omits the counts for unknown reserves, empty bins and a replay override", () => {
+  it("omits the counts for unknown reserves, empty bins and a replay override", async () => {
     const unknown = makeBinArray();
     unknown.reservesKnown = false;
     const unknownMetrics = DLMMStrategy.computeMetrics(
@@ -193,7 +193,7 @@ describe("integer counts on the production path", () => {
     expect(overrideMetrics.binUtilizationTotal).toBeUndefined();
   });
 
-  it("preFilterFailures compares counts cross-multiplied and unknown stays skipped", () => {
+  it("preFilterFailures compares counts cross-multiplied and unknown stays skipped", async () => {
     const base = {
       tvlUsd: 100_000,
       authScore: 0.8,
@@ -227,7 +227,7 @@ describe("integer counts on the production path", () => {
     );
   });
 
-  it("evaluateCandidateGates uses counts, strict > 0.4, and fails closed on unknown", () => {
+  it("evaluateCandidateGates uses counts, strict > 0.4, and fails closed on unknown", async () => {
     const base = [true, 5, 1.2, true, 0.9, 0.85, true, 0.4, 200_000, 25_000, 900] as const;
     const atBoundary = evaluateCandidateGates(...base, 2, 5, undefined, undefined, undefined, {
       binUtilizationPasses: false,
@@ -289,7 +289,7 @@ describe("integer counts on the production path", () => {
     }
   });
 
-  it("replay full-bin pre-filter forwards counts and matches live at an off-grid threshold", () => {
+  it("replay full-bin pre-filter forwards counts and matches live at an off-grid threshold", async () => {
     const binArray = partialBinArray(24, 40);
     const snapshots: PoolSnapshot[] = [0, 600_000, 1_200_000].map((offset) => ({
       poolAddress: "BinUtilReplayPool1111111111111111111111111111",
@@ -347,12 +347,12 @@ describe("integer counts on the production path", () => {
       // the capped active-bin share; isolate the bin-utilization boundary.
       expectedProfitHoldingMs: 2 * 86_400_000,
     };
-    const result = runBacktestFromTicks(ticks, config);
+    const result = await runBacktestFromTicks(ticks, config);
     expect(result.admitted ?? 0).toBeGreaterThan(0);
     expect(result.rejectionsByReason?.["[bin-util-gate]"] ?? 0).toBe(0);
   });
 
-  it("replay capture override still decides through the legacy float compare", () => {
+  it("replay capture override still decides through the legacy float compare", async () => {
     const empty: BinArray = {
       lowerBinId: 4980,
       upperBinId: 5019,

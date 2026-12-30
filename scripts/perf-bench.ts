@@ -161,7 +161,16 @@ const ticks = generateMockHistory(
   1_800_000_000_000,
 );
 scalars.replayTicks = ticks.length;
-timeit("replayRunBacktestFromTicks_7d", 20, () => runBacktestFromTicks(ticks, CFG));
+{
+  const t0 = performance.now();
+  for (let i = 0; i < 20; i++) await runBacktestFromTicks(ticks, CFG);
+  const ms = performance.now() - t0;
+  timings.replayRunBacktestFromTicks_7d = {
+    totalMs: round(ms),
+    perOpUs: round((ms / 20) * 1000),
+    ops: 20,
+  };
+}
 
 // 3) Audit: record + readback on a FILE db (fsync-bound like prod)
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-perf-"));

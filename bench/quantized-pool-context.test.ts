@@ -26,10 +26,28 @@ import {
   evaluateReplayFeeIlEnterFloorRejected as feeIlEnterFloorRejected,
   evaluateReplayTrailingStopExit as evaluateTrailingStopExit,
   evaluateReplayVolumeAuthExit as evaluateVolumeAuthExit,
-  decidePool,
 } from "../ops/backtest/replay/decide-pool.js";
 import { trailingStopFires } from "../engine/cycle/decide-pool.js";
-import { nextTrailingBreachCountFrozen as nextTrailingBreachCount } from "../ops/backtest/replay/decide-guards.js";
+
+async function withGuards<T>(run: (guards: ReplayDecideGuards) => T): Promise<T> {
+  const session = new ReplayKernelSession();
+  return session.run((resolver) => run(bloodReplayDecideGuards(resolver)));
+}
+
+async function evaluateTrailingStopBlood(context: QuantizedPoolContext) {
+  return withGuards((guards) => evaluateTrailingStopExit(context, guards));
+}
+
+async function evaluateFeeIlBlood(context: QuantizedPoolContext) {
+  return withGuards((guards) => evaluateFeeIlExit(context, guards));
+}
+import { nextTrailingBreachCountFrozen as nextTrailingBreachCount } from "../scripts/blood/oracle-decide-guards.js";
+import {
+  bloodReplayDecideGuards,
+  type ReplayDecideGuards,
+} from "../ops/backtest/replay/decide-guards-blood.js";
+import { ReplayKernelSession } from "../ops/backtest/replay/kernel-batch.js";
+import { decidePoolBlood } from "./fixtures/replay-blood.js";
 import { matchStrategyLane } from "../engine/cycle/strategy-lane.js";
 import {
   NO_ADVISORY_PLUGINS,
@@ -164,7 +182,7 @@ function positionFacts(overrides: Omit<Partial<QuantizedPositionInput>, "positio
 }
 
 describe("QuantizedPoolContext quantization contract", () => {
-  it("quantizes USD to micro-USD with ties away from zero and fails closed on non-finite input", () => {
+  it("quantizes USD to micro-USD with ties away from zero and fails closed on non-finite input", async () => {
     expect(quantizeMicroUsd(1)).toBe(1_000_000n);
     expect(quantizeMicroUsd(1.0000005)).toBe(1_000_001n);
     expect(quantizeMicroUsd(1.00000049)).toBe(1_000_000n);
@@ -177,7 +195,7 @@ describe("QuantizedPoolContext quantization contract", () => {
     expect(quantizeMicroUsd(Number.NEGATIVE_INFINITY)).toBeNull();
   });
 
-  it("quantizes rates to ppm/milli/bps and bins to integers, failing closed on NaN/fractional bins", () => {
+  it("quantizes rates to ppm/milli/bps and bins to integers, failing closed on NaN/fractional bins", async () => {
     expect(quantizePpm(0.5)).toBe(500_000);
     expect(quantizePpm(1.2345675)).toBe(1_234_568);
     expect(quantizePpm(-0.5)).toBe(-500_000);
@@ -217,7 +235,7 @@ describe("QuantizedPoolContext quantization contract", () => {
     expect(positionFacts({ taCloses: [Number.NaN] }).taClosesFixed).toBeNull();
   });
 
-  it("dequantizes integer units back to exact float boundaries", () => {
+  it("dequantizes integer units back to exact float boundaries", async () => {
     expect(ppmToRate(650_000)).toBe(0.65);
     expect(ppmToRate(null)).toBeNull();
     expect(milliToRate(850)).toBe(0.85);
@@ -257,7 +275,7 @@ describe("QuantizedPoolContext quantization contract", () => {
     );
   });
 
-  it("builds one deeply frozen context with explicit known flags", () => {
+  it("builds one deeply frozen context with explicit known flags", async () => {
     const metrics = metricsFixture();
     const pool = buildQuantizedPoolFacts({
       poolAddress: POOL,
@@ -354,7 +372,7 @@ describe("QuantizedPoolContext quantization contract", () => {
     }).toThrow();
   });
 
-  it("fails closed on NaN/unknown metrics (null fields + false known flags)", () => {
+  it("fails closed on NaN/unknown metrics (null fields + false known flags)", async () => {
     const metrics = metricsFixture(
       { tvlUsd: Number.NaN, volume24hUsd: Number.NaN, fees24hUsd: Number.NaN },
       {
@@ -394,7 +412,7 @@ describe("QuantizedPoolContext quantization contract", () => {
     expect(legs).toContain("binUtilization");
     expect(legs).toContain("tvlUsd");
     // Non-finite price/position values fail closed in the exit guards.
-    const exit = decidePool(
+    const exit = await decidePoolBlood(
       baseContext({
         position: positionFacts({
           depositedUsd: Number.NaN,
@@ -429,7 +447,7 @@ describe("QuantizedPoolContext quantization contract", () => {
           proposedSizeUsd: numeric,
           trailingStopPct: numeric,
         }),
-        (raw) => {
+        async (raw) => {
           const pool = scenarioPool({
             tvlUsd: raw.tvlUsd,
             volume24hUsd: raw.volume24hUsd,
@@ -478,9 +496,9 @@ describe("QuantizedPoolContext quantization contract", () => {
             POOL,
           );
           const context = buildQuantizedPoolContext({ pool: poolFacts, position, account, policy });
-          expect(() => decidePool(context)).not.toThrow();
+          await decidePoolBlood(context);
           expect(() => evaluateVolumeAuthExit(context)).not.toThrow();
-          expect(() => evaluateFeeIlExit(context)).not.toThrow();
+          await evaluateFeeIlBlood(context);
         },
       ),
       { numRuns: 150 },
@@ -592,7 +610,7 @@ describe("quantized candidate gate parity", () => {
     );
   });
 
-  it("fee/IL hard floor compares quantized ppm and honors provenance", () => {
+  it("fee/IL hard floor compares quantized ppm and honors provenance", async () => {
     const metrics = metricsFixture({ fees24hUsd: 100 }, { feeIlRatio: 0.5 });
     const pool = poolFactsFor(metrics);
     const policy = buildQuantizedDecisionPolicy({
@@ -613,8 +631,8 @@ describe("quantized candidate gate parity", () => {
 });
 
 describe("unified decidePool core", () => {
-  it("approves a clean normal ENTER and caps it through the shared risk gate", () => {
-    const result = decidePool(baseContext());
+  it("approves a clean normal ENTER and caps it through the shared risk gate", async () => {
+    const result = await decidePoolBlood(baseContext());
     expect(result.action).toBe("ENTER");
     expect(result.riskApproved).toBe(true);
     expect(result.adjustedSizeMicro).toBe(500_000_000n);
@@ -623,8 +641,8 @@ describe("unified decidePool core", () => {
     expect(result.confidencePpm).toBeGreaterThan(0);
   });
 
-  it("orders ENTER rejections: ta-gate > drift > fee-il > candidate > weighted score", () => {
-    const ta = decidePool(
+  it("orders ENTER rejections: ta-gate > drift > fee-il > candidate > weighted score", async () => {
+    const ta = await decidePoolBlood(
       baseContext({ policy: buildQuantizedDecisionPolicy({ taEnterBlocked: true }) }),
     );
     expect(ta.action).toBe("ENTER");
@@ -632,19 +650,19 @@ describe("unified decidePool core", () => {
     expect(ta.rejectTag).toBe("[ta-gate]");
 
     const driftPool = poolFactsFor(metricsFixture(), { netDriftBins: -20 });
-    const drift = decidePool(baseContext({ pool: driftPool }));
+    const drift = await decidePoolBlood(baseContext({ pool: driftPool }));
     expect(drift.rejectTag).toBe("[drift-gate]");
 
     const lowFeePool = poolFactsFor(metricsFixture({ fees24hUsd: 50 }, { feeIlRatio: 0.5 }));
-    const feeIl = decidePool(baseContext({ pool: lowFeePool }));
+    const feeIl = await decidePoolBlood(baseContext({ pool: lowFeePool }));
     expect(feeIl.rejectTag).toBe("[fee-il-gate]");
 
     const lowTvlPool = poolFactsFor(metricsFixture({ tvlUsd: 10_000 }));
-    const candidate = decidePool(baseContext({ pool: lowTvlPool }));
+    const candidate = await decidePoolBlood(baseContext({ pool: lowTvlPool }));
     expect(candidate.rejectTag).toBe("[candidate-gate]");
     expect(candidate.reasoning).toContain("tvlUsd");
 
-    const strictScore = decidePool(
+    const strictScore = await decidePoolBlood(
       baseContext({
         policy: buildQuantizedDecisionPolicy({
           ilProtectionEnabled: true,
@@ -656,14 +674,14 @@ describe("unified decidePool core", () => {
     expect(strictScore.rejectTag).toBe("[weighted-score]");
   });
 
-  it("skips risk gates for HOLD (in-range held position) and always approves EXIT", () => {
-    const hold = decidePool(baseContext({ position: positionFacts({}) }));
+  it("skips risk gates for HOLD (in-range held position) and always approves EXIT", async () => {
+    const hold = await decidePoolBlood(baseContext({ position: positionFacts({}) }));
     expect(hold.action).toBe("HOLD");
     expect(hold.riskApproved).toBe(true);
     expect(hold.riskReason).toBe("HOLD executes nothing — risk gates skipped (live parity)");
 
     const lowFeePool = poolFactsFor(metricsFixture({ fees24hUsd: 100 }, { feeIlRatio: 0.4 }));
-    const exit = decidePool(
+    const exit = await decidePoolBlood(
       baseContext({
         pool: lowFeePool,
         position: positionFacts({ ageMs: 2 * 86_400_000, cumulativeFeesClaimedUsd: 100 }),
@@ -688,7 +706,7 @@ describe("unified decidePool core", () => {
     expect(exit.riskReason).toBe("EXIT approved: capital protection");
   });
 
-  it("keeps the deterministic exit ordering and trailing counter semantics", () => {
+  it("keeps the deterministic exit ordering and trailing counter semantics", async () => {
     // Volume-authenticity beats fee/IL when both hold; trailing untouched.
     const lowAuthPool = poolFactsFor(
       metricsFixture(
@@ -712,8 +730,8 @@ describe("unified decidePool core", () => {
     });
     expect(evaluateVolumeAuthExit(both).fires).toBe(true);
     // Both predicates hold in isolation; the ordered chain picks volume-auth.
-    expect(evaluateFeeIlExit(both).fires).toBe(true);
-    const result = decidePool(both);
+    expect((await evaluateFeeIlBlood(both)).fires).toBe(true);
+    const result = await decidePoolBlood(both);
     expect(result.action).toBe("EXIT");
     expect(result.trailingBreachCount).toBe(1);
     expect(result.exit.volumeAuthReason).toContain("[volume-authenticity]");
@@ -729,12 +747,12 @@ describe("unified decidePool core", () => {
       trailingStopPct: 0.1,
       trailingStopConfirmCycles: 2,
     });
-    const first = evaluateTrailingStopExit(
+    const first = await evaluateTrailingStopBlood(
       baseContext({ position: positionFacts(drawdown), policy: trailingPolicy }),
     );
     expect(first.fires).toBe(false);
     expect(first.breachCount).toBe(1);
-    const second = evaluateTrailingStopExit(
+    const second = await evaluateTrailingStopBlood(
       baseContext({
         position: positionFacts({ ...drawdown, trailingBreachCount: 1 }),
         policy: trailingPolicy,
@@ -742,7 +760,7 @@ describe("unified decidePool core", () => {
     );
     expect(second.fires).toBe(true);
     expect(second.breachCount).toBe(2);
-    const recovered = evaluateTrailingStopExit(
+    const recovered = await evaluateTrailingStopBlood(
       baseContext({
         position: positionFacts({ ...drawdown, currentValueUsd: 1_000, trailingBreachCount: 1 }),
         policy: trailingPolicy,
@@ -752,7 +770,7 @@ describe("unified decidePool core", () => {
     expect(recovered.breachCount).toBe(0);
 
     // Launch positions pass through untouched; stale reads reset to 0.
-    const launch = evaluateTrailingStopExit(
+    const launch = await evaluateTrailingStopBlood(
       baseContext({
         position: positionFacts({ ...drawdown, positionMode: "launch", trailingBreachCount: 2 }),
         policy: trailingPolicy,
@@ -760,7 +778,7 @@ describe("unified decidePool core", () => {
     );
     expect(launch.fires).toBe(false);
     expect(launch.breachCount).toBe(2);
-    const stale = evaluateTrailingStopExit(
+    const stale = await evaluateTrailingStopBlood(
       baseContext({
         position: positionFacts({ ...drawdown, staleRead: true, trailingBreachCount: 2 }),
         policy: trailingPolicy,
@@ -781,7 +799,7 @@ describe("unified decidePool core", () => {
     ).toBe(true);
   });
 
-  it("evaluates exit predicates directly over the quantized context", () => {
+  it("evaluates exit predicates directly over the quantized context", async () => {
     const lowAuth = baseContext({
       pool: poolFactsFor(
         metricsFixture(
@@ -812,12 +830,12 @@ describe("unified decidePool core", () => {
         closeCosts: { swapCostPct: 0.005, harvestCostUsd: 0.01, txCostUsd: 0.001 },
       }),
     });
-    expect(evaluateFeeIlExit(lowFee).fires).toBe(true);
+    expect((await evaluateFeeIlBlood(lowFee)).fires).toBe(true);
   });
 });
 
 describe("StrategyLane contract adapters", () => {
-  it("matches the existing lane classification and prospective precedence", () => {
+  it("matches the existing lane classification and prospective precedence", async () => {
     const cases = [
       { hot: true, fa: true, launch: true },
       { hot: false, fa: true, launch: true },
@@ -850,7 +868,7 @@ describe("StrategyLane contract adapters", () => {
     expect(matchStrategyLane(heldHot).id).toBe("hot-window");
   });
 
-  it("exposes the baseline range and no-op overlays without behavior change", () => {
+  it("exposes the baseline range and no-op overlays without behavior change", async () => {
     const context = baseContext();
     const lane = matchStrategyLane(context);
     expect(lane.id).toBe("normal");
@@ -867,7 +885,7 @@ describe("StrategyLane contract adapters", () => {
     });
   });
 
-  it("hot-window lane wraps the shared hot-window exit verdict", () => {
+  it("hot-window lane wraps the shared hot-window exit verdict", async () => {
     const config = {
       enabled: true,
       entrySizeUsd: 250,
@@ -931,7 +949,7 @@ describe("StrategyLane contract adapters", () => {
 describe("AdvisoryPlugin seam", () => {
   const context = baseContext();
 
-  it("default registry is empty and leaves sizing untouched", () => {
+  it("default registry is empty and leaves sizing untouched", async () => {
     expect(NO_ADVISORY_PLUGINS).toHaveLength(0);
     const verdicts = runAdvisoryPlugins(NO_ADVISORY_PLUGINS, {
       context,
@@ -942,7 +960,7 @@ describe("AdvisoryPlugin seam", () => {
     expect(applyAdvisorySizeMicro(null, verdicts)).toBeNull();
   });
 
-  it("systemone stress-halve adapter is default-off and matches the pure halve verdict", () => {
+  it("systemone stress-halve adapter is default-off and matches the pure halve verdict", async () => {
     const judgments = { ok: true, regimeStressNoul: 0.5 };
     const baseInput = {
       paperTrading: true,

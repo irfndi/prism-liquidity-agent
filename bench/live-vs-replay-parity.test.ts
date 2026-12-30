@@ -22,7 +22,8 @@ import {
   evaluateReplayPool,
   type ReplayEvaluationInput,
 } from "../ops/backtest/replay/evaluate-pool.js";
-import { decidePool, evaluateReplayEnterCandidate } from "../ops/backtest/replay/decide-pool.js";
+import { evaluateReplayEnterCandidate } from "../ops/backtest/replay/decide-pool.js";
+import { decidePoolBlood } from "./fixtures/replay-blood.js";
 import {
   buildQuantizedAccountFacts,
   buildQuantizedDecisionPolicy,
@@ -243,8 +244,8 @@ function liveVerdict(outcome: LiveOutcome, hasPosition: boolean): VerdictResult 
   return { verdict: "REJECT_ENTER", reasoning: row.reasoning };
 }
 
-function replayVerdict(input: ReplayEvaluationInput): VerdictResult {
-  const result = evaluateReplayPool(input);
+async function replayVerdict(input: ReplayEvaluationInput): Promise<VerdictResult> {
+  const result = await evaluateReplayPool(input);
   if (result.decision.action === "EXIT" || result.decision.action === "HOLD") {
     return { verdict: result.decision.action, reasoning: result.decision.reasoning };
   }
@@ -281,7 +282,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
     };
     const live = await runLiveCycle({ config: { maxPositionsPerPool: 1 }, position });
     const liveResult = liveVerdict(live, true);
-    const replayResult = replayVerdict(
+    const replayResult = await replayVerdict(
       replayBase({ position: replayPosition(), openPositions: [] }),
     );
     expect(liveResult.verdict).toBe("HOLD");
@@ -291,7 +292,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
   it("normal ENTER: live executed ENTER matches replay ENTER", async () => {
     const live = await runLiveCycle({});
     const liveResult = liveVerdict(live, false);
-    const replayResult = replayVerdict(replayBase());
+    const replayResult = await replayVerdict(replayBase());
     expect(liveResult.verdict).toBe("ENTER");
     expect(replayResult.verdict).toBe("ENTER");
   }, 30_000);
@@ -300,7 +301,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
     const poolOverrides: Partial<PoolState> = { tvlUsd: 10_000 };
     const live = await runLiveCycle({ poolOverrides });
     const liveResult = liveVerdict(live, false);
-    const replayResult = replayVerdict(
+    const replayResult = await replayVerdict(
       replayBase({ metrics: scenarioReplayMetrics(poolOverrides) }),
     );
     expect(liveResult.verdict).toBe("REJECT_ENTER");
@@ -312,7 +313,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
     const poolOverrides: Partial<PoolState> = { volume24hUsd: 100 };
     const live = await runLiveCycle({ poolOverrides });
     const liveResult = liveVerdict(live, false);
-    const replayResult = replayVerdict(
+    const replayResult = await replayVerdict(
       replayBase({ metrics: scenarioReplayMetrics(poolOverrides) }),
     );
     expect(liveResult.verdict).toBe("REJECT_ENTER");
@@ -348,7 +349,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
       },
     });
     const liveResult = liveVerdict(live, true);
-    const replayResult = replayVerdict(
+    const replayResult = await replayVerdict(
       replayBase({
         metrics: scenarioReplayMetrics(poolOverrides),
         position: replayPosition({ cumulativeFeesClaimedUsd: ACCRUED_FEES_USD }),
@@ -372,7 +373,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
   it("min-ticket skip: live [min-ticket] reject matches replay [min-ticket] reject", async () => {
     const live = await runLiveCycle({ config: { minEntrySizeUsd: 100_000 } });
     const liveResult = liveVerdict(live, false);
-    const replayResult = replayVerdict(replayBase({ minEntrySizeUsd: 100_000 }));
+    const replayResult = await replayVerdict(replayBase({ minEntrySizeUsd: 100_000 }));
     expect(liveResult.verdict).toBe("REJECT_ENTER");
     expect(liveResult.reasoning).toContain("[min-ticket]");
     expect(replayResult.verdict).toBe("REJECT_ENTER");
@@ -445,7 +446,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
       },
     });
     const liveResult = liveVerdict(live, true);
-    const replayResult = replayVerdict(
+    const replayResult = await replayVerdict(
       replayBase({
         metrics: scenarioReplayMetrics(poolOverrides),
         position: replayPosition({ lowerBinId: 4900, upperBinId: 4920, outOfRange: true }),
@@ -464,7 +465,7 @@ describe("live-vs-replay parity harness (Phase 3)", () => {
       datapiOverrides: { isBlacklisted: true },
     });
     const liveResult = liveVerdict(live, false);
-    const replayResult = replayVerdict(replayBase());
+    const replayResult = await replayVerdict(replayBase());
     expect(liveResult.verdict).toBe("REJECT_ENTER");
     expect(liveResult.reasoning).toContain("[safety]");
     expect(replayResult.verdict).toBe("ENTER");
@@ -571,9 +572,9 @@ function replayContext(input: ReplayEvaluationInput): QuantizedPoolContext {
   return buildQuantizedPoolContext({ pool, position, account, policy });
 }
 
-function assertDecidePoolMatchesReplay(input: ReplayEvaluationInput): void {
-  const replay = evaluateReplayPool(input);
-  const direct = decidePool(replayContext(input));
+async function assertDecidePoolMatchesReplay(input: ReplayEvaluationInput): Promise<void> {
+  const replay = await evaluateReplayPool(input);
+  const direct = await decidePoolBlood(replayContext(input));
   expect(direct.action).toBe(replay.decision.action);
   expect(direct.reasoning).toBe(replay.decision.reasoning);
   expect((direct.confidencePpm ?? Number.NaN) / 1_000_000).toBe(replay.decision.confidence);
@@ -587,13 +588,13 @@ function assertDecidePoolMatchesReplay(input: ReplayEvaluationInput): void {
 }
 
 describe("unified decidePool parity (Slice 1)", () => {
-  it("decidePool and evaluateReplayPool are field-identical on ENTER, EXIT, HOLD and reject fixtures", () => {
-    assertDecidePoolMatchesReplay(replayBase());
-    assertDecidePoolMatchesReplay(
+  it("decidePool and evaluateReplayPool are field-identical on ENTER, EXIT, HOLD and reject fixtures", async () => {
+    await assertDecidePoolMatchesReplay(replayBase());
+    await assertDecidePoolMatchesReplay(
       replayBase({ metrics: scenarioReplayMetrics({ tvlUsd: 10_000 }) }),
     );
-    assertDecidePoolMatchesReplay(replayBase({ position: replayPosition() }));
-    assertDecidePoolMatchesReplay(
+    await assertDecidePoolMatchesReplay(replayBase({ position: replayPosition() }));
+    await assertDecidePoolMatchesReplay(
       replayBase({
         metrics: scenarioReplayMetrics({ fees24hUsd: 1 }),
         position: replayPosition({ cumulativeFeesClaimedUsd: ACCRUED_FEES_USD }),
@@ -604,7 +605,7 @@ describe("unified decidePool parity (Slice 1)", () => {
         ilProtectionEnabled: true,
       }),
     );
-    assertDecidePoolMatchesReplay(
+    await assertDecidePoolMatchesReplay(
       replayBase({
         position: {
           ...replayPosition(),
@@ -617,7 +618,7 @@ describe("unified decidePool parity (Slice 1)", () => {
         trailingBreachCount: 1,
       }),
     );
-    assertDecidePoolMatchesReplay(replayBase({ minEntrySizeUsd: 100_000 }));
+    await assertDecidePoolMatchesReplay(replayBase({ minEntrySizeUsd: 100_000 }));
   });
 
   it("live candidate-gate boundary matches the quantized core and replay kernel", async () => {
@@ -631,12 +632,12 @@ describe("unified decidePool parity (Slice 1)", () => {
     expect(liveResult.reasoning).toContain("tvlUsd");
 
     const input = replayBase({ metrics: scenarioReplayMetrics(poolOverrides) });
-    const replayResult = replayVerdict(input);
+    const replayResult = await replayVerdict(input);
     expect(replayResult.verdict).toBe("REJECT_ENTER");
     expect(replayResult.tag).toBe("[candidate-gate]");
     expect(replayResult.reasoning).toContain("tvlUsd");
 
-    const direct = decidePool(replayContext(input));
+    const direct = await decidePoolBlood(replayContext(input));
     expect(direct.action).toBe("ENTER");
     expect(direct.riskApproved).toBe(false);
     expect(direct.rejectTag).toBe("[candidate-gate]");
@@ -710,8 +711,8 @@ describe("unified decidePool parity (Slice 1)", () => {
       trailingStopPct: 0.9,
       ilProtectionEnabled: true,
     });
-    assertDecidePoolMatchesReplay(input);
-    const direct = decidePool(replayContext(input));
+    await assertDecidePoolMatchesReplay(input);
+    const direct = await decidePoolBlood(replayContext(input));
     expect(direct.action).toBe("EXIT");
     expect(direct.exit.feeIlReason).toContain("[fee-il]");
     expect(direct.riskApproved).toBe(true);

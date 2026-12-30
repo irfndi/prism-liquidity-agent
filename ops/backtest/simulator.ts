@@ -5,6 +5,7 @@
  */
 import { trailingEquityUsd } from "../../engine/cycle/launch-helpers.js";
 import { evaluateReplayPool } from "./replay/evaluate-pool.js";
+import { ReplayKernelSession } from "./replay/kernel-batch.js";
 import type { ReplayEvaluationInput, ReplayPosition } from "./replay/evaluate-pool.js";
 import { dynamicMinEntrySizeUsd, isBelowMinTicket } from "../../engine/entry-sizing.js";
 import {
@@ -100,11 +101,12 @@ function previousTickStatsProvider(tick: HistoryTick | undefined): PoolState["st
   return tick === undefined ? undefined : tick.pool.statsProvider;
 }
 
-export function runBacktestFromTicks(
+export async function runBacktestFromTicks(
   ticks: ReadonlyArray<HistoryTick>,
   cfg: BacktestConfig,
-): BacktestResultWithPassiveBenchmarks {
+): Promise<BacktestResultWithPassiveBenchmarks> {
   const strategy = DLMMStrategy;
+  const kernelSession = new ReplayKernelSession();
   const initialValue = 10_000;
   let portfolioValue = initialValue;
   let rebalances = 0;
@@ -691,7 +693,7 @@ export function runBacktestFromTicks(
   }
 
   // oxlint-disable-next-line complexity -- kernel input assembly across replay gates.
-  function runReplayKernel(
+  async function runReplayKernel(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
     replayPosition: ReturnType<typeof buildReplayPosition>,
@@ -709,91 +711,94 @@ export function runBacktestFromTicks(
       positionFeesUsd,
       replayPosition,
     });
-    return evaluateReplayPool({
-      poolAddress: tick.pool.address,
-      activeBinId: tick.pool.activeBinId,
-      metrics,
-      position: replayPosition,
-      openPositions: replayPosition ? [replayPosition] : [],
-      portfolioValueUsd,
-      recentPnlUsd: portfolioValueUsd - initialValue,
-      trailingStopPct: cfg.trailingStopPct ?? 0.1,
-      trailingStopConfirmCycles: cfg.trailingStopConfirmCycles ?? 2,
-      maxPositionLossPct: cfg.maxPositionLossPct,
-      trailingBreachCount,
-      netDriftBins,
-      momentumReferenceBins: cfg.momentumReferenceBins,
-      momentumConfBoost: cfg.momentumConfBoost,
-      minFeeIlRatio: cfg.minFeeIlRatio,
-      weightedEntryScoreThreshold: cfg.weightedEntryScoreThreshold,
-      maxNegativeDriftBins: cfg.maxNegativeDriftBins,
-      minPoolTvlUsd: cfg.minPoolTvlUsd,
-      // Cash = portfolio less the open position's deployed size (the driver
-      // never debits size from portfolioValue — settlements move deltas —
-      // so undeployed cash is derivable exactly).
-      walletBalanceUsd: portfolioValueUsd - (hasPosition ? positionSizeUsd : 0),
-      maxEntrySizeUsd: cfg.maxEntrySizeUsd,
-      maxEntrySizePct: cfg.maxEntrySizePct,
-      entrySizeFloorUsd: cfg.entrySizeFloorUsd,
-      minEntrySizeUsd: cfg.minEntrySizeUsd,
-      minEntrySizePct: cfg.minEntrySizePct,
-      risk: {
-        confidenceThreshold: cfg.confidenceThreshold ?? 0.65,
-        // B4: real AppConfig risk/range params (CLI loads them) instead of
-        // hardcoded divergent defaults; absent fields keep legacy fallbacks.
-        maxRebalanceRangeBins: cfg.maxRebalanceRangeBins ?? effectiveHalfWidth * 2,
-        stopLossPct: cfg.stopLossPct ?? 0.15,
-        maxPerPoolAllocationPct: cfg.maxPerPoolAllocationPct ?? 0.4,
-        maxPositionsPerPool: cfg.maxPositionsPerPool,
-      },
-      proposedSizeUsd: Math.min(portfolioValueUsd * 0.2, 2_000),
-      ilProtectionEnabled: cfg.ilProtectionEnabled ?? true,
-      ilDominanceExitFactor: cfg.ilDominanceExitFactor ?? 2,
-      ilDominanceMinUsd: cfg.ilDominanceMinUsd ?? 5,
-      taCloses: taInputs.taCloses,
-      positionAgeMs: taInputs.positionAgeMs,
-      taPolicy: taInputs.taPolicy,
-      hotWindow:
-        hotCfg === null
-          ? undefined
-          : { config: hotCfg, halted: isHotHalted(tick.pool.timestamp), solBid: hotSolBidCfg },
-      // Lifetime debits the projection must carry: paid entry charge +
-      // prior rebalance debits (settlement-aligned projection, BR8 review).
-      taRebalanceCostsUsd: positionEntryCostUsd + positionRebalanceCostsUsd,
-      taProjectionCloseCostUsd: taInputs.taProjectionCloseCostUsd,
-      yieldEntryAprPct: entryAprPct,
-      // Cost-aware economic maturity: the kernel runs the same composition
-      // live does (break-even hold from one modeled round trip), so the
-      // backtest no longer restates the formula per driver.
-      closeCosts: {
-        swapCostPct: cfg.taRoundTripSwapCostPct ?? 0.005,
-        harvestCostUsd: cfg.taRoundTripHarvestCostUsd ?? 0.01,
-        txCostUsd: cfg.taRoundTripTxCostUsd ?? 0.001,
-      },
-      minYieldExitAgeMs: cfg.minYieldExitAgeMs,
-      volumeAuthThreshold: cfg.volumeAuthThreshold,
-      entryVolumeAuthMin: cfg.entryVolumeAuthMin,
-      yieldRegressionPct: cfg.yieldRegressionPct,
-      holdBiasEnabled: cfg.holdBiasEnabled,
-      feeDecayExitEnabled: cfg.feeDecayExitEnabled,
-      feeDecayExitPct: cfg.feeDecayExitPct,
-      feeDecayExitMinAgeMs: cfg.feeDecayExitMinAgeMs,
-      feeDecayCurrentFees1hUsd: replayPosition === undefined ? null : feeDecayCurrentFees1hUsd,
-      feeDecayPeakFees1hUsd: replayPosition === undefined ? null : feeDecayPeakFees1hUsd,
-      // Expected-profit gates ENTER only; when a position is held the decision
-      // is EXIT/HOLD and the field is never consulted (reject is discarded for
-      // non-ENTER actions), so skip its empirical time-in-range/volatility work.
-      expectedProfit:
-        replayPosition === undefined
-          ? buildExpectedProfitInputs({
-              cfg,
-              ticks,
-              tick,
-              tickIndex,
-              effectiveHalfWidth,
-            })
-          : undefined,
-    } satisfies ReplayEvaluationInput);
+    return await evaluateReplayPool(
+      {
+        poolAddress: tick.pool.address,
+        activeBinId: tick.pool.activeBinId,
+        metrics,
+        position: replayPosition,
+        openPositions: replayPosition ? [replayPosition] : [],
+        portfolioValueUsd,
+        recentPnlUsd: portfolioValueUsd - initialValue,
+        trailingStopPct: cfg.trailingStopPct ?? 0.1,
+        trailingStopConfirmCycles: cfg.trailingStopConfirmCycles ?? 2,
+        maxPositionLossPct: cfg.maxPositionLossPct,
+        trailingBreachCount,
+        netDriftBins,
+        momentumReferenceBins: cfg.momentumReferenceBins,
+        momentumConfBoost: cfg.momentumConfBoost,
+        minFeeIlRatio: cfg.minFeeIlRatio,
+        weightedEntryScoreThreshold: cfg.weightedEntryScoreThreshold,
+        maxNegativeDriftBins: cfg.maxNegativeDriftBins,
+        minPoolTvlUsd: cfg.minPoolTvlUsd,
+        // Cash = portfolio less the open position's deployed size (the driver
+        // never debits size from portfolioValue — settlements move deltas —
+        // so undeployed cash is derivable exactly).
+        walletBalanceUsd: portfolioValueUsd - (hasPosition ? positionSizeUsd : 0),
+        maxEntrySizeUsd: cfg.maxEntrySizeUsd,
+        maxEntrySizePct: cfg.maxEntrySizePct,
+        entrySizeFloorUsd: cfg.entrySizeFloorUsd,
+        minEntrySizeUsd: cfg.minEntrySizeUsd,
+        minEntrySizePct: cfg.minEntrySizePct,
+        risk: {
+          confidenceThreshold: cfg.confidenceThreshold ?? 0.65,
+          // B4: real AppConfig risk/range params (CLI loads them) instead of
+          // hardcoded divergent defaults; absent fields keep legacy fallbacks.
+          maxRebalanceRangeBins: cfg.maxRebalanceRangeBins ?? effectiveHalfWidth * 2,
+          stopLossPct: cfg.stopLossPct ?? 0.15,
+          maxPerPoolAllocationPct: cfg.maxPerPoolAllocationPct ?? 0.4,
+          maxPositionsPerPool: cfg.maxPositionsPerPool,
+        },
+        proposedSizeUsd: Math.min(portfolioValueUsd * 0.2, 2_000),
+        ilProtectionEnabled: cfg.ilProtectionEnabled ?? true,
+        ilDominanceExitFactor: cfg.ilDominanceExitFactor ?? 2,
+        ilDominanceMinUsd: cfg.ilDominanceMinUsd ?? 5,
+        taCloses: taInputs.taCloses,
+        positionAgeMs: taInputs.positionAgeMs,
+        taPolicy: taInputs.taPolicy,
+        hotWindow:
+          hotCfg === null
+            ? undefined
+            : { config: hotCfg, halted: isHotHalted(tick.pool.timestamp), solBid: hotSolBidCfg },
+        // Lifetime debits the projection must carry: paid entry charge +
+        // prior rebalance debits (settlement-aligned projection, BR8 review).
+        taRebalanceCostsUsd: positionEntryCostUsd + positionRebalanceCostsUsd,
+        taProjectionCloseCostUsd: taInputs.taProjectionCloseCostUsd,
+        yieldEntryAprPct: entryAprPct,
+        // Cost-aware economic maturity: the kernel runs the same composition
+        // live does (break-even hold from one modeled round trip), so the
+        // backtest no longer restates the formula per driver.
+        closeCosts: {
+          swapCostPct: cfg.taRoundTripSwapCostPct ?? 0.005,
+          harvestCostUsd: cfg.taRoundTripHarvestCostUsd ?? 0.01,
+          txCostUsd: cfg.taRoundTripTxCostUsd ?? 0.001,
+        },
+        minYieldExitAgeMs: cfg.minYieldExitAgeMs,
+        volumeAuthThreshold: cfg.volumeAuthThreshold,
+        entryVolumeAuthMin: cfg.entryVolumeAuthMin,
+        yieldRegressionPct: cfg.yieldRegressionPct,
+        holdBiasEnabled: cfg.holdBiasEnabled,
+        feeDecayExitEnabled: cfg.feeDecayExitEnabled,
+        feeDecayExitPct: cfg.feeDecayExitPct,
+        feeDecayExitMinAgeMs: cfg.feeDecayExitMinAgeMs,
+        feeDecayCurrentFees1hUsd: replayPosition === undefined ? null : feeDecayCurrentFees1hUsd,
+        feeDecayPeakFees1hUsd: replayPosition === undefined ? null : feeDecayPeakFees1hUsd,
+        // Expected-profit gates ENTER only; when a position is held the decision
+        // is EXIT/HOLD and the field is never consulted (reject is discarded for
+        // non-ENTER actions), so skip its empirical time-in-range/volatility work.
+        expectedProfit:
+          replayPosition === undefined
+            ? buildExpectedProfitInputs({
+                cfg,
+                ticks,
+                tick,
+                tickIndex,
+                effectiveHalfWidth,
+              })
+            : undefined,
+      } satisfies ReplayEvaluationInput,
+      kernelSession,
+    );
   }
 
   /**
@@ -908,7 +913,14 @@ export function runBacktestFromTicks(
     // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
     const driftRingStartIdx = Math.max(0, i - 11);
     const netDriftBins = tick.pool.activeBinId - ticks[driftRingStartIdx]!.pool.activeBinId;
-    const replay = runReplayKernel(tick, metrics, replayPosition, portfolioValue, netDriftBins, i);
+    const replay = await runReplayKernel(
+      tick,
+      metrics,
+      replayPosition,
+      portfolioValue,
+      netDriftBins,
+      i,
+    );
     trailingBreachCount = replay.trailingBreachCount;
     if (!replay.riskApproved) {
       recordRejection(replay.rejectTag ?? "[risk-gate]");
@@ -930,7 +942,7 @@ export function runBacktestFromTicks(
   // position converts its IL into a realized loss), HOLD books nothing (the
   // peak ratchet already happened pre-kernel).
   function applyReplayDecision(
-    replay: ReturnType<typeof runReplayKernel>,
+    replay: Awaited<ReturnType<typeof runReplayKernel>>,
     replayPosition: ReturnType<typeof buildReplayPosition>,
     tick: HistoryTick,
     tickIndex: number,

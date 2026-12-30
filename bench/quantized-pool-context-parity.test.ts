@@ -29,7 +29,7 @@ import type { BoundaryServices } from "../engine/replay/layer.js";
 import { enrichPoolWithDatapi } from "../engine/meteora-datapi-service.js";
 import { DLMMStrategy } from "../engine/strategy-service.js";
 import { riskConfigFromAppConfig } from "../engine/risk-service.js";
-import { decidePool } from "../ops/backtest/replay/decide-pool.js";
+import { decidePoolBlood } from "./fixtures/replay-blood.js";
 import {
   buildQuantizedAccountFacts,
   buildQuantizedDecisionPolicy,
@@ -315,7 +315,7 @@ describe("recorded-cycle live vs offline replay parity (Slice 1)", () => {
     expect(decision?.action).toBe("ENTER");
     expect(reasonTag(decision?.reasoning ?? "")).toBe("fee-il-gate");
 
-    const direct = decidePool(quantizedContext(config, scenarioMetrics(), null));
+    const direct = await decidePoolBlood(quantizedContext(config, scenarioMetrics(), null));
     expect(direct.action).toBe(decision?.action);
     expect(direct.rejectTag).toBe("[fee-il-gate]");
     expect(reasonTag(direct.reasoning)).toBe(reasonTag(decision?.reasoning ?? ""));
@@ -369,7 +369,7 @@ describe("recorded-cycle live vs offline replay parity (Slice 1)", () => {
       volume24hUsd: 120_000,
       fees24hUsd: 1_200,
     });
-    const direct = decidePool(
+    const direct = await decidePoolBlood(
       quantizedContext(config, metrics, {
         positionId: "held-1",
         positionPubKey: "held-1",
