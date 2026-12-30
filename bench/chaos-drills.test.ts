@@ -28,6 +28,7 @@ import {
   chainWithOpenPosition,
   chainWithPendingFees,
   chainWithPendingSettlement,
+  chainWithPriorExitBroadcast,
   duplicateBroadcastSignatures,
   readArtifactFile,
   readDbSnapshot,
@@ -36,6 +37,7 @@ import {
   runWorkerProcess,
   seedClosedPositionWithPendingSettlement,
   seedOpenPosition,
+  seedPendingClosePosition,
   writeChaosArtifact,
   writeInitialChain,
   type ChaosArtifactScenario,
@@ -90,12 +92,16 @@ afterAll(() => {
   writeChaosArtifact(artifact);
   expect(readFileSync(path, "utf8")).toBe(firstWrite);
   const written = readArtifactFile(ARTIFACT_PATH);
-  expect(written.scenarios).toHaveLength(4);
+  expect(written.scenarios).toHaveLength(8);
   expect(written.scenarios.map((scenario) => scenario.name)).toEqual([
     "mid-enter-pending-verification",
     "mid-exit-close-pending-verification",
     "mid-partial-settlement-chunk",
     "mid-fee-claim",
+    "rpc-429-storm-failover-mid-exit",
+    "stale-blockhash-reconciliation",
+    "split-brain-close-verification",
+    "priority-fee-spike-active-bin-drop",
   ]);
 });
 
@@ -409,6 +415,239 @@ describe("SIGKILL crash-recovery chaos drills", () => {
         name: "mid-fee-claim",
         phase: "fee-claim",
         killedBy: killed.killedBy ?? "none",
+        broadcasts: broadcastCounts(ws.chainPath),
+        duplicateBroadcastSignatures: duplicateBroadcastSignatures(ws.chainPath),
+        chainPositions: chainAfter.positions.length,
+        openPositions: after.positions.filter((p) => p.closedAt === null).length,
+        closedPositions: after.positions.filter((p) => p.closedAt !== null).length,
+        pendingCloseRows: after.positions.filter((p) => p.closePendingVerificationAt !== null)
+          .length,
+        pendingEnterContexts: after.pendingEnterContexts.length,
+        auditPnl: audit,
+        converged: true,
+      });
+    } finally {
+      ws.cleanup();
+    }
+  }, 60_000);
+});
+
+describe("deterministic fault-injection drills", () => {
+  it("RPC 429 storm + failover mid-EXIT → one exit broadcast and zero audit drift", async () => {
+    const ws = makeWorkspace();
+    try {
+      const chain = chainWithOpenPosition({ markUsd: 6, pendingFeesUsd: 0 });
+      chain.faults = { exitFailures: ["rpc-429", "rpc-429"] };
+      writeInitialChain(ws.chainPath, chain);
+      await seedOpenPosition(ws.dbPath, { markUsd: 6 });
+
+      await runWorkerProcess({
+        scenario: "exit",
+        dbPath: ws.dbPath,
+        chainPath: ws.chainPath,
+        cycles: 4,
+        logsDir: ws.logsDir,
+      });
+
+      const chainAfter = readChainState(ws.chainPath);
+      expect(chainAfter.faultLog?.map((entry) => entry.kind)).toEqual(["rpc-429", "rpc-429"]);
+      expect(chainAfter.positions).toHaveLength(0);
+      expect(broadcastCounts(ws.chainPath)).toEqual({ exit: 1 });
+      expect(duplicateBroadcastSignatures(ws.chainPath)).toBe(0);
+
+      const after = readDbSnapshot(ws.dbPath);
+      expect(after.positions).toHaveLength(1);
+      expect(after.positions[0]?.closedAt).not.toBeNull();
+      expect(after.positions[0]?.closePendingVerificationAt).toBeNull();
+
+      const audit = auditSummary(ws.dbPath);
+      expect(audit).toMatchObject({
+        exitCode: 0,
+        closedCount: 1,
+        drift: 0,
+        rentUnaccounted: 0,
+      });
+      scenarios.push({
+        name: "rpc-429-storm-failover-mid-exit",
+        phase: "fault-injection",
+        killedBy: "none",
+        broadcasts: broadcastCounts(ws.chainPath),
+        duplicateBroadcastSignatures: duplicateBroadcastSignatures(ws.chainPath),
+        chainPositions: chainAfter.positions.length,
+        openPositions: after.positions.filter((p) => p.closedAt === null).length,
+        closedPositions: after.positions.filter((p) => p.closedAt !== null).length,
+        pendingCloseRows: after.positions.filter((p) => p.closePendingVerificationAt !== null)
+          .length,
+        pendingEnterContexts: after.pendingEnterContexts.length,
+        auditPnl: audit,
+        converged: true,
+      });
+    } finally {
+      ws.cleanup();
+    }
+  }, 60_000);
+
+  it("stale blockhash expiry reconciles → replacement exit broadcast once", async () => {
+    const ws = makeWorkspace();
+    try {
+      const chain = chainWithOpenPosition({ markUsd: 6, pendingFeesUsd: 0 });
+      chain.faults = { exitFailures: ["stale-blockhash"] };
+      writeInitialChain(ws.chainPath, chain);
+      await seedOpenPosition(ws.dbPath, { markUsd: 6 });
+
+      await runWorkerProcess({
+        scenario: "exit",
+        dbPath: ws.dbPath,
+        chainPath: ws.chainPath,
+        cycles: 3,
+        logsDir: ws.logsDir,
+      });
+
+      const chainAfter = readChainState(ws.chainPath);
+      expect(chainAfter.faultLog?.map((entry) => entry.kind)).toEqual(["stale-blockhash"]);
+      expect(chainAfter.positions).toHaveLength(0);
+      expect(broadcastCounts(ws.chainPath)).toEqual({ exit: 1 });
+      expect(duplicateBroadcastSignatures(ws.chainPath)).toBe(0);
+
+      const after = readDbSnapshot(ws.dbPath);
+      expect(after.positions).toHaveLength(1);
+      expect(after.positions[0]?.closedAt).not.toBeNull();
+      expect(after.positions[0]?.closePendingVerificationAt).toBeNull();
+
+      const audit = auditSummary(ws.dbPath);
+      expect(audit).toMatchObject({
+        exitCode: 0,
+        closedCount: 1,
+        drift: 0,
+        rentUnaccounted: 0,
+      });
+      scenarios.push({
+        name: "stale-blockhash-reconciliation",
+        phase: "fault-injection",
+        killedBy: "none",
+        broadcasts: broadcastCounts(ws.chainPath),
+        duplicateBroadcastSignatures: duplicateBroadcastSignatures(ws.chainPath),
+        chainPositions: chainAfter.positions.length,
+        openPositions: after.positions.filter((p) => p.closedAt === null).length,
+        closedPositions: after.positions.filter((p) => p.closedAt !== null).length,
+        pendingCloseRows: after.positions.filter((p) => p.closePendingVerificationAt !== null)
+          .length,
+        pendingEnterContexts: after.pendingEnterContexts.length,
+        auditPnl: audit,
+        converged: true,
+      });
+    } finally {
+      ws.cleanup();
+    }
+  }, 60_000);
+
+  it("split-brain primary/fallback RPC close verification → resolves absent without re-broadcast", async () => {
+    const ws = makeWorkspace();
+    try {
+      const chain = chainWithPriorExitBroadcast();
+      chain.faults = {
+        walletPositionReadFailures: 10,
+        presenceProbes: ["rpc-429", false],
+      };
+      writeInitialChain(ws.chainPath, chain);
+      await seedPendingClosePosition(ws.dbPath);
+
+      await runWorkerProcess({
+        scenario: "exit",
+        dbPath: ws.dbPath,
+        chainPath: ws.chainPath,
+        cycles: 4,
+        emptyWatchlist: true,
+        logsDir: ws.logsDir,
+      });
+
+      const chainAfter = readChainState(ws.chainPath);
+      expect(chainAfter.faultLog?.map((entry) => entry.kind)).toContain("presence-rpc-429");
+      expect(chainAfter.faultLog?.map((entry) => entry.kind)).toContain(
+        "wallet-positions-read-failure",
+      );
+      expect(broadcastCounts(ws.chainPath)).toEqual({ exit: 1 });
+      expect(duplicateBroadcastSignatures(ws.chainPath)).toBe(0);
+
+      const after = readDbSnapshot(ws.dbPath);
+      expect(after.positions).toHaveLength(1);
+      expect(after.positions[0]?.closedAt).not.toBeNull();
+      expect(after.positions[0]?.closePendingVerificationAt).toBeNull();
+      expect(after.positions[0]?.realizedPnlUsd).toBeNull();
+
+      const audit = auditSummary(ws.dbPath);
+      expect(audit).toMatchObject({
+        exitCode: 0,
+        closedCount: 1,
+        drift: 0,
+        unpriced: 1,
+        rentUnaccounted: 0,
+      });
+      scenarios.push({
+        name: "split-brain-close-verification",
+        phase: "fault-injection",
+        killedBy: "none",
+        broadcasts: broadcastCounts(ws.chainPath),
+        duplicateBroadcastSignatures: duplicateBroadcastSignatures(ws.chainPath),
+        chainPositions: chainAfter.positions.length,
+        openPositions: after.positions.filter((p) => p.closedAt === null).length,
+        closedPositions: after.positions.filter((p) => p.closedAt !== null).length,
+        pendingCloseRows: after.positions.filter((p) => p.closePendingVerificationAt !== null)
+          .length,
+        pendingEnterContexts: after.pendingEnterContexts.length,
+        auditPnl: audit,
+        converged: true,
+      });
+    } finally {
+      ws.cleanup();
+    }
+  }, 60_000);
+
+  it("priority-fee spike during an active-bin drop → capped exit fee, one broadcast, zero drift", async () => {
+    const ws = makeWorkspace();
+    try {
+      const chain = chainWithOpenPosition({ markUsd: 6, pendingFeesUsd: 0 });
+      chain.activeBinId = 4910;
+      chain.faults = { priorityFeeMicroLamports: 5_000_000 };
+      writeInitialChain(ws.chainPath, chain);
+      await seedOpenPosition(ws.dbPath, { markUsd: 6 });
+
+      await runWorkerProcess({
+        scenario: "exit",
+        dbPath: ws.dbPath,
+        chainPath: ws.chainPath,
+        cycles: 3,
+        logsDir: ws.logsDir,
+      });
+
+      const chainAfter = readChainState(ws.chainPath);
+      expect(chainAfter.positions).toHaveLength(0);
+      expect(broadcastCounts(ws.chainPath)).toEqual({ exit: 1 });
+      expect(duplicateBroadcastSignatures(ws.chainPath)).toBe(0);
+      const exitBroadcast = chainAfter.broadcasts.find((broadcast) => broadcast.kind === "exit");
+      expect(exitBroadcast?.detail?.activeBinId).toBe("4910");
+      expect(Number(exitBroadcast?.detail?.priorityFeeSpikeMicroLamports)).toBe(5_000_000);
+      const effectivePrice = Number(exitBroadcast?.detail?.priorityFeeMicroLamports);
+      expect(effectivePrice).toBeGreaterThan(0);
+      expect(effectivePrice).toBeLessThanOrEqual(5_000_000);
+      expect((200_000 * effectivePrice) / 1_000_000).toBeLessThanOrEqual(100_000);
+
+      const after = readDbSnapshot(ws.dbPath);
+      expect(after.positions).toHaveLength(1);
+      expect(after.positions[0]?.closedAt).not.toBeNull();
+      expect(after.positions[0]?.closePendingVerificationAt).toBeNull();
+
+      const audit = auditSummary(ws.dbPath);
+      expect(audit).toMatchObject({
+        exitCode: 0,
+        closedCount: 1,
+        drift: 0,
+        rentUnaccounted: 0,
+      });
+      scenarios.push({
+        name: "priority-fee-spike-active-bin-drop",
+        phase: "fault-injection",
+        killedBy: "none",
         broadcasts: broadcastCounts(ws.chainPath),
         duplicateBroadcastSignatures: duplicateBroadcastSignatures(ws.chainPath),
         chainPositions: chainAfter.positions.length,
