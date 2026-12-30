@@ -5,14 +5,16 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { bloodBinaryPath } from "../engine/blood-binary-path.js";
 import { LEDGER_FIXTURE_REL, ledgerParityPixtureDiffs } from "../scripts/blood/parity-ledger.js";
 import { readLedgerParity } from "../scripts/blood/oracle-ledger-parity.js";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const FIXTURE = join(ROOT, LEDGER_FIXTURE_REL);
-const binPath = bloodBinaryPath(process.env);
-const available = binPath !== null && existsSync(binPath) && existsSync(FIXTURE);
+// Resolve the local parity build directly: the shared kernel resolver honors
+// PRISM_BLOOD_BIN, which the test setup points at the TA-enter TS shim.
+const LOCAL_BIN = join(ROOT, "native/blood/.out/prism-blood-kernels");
+const binPath = existsSync(LOCAL_BIN) ? LOCAL_BIN : null;
+const available = binPath !== null && existsSync(FIXTURE);
 
 describe.skipIf(!available)("Blood read-only ledger parity", () => {
   it("emits byte-identical aggregates to the TS ledger queries", () => {
