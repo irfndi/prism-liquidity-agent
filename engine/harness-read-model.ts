@@ -661,8 +661,10 @@ export function readPositionSnapshot(
   // and falls through to the TS snapshot read below (fail-safe, zero writes).
   // The async spawn keeps a hung kernel off the live HTTP event loop.
   return Effect.gen(function* () {
-    const kernel = yield* Effect.promise(() =>
-      readHarnessLedgerSnapshotKernel(dbPath, options.kernelDeps ?? {}),
+    const kernel = yield* failOpenPromise(
+      "harness-read-model:ledger-snapshot",
+      () => readHarnessLedgerSnapshotKernel(dbPath, options.kernelDeps ?? {}),
+      () => null,
     );
     if (kernel !== null) return kernel;
     return yield* readPositionSnapshotLocal(db);
