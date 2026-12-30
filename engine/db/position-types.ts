@@ -316,3 +316,12 @@ function rowToPositionEvent(row: DbRow): PositionEventRecord {
 }
 
 export { rowToPosition, rowToPositionEvent };
+
+/**
+ * Non-enumerable marker attached to the real `DbLive` `DbApi` instance. It
+ * certifies the handle is backed by a SQLite file that the Blood read-only
+ * ledger kernels can open directly, so the harness read model can take the
+ * Blood snapshot instead of the TypeScript `DbApi` read. Test doubles that
+ * spread or override the handle lose the marker and stay on the TS path.
+ */
+export const BLOOD_LEDGER_BACKED = Symbol.for("prism.bloodLedgerBacked");

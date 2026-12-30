@@ -43,6 +43,7 @@ export type {
   PositionEventType,
   PositionRecord,
 } from "./db/position-types.js";
+import { BLOOD_LEDGER_BACKED } from "./db/position-types.js";
 
 /**
  * SQLite composition root. Schema/migrations stay in `engine/db.ts`; each
@@ -155,6 +156,11 @@ export const DbLive = (dbPath?: string) =>
           }),
       };
 
+      // Non-enumerable so spread/override test doubles stay on the TS read.
+      Object.defineProperty(api, BLOOD_LEDGER_BACKED, {
+        value: true,
+        enumerable: false,
+      });
       return api;
     }),
   );

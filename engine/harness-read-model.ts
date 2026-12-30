@@ -15,6 +15,7 @@ import { failOpenPromise } from "./promise-seam.js";
 
 import type { AppConfig } from "./config-service.js";
 import type { HarnessPositionSnapshot, PositionRecord } from "./db-service.js";
+import { BLOOD_LEDGER_BACKED } from "./db/position-types.js";
 import type {
   AgentProposal,
   ExecutionOperationRecord,
@@ -63,6 +64,10 @@ import type { RecentAuditSummary } from "./contracts/db-audit-memory.js";
 import { readCurrentEpochRegressionStatus } from "./epoch-regression.js";
 import type { CurrentEpochRegression } from "./deploy-epochs.js";
 import { companionLaneFor, type CompanionLane } from "./companion-events.js";
+import {
+  readHarnessLedgerSnapshotKernel,
+  type HarnessLedgerSnapshotKernelDeps,
+} from "./blood-harness-ledger-snapshot-kernel.js";
 
 const logger = createLogger("harness-read-model");
 
@@ -100,6 +105,11 @@ interface HarnessReadModelInput {
    * it reads the full closed ledger, which polling chats should not pay for.
    */
   readonly includeClosedPerformance?: boolean | undefined;
+  /**
+   * Kernel deps for the Blood position-ledger snapshot read (tests/outage).
+   * The Blood read is only attempted when `dbPath` is a real file path.
+   */
+  readonly ledgerKernelDeps?: HarnessLedgerSnapshotKernelDeps | undefined;
 }
 
 /** Closed-trade performance keyed by the companion-card periods. */
@@ -608,7 +618,40 @@ function enrichPositions(
  * fallback leg fails, the snapshot carries `readFailed: true` with the
  * successful legs' partial data — never a silently empty ledger.
  */
-export function readPositionSnapshot(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+interface PositionSnapshotReadOptions {
+  /** Ledger DB path for the Blood read; absent/`:memory:` uses the TS read only. */
+  readonly dbPath?: string | undefined;
+  readonly kernelDeps?: HarnessLedgerSnapshotKernelDeps | undefined;
+}
+
+function isBloodLedgerBacked(db: DbApi): boolean {
+  const descriptor = Object.getOwnPropertyDescriptor(db, BLOOD_LEDGER_BACKED);
+  return descriptor?.value === true;
+}
+
+/**
+ * Only a real `DbLive` handle is backed by the file the Blood kernel opens;
+ * spread/override test doubles stay on the TypeScript read path.
+ */
+function positionSnapshotReadOptions(
+  db: DbApi,
+  dbPath: string,
+  kernelDeps: HarnessLedgerSnapshotKernelDeps | undefined,
+): PositionSnapshotReadOptions {
+  return isBloodLedgerBacked(db) ? { dbPath, kernelDeps } : { kernelDeps };
+}
+
+export function readPositionSnapshot(
+  db: DbApi,
+  options: PositionSnapshotReadOptions = {},
+): Effect.Effect<HarnessPositionSnapshot, never> {
+  const dbPath = options.dbPath;
+  if (dbPath !== undefined && dbPath !== "" && dbPath !== ":memory:") {
+    // Blood primary: any kernel outage/error/malformed document returns null
+    // and falls through to the TS snapshot read below (fail-safe, zero writes).
+    const kernel = readHarnessLedgerSnapshotKernel(dbPath, options.kernelDeps ?? {});
+    if (kernel !== null) return Effect.succeed(kernel);
+  }
   const atomic = db.readHarnessPositionSnapshot;
   if (atomic !== undefined) {
     return atomic().pipe(Effect.catch(() => readPositionSnapshotFallback(db)));
@@ -1529,7 +1572,10 @@ export function readHarnessReadModel(
     );
     const autonomousWalletAddress = walletAddress ?? "paper";
 
-    const positionSnapshot = yield* readPositionSnapshot(db);
+    const positionSnapshot = yield* readPositionSnapshot(
+      db,
+      positionSnapshotReadOptions(db, dbPath, input.ledgerKernelDeps),
+    );
     const enrichment = yield* enrichPositions(db, [
       ...positionSnapshot.activePositions,
       ...positionSnapshot.pendingClosePositions,

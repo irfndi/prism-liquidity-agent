@@ -1745,6 +1745,7 @@ const BLOOD_LEDGER_ORIGINS: readonly string[] = [
   "calibration-holdout-ledger",
   "promotion-readiness-ledger",
   "tax-export-ledger",
+  "harness-ledger-snapshot",
   "strategy-scorecard-ledger",
 ];
 

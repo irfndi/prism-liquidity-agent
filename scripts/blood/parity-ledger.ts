@@ -41,12 +41,17 @@ import {
   type PaperDriftLedgerDoc,
 } from "./oracle-paper-drift-ledger.js";
 import {
+  canonicalHarnessLedgerSnapshotDocument,
+  harnessLedgerSnapshotDocSchema,
+  readHarnessLedgerSnapshotDoc,
+  type HarnessLedgerSnapshotDoc,
+} from "./oracle-harness-ledger-snapshot.js";
+import {
   canonicalStrategyScorecardLedgerDocument,
   readStrategyScorecardLedgerDoc,
   strategyScorecardLedgerDocSchema,
   type StrategyScorecardLedgerDoc,
 } from "./oracle-strategy-scorecard-ledger.js";
-
 import {
   canonicalReportLedgerDocument,
   canonicalReportSnapshotsDocument,
@@ -407,6 +412,39 @@ export function paperDriftLedgerParityDiffs(bin: string, dbPath: string): Diff[]
   });
   const docText = readFileSync(out, "utf8");
   return paperDriftLedgerDiffs(docText, readPaperDriftLedgerDoc(dbPath));
+}
+
+/** Compare a Blood harness-ledger-snapshot document against the TS oracle document. */
+export function harnessLedgerSnapshotDiffs(
+  docText: string,
+  want: HarnessLedgerSnapshotDoc,
+): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = harnessLedgerSnapshotDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the harness-ledger-snapshot schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalHarnessLedgerSnapshotDocument(parsed.data);
+  const wantText = canonicalHarnessLedgerSnapshotDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood harness-ledger-snapshot subcommand over a database and diff it against the TS oracle. */
+export function harnessLedgerSnapshotParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-harness-ledger-snapshot-parity-"));
+  const out = join(dir, "snapshot.json");
+  execFileSync(bin, ["harness-ledger-snapshot", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return harnessLedgerSnapshotDiffs(docText, readHarnessLedgerSnapshotDoc(dbPath));
 }
 
 /** Compare a Blood report-ledger document against the TS oracle document. */
