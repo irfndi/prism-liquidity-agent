@@ -250,6 +250,7 @@ function buildOrcaPaperPosition(
     closedAt: null,
     closeReason: null,
     realizedPnlUsd: null,
+    peakEquityUsd: null,
   };
 }
 

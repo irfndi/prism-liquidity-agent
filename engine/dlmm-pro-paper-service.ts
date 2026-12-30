@@ -131,6 +131,9 @@ export function dlmmProPaperConfigFrom(
     takeProfitPct: config.dlmmProPaperTakeProfitPct,
     stopLossPct: config.dlmmProPaperStopLossPct,
     maxHoldHours: config.dlmmProPaperMaxHoldHours,
+    lossCooldownMs: config.dlmmProPaperLossCooldownMs,
+    trailingTpActivationPct: config.dlmmProPaperTrailingTpActivationPct,
+    trailingTpDropPct: config.dlmmProPaperTrailingTpDropPct,
   });
   const holdHorizonHours = config.dlmmProPaperHoldHorizonHours ?? 12;
   return {
@@ -661,6 +664,7 @@ function buildDlmmProPaperPosition(
     closedAt: null,
     closeReason: null,
     realizedPnlUsd: null,
+    peakEquityUsd: null,
   };
 }
 

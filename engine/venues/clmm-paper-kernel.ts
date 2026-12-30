@@ -42,6 +42,19 @@ export interface ClmmPaperConfig {
   readonly takeProfitPct: number;
   readonly stopLossPct: number;
   readonly maxHoldMs: number;
+  /**
+   * Per-pool re-entry cooldown after a losing/unpriced/stop-loss close (ms).
+   * Default 0 = off. Non-finite/negative values stay inert.
+   */
+  readonly lossCooldownMs?: number;
+  /**
+   * Trailing take-profit activation gain fraction above deposited basis.
+   * Default 0 = off; armed only when BOTH trailing fields are finite in
+   * `(0, 1)` with `trailingTpDropPct < trailingTpActivationPct`.
+   */
+  readonly trailingTpActivationPct?: number;
+  /** Pullback fraction from the peak gain at which trailing take-profit exits. */
+  readonly trailingTpDropPct?: number;
 }
 
 interface ClmmLpValueParams {
@@ -76,7 +89,7 @@ interface ClmmPaperFeeAccrualParams extends ClmmFeeShareParams {
 }
 
 interface ClmmPaperExitDecision {
-  readonly reason: "stop-loss" | "take-profit" | "timebox";
+  readonly reason: "stop-loss" | "take-profit" | "trailing-take-profit" | "timebox";
   readonly realizedPnlUsd: number;
   readonly closeCostsUsd: number;
   /** Live entry overhead debited in addition to close costs (0 for venues without it). */
@@ -98,6 +111,11 @@ interface ClmmPaperPositionBase {
   readonly closedAt: number | null;
   readonly closeReason: string | null;
   readonly realizedPnlUsd: number | null;
+  /**
+   * Persisted equity high-water mark (net of entry overhead) used by trailing
+   * take-profit. Null/absent on legacy rows or before the first mark tick.
+   */
+  readonly peakEquityUsd?: number | null;
 }
 
 /** Normalized CLMM pool view shared by both paper lanes. */
@@ -146,6 +164,11 @@ export interface ClmmPaperLaneChanges<TPosition extends ClmmPaperPositionBase> {
   readonly closedPositions: ReadonlyArray<TPosition>;
   readonly openedPositions: ReadonlyArray<TPosition>;
   readonly closed: ReadonlyArray<ClmmPaperClosedSummary>;
+  /** Candidate pools rejected before entry with an explicit gate reason. */
+  readonly admissionSkips: ReadonlyArray<{
+    readonly poolAddress: string;
+    readonly reason: "loss-cooldown";
+  }>;
 }
 
 export interface ClmmPaperBookSummary {
@@ -231,6 +254,9 @@ interface ClmmPaperConfigValues {
   readonly takeProfitPct?: number | undefined;
   readonly stopLossPct?: number | undefined;
   readonly maxHoldHours?: number | undefined;
+  readonly lossCooldownMs?: number | undefined;
+  readonly trailingTpActivationPct?: number | undefined;
+  readonly trailingTpDropPct?: number | undefined;
 }
 
 export function finitePositive(value: number | null | undefined): value is number {
@@ -262,6 +288,11 @@ function numberOrDefault(value: number | undefined, fallback: number): number {
   return value ?? fallback;
 }
 
+/** Optional non-negative config value; non-finite/negative values stay inert (0). */
+function optionalFiniteNonNegative(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
 /** Map resolved venue paper fields to the shared pure lane configuration. */
 export function resolveClmmPaperConfig(values: ClmmPaperConfigValues): ClmmPaperConfig {
   return {
@@ -276,6 +307,9 @@ export function resolveClmmPaperConfig(values: ClmmPaperConfigValues): ClmmPaper
     takeProfitPct: numberOrDefault(values.takeProfitPct, 0.1),
     stopLossPct: numberOrDefault(values.stopLossPct, 0.15),
     maxHoldMs: numberOrDefault(values.maxHoldHours, 12) * 3_600_000,
+    lossCooldownMs: optionalFiniteNonNegative(values.lossCooldownMs),
+    trailingTpActivationPct: optionalFiniteNonNegative(values.trailingTpActivationPct),
+    trailingTpDropPct: optionalFiniteNonNegative(values.trailingTpDropPct),
   };
 }
 
@@ -732,14 +766,95 @@ function belowMarketTickBounds(input: ClmmBelowMarketRangeInput): ClmmBelowMarke
   return { lowerTick, upperTick };
 }
 
+interface TrailingTpBand {
+  readonly activationPct: number;
+  readonly dropPct: number;
+}
+
+/**
+ * Validated trailing take-profit band: BOTH fractions must be finite in
+ * `(0, 1)` with `drop < activation`. Anything else stays inert (fail-closed).
+ */
+function trailingTpBand(
+  config: Pick<ClmmPaperConfig, "trailingTpActivationPct" | "trailingTpDropPct">,
+): TrailingTpBand | null {
+  const activationPct = config.trailingTpActivationPct;
+  const dropPct = config.trailingTpDropPct;
+  if (activationPct === undefined || dropPct === undefined) return null;
+  if (!Number.isFinite(activationPct) || !Number.isFinite(dropPct)) return null;
+  if (!(activationPct > 0 && activationPct < 1)) return null;
+  if (!(dropPct > 0 && dropPct < 1)) return null;
+  if (!(dropPct < activationPct)) return null;
+  return { activationPct, dropPct };
+}
+
+/**
+ * Monotonic equity high-water mark: only finite positive observations update
+ * it, and the previous peak (or the deposited basis on the first tick) is the
+ * floor. Non-finite/non-positive equity keeps the prior floor untouched.
+ */
+function resolvePeakEquityUsd(
+  previousPeakUsd: number | null | undefined,
+  depositedUsd: number,
+  equityUsd: number,
+): number | null {
+  const previous = finitePositive(previousPeakUsd)
+    ? previousPeakUsd
+    : finitePositive(depositedUsd)
+      ? depositedUsd
+      : null;
+  if (!Number.isFinite(equityUsd) || equityUsd <= 0) return previous;
+  return previous === null ? equityUsd : Math.max(previous, equityUsd);
+}
+
+/** Persist the mark's updated high-water mark on the position row. */
+function withPeakEquity<TPosition extends ClmmPaperPositionBase>(
+  position: TPosition,
+  entryOverheadUsd: number,
+): TPosition {
+  const overheadUsd = finitePositive(entryOverheadUsd) ? entryOverheadUsd : 0;
+  const equityUsd =
+    finiteNonNegative(position.currentValueUsd) +
+    finiteNonNegative(position.cumulativeFeesUsd) -
+    overheadUsd;
+  const peakEquityUsd = resolvePeakEquityUsd(
+    position.peakEquityUsd,
+    position.depositedUsd,
+    equityUsd,
+  );
+  return { ...position, peakEquityUsd };
+}
+
 /** Common admission floors for a normalized CLMM observation. */
 interface ClmmPaperExitReasonInput {
   readonly equityUsd: number;
+  /** Equity net of entry overhead (trailing take-profit basis). */
+  readonly trailingEquityUsd: number;
+  readonly peakEquityUsd: number | null;
   readonly depositedUsd: number;
   readonly ageMs: number;
   readonly toleranceUsd: number;
-  readonly config: Pick<ClmmPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs">;
+  readonly config: Pick<
+    ClmmPaperConfig,
+    "takeProfitPct" | "stopLossPct" | "maxHoldMs" | "trailingTpActivationPct" | "trailingTpDropPct"
+  >;
   readonly timeboxDue?: boolean | undefined;
+}
+
+function trailingTpExitDue(input: ClmmPaperExitReasonInput): boolean {
+  const trail = trailingTpBand(input.config);
+  if (trail === null || input.peakEquityUsd === null || !finitePositive(input.depositedUsd)) {
+    return false;
+  }
+  const peakGainPct = (input.peakEquityUsd - input.depositedUsd) / input.depositedUsd;
+  const currentGainPct = (input.trailingEquityUsd - input.depositedUsd) / input.depositedUsd;
+  if (!Number.isFinite(peakGainPct) || !Number.isFinite(currentGainPct)) return false;
+  const pctTolerance =
+    Number.EPSILON * 8 * Math.max(1, Math.abs(peakGainPct), Math.abs(currentGainPct));
+  return (
+    peakGainPct >= trail.activationPct - pctTolerance &&
+    peakGainPct - currentGainPct >= trail.dropPct - pctTolerance
+  );
 }
 
 function clmmPaperExitReason(
@@ -747,8 +862,11 @@ function clmmPaperExitReason(
 ): ClmmPaperExitDecision["reason"] | null {
   const stopLossThreshold = input.depositedUsd * (1 - input.config.stopLossPct);
   const takeProfitThreshold = input.depositedUsd * (1 + input.config.takeProfitPct);
+  // Sovereignty: capital-protection stop-loss first, then the fixed target,
+  // then the trailing profit lock, then the timebox.
   if (input.equityUsd <= stopLossThreshold + input.toleranceUsd) return "stop-loss";
   if (input.equityUsd >= takeProfitThreshold - input.toleranceUsd) return "take-profit";
+  if (trailingTpExitDue(input)) return "trailing-take-profit";
   const timeboxDue =
     input.timeboxDue !== undefined ? input.timeboxDue : input.ageMs >= input.config.maxHoldMs;
   return timeboxDue ? "timebox" : null;
@@ -756,14 +874,17 @@ function clmmPaperExitReason(
 
 /**
  * Paper exit decision for an existing open position using its already-updated
- * mark/fees. Precedence: stop-loss → take-profit → timebox. Realized PnL
- * subtracts the modeled paper close costs and any lane entry overhead
- * (`entryOverheadUsd`, 0 for venues that charge none).
+ * mark/fees. Precedence: stop-loss → take-profit → trailing-take-profit →
+ * timebox. Realized PnL subtracts the modeled paper close costs and any lane
+ * entry overhead (`entryOverheadUsd`, 0 for venues that charge none).
  */
 export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
   position: TPosition,
   now: number,
-  config: Pick<ClmmPaperConfig, "takeProfitPct" | "stopLossPct" | "maxHoldMs">,
+  config: Pick<
+    ClmmPaperConfig,
+    "takeProfitPct" | "stopLossPct" | "maxHoldMs" | "trailingTpActivationPct" | "trailingTpDropPct"
+  >,
   entryOverheadUsd: number | null | undefined = 0,
   timeboxDue?: boolean,
 ): ClmmPaperExitDecision | null {
@@ -775,8 +896,17 @@ export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
   const ageMs = Math.max(now - position.openedAt, 0);
   const toleranceUsd =
     Number.EPSILON * 8 * Math.max(1, Math.abs(depositedUsd), Math.abs(equityUsd));
+  const overheadUsd = finitePositive(entryOverheadUsd) ? entryOverheadUsd : 0;
+  const trailingEquityUsd = equityUsd - overheadUsd;
+  const peakEquityUsd = resolvePeakEquityUsd(
+    position.peakEquityUsd,
+    depositedUsd,
+    trailingEquityUsd,
+  );
   const reason = clmmPaperExitReason({
     equityUsd,
+    trailingEquityUsd,
+    peakEquityUsd,
     depositedUsd,
     ageMs,
     toleranceUsd,
@@ -790,7 +920,6 @@ export function evaluateClmmPaperExit<TPosition extends ClmmPaperPositionBase>(
     cumulativeGrossFeesUsd: finiteNonNegative(position.cumulativeFeesUsd),
     ...CLMM_PAPER_CLOSE_COST_MODEL,
   });
-  const overheadUsd = finitePositive(entryOverheadUsd) ? entryOverheadUsd : 0;
   const grossRealizedUsd = computeRealizedPnlUsd(
     finiteNonNegative(position.currentValueUsd),
     finiteNonNegative(position.cumulativeFeesUsd),
@@ -839,14 +968,16 @@ function closeIfDue<TObservation, TPosition extends ClmmPaperPositionBase>(
   config: ClmmPaperConfig,
   adapter: ClmmPaperLaneAdapter<TObservation, TPosition>,
 ): UpdatedOpenPosition<TPosition> | null {
+  const overheadUsd = adapter.entryOverheadUsd?.(position) ?? 0;
+  const marked = withPeakEquity(position, overheadUsd);
   const exit = evaluateClmmPaperExit(
-    position,
+    marked,
     now,
     config,
-    adapter.entryOverheadUsd?.(position) ?? 0,
-    adapter.timeboxDue?.(position, now, config),
+    overheadUsd,
+    adapter.timeboxDue?.(marked, now, config),
   );
-  return exit === null ? null : buildClosedOutcome(position, exit, now);
+  return exit === null ? null : buildClosedOutcome(marked, exit, now);
 }
 
 function resolvePaperMarkUsd<TObservation, TPosition extends ClmmPaperPositionBase>(
@@ -928,14 +1059,16 @@ function updateOpenPosition<TObservation, TPosition extends ClmmPaperPositionBas
     cumulativeFeesUsd: finiteNonNegative(position.cumulativeFeesUsd) + accrualUsd,
     lastAccruedAt: now,
   };
+  const overheadUsd = adapter.entryOverheadUsd?.(updated) ?? 0;
+  const marked = withPeakEquity(updated, overheadUsd);
   const exit = evaluateClmmPaperExit(
-    updated,
+    marked,
     now,
     config,
-    adapter.entryOverheadUsd?.(updated) ?? 0,
-    adapter.timeboxDue?.(updated, now, config),
+    overheadUsd,
+    adapter.timeboxDue?.(marked, now, config),
   );
-  return exit === null ? { active: updated } : buildClosedOutcome(updated, exit, now);
+  return exit === null ? { active: marked } : buildClosedOutcome(marked, exit, now);
 }
 
 function remainingOpenPositions<TPosition extends ClmmPaperPositionBase>(
@@ -1091,6 +1224,79 @@ function openPaperCandidates<TObservation, TPosition extends ClmmPaperPositionBa
  * positions, then open qualified candidates while slots and virtual cash
  * remain. Pure: returns rows to persist; the caller owns DB writes/logging.
  */
+function isLossClose(position: ClmmPaperPositionBase): boolean {
+  // Fail closed: a stop-loss close or an unpriced/non-finite realized PnL is a
+  // loss even if the stored number is missing or positive.
+  if (position.closeReason === "stop-loss") return true;
+  if (position.realizedPnlUsd === null) return true;
+  if (!Number.isFinite(position.realizedPnlUsd)) return true;
+  return position.realizedPnlUsd < 0;
+}
+
+interface LatestClosedPosition {
+  readonly closedAt: number;
+  readonly isLoss: boolean;
+}
+
+function isLossCooldownArmed(lossCooldownMs: number | undefined): lossCooldownMs is number {
+  return lossCooldownMs !== undefined && Number.isFinite(lossCooldownMs) && lossCooldownMs > 0;
+}
+
+function recordLatestClosed(
+  latestByPool: Map<string, LatestClosedPosition>,
+  malformedLossPools: Set<string>,
+  position: ClmmPaperPositionBase,
+): void {
+  if (position.closedAt === null) return;
+  const loss = isLossClose(position);
+  if (!Number.isFinite(position.closedAt)) {
+    if (loss) malformedLossPools.add(position.poolAddress);
+    return;
+  }
+  const existing = latestByPool.get(position.poolAddress);
+  if (existing === undefined || position.closedAt > existing.closedAt) {
+    latestByPool.set(position.poolAddress, { closedAt: position.closedAt, isLoss: loss });
+    return;
+  }
+  if (position.closedAt === existing.closedAt && loss) {
+    latestByPool.set(position.poolAddress, { closedAt: existing.closedAt, isLoss: true });
+  }
+}
+
+function latestCloseBlocks(
+  latest: LatestClosedPosition,
+  now: number,
+  lossCooldownMs: number,
+): boolean {
+  if (!latest.isLoss) return false;
+  return !Number.isFinite(now) || now - latest.closedAt < lossCooldownMs;
+}
+
+/**
+ * Pools whose most recent closed position is a loss still inside the
+ * configured cooldown window. The latest close is the highest finite
+ * `closedAt`; a timestamp tie is fail-closed (any loss at that instant blocks).
+ * A malformed (non-finite) `closedAt` on a loss also blocks fail-closed.
+ */
+function lossCooldownBlockedPools<TPosition extends ClmmPaperPositionBase>(
+  positions: ReadonlyArray<TPosition>,
+  now: number,
+  lossCooldownMs: number | undefined,
+): ReadonlySet<string> {
+  const blocked = new Set<string>();
+  if (!isLossCooldownArmed(lossCooldownMs)) return blocked;
+  const latestByPool = new Map<string, LatestClosedPosition>();
+  const malformedLossPools = new Set<string>();
+  for (const position of positions) {
+    recordLatestClosed(latestByPool, malformedLossPools, position);
+  }
+  for (const [poolAddress, latest] of latestByPool) {
+    if (latestCloseBlocks(latest, now, lossCooldownMs)) blocked.add(poolAddress);
+  }
+  for (const poolAddress of malformedLossPools) blocked.add(poolAddress);
+  return blocked;
+}
+
 export function evaluateClmmPaperLane<TObservation, TPosition extends ClmmPaperPositionBase>(
   input: ClmmPaperLaneInput<TObservation, TPosition>,
 ): ClmmPaperLaneChanges<TPosition> {
@@ -1104,7 +1310,22 @@ export function evaluateClmmPaperLane<TObservation, TPosition extends ClmmPaperP
   const uniqueObservations = [...observationByPool.values()];
   const book = advanceOpenPositionBook(positions, observationByPool, now, config, adapter);
   const capacity = computePaperEntryCapacity(positions, book, config);
-  const excludedPools = new Set([...capacity.openPools, ...book.closedPools]);
+  const cooldownBlockedPools = lossCooldownBlockedPools(positions, now, config.lossCooldownMs);
+  const excludedPools = new Set([
+    ...capacity.openPools,
+    ...book.closedPools,
+    ...cooldownBlockedPools,
+  ]);
+  const admissionSkips: Array<{ readonly poolAddress: string; readonly reason: "loss-cooldown" }> =
+    [];
+  for (const observation of uniqueObservations) {
+    const view = adapter.viewObservation(observation);
+    if (!cooldownBlockedPools.has(view.poolAddress)) continue;
+    if (capacity.openPools.has(view.poolAddress) || book.closedPools.has(view.poolAddress))
+      continue;
+    if (!adapter.isCandidate(observation, config)) continue;
+    admissionSkips.push({ poolAddress: view.poolAddress, reason: "loss-cooldown" });
+  }
   const openedPositions = openPaperCandidates(
     uniqueObservations,
     excludedPools,
@@ -1119,6 +1340,7 @@ export function evaluateClmmPaperLane<TObservation, TPosition extends ClmmPaperP
     closedPositions: book.closedPositions,
     openedPositions,
     closed: book.closed,
+    admissionSkips,
   };
 }
 

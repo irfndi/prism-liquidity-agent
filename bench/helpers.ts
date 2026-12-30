@@ -551,6 +551,11 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     dlmmProLiveMinBaseFeePct: 0,
     dlmmProLiveOverheadPaybackMult: 0,
     dlmmProLiveRangeHalfWidthPct: 0,
+    // Pinned 0 (production default 0) so the DLMM Pro paper loss cooldown and
+    // trailing take-profit stay inert for every existing program suite.
+    dlmmProPaperLossCooldownMs: 0,
+    dlmmProPaperTrailingTpActivationPct: 0,
+    dlmmProPaperTrailingTpDropPct: 0,
     ...overrides,
   };
 }

@@ -811,6 +811,12 @@ export interface AppConfigCore {
   readonly dlmmProPaperTakeProfitPct?: number;
   readonly dlmmProPaperStopLossPct?: number;
   readonly dlmmProPaperMaxHoldHours?: number;
+  /** Per-pool loss cooldown after a losing close (ms, 0 = off, 0..604800000). */
+  readonly dlmmProPaperLossCooldownMs?: number;
+  /** Trailing take-profit activation gain fraction (0 = off, 0..1; armed only with drop < activation < 1). */
+  readonly dlmmProPaperTrailingTpActivationPct?: number;
+  /** Trailing take-profit pullback fraction from peak (0 = off, 0..1). */
+  readonly dlmmProPaperTrailingTpDropPct?: number;
   /** Explicit DLMM Pro pools to observe (comma-separated pubkeys). Empty = top-pools list. */
   readonly dlmmProPaperPools?: ReadonlyArray<string>;
   /** Optional base-URL override for the keyless DLMM Pro read-only API. */
