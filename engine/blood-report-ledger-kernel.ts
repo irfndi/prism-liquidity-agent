@@ -6,7 +6,7 @@
  * report's ledger tables (closed/open positions, closed-position events,
  * metadata, settlement jobs, execution operations) plus snapshot reads bound
  * to the report's snapshot window and pool selection. Numeric cells travel as
- * `printf('%.17g', ...)` text so IEEE-754 doubles round-trip exactly. Any
+ * `printf('%!.17g', ...)` text so IEEE-754 doubles round-trip exactly. Any
  * failure (missing binary, bsqlite error/timeout, malformed document,
  * pre-migration schema) returns null so the caller takes the TypeScript
  * fallback in `engine/report-analytics.ts` (logged at debug), which is also the

@@ -5,7 +5,7 @@
  *
  * Blood opens the ledger database reader-only through `bsqlite` and returns the
  * closed positions with every leg the PnL audit needs. Numeric cells travel as
- * `printf('%.17g', ...)` text so the IEEE-754 doubles round-trip exactly. Any
+ * `printf('%!.17g', ...)` text so the IEEE-754 doubles round-trip exactly. Any
  * failure (missing binary, bsqlite error/timeout, malformed or non-finite
  * document) returns null so the caller takes the TypeScript fallback in
  * `engine/pnl-audit.ts` (logged at debug), which is also the parity oracle.

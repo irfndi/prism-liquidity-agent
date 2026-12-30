@@ -6,7 +6,7 @@
  * Blood opens the ledger database reader-only through `bsqlite` and returns
  * every audit row (newest first) plus every closed position with its first
  * EXIT/ENTER event metadata (provenance kind, quarantine flags, market stage).
- * Numeric cells travel as `printf('%.17g', ...)` text so the IEEE-754 doubles
+ * Numeric cells travel as `printf('%!.17g', ...)` text so the IEEE-754 doubles
  * round-trip exactly. Any failure (missing binary, bsqlite error/timeout,
  * malformed or non-finite document) returns null so the caller takes the
  * schema-aware TypeScript read in `cli/forensics.ts` (logged at debug), which is

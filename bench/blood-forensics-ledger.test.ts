@@ -7,7 +7,16 @@
  * Both paths must produce byte-identical report JSON over the committed
  * synthetic ledger fixture.
  */
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +26,10 @@ import {
   readHoldBucketReport,
   readMarketStageAttributionReport,
 } from "../cli/forensics.js";
-import type { ForensicsLedgerKernelDeps } from "../engine/blood-forensics-ledger-kernel.js";
+import {
+  readForensicsLedgerRowsKernel,
+  type ForensicsLedgerKernelDeps,
+} from "../engine/blood-forensics-ledger-kernel.js";
 import { LEDGER_FIXTURE_REL, forensicsLedgerParityDiffs } from "../scripts/blood/parity-ledger.js";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
@@ -98,5 +110,33 @@ describe.skipIf(bloodBinary === null)("forensics ledger read (Blood primary)", (
   it("emits the same forensics-ledger document as the TS oracle", () => {
     if (bloodBinary === null) return;
     expect(forensicsLedgerParityDiffs(bloodBinary, FIXTURE)).toEqual([]);
+  });
+
+  it("preserves full double precision through the numeric transport", async () => {
+    if (bloodBinary === null) return;
+    const dir = mkdtempSync(join(tmpdir(), "blood-forensics-ledger-precision-"));
+    try {
+      const dbPath = join(dir, "ledger.sqlite");
+      copyFileSync(FIXTURE, dbPath);
+      const db = new Database(dbPath);
+      try {
+        // A double whose shortest round-trip text needs 17 significant digits.
+        db.query("UPDATE positions SET realized_pnl_usd = ? WHERE position_id = 'pos-2'").run(
+          0.10000000000000002,
+        );
+      } finally {
+        db.close();
+      }
+      const rows = readForensicsLedgerRowsKernel(dbPath, { binary: bloodBinary });
+      expect(rows?.positions.find((row) => row.position_id === "pos-2")?.realized_pnl_usd).toBe(
+        0.10000000000000002,
+      );
+      const blood = await reportPayload(dbPath, ALL, { binary: bloodBinary });
+      const fallback = await reportPayload(dbPath, ALL, { binary: null });
+      expect(blood).toBe(fallback);
+      expect(forensicsLedgerParityDiffs(bloodBinary, dbPath)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

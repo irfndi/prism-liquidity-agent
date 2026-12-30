@@ -4,7 +4,7 @@
 //
 // Blood opens the database reader-only through `bsqlite` and runs the exact
 // query below; this oracle runs the same query through `bun:sqlite` over the
-// same database. Every numeric cell is projected with `printf('%.17g', ...)`
+// same database. Every numeric cell is projected with `printf('%!.17g', ...)`
 // (17 significant digits round-trips every IEEE-754 double through JS
 // `Number`), so the transport document compares byte-for-byte without
 // depending on either side's float formatting.
@@ -13,42 +13,42 @@ import { z } from "zod";
 
 export const LEDGER_AUDIT_SQL = `SELECT
   p.position_id,
-  CASE WHEN p.closed_at IS NULL THEN NULL ELSE printf('%.17g', p.closed_at) END AS closed_at,
+  CASE WHEN p.closed_at IS NULL THEN NULL ELSE printf('%!.17g', p.closed_at) END AS closed_at,
   p.position_pubkey,
-  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%.17g', p.deposited_usd) END AS deposited_usd,
-  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
-  CASE WHEN p.entry_overhead_usd IS NULL THEN NULL ELSE printf('%.17g', p.entry_overhead_usd) END AS entry_overhead_usd,
-  CASE WHEN p.realized_pnl_sol IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_sol) END AS realized_pnl_sol,
-  CASE WHEN p.entry_sol_price_usd IS NULL THEN NULL ELSE printf('%.17g', p.entry_sol_price_usd) END AS entry_sol_price_usd,
-  CASE WHEN p.cumulative_fees_claimed_usd IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_fees_claimed_usd) END AS cumulative_fees_claimed_usd,
-  CASE WHEN p.cumulative_rewards_claimed_usd IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_rewards_claimed_usd) END AS cumulative_rewards_claimed_usd,
-  CASE WHEN p.cumulative_fees_claimed_sol IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_fees_claimed_sol) END AS cumulative_fees_claimed_sol,
-  CASE WHEN p.cumulative_rewards_claimed_sol IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_rewards_claimed_sol) END AS cumulative_rewards_claimed_sol,
-  (SELECT CASE WHEN e.value_usd IS NULL THEN NULL ELSE printf('%.17g', e.value_usd) END
+  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%!.17g', p.deposited_usd) END AS deposited_usd,
+  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%!.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
+  CASE WHEN p.entry_overhead_usd IS NULL THEN NULL ELSE printf('%!.17g', p.entry_overhead_usd) END AS entry_overhead_usd,
+  CASE WHEN p.realized_pnl_sol IS NULL THEN NULL ELSE printf('%!.17g', p.realized_pnl_sol) END AS realized_pnl_sol,
+  CASE WHEN p.entry_sol_price_usd IS NULL THEN NULL ELSE printf('%!.17g', p.entry_sol_price_usd) END AS entry_sol_price_usd,
+  CASE WHEN p.cumulative_fees_claimed_usd IS NULL THEN NULL ELSE printf('%!.17g', p.cumulative_fees_claimed_usd) END AS cumulative_fees_claimed_usd,
+  CASE WHEN p.cumulative_rewards_claimed_usd IS NULL THEN NULL ELSE printf('%!.17g', p.cumulative_rewards_claimed_usd) END AS cumulative_rewards_claimed_usd,
+  CASE WHEN p.cumulative_fees_claimed_sol IS NULL THEN NULL ELSE printf('%!.17g', p.cumulative_fees_claimed_sol) END AS cumulative_fees_claimed_sol,
+  CASE WHEN p.cumulative_rewards_claimed_sol IS NULL THEN NULL ELSE printf('%!.17g', p.cumulative_rewards_claimed_sol) END AS cumulative_rewards_claimed_sol,
+  (SELECT CASE WHEN e.value_usd IS NULL THEN NULL ELSE printf('%!.17g', e.value_usd) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS withdrawn_usd,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.grossWithdrawnUsd') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.grossWithdrawnUsd')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.grossWithdrawnUsd') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.grossWithdrawnUsd')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS gross_withdrawn_usd,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.modeledCostsUsd') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.modeledCostsUsd')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.modeledCostsUsd') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.modeledCostsUsd')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS modeled_costs_usd,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.exitSolPriceUsd') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.exitSolPriceUsd')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.exitSolPriceUsd') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.exitSolPriceUsd')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS exit_sol_price_usd,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.settlementActualized.to') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.settlementActualized.to')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.settlementActualized.to') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.settlementActualized.to')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS actualized_to_usd,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.settlementActualized.toSol') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.settlementActualized.toSol')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.settlementActualized.toSol') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.settlementActualized.toSol')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS actualized_to_sol,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.fillVerified') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.fillVerified')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.fillVerified') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.fillVerified')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'ENTER'
     ORDER BY e.created_at LIMIT 1) AS entry_fill_verified,
@@ -60,36 +60,36 @@ export const LEDGER_AUDIT_SQL = `SELECT
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'ENTER'
     ORDER BY e.created_at LIMIT 1) AS enter_kind,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.emptyReap') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.emptyReap')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.emptyReap') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.emptyReap')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS empty_reap,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.chainLedgerRepaired') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.chainLedgerRepaired')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.chainLedgerRepaired') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.chainLedgerRepaired')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS repaired_flag,
-  (SELECT printf('%.17g', COALESCE(SUM(e.fees_usd), 0))
+  (SELECT printf('%!.17g', COALESCE(SUM(e.fees_usd), 0))
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
       AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd,
-  (SELECT printf('%.17g', COALESCE(SUM(e.fees_sol), 0))
+  (SELECT printf('%!.17g', COALESCE(SUM(e.fees_sol), 0))
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
       AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fees_sol,
-  (SELECT printf('%.17g', COUNT(*))
+  (SELECT printf('%!.17g', COUNT(*))
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
       AND json_extract(e.metadata, '$.kind') = 'exit_sweep'
       AND e.fees_sol IS NULL) AS sweep_fees_sol_missing,
-  (SELECT printf('%.17g', COALESCE(SUM(e.value_usd), 0))
+  (SELECT printf('%!.17g', COALESCE(SUM(e.value_usd), 0))
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
       AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward') AS swept_reward_usd,
-  (SELECT printf('%.17g', COALESCE(SUM(e.value_sol), 0))
+  (SELECT printf('%!.17g', COALESCE(SUM(e.value_sol), 0))
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
       AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward') AS sweep_reward_sol,
-  (SELECT printf('%.17g', COUNT(*))
+  (SELECT printf('%!.17g', COUNT(*))
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
       AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward'
