@@ -251,6 +251,7 @@ export async function evaluateHoldBiasSuppressionKernel(
       known,
       current_micro: currentMicro ?? 0,
       deposited_micro: depositedMicro ?? 0,
+      expected_suppressed: false,
     },
   ];
   try {
