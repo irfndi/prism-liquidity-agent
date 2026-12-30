@@ -297,8 +297,47 @@ fn is_intentional_empty_key(key: str) -> bool {
         || up == "WALLET_PRIVATE_KEY"
 }
 
+fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+fn safe_decode(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let i = 0
+    while i < n {
+        if s.byte(i) == '%' && i + 2 < n {
+            match hex_value(s.byte(i + 1)) {
+                .Some(hi) => match hex_value(s.byte(i + 2)) {
+                    .Some(lo) => {
+                        out.push_byte(hi * 16u8 + lo)
+                        i += 3
+                        continue
+                    }
+                    .None => {}
+                },
+                .None => {}
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    try {
+        out.to_str()?
+    } catch { std.Malformed { .. } => s.clone() }
+}
+
 fn is_secret_param_name(name: str) -> bool {
-    let low = std.text.ascii_lower_str(name)
+    let decoded = safe_decode(name)
+    let low = std.text.ascii_lower_str(decoded)
     low == "api-key"
         || low == "api_key"
         || low == "apikey"
@@ -1041,6 +1080,122 @@ fn mask_api_key_path_text(text: str) -> str {
     out
 }
 
+fn is_path_marker(low: str) -> bool {
+    low == "api-key"
+        || low == "api_key"
+        || low == "apikey"
+        || low == "dkey"
+        || low == "token"
+        || low == "secret"
+        || low == "key"
+}
+
+fn redact_url_path(host: str, path: str) -> str {
+    let segments = path.split("/")
+    let out = ""
+    let redact_next = false
+    let alchemy = is_alchemy_host(host)
+    for i in 0..segments.len() {
+        let segment = segments[i]
+        if i > 0 {
+            out.push("/")
+        }
+        if i == 0 {
+            out.push(segment.clone())
+            continue
+        }
+        let decoded = safe_decode(segment)
+        let low = std.text.ascii_lower_str(decoded)
+        let mut_seg = segment.clone()
+        if is_path_marker(low) {
+            redact_next = true
+        } else {
+            let after_v2 = alchemy
+                && i >= 2
+                && std.text.ascii_lower_str(segments[i - 1]) == "v2"
+            if redact_next || after_v2 || looks_like_secret_path_token(decoded, false) {
+                mut_seg = "***"
+                redact_next = false
+            }
+        }
+        out.push(mut_seg)
+    }
+    out
+}
+
+fn mask_url_paths_text(text: str) -> str {
+    if !text.contains("://") {
+        return text.clone()
+    }
+    let out = ""
+    let n = text.len()
+    let copied = 0
+    let search = 0
+    while search < n {
+        let sep: Option<u64> = .None
+        for i in search..n {
+            if std.text.matches_at(text, i, "://") {
+                sep = .Some(i)
+                break
+            }
+        }
+        let Some(at) = sep else {
+            break
+        }
+        let auth_start = at + 3
+        let auth_end = loop (j: u64 = auth_start) {
+            if j >= n {
+                break j
+            }
+            let b = text.byte(j)
+            if b == '/' || b == '?' || b == '#' || is_space(b) {
+                break j
+            }
+            continue(j + 1)
+        }
+        let authority = text[auth_start..auth_end].clone()
+        let host = {
+            let h = authority.clone()
+            for i in 0..authority.len() {
+                if authority.byte(i) == '@' {
+                    h = authority[i + 1..authority.len()].clone()
+                    break
+                }
+            }
+            h
+        }
+        let path_end = loop (j: u64 = auth_end) {
+            if j >= n {
+                break j
+            }
+            let b = text.byte(j)
+            if b == '?' || b == '#' || is_space(b) {
+                break j
+            }
+            continue(j + 1)
+        }
+        let path = text[auth_end..path_end].clone()
+        if path.len() > 1 {
+            let redacted = redact_url_path(host, path)
+            if redacted != text[auth_end..path_end] {
+                out.push(text[copied..auth_end].clone())
+                out.push(redacted)
+                copied = path_end
+            }
+        }
+        if path_end > search {
+            search = path_end
+        } else {
+            search = at + 3
+        }
+    }
+    if copied == 0 {
+        return text.clone()
+    }
+    out.push(text[copied..n].clone())
+    out
+}
+
 fn redact_config_value(key: str, value: str) -> str {
     if is_secret_key_name(key) {
         return "***"
@@ -1048,9 +1203,10 @@ fn redact_config_value(key: str, value: str) -> str {
     if !value.contains("=") && !value.contains("://") {
         return value.clone()
     }
-    let a = mask_userinfo_text(value)
-    let b = mask_query_values_text(a)
-    mask_api_key_path_text(b)
+    let a = mask_url_paths_text(value)
+    let b = mask_userinfo_text(a)
+    let c = mask_query_values_text(b)
+    mask_api_key_path_text(c)
 }
 
 fn is_set_value(key: str, value: str) -> bool {

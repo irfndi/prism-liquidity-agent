@@ -854,6 +854,42 @@
       }
     },
     {
+      "name": "url-redaction",
+      "config_toml": "COPY_SIGNALS_ENDPOINT = \"https://api.example/?%74oken=demo\"\n",
+      "dotenv": "SOLANA_RPC_URL=https://solana-mainnet.g.alchemy.com/v2/demo-secret\nSOLANA_RPC_FALLBACK_URL=https://example.quiknode.pro/abcdefghijklmnopqrstuvwxyz123456/\nTX_HISTORY_RPC_URL=https://rpc.example/token/demo-secret\nCOPY_SIGNALS_ENDPOINT=https://api.example/?%74oken=demo\n",
+      "env": [],
+      "expected": {
+        "name": "url-redaction",
+        "toml": {
+          "COPY_SIGNALS_ENDPOINT": "https://api.example/?%74oken=demo"
+        },
+        "admitted": {},
+        "dotenv": {
+          "COPY_SIGNALS_ENDPOINT": "https://api.example/?%74oken=demo",
+          "SOLANA_RPC_FALLBACK_URL": "https://example.quiknode.pro/abcdefghijklmnopqrstuvwxyz123456/",
+          "SOLANA_RPC_URL": "https://solana-mainnet.g.alchemy.com/v2/demo-secret",
+          "TX_HISTORY_RPC_URL": "https://rpc.example/token/demo-secret"
+        },
+        "effective": {
+          "COPY_SIGNALS_ENDPOINT": "https://api.example/?%74oken=***",
+          "SOLANA_RPC_FALLBACK_URL": "https://example.quiknode.pro/***/",
+          "SOLANA_RPC_URL": "https://solana-mainnet.g.alchemy.com/v2/***",
+          "TX_HISTORY_RPC_URL": "https://rpc.example/token/***"
+        },
+        "sources": {
+          "COPY_SIGNALS_ENDPOINT": ".env",
+          "SOLANA_RPC_FALLBACK_URL": ".env",
+          "SOLANA_RPC_URL": ".env",
+          "TX_HISTORY_RPC_URL": ".env"
+        },
+        "shadowed": {},
+        "warnings": [
+          "COPY_SIGNALS_ENDPOINT contains a secret-looking value — keep secrets in .env/process env; ignored in config.toml"
+        ],
+        "toml_parse_error": false
+      }
+    },
+    {
       "name": "parse-error",
       "config_toml": "[scan\nSCAN_INTERVAL_MS = 600000\n",
       "dotenv": "SCAN_INTERVAL_MS=600000\n",

@@ -40,7 +40,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 51 kernel families (all 51 Blood primary), 14 frame families, 65 subcommands (+ `serve`), 368 named Blood tests, 18,630 fixture rows. The 51st family is the opt-in `config-layers` config-loader parity prototype (see `scripts/blood/oracle-config-layers.ts`); it is a layer-normalization prototype with no runtime caller, not a ported engine kernel. The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
+**Current measured totals:** 51 kernel families (all 51 Blood primary), 14 frame families, 65 subcommands (+ `serve`), 368 named Blood tests, 18,631 fixture rows. The 51st family is the opt-in `config-layers` config-loader parity prototype (see `scripts/blood/oracle-config-layers.ts`); it is a layer-normalization prototype with no runtime caller, not a ported engine kernel. The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
 
 **Blood-primary kernel families (51, no TypeScript twin except `analytics`, `scoring` and `range-stats` which keep their TS oracle twins as fail-safe fallbacks):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,

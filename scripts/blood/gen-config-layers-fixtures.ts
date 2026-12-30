@@ -212,6 +212,17 @@ ONLY_TOML = "yes"
     ],
   },
   {
+    name: "url-redaction",
+    config_toml: `COPY_SIGNALS_ENDPOINT = "https://api.example/?%74oken=demo"
+`,
+    dotenv: `SOLANA_RPC_URL=https://solana-mainnet.g.alchemy.com/v2/demo-secret
+SOLANA_RPC_FALLBACK_URL=https://example.quiknode.pro/abcdefghijklmnopqrstuvwxyz123456/
+TX_HISTORY_RPC_URL=https://rpc.example/token/demo-secret
+COPY_SIGNALS_ENDPOINT=https://api.example/?%74oken=demo
+`,
+    env: [],
+  },
+  {
     name: "parse-error",
     config_toml: "[scan\nSCAN_INTERVAL_MS = 600000\n",
     dotenv: "SCAN_INTERVAL_MS=600000\n",
