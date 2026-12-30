@@ -4,8 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   advancePositionRangeStatsPrimary,
   resolvePositionRealizedTimeInRangePrimary,
-  resolveRealizedTimeInRangeMinTrackedMsPrimary,
-  timeInRangeFractionFromStatsPrimary,
 } from "../engine/blood-range-stats-kernels.js";
 import {
   BloodKernelWorker,
@@ -46,6 +44,18 @@ const MISSING_BIN_ENV = {
   PRISM_BLOOD_BIN: join(tmpdir(), "definitely-missing-range-stats-bin"),
 };
 
+function expectedResolved(
+  input: {
+    readonly scanIntervalMs?: number | undefined;
+    readonly defaultFloorMs?: number | undefined;
+    readonly overrideMs?: number | undefined;
+  },
+  stats: PositionRangeStats | null | undefined,
+) {
+  const minTrackedMs = resolveRealizedTimeInRangeMinTrackedMs(input);
+  return { minTrackedMs, fraction: timeInRangeFractionFromStats(stats, minTrackedMs) };
+}
+
 describe("range-stats Blood primary", () => {
   it("dispatches min-tracked, advance and trusted decisions with both flags off", async () => {
     const minTrackedCases = [
@@ -56,8 +66,8 @@ describe("range-stats Blood primary", () => {
     ];
     for (const input of minTrackedCases) {
       expect(
-        await resolveRealizedTimeInRangeMinTrackedMsPrimary(input, { env: FLAGS_OFF_ENV }),
-      ).toBe(resolveRealizedTimeInRangeMinTrackedMs(input));
+        await resolvePositionRealizedTimeInRangePrimary(input, null, { env: FLAGS_OFF_ENV }),
+      ).toEqual(expectedResolved(input, null));
     }
 
     const previousCases: ReadonlyArray<PositionRangeStats | null> = [
@@ -84,12 +94,11 @@ describe("range-stats Blood primary", () => {
       { inRangeMs: 30_000, trackedRangeMs: 60_000, lastObservedAtMs: 60_000 },
       { inRangeMs: -1, trackedRangeMs: 60_000, lastObservedAtMs: 60_000 },
     ];
+    const input = { scanIntervalMs: 60_000, defaultFloorMs: 900_000, overrideMs: 60_000 };
     for (const stats of statsCases) {
-      for (const minTrackedMs of [0, 60_000, 900_000]) {
-        expect(
-          await timeInRangeFractionFromStatsPrimary(stats, minTrackedMs, { env: FLAGS_OFF_ENV }),
-        ).toBe(timeInRangeFractionFromStats(stats, minTrackedMs));
-      }
+      expect(
+        await resolvePositionRealizedTimeInRangePrimary(input, stats, { env: FLAGS_OFF_ENV }),
+      ).toEqual(expectedResolved(input, stats));
     }
   });
 
@@ -119,36 +128,24 @@ describe("range-stats Blood primary", () => {
 
   it("falls back to the retained TypeScript oracles when the kernel is unavailable", async () => {
     const input = { scanIntervalMs: 60_000, defaultFloorMs: 900_000, overrideMs: 0 };
+    const stats = { inRangeMs: 30_000, trackedRangeMs: 60_000, lastObservedAtMs: 60_000 };
     expect(
-      await resolveRealizedTimeInRangeMinTrackedMsPrimary(input, { env: MISSING_BIN_ENV }),
-    ).toBe(resolveRealizedTimeInRangeMinTrackedMs(input));
+      await resolvePositionRealizedTimeInRangePrimary(input, stats, { env: MISSING_BIN_ENV }),
+    ).toEqual(expectedResolved(input, stats));
 
     const previous = { inRangeMs: 5_000, trackedRangeMs: 10_000, lastObservedAtMs: 100_000 };
     const observation = { nowMs: 160_000, inRange: true };
     expect(
       await advancePositionRangeStatsPrimary(previous, observation, { env: MISSING_BIN_ENV }),
     ).toEqual(advancePositionRangeStats(previous, observation));
-
-    const stats = { inRangeMs: 30_000, trackedRangeMs: 60_000, lastObservedAtMs: 60_000 };
-    expect(await timeInRangeFractionFromStatsPrimary(stats, 60_000, { env: MISSING_BIN_ENV })).toBe(
-      timeInRangeFractionFromStats(stats, 60_000),
-    );
-
-    const resolved = await resolvePositionRealizedTimeInRangePrimary(input, stats, {
-      env: MISSING_BIN_ENV,
-    });
-    expect(resolved).toEqual({
-      minTrackedMs: resolveRealizedTimeInRangeMinTrackedMs(input),
-      fraction: timeInRangeFractionFromStats(stats, resolveRealizedTimeInRangeMinTrackedMs(input)),
-    });
   });
 
   it("falls back to the oracle on an off-grid input or a malformed kernel result", async () => {
     // Fractional millisecond input is off the integer grid: no dispatch, oracle answer.
     const input = { scanIntervalMs: 60_000.5, defaultFloorMs: 900_000, overrideMs: undefined };
-    expect(await resolveRealizedTimeInRangeMinTrackedMsPrimary(input, { env: FLAGS_OFF_ENV })).toBe(
-      resolveRealizedTimeInRangeMinTrackedMs(input),
-    );
+    expect(
+      await resolvePositionRealizedTimeInRangePrimary(input, null, { env: FLAGS_OFF_ENV }),
+    ).toEqual(expectedResolved(input, null));
 
     const emptyWorker = new ScriptedWorker(() => [
       { family: "range-stats", ok: true, result: "[]" },
@@ -157,9 +154,7 @@ describe("range-stats Blood primary", () => {
       await advancePositionRangeStatsPrimary(
         null,
         { nowMs: 1_000, inRange: true },
-        {
-          worker: emptyWorker,
-        },
+        { worker: emptyWorker },
       ),
     ).toEqual(advancePositionRangeStats(null, { nowMs: 1_000, inRange: true }));
 
@@ -178,7 +173,7 @@ describe("range-stats Blood primary", () => {
     ]);
     const minInput = { scanIntervalMs: 60_000, defaultFloorMs: 900_000, overrideMs: undefined };
     expect(
-      await resolveRealizedTimeInRangeMinTrackedMsPrimary(minInput, { worker: malformedWorker }),
-    ).toBe(resolveRealizedTimeInRangeMinTrackedMs(minInput));
+      await resolvePositionRealizedTimeInRangePrimary(minInput, null, { worker: malformedWorker }),
+    ).toEqual(expectedResolved(minInput, null));
   });
 });

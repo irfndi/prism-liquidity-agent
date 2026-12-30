@@ -236,7 +236,7 @@ function fractionFromTrusted(
  * clamped DOWN by an explicit override (0 disables the floor). Throws on
  * kernel failure or an off-grid input.
  */
-export async function resolveRealizedTimeInRangeMinTrackedMsKernel(
+async function resolveRealizedTimeInRangeMinTrackedMsKernel(
   input: {
     readonly scanIntervalMs?: number | undefined;
     readonly defaultFloorMs?: number | undefined;
@@ -255,33 +255,11 @@ export async function resolveRealizedTimeInRangeMinTrackedMsKernel(
 }
 
 /**
- * `range_stats_min_tracked_ms` primary with fail-safe fallback to the retained
- * TypeScript oracle when the kernel is unavailable or the input is off-grid.
- */
-export async function resolveRealizedTimeInRangeMinTrackedMsPrimary(
-  input: {
-    readonly scanIntervalMs?: number | undefined;
-    readonly defaultFloorMs?: number | undefined;
-    readonly overrideMs?: number | undefined;
-  },
-  deps: RangeStatsKernelDeps = {},
-): Promise<number> {
-  try {
-    return await resolveRealizedTimeInRangeMinTrackedMsKernel(input, deps);
-  } catch (error) {
-    logger.debug(
-      `[${FAMILY}] falling back to the TypeScript min-tracked oracle (${error instanceof Error ? error.message : String(error)})`,
-    );
-    return resolveRealizedTimeInRangeMinTrackedMs(input);
-  }
-}
-
-/**
  * `range_stats_advance`: first observation seeds the clock at zero elapsed
  * time; clock skew adds zero and never moves the timestamp backwards. Throws
  * on kernel failure or an off-grid input.
  */
-export async function advancePositionRangeStatsKernel(
+async function advancePositionRangeStatsKernel(
   previous: PositionRangeStats | null,
   observation: { readonly nowMs: number; readonly inRange: boolean },
   deps: RangeStatsKernelDeps = {},
@@ -342,7 +320,7 @@ export async function advancePositionRangeStatsPrimary(
  * tracked window is positive, an explicit min window is met and `inRangeMs` is
  * a valid non-negative integer.
  */
-export async function timeInRangeFractionFromStatsKernel(
+async function timeInRangeFractionFromStatsKernel(
   stats: PositionRangeStats | null | undefined,
   minTrackedMs = 0,
   deps: RangeStatsKernelDeps = {},
@@ -355,26 +333,6 @@ export async function timeInRangeFractionFromStatsKernel(
     throw new Error(`[${FAMILY}] Blood range-stats kernel returned a malformed trusted row`);
   }
   return fractionFromTrusted(stats, got.trusted);
-}
-
-/**
- * `timeInRangeFractionFromStats` primary with fail-safe fallback to the
- * retained TypeScript oracle when the kernel is unavailable or the input is
- * off-grid.
- */
-export async function timeInRangeFractionFromStatsPrimary(
-  stats: PositionRangeStats | null | undefined,
-  minTrackedMs = 0,
-  deps: RangeStatsKernelDeps = {},
-): Promise<number | null> {
-  try {
-    return await timeInRangeFractionFromStatsKernel(stats, minTrackedMs, deps);
-  } catch (error) {
-    logger.debug(
-      `[${FAMILY}] falling back to the TypeScript trusted oracle (${error instanceof Error ? error.message : String(error)})`,
-    );
-    return timeInRangeFractionFromStats(stats, minTrackedMs);
-  }
 }
 
 export interface ResolvedRealizedTimeInRange {
@@ -398,23 +356,9 @@ export async function resolvePositionRealizedTimeInRangePrimary(
   deps: RangeStatsKernelDeps = {},
 ): Promise<ResolvedRealizedTimeInRange> {
   try {
-    const minKey = `range_stats_min_tracked|${MIN_TRACKED_ROW}`;
-    const trustedKey = `range_stats_trusted|${TRUSTED_ROW}`;
-    const first = await dispatchRows({ min_tracked: [minTrackedRowArgs(input)] }, [minKey], deps);
-    const minVerdict = first.get(minKey);
-    if (minVerdict?.family !== "range_stats_min_tracked") {
-      throw new Error(`[${FAMILY}] Blood range-stats kernel returned a malformed min-tracked row`);
-    }
-    const { row: guardedRow } = trustedRowArgs(stats, minVerdict.ms);
-    const second = await dispatchRows({ trusted: [guardedRow] }, [trustedKey], deps);
-    const trustedVerdict = second.get(trustedKey);
-    if (trustedVerdict?.family !== "range_stats_trusted") {
-      throw new Error(`[${FAMILY}] Blood range-stats kernel returned a malformed trusted row`);
-    }
-    return {
-      minTrackedMs: minVerdict.ms,
-      fraction: fractionFromTrusted(stats, trustedVerdict.trusted),
-    };
+    const minTrackedMs = await resolveRealizedTimeInRangeMinTrackedMsKernel(input, deps);
+    const fraction = await timeInRangeFractionFromStatsKernel(stats, minTrackedMs, deps);
+    return { minTrackedMs, fraction };
   } catch (error) {
     logger.debug(
       `[${FAMILY}] falling back to the TypeScript realized time-in-range oracle (${error instanceof Error ? error.message : String(error)})`,

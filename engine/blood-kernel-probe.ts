@@ -65,6 +65,8 @@ import {
   holdBucketBatch,
   winStreakKernel,
 } from "./blood-analytics-kernels.js";
+import { advancePositionRangeStatsPrimary } from "./blood-range-stats-kernels.js";
+import { deriveObservedEventLabelsPrimary } from "./systemone-calibration.js";
 import { evaluateTaEnterBlocked } from "./cycle/blood-ta-enter-guard.js";
 import { isMaxPositionAgeBreached } from "./max-position-age.js";
 import {
@@ -128,6 +130,8 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "launch-exit",
   "decide-guards",
   "analytics",
+  "scoring",
+  "range-stats",
 ] as const;
 
 type ProbedBloodKernelFamily = (typeof PROBED_BLOOD_KERNEL_FAMILIES)[number];
@@ -774,6 +778,40 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       streaks.maxWinStreak === 2 &&
       streaks.currentWinStreak === 2
     );
+  },
+  scoring: async (deps) => {
+    const labels = await deriveObservedEventLabelsPrimary(
+      {
+        openedAt: 0,
+        closedAt: 10,
+        snapshots: [
+          {
+            timestamp: 0,
+            tvlUsd: 1_000,
+            volume24hUsd: null,
+            fees24hUsd: null,
+            statsSource: "datapi",
+          },
+          {
+            timestamp: 1,
+            tvlUsd: 400,
+            volume24hUsd: null,
+            fees24hUsd: null,
+            statsSource: "datapi",
+          },
+        ],
+      },
+      { worker: deps.worker, env: deps.env },
+    );
+    return labels.drainRisk === true && labels.washManipulation === null;
+  },
+  "range-stats": async (deps) => {
+    const next = await advancePositionRangeStatsPrimary(
+      { inRangeMs: 0, trackedRangeMs: 0, lastObservedAtMs: 0 },
+      { nowMs: 60_000, inRange: true },
+      { worker: deps.worker, env: deps.env },
+    );
+    return next.inRangeMs === 60_000 && next.trackedRangeMs === 60_000;
   },
   "launch-exit": async (deps) => {
     const now = 1_800_000_000_000;

@@ -1,16 +1,17 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 48 of the
-50 integer kernel families; the `scoring` and `range-stats` families
-plus the TA/System One slice-4 subkernels are fixture-covered parity additions whose TS
-callers stay in place, the `analytics` family retains its TypeScript oracle twins by design
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 50 of the
+50 integer kernel families; the `scoring` and `range-stats` families are Blood primary at
+their live call sites with load-bearing TypeScript oracle twins kept as fail-safe fallbacks
+(the TA/System One slice-4 subkernels remain fixture-covered parity additions whose TS
+callers stay in place), the `analytics` family retains its TypeScript oracle twins by design
 (see the analytics family section below), and Blood renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
 `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
 `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`,
-`launch-exit` and `decide-guards`
-are Blood primary; the `scoring` and `range-stats` families are fixture-covered but still unwired.
+`launch-exit`, `decide-guards`, `scoring` and `range-stats`
+are Blood primary.
 Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -39,23 +40,25 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 50 kernel families (48 Blood primary, 2 fixture-covered unwired: `scoring`, `range-stats`), 14 frame families, 64 subcommands (+ `serve`), 368 named Blood tests, 18,621 fixture rows. The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
+**Current measured totals:** 50 kernel families (all 50 Blood primary), 14 frame families, 64 subcommands (+ `serve`), 368 named Blood tests, 18,621 fixture rows. The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
 
-**Blood-primary kernel families (48, no TypeScript twin except `analytics` which keeps its TS oracle twins):** `exit-ta-guards`,
+**Blood-primary kernel families (50, no TypeScript twin except `analytics`, `scoring` and `range-stats` which keep their TS oracle twins as fail-safe fallbacks):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`, `launch-exit`, `decide-guards`, `analytics`. These dispatch through the
-persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
-blood:probe` covers all 48 primary families, with one representative fixture per
-family dispatched through its production wiring path (including the batch-17
-shared-entry additions and the batch-18 through batch-27 families, which are
-primary through the shared primary path).
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`, `launch-exit`, `decide-guards`, `scoring`, `range-stats`, `analytics`. These dispatch
+through the persistent worker regardless of the opt-in flags; `scoring` and `range-stats`
+(like `analytics`) keep retained TypeScript oracles and fall back to them when the kernel
+is unavailable or an input is off the integer grid, while every other family has no TS
+fallback. `bun run blood:probe` covers all 50 primary families, with one representative
+fixture per family dispatched through its production wiring path (including the batch-17
+shared-entry additions and the batch-18 through batch-27 families, which are primary
+through the shared primary path).
 
-**Fixture-covered but unwired kernel families (2).** `scoring` and `range-stats` are the
-two fixture-covered kernel families without a production call site yet (the TS twins stay
-in place); the frozen fixtures and parity scripts remain the contract.
+**Fixture-covered but unwired kernel families (0).** Every kernel family now has a
+production call site; `scoring` and `range-stats` were wired on 2026-12-30 (see their
+wiring notes below) with their TS twins retained as parity oracles and fail-safe fallback.
 
 **Unwired subkernels inside primary families.** These fixture-covered kernels or
 output columns are not consumed by any production call site.
@@ -3516,10 +3519,16 @@ the pre-candidate reject precedence.
 The offline scoring/calibration/models pure-math slice adds one parity-proven
 Blood family (`native/blood/scoring_kernels.blood`) for the integer/fixed-point
 parts of `engine/lp-score.ts`, `engine/systemone-calibration.ts` and
-`engine/promotion-readiness.ts`. The TypeScript twins stay alive as the
-production path; the family is fixture-covered but not yet wired into a
-production caller (the three functions are synchronous and the primary path is
-async).
+`engine/promotion-readiness.ts`. **Wired 2026-12-30** through
+`engine/blood-scoring-kernels.ts` with async seams (`buildReportLpScorePrimary`,
+`deriveObservedEventLabelsPrimary`, `evaluatePromotionReadinessPrimary`); the
+TypeScript twins stay alive as parity oracles and fail-safe fallbacks. The LP
+score primary dispatches win-class/coverage/profit-source and the weighted centi
+score in two requests per window; the observed-event labels dispatch at the db
+close stamp (`stampSystemOneObservedLabelsForPosition`, now async); and the
+promotion-readiness threshold checks dispatch in `scripts/promote-readiness.ts`.
+Kernel failure or an off-grid input (pico/nano/centi projection) falls back to
+the retained oracle with a debug log.
 
 - **LP-score diagnostic kernels** (`engine/lp-score.ts`): neutral-band
   win/neutral/loss classification over pico-USD (`lp_win_class`), weighted
@@ -3587,7 +3596,15 @@ switch in this slice):
   (`timeInRangeFractionFromStats` guards). Oracles: `engine/range-stats.ts`;
   generator `scripts/blood/gen-range-stats-fixtures.ts`; parity
   `scripts/blood/parity-range-stats.ts`; Lean twins `range_stats_advance` /
-  `range_stats_trusted` with pins.
+  `range_stats_trusted` with pins. **Wired 2026-12-30** through
+  `engine/blood-range-stats-kernels.ts` with async seams: `trackPositionRange`
+  (`engine/cycle/live-pool-valuation.ts`) awaits `advancePositionRangeStatsPrimary`;
+  the runtime `resolvePositionRealizedTimeInRangePct`
+  (`engine/cycle/startup-and-hydration.ts`) now returns a Promise and dispatches
+  `range_stats_min_tracked_ms` + `range_stats_trusted` through
+  `resolvePositionRealizedTimeInRangePrimary`, awaited at its three Effect call
+  sites (launch lane, normal lane, rebalance evaluation). Kernel failure or an
+  off-grid input falls back to the retained TypeScript oracle.
 - **`systemone` extensions** (`native/blood/systemone_kernels.blood`, 80 new
   rows): `systemone_drain_label` / `systemone_wash_label` /
   `systemone_spike_label` (`deriveObservedEventLabels` tri-state thresholds over
