@@ -53,3 +53,118 @@ export function applyMarketStageSizeMult(sizeUsd: number, sizeMult: number): num
   const scaled = sizeUsd * clamped;
   return Number.isFinite(scaled) ? scaled : 0;
 }
+
+/**
+ * Paper-first A/B market-stage posture (`MARKET_STAGE_POSTURE_ENABLED`, default
+ * OFF). Maps the existing stage verdict onto an explicit regime posture:
+ *
+ *   - crash   -> `enter-halt`  new ENTERs blocked (EXIT stays sovereign)
+ *   - thin    -> `tighten`     tighter measured fee-APR floor + halved ticket
+ *   - growth  -> `full`        full configured sizing + win-churn eligible
+ *   - reversal/unknown -> `neutral` (no opinion, fail-open)
+ *   - disabled -> `neutral` (byte-identical legacy behavior)
+ */
+type MarketStagePosture = "enter-halt" | "tighten" | "full" | "neutral";
+
+export interface MarketStagePostureInput {
+  readonly enabled: boolean;
+  readonly stage: MarketStage;
+  readonly thinFeeFloorMult?: number | undefined;
+  readonly thinSizeMult?: number | undefined;
+}
+
+export interface MarketStagePostureDecision {
+  readonly enabled: boolean;
+  readonly stage: MarketStage;
+  readonly posture: MarketStagePosture;
+  readonly blockEnter: boolean;
+  readonly feeFloorMult: number;
+  readonly sizeMult: number;
+  readonly winChurnEligible: boolean;
+  readonly detail: string;
+}
+
+function clampThinFeeFloorMult(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT;
+  }
+  return Math.min(
+    MAX_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
+    Math.max(MIN_MARKET_STAGE_THIN_FEE_FLOOR_MULT, value),
+  );
+}
+
+function clampThinSizeMult(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return DEFAULT_MARKET_STAGE_THIN_SIZE_MULT;
+  }
+  return Math.min(
+    MAX_MARKET_STAGE_THIN_SIZE_MULT,
+    Math.max(MIN_MARKET_STAGE_THIN_SIZE_MULT, value),
+  );
+}
+
+export function resolveMarketStagePosture(
+  input: MarketStagePostureInput,
+): MarketStagePostureDecision {
+  if (!input.enabled) {
+    return {
+      enabled: false,
+      stage: input.stage,
+      posture: "neutral",
+      blockEnter: false,
+      feeFloorMult: 1,
+      sizeMult: 1,
+      winChurnEligible: false,
+      detail: `stage=${input.stage} posture=off`,
+    };
+  }
+  if (input.stage === "crash") {
+    return {
+      enabled: true,
+      stage: "crash",
+      posture: "enter-halt",
+      blockEnter: true,
+      feeFloorMult: 1,
+      sizeMult: 1,
+      winChurnEligible: false,
+      detail: "stage=crash posture=enter-halt (EXIT sovereign)",
+    };
+  }
+  if (input.stage === "thin") {
+    const feeFloorMult = clampThinFeeFloorMult(input.thinFeeFloorMult);
+    const sizeMult = clampThinSizeMult(input.thinSizeMult);
+    return {
+      enabled: true,
+      stage: "thin",
+      posture: "tighten",
+      blockEnter: false,
+      feeFloorMult,
+      sizeMult,
+      winChurnEligible: false,
+      detail: `stage=thin posture=tighten fee-floor×${feeFloorMult} size×${sizeMult}`,
+    };
+  }
+  if (input.stage === "growth") {
+    return {
+      enabled: true,
+      stage: "growth",
+      posture: "full",
+      blockEnter: false,
+      feeFloorMult: 1,
+      sizeMult: 1,
+      winChurnEligible: true,
+      detail: "stage=growth posture=full sizing=configured win-churn=eligible",
+    };
+  }
+  return {
+    enabled: true,
+    stage: input.stage,
+    posture: "neutral",
+    blockEnter: false,
+    feeFloorMult: 1,
+    sizeMult: 1,
+    winChurnEligible: false,
+    detail: `stage=${input.stage} posture=neutral`,
+  };
+}

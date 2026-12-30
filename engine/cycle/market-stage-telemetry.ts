@@ -21,6 +21,7 @@
  */
 
 import { classifyMarketStage } from "../market-stage.js";
+import { resolveMarketStagePosture } from "../market-stage-policy.js";
 import {
   MARKET_STAGE_AUDIT_POOL,
   MARKET_STAGE_FEE_ALTITUDE_METADATA_KEY,
@@ -64,6 +65,9 @@ export interface MarketStageTelemetryRuntime {
   readonly config: {
     readonly paperTrading: boolean;
     readonly marketStagePolicyEnabled?: boolean | undefined;
+    readonly marketStagePostureEnabled?: boolean | undefined;
+    readonly marketStageThinFeeFloorMult?: number | undefined;
+    readonly marketStageThinSizeMult?: number | undefined;
   };
   readonly db: Partial<Pick<DbApi, "getMetadata" | "setMetadata" | "getMeasuredSolDailyCloses">>;
   readonly audit: {
@@ -129,7 +133,20 @@ function formatStageAuditRow(
   cycleId: string,
 ): string {
   const policyFlag = rt.config.marketStagePolicyEnabled === true ? "on" : "off";
-  return `[market-stage] stage=${result.stage} known.solTrend=${result.known.solTrend} known.feeAltitude=${result.known.feeAltitude} known.herding=${result.known.herding} known.crash=${result.known.crash} policy=${policyFlag} cycle=${cycleId} | ${result.reasons.join(" | ")}`;
+  const posture =
+    rt.config.marketStagePostureEnabled === true
+      ? resolveMarketStagePosture({
+          enabled: true,
+          stage: result.stage,
+          thinFeeFloorMult: rt.config.marketStageThinFeeFloorMult,
+          thinSizeMult: rt.config.marketStageThinSizeMult,
+        })
+      : null;
+  const postureTag =
+    posture === null
+      ? ""
+      : ` posture=${posture.posture} win-churn=${posture.winChurnEligible ? "eligible" : "ineligible"} fee-floor×${posture.feeFloorMult} size×${posture.sizeMult}`;
+  return `[market-stage] stage=${result.stage} known.solTrend=${result.known.solTrend} known.feeAltitude=${result.known.feeAltitude} known.herding=${result.known.herding} known.crash=${result.known.crash} policy=${policyFlag}${postureTag} cycle=${cycleId} | ${result.reasons.join(" | ")}`;
 }
 
 function backfillSolRing(

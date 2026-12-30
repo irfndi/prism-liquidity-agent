@@ -21,6 +21,7 @@ import {
   DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
   DEFAULT_MARKET_STAGE_THIN_SIZE_MULT,
   applyMarketStageSizeMult,
+  resolveMarketStagePosture,
 } from "../engine/market-stage-policy.js";
 import { resolveMarketStageEntryPolicyKernel as resolveMarketStageEntryPolicy } from "../engine/blood-market-stage-kernels.js";
 import {
@@ -752,4 +753,233 @@ describe("market-stage telemetry + policy E2E (paper)", () => {
     expect(floorRow).toBeDefined();
     expect(floorRow?.riskResult.approved).toBe(false);
   }, 25_000);
+});
+
+// ─── Paper-first posture A/B (MARKET_STAGE_POSTURE_ENABLED) ────────────────
+
+const SOL_GROWTH_SERIES = [
+  { day: "2026-12-18", close: 100 },
+  { day: "2026-12-19", close: 100 },
+  { day: "2026-12-20", close: 100 },
+  { day: "2026-12-21", close: 100 },
+  { day: "2026-12-22", close: 110 },
+  { day: "2026-12-23", close: 120 },
+  { day: "2026-12-24", close: 130 },
+];
+
+const HEALTHY_FEE_STATE = serializeFeeAltitudeState({
+  daily: [{ day: "2026-12-24", ratio: 0.005 }],
+  recent: [{ at: 1, ratio: 0.005 }],
+});
+
+function growthSeed(db: {
+  setMetadata: (key: string, value: string) => Effect.Effect<void, Error>;
+}): Effect.Effect<void, Error> {
+  return Effect.gen(function* () {
+    yield* db.setMetadata(
+      MARKET_STAGE_SOL_DAILY_METADATA_KEY,
+      serializeSolDailyRing(SOL_GROWTH_SERIES),
+    );
+    yield* db.setMetadata(MARKET_STAGE_FEE_ALTITUDE_METADATA_KEY, HEALTHY_FEE_STATE);
+  });
+}
+
+describe("market-stage posture (MARKET_STAGE_POSTURE_ENABLED)", () => {
+  it("maps verdicts to explicit postures (default OFF neutral)", () => {
+    for (const stage of STAGES) {
+      expect(resolveMarketStagePosture({ enabled: false, stage }).posture).toBe("neutral");
+    }
+    const crash = resolveMarketStagePosture({ enabled: true, stage: "crash" });
+    expect(crash).toMatchObject({
+      posture: "enter-halt",
+      blockEnter: true,
+      feeFloorMult: 1,
+      sizeMult: 1,
+      winChurnEligible: false,
+    });
+    const thin = resolveMarketStagePosture({
+      enabled: true,
+      stage: "thin",
+      thinFeeFloorMult: 2,
+      thinSizeMult: 0.5,
+    });
+    expect(thin).toMatchObject({
+      posture: "tighten",
+      blockEnter: false,
+      feeFloorMult: 2,
+      sizeMult: 0.5,
+      winChurnEligible: false,
+    });
+    const growth = resolveMarketStagePosture({ enabled: true, stage: "growth" });
+    expect(growth).toMatchObject({
+      posture: "full",
+      blockEnter: false,
+      feeFloorMult: 1,
+      sizeMult: 1,
+      winChurnEligible: true,
+    });
+    for (const stage of ["reversal", "unknown"] as const) {
+      expect(resolveMarketStagePosture({ enabled: true, stage })).toMatchObject({
+        posture: "neutral",
+        blockEnter: false,
+        feeFloorMult: 1,
+        sizeMult: 1,
+        winChurnEligible: false,
+      });
+    }
+  });
+
+  it("defaults OFF", async () => {
+    vi.stubEnv("MARKET_STAGE_POSTURE_ENABLED", undefined);
+    const config = await loadConfig();
+    expect(config.marketStagePostureEnabled).toBe(false);
+  });
+
+  it("crash enter-halts new ENTERs and logs the posture in cycle + ENTER rows", async () => {
+    const layer = makeTestLayer({
+      adapter: strongAdapter(),
+      datapi: strongDatapi(),
+      configOverrides: strongPoolConfig({ marketStagePostureEnabled: true }),
+    });
+    const { decisions, positions } = await runAndCollect(layer, (db) =>
+      db.setMetadata(MARKET_STAGE_SOL_DAILY_METADATA_KEY, serializeSolDailyRing(SOL_CRASH_RING)),
+    );
+    expect(positions).toHaveLength(0);
+    const cycleRow = decisions.find(
+      (d) =>
+        d.poolAddress === MARKET_STAGE_AUDIT_POOL &&
+        d.reasoning.includes("[market-stage]") &&
+        d.reasoning.includes("posture=enter-halt"),
+    );
+    expect(cycleRow).toBeDefined();
+    const enterRow = decisions.find(
+      (d) =>
+        d.poolAddress === POOL &&
+        d.action === "ENTER" &&
+        d.reasoning.includes("[market-stage] stage=crash") &&
+        d.reasoning.includes("MARKET_STAGE_POSTURE_ENABLED=true") &&
+        d.reasoning.includes("posture=enter-halt"),
+    );
+    expect(enterRow).toBeDefined();
+    expect(enterRow?.riskResult.approved).toBe(false);
+  }, 20_000);
+
+  it("thin tightens the measured fee floor and halves the ticket", async () => {
+    const layer = makeTestLayer({
+      adapter: strongAdapter(),
+      datapi: strongDatapi(2_000),
+      configOverrides: strongPoolConfig({
+        marketStagePostureEnabled: true,
+        marketStageThinFeeFloorMult: 2,
+        marketStageThinSizeMult: 0.5,
+        maxPositionsPerPool: 2,
+      }),
+    });
+    const feeState = serializeFeeAltitudeState({
+      daily: [{ day: "2026-12-24", ratio: 0.04 }],
+      recent: [{ at: 1, ratio: 0.01 }],
+    });
+    const result = await runAndCollect(
+      layer,
+      (db) => db.setMetadata(MARKET_STAGE_FEE_ALTITUDE_METADATA_KEY, feeState),
+      2,
+    );
+    expect(result.model.marketStage?.stage).toBe("thin");
+    expect(result.positions).toHaveLength(2);
+    const sizes = result.positions.map((p) => p.depositedUsd).sort((a, b) => b - a);
+    expect(sizes[0]).toBeCloseTo(500, 2);
+    expect(sizes[1]).toBeCloseTo(250, 2);
+    const throttleRow = result.decisions.find(
+      (d) =>
+        d.poolAddress === POOL &&
+        d.action === "ENTER" &&
+        d.reasoning.includes("[market-stage-throttle] stage=thin") &&
+        d.reasoning.includes("size×0.5") &&
+        d.reasoning.includes("[market-stage-posture] stage=thin posture=tighten"),
+    );
+    expect(throttleRow).toBeDefined();
+    expect(throttleRow?.executed).toBe(true);
+  }, 25_000);
+
+  it("growth keeps full configured sizing and logs the posture on cycle + ENTER rows", async () => {
+    const controlLayer = makeTestLayer({
+      adapter: strongAdapter(),
+      datapi: strongDatapi(),
+      configOverrides: strongPoolConfig({ maxPositionsPerPool: 2, maxOpenPositions: 2 }),
+    });
+    const control = await runAndCollect(controlLayer, growthSeed, 2);
+    expect(control.model.marketStage?.stage).toBe("growth");
+
+    const layer = makeTestLayer({
+      adapter: strongAdapter(),
+      datapi: strongDatapi(),
+      configOverrides: strongPoolConfig({
+        marketStagePostureEnabled: true,
+        maxPositionsPerPool: 2,
+        maxOpenPositions: 2,
+      }),
+    });
+    const result = await runAndCollect(layer, growthSeed, 2);
+    expect(result.model.marketStage?.stage).toBe("growth");
+    expect(result.positions.length).toBe(control.positions.length);
+    expect(result.positions.length).toBeGreaterThanOrEqual(2);
+    const resultSizes = result.positions.map((p) => p.depositedUsd).sort((a, b) => a - b);
+    const controlSizes = control.positions.map((p) => p.depositedUsd).sort((a, b) => a - b);
+    expect(resultSizes).toEqual(controlSizes);
+    const cycleRow = result.decisions.find(
+      (d) =>
+        d.poolAddress === MARKET_STAGE_AUDIT_POOL &&
+        d.reasoning.includes("posture=full") &&
+        d.reasoning.includes("win-churn=eligible"),
+    );
+    expect(cycleRow).toBeDefined();
+    const enterRow = result.decisions.find(
+      (d) =>
+        d.poolAddress === POOL &&
+        d.action === "ENTER" &&
+        d.executed === true &&
+        d.reasoning.includes("[market-stage-posture] stage=growth posture=full") &&
+        d.reasoning.includes("win-churn=eligible"),
+    );
+    expect(enterRow).toBeDefined();
+  }, 25_000);
+
+  it("allows the win-aware churn ceiling only in growth posture", async () => {
+    async function runChurn(withGrowthSeed: boolean): Promise<number> {
+      const layer = makeTestLayer({
+        adapter: strongAdapter(),
+        datapi: strongDatapi(),
+        configOverrides: strongPoolConfig({
+          marketStagePostureEnabled: true,
+          churnMaxEntriesPerPoolPerDay: 1,
+          churnWinMaxEntriesPerPoolPerDay: 3,
+          maxPositionsPerPool: 2,
+          maxOpenPositions: 2,
+        }),
+      });
+      const test = Effect.gen(function* () {
+        const db = yield* DbService;
+        const now = Date.now();
+        const dayStart = Math.floor(now / 86_400_000) * 86_400_000;
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: POOL,
+            positionId: "prior-win",
+            timestamp: dayStart - 3_600_000,
+            closedAt: dayStart - 600_000,
+            realizedPnlUsd: 12,
+          }),
+        );
+        if (withGrowthSeed) yield* growthSeed(db);
+        yield* runProgramCycle(program, { cycles: 2, fallbackMs: 4_000 });
+        const all = yield* db.getAllPositions();
+        return all.filter((p) => p.closedAt === null).length;
+      });
+      return Effect.runPromise(
+        asOwner<Effect.Effect<number, Error, never>>(Effect.provide(test, layer)),
+      );
+    }
+    expect(await runChurn(true)).toBe(2);
+    expect(await runChurn(false)).toBe(1);
+  }, 30_000);
 });

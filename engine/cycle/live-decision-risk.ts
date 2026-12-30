@@ -18,7 +18,9 @@ import {} from "../sol-bid-research.js";
 import { effectiveMarketMinFeeApr } from "../market-gate.js";
 import {
   applyMarketStageSizeMult,
+  resolveMarketStagePosture,
   type MarketStagePolicyDecision,
+  type MarketStagePostureDecision,
 } from "../market-stage-policy.js";
 import { resolveMarketStageEntryPolicyKernel } from "../blood-market-stage-kernels.js";
 import {} from "../strategy-service.js";
@@ -444,7 +446,37 @@ export function createDecisionRiskHelpers(
       // Market-stage ENTER-only posture (Issue #574 Slice 3): crash blocks new
       // ENTERs (all lanes); thin raises the measured market fee-APR floor and
       // scales ENTER size down. Disabled/unknown/growth/reversal are no-ops.
+      // The paper-first `MARKET_STAGE_POSTURE_ENABLED` A/B maps the same
+      // verdicts onto an explicit regime posture (growth = full + win-churn
+      // eligible) and takes precedence when enabled.
+      function currentMarketStagePosture(): MarketStagePostureDecision | null {
+        if (rt.config.marketStagePostureEnabled !== true) return null;
+        return resolveMarketStagePosture({
+          enabled: true,
+          stage: rt.marketStageResult.stage,
+          thinFeeFloorMult: rt.config.marketStageThinFeeFloorMult,
+          thinSizeMult: rt.config.marketStageThinSizeMult,
+        });
+      }
+      function marketStageFlagLabel(): string {
+        return rt.config.marketStagePostureEnabled === true
+          ? "MARKET_STAGE_POSTURE_ENABLED=true"
+          : "MARKET_STAGE_POLICY_ENABLED=true";
+      }
       function currentMarketStagePolicy(): Promise<MarketStagePolicyDecision> {
+        const posture = currentMarketStagePosture();
+        if (posture !== null) {
+          return Promise.resolve({
+            action: posture.blockEnter
+              ? "block"
+              : posture.posture === "tighten"
+                ? "throttle"
+                : "none",
+            blockEnter: posture.blockEnter,
+            feeFloorMult: posture.feeFloorMult,
+            sizeMult: posture.sizeMult,
+          });
+        }
         return resolveMarketStageEntryPolicyKernel({
           enabled: rt.config.marketStagePolicyEnabled === true,
           stage: rt.marketStageResult.stage,
@@ -505,7 +537,10 @@ export function createDecisionRiskHelpers(
           if (decision.action !== "ENTER") return null;
           const policy = yield* currentMarketStagePolicyEffect();
           if (!policy.blockEnter) return null;
-          const reason = `[market-stage] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true — new ENTERs blocked (entry-only; EXIT/REBALANCE unaffected)`;
+          const posture = currentMarketStagePosture();
+          const postureTag =
+            posture === null ? "" : ` posture=${posture.posture} (${posture.detail})`;
+          const reason = `[market-stage] stage=${rt.marketStageResult.stage} ${marketStageFlagLabel()}${postureTag} — new ENTERs blocked (entry-only; EXIT/REBALANCE unaffected)`;
           logger.warn("Enter skipped by market-stage crash block", {
             pool: frame.poolAddress,
             stage: rt.marketStageResult.stage,
@@ -533,7 +568,7 @@ export function createDecisionRiskHelpers(
           });
           const floor = baseFloor * policy.feeFloorMult;
           if (!(Number.isFinite(floor) && frame.poolFeeAprPct < floor)) return null;
-          const reason = `[market-stage-throttle] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true fee-floor=${floor.toFixed(1)}% (base ${baseFloor.toFixed(1)}% × ${policy.feeFloorMult}) > measured fee APR ${frame.poolFeeAprPct.toFixed(1)}% — ENTER skipped (entry-only; EXIT/REBALANCE unaffected)`;
+          const reason = `[market-stage-throttle] stage=${rt.marketStageResult.stage} ${marketStageFlagLabel()} fee-floor=${floor.toFixed(1)}% (base ${baseFloor.toFixed(1)}% × ${policy.feeFloorMult}) > measured fee APR ${frame.poolFeeAprPct.toFixed(1)}% — ENTER skipped (entry-only; EXIT/REBALANCE unaffected)`;
           logger.info(reason, {
             pool: frame.poolAddress,
             stage: rt.marketStageResult.stage,
@@ -846,7 +881,7 @@ export function createDecisionRiskHelpers(
           if (!(reduced > 0) || reduced >= currentSize) return null;
           if (yield* belowEnterMinTicketEffect(rt, frame, reduced)) {
             const minEntrySizeUsd = minEntrySizeUsdFor(rt, frame.portfolioValueUsd);
-            const reason = `[market-stage-throttle] stage=${rt.marketStageResult.stage} MARKET_STAGE_POLICY_ENABLED=true size×${policy.sizeMult} ($${currentSize.toFixed(2)} -> $${reduced.toFixed(2)}) below minimum ticket $${minEntrySizeUsd.toFixed(2)} — ENTER skipped (size not raised; entry-only)`;
+            const reason = `[market-stage-throttle] stage=${rt.marketStageResult.stage} ${marketStageFlagLabel()} size×${policy.sizeMult} ($${currentSize.toFixed(2)} -> $${reduced.toFixed(2)}) below minimum ticket $${minEntrySizeUsd.toFixed(2)} — ENTER skipped (size not raised; entry-only)`;
             logger.info(reason, { pool: frame.poolAddress, stage: rt.marketStageResult.stage });
             return yield* skipMarketStageEnter(
               reason,
@@ -865,6 +900,13 @@ export function createDecisionRiskHelpers(
 
       const marketStageSizeGate = yield* applyMarketStageThinSize();
       if (marketStageSizeGate) return marketStageSizeGate;
+
+      // Regime posture is stamped on every ENTER audit row when the paper A/B
+      // is on (disabled posture never touches the reasoning string).
+      const postureForEnter = currentMarketStagePosture();
+      if (postureForEnter !== null && decision.action === "ENTER") {
+        decision.reasoning += ` [market-stage-posture] ${postureForEnter.detail} size=$${(decision.positionSizeUsd ?? 0).toFixed(2)}`;
+      }
 
       const minTicketGate = yield* checkMinTicketEnter();
       if (minTicketGate) return minTicketGate;
