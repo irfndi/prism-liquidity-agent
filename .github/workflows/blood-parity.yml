@@ -22,6 +22,7 @@ on:
       - "engine/autonomous/settlement-retry.ts"
       - "engine/bin-utilization.ts"
       - "engine/blizz-wallet-service.ts"
+      - "engine/blood-analytics-kernels.ts"
       - "engine/blood-copy-signal-kernels.ts"
       - "engine/blood-rebalance-force-kernels.ts"
       - "engine/bounded-collections.ts"
@@ -56,7 +57,12 @@ on:
       - "engine/falling-knife.ts"
       - "engine/fee-il-exact.ts"
       - "engine/fixed-usd.ts"
+      - "engine/hold-buckets.ts"
       - "engine/hold-policy.ts"
+      - "engine/ledger-classification.ts"
+      - "engine/report-analytics.ts"
+      - "engine/report-quote-cohorts.ts"
+      - "engine/rule-attribution.ts"
       - "engine/launch-position.ts"
       - "engine/market-gate.ts"
       - "engine/maker-unwind.ts"
@@ -167,6 +173,7 @@ jobs:
           bun run scripts/blood/gen-low-yield-cooldown-fixtures.ts
           bun run scripts/blood/gen-probe-fixtures.ts
           bun run scripts/blood/gen-provenance-fixtures.ts
+          bun run scripts/blood/gen-analytics-fixtures.ts
           bun run scripts/blood/gen-shortfall-fixtures.ts
           bun run scripts/blood/gen-volume-auth-fixtures.ts
           bun run scripts/blood/gen-bin-utilization-fixtures.ts

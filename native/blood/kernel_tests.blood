@@ -6690,3 +6690,89 @@ test "new family malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+
+test "analytics hold bucket boundaries" {
+    assert analytics_kernels.hold_bucket_code(true, 0) == 0
+    assert analytics_kernels.hold_bucket_code(true, 3_599_999) == 0
+    assert analytics_kernels.hold_bucket_code(true, 3_600_000) == 1
+    assert analytics_kernels.hold_bucket_code(true, 21_600_000) == 2
+    assert analytics_kernels.hold_bucket_code(true, 172_800_000) == 3
+    assert analytics_kernels.hold_bucket_code(false, 0) == 4
+}
+
+test "analytics ledger classification precedence" {
+    assert analytics_kernels.ledger_classify_code(
+        true, true, true, true, true, true,
+    ) == 1
+    assert analytics_kernels.ledger_classify_code(
+        false, true, false, false, true, true,
+    ) == 2
+    assert analytics_kernels.ledger_classify_code(
+        false, true, false, true, true, true,
+    ) == 0
+    assert analytics_kernels.ledger_classify_code(
+        false, false, true, false, false, false,
+    ) == 3
+    assert analytics_kernels.ledger_classify_code(
+        false, false, false, false, false, false,
+    ) == 4
+    assert analytics_kernels.ledger_classify_code(
+        false, false, false, false, true, false,
+    ) == 0
+}
+
+test "analytics attribution enter window pins" {
+    let open: i64 = 1_700_000_000_000
+    let lookback: u64 = 21_600_000
+    let skew: u64 = 60_000
+    let empty = Vec.new<i64>()
+    assert analytics_kernels.attribution_enter_index(empty, open, lookback, skew) == -1
+    let exact = Vec.new<i64>()
+    exact.push(open)
+    assert analytics_kernels.attribution_enter_index(exact, open, lookback, skew) == 0
+    let future_skipped = Vec.new<i64>()
+    future_skipped.push(open + 60_001)
+    future_skipped.push(open - 1)
+    assert analytics_kernels.attribution_enter_index(future_skipped, open, lookback, skew) == 1
+    let beyond = Vec.new<i64>()
+    beyond.push(open - 21_600_001)
+    assert analytics_kernels.attribution_enter_index(beyond, open, lookback, skew) == -1
+    let at_edge = Vec.new<i64>()
+    at_edge.push(open - 21_600_000)
+    assert analytics_kernels.attribution_enter_index(at_edge, open, lookback, skew) == 0
+}
+
+test "analytics win streak pins" {
+    let empty = Vec.new<u8>()
+    assert analytics_kernels.win_streak_max(empty) == 0
+    assert analytics_kernels.win_streak_current(empty) == 0
+    let mixed = Vec.new<u8>()
+    mixed.push(1)
+    mixed.push(1)
+    mixed.push(0)
+    mixed.push(1)
+    mixed.push(1)
+    mixed.push(1)
+    assert analytics_kernels.win_streak_max(mixed) == 3
+    assert analytics_kernels.win_streak_current(mixed) == 3
+    let ending = Vec.new<u8>()
+    ending.push(1)
+    ending.push(1)
+    ending.push(0)
+    ending.push(1)
+    assert analytics_kernels.win_streak_max(ending) == 2
+    assert analytics_kernels.win_streak_current(ending) == 1
+    let losses = Vec.new<u8>()
+    losses.push(0)
+    losses.push(0)
+    assert analytics_kernels.win_streak_max(losses) == 0
+    assert analytics_kernels.win_streak_current(losses) == 0
+}
+
+test "analytics malformed payload decodes to none" {
+    match analytics_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

@@ -11,6 +11,7 @@
 import type { PositionRecord } from "./db-service.js";
 import { SOL_MINT, USDC_MINT } from "./constants.js";
 import { EURC_MINT } from "./depeg-liquidity-detector.js";
+import { winStreakKernel, type AnalyticsKernelDeps } from "./blood-analytics-kernels.js";
 
 type QuoteMintCohort = "SOL" | "USDC" | "USDT" | "EURC" | "PYUSD" | "OTHER";
 
@@ -277,19 +278,37 @@ interface EquityCurveResult {
   readonly equityCurve: ReadonlyArray<ReportEquityCurvePoint>;
 }
 
-function buildEquityCurve(ordered: ReadonlyArray<OrderedPricedTrade>): EquityCurveResult {
-  let cumulative = 0;
+/**
+ * Consecutive-win streak counts over chronological priced outcomes. This is the
+ * TS oracle of the Blood `analytics` family's `win_streak` kernel.
+ */
+export interface WinStreakCounts {
+  readonly maxWinStreak: number;
+  readonly currentWinStreak: number;
+}
+
+export function winStreakCounts(outcomes: ReadonlyArray<boolean>): WinStreakCounts {
   let currentWinStreak = 0;
   let maxWinStreak = 0;
-  const equityCurve: ReportEquityCurvePoint[] = [];
-  for (const trade of ordered) {
-    cumulative += trade.pnl;
-    if (trade.pnl > 0) {
+  for (const win of outcomes) {
+    if (win) {
       currentWinStreak += 1;
       if (currentWinStreak > maxWinStreak) maxWinStreak = currentWinStreak;
     } else {
       currentWinStreak = 0;
     }
+  }
+  return { maxWinStreak, currentWinStreak };
+}
+
+function buildEquityCurve(
+  ordered: ReadonlyArray<OrderedPricedTrade>,
+  streaks: { readonly maxWinStreak: number; readonly currentWinStreak: number },
+): EquityCurveResult {
+  let cumulative = 0;
+  const equityCurve: ReportEquityCurvePoint[] = [];
+  for (const trade of ordered) {
+    cumulative += trade.pnl;
     const { quoteMint, baseSymbol } = resolveQuote(trade.position);
     equityCurve.push({
       closedAt: trade.closedAt,
@@ -299,18 +318,22 @@ function buildEquityCurve(ordered: ReadonlyArray<OrderedPricedTrade>): EquityCur
       quoteSymbol: quoteMint,
     });
   }
-  return { maxWinStreak, currentWinStreak, equityCurve };
+  return {
+    maxWinStreak: streaks.maxWinStreak,
+    currentWinStreak: streaks.currentWinStreak,
+    equityCurve,
+  };
 }
 
-export function summarizeReportTradeExtras(
+function summarizeTradeExtrasWithCurve(
   closed: ReadonlyArray<PositionRecord>,
+  curve: EquityCurveResult,
 ): ReportTradeExtras {
   const aggregates = summarizePricedAggregates(closed);
   const hasPriced = aggregates.pricedTrades > 0;
   const liquidityPnlUsd = hasPriced
     ? aggregates.netPnlUsd - aggregates.feesUsd - aggregates.rewardsUsd
     : null;
-  const curve = buildEquityCurve(orderedPricedTrades(closed));
 
   return {
     maxWinStreak: curve.maxWinStreak,
@@ -325,4 +348,29 @@ export function summarizeReportTradeExtras(
     byQuoteMint: computeByQuoteMint(closed),
     equityCurve: curve.equityCurve,
   };
+}
+
+export function summarizeReportTradeExtras(
+  closed: ReadonlyArray<PositionRecord>,
+): ReportTradeExtras {
+  const ordered = orderedPricedTrades(closed);
+  const curve = buildEquityCurve(ordered, winStreakCounts(ordered.map((trade) => trade.pnl > 0)));
+  return summarizeTradeExtrasWithCurve(closed, curve);
+}
+
+/**
+ * Blood-primary trade extras: the consecutive-win streak decision dispatches
+ * to the `analytics` kernel family; the USD aggregation stays TypeScript.
+ */
+export async function summarizeReportTradeExtrasKernelPrimary(
+  closed: ReadonlyArray<PositionRecord>,
+  deps: AnalyticsKernelDeps = {},
+): Promise<ReportTradeExtras> {
+  const ordered = orderedPricedTrades(closed);
+  const streaks = await winStreakKernel(
+    ordered.map((trade) => trade.pnl > 0),
+    deps,
+  );
+  const curve = buildEquityCurve(ordered, streaks);
+  return summarizeTradeExtrasWithCurve(closed, curve);
 }

@@ -1,0 +1,273 @@
+// Analytics / report / PNL pure-integer decision kernels (`analytics` family).
+//
+// Oracles: the retained TypeScript twins in the engine (no Lean twin — these are
+// offline report/forensics decisions, not live strategy laws):
+// - `engine/hold-buckets.ts` (`bucketForHoldMs`)
+// - `engine/ledger-classification.ts` (`classifyLedgerRow`)
+// - `engine/rule-attribution.ts` (`pickAttributionEnterIndex` / `findAttributionEnter`)
+// - `engine/report-quote-cohorts.ts` (`winStreakCounts`)
+//
+// Host projections (the only float edges; the kernel takes integers alone):
+// - hold duration is truncated integer milliseconds; an unknown / non-finite /
+//   negative hold arrives as `known = false` and buckets as `unknown`.
+// - ledger classification receives the boolean projection of the row fields
+//   (`deposited_positive` = finite population of `depositedUsd > 0`, etc.).
+// - attribution enter timestamps are integer ms; the kernel scans newest-first.
+// - win outcomes are 1 (positive realized) / 0 (priced non-win) in chronological
+//   order over priced closes only.
+namespace analytics_kernels
+
+const HOUR_MS: u64 = 3_600_000
+const SIX_HOURS_MS: u64 = 6 * HOUR_MS
+const FORTY_EIGHT_HOURS_MS: u64 = 48 * HOUR_MS
+
+// Hold-bucket codes: 0 `<1h`, 1 `1-6h`, 2 `6-48h`, 3 `>48h`, 4 `unknown`.
+pub const HOLD_BUCKET_LT_1H: u64 = 0
+pub const HOLD_BUCKET_1_TO_6H: u64 = 1
+pub const HOLD_BUCKET_6_TO_48H: u64 = 2
+pub const HOLD_BUCKET_GT_48H: u64 = 3
+pub const HOLD_BUCKET_UNKNOWN: u64 = 4
+
+/// Hold-time bucket for a measurable non-negative duration; unknown stays unknown.
+pub fn hold_bucket_code(known: bool, hold_ms: u64) -> u64 {
+    if !known {
+        HOLD_BUCKET_UNKNOWN
+    } else if hold_ms < HOUR_MS {
+        HOLD_BUCKET_LT_1H
+    } else if hold_ms < SIX_HOURS_MS {
+        HOLD_BUCKET_1_TO_6H
+    } else if hold_ms < FORTY_EIGHT_HOURS_MS {
+        HOLD_BUCKET_6_TO_48H
+    } else {
+        HOLD_BUCKET_GT_48H
+    }
+}
+
+// Ledger-classification codes: 0 economic, 1 empty_reap, 2 tx_history_backfill,
+// 3 zero_fill_unverified, 4 zero_deposit.
+pub const LEDGER_ECONOMIC: u64 = 0
+pub const LEDGER_EMPTY_REAP: u64 = 1
+pub const LEDGER_TX_HISTORY_BACKFILL: u64 = 2
+pub const LEDGER_ZERO_FILL_UNVERIFIED: u64 = 3
+pub const LEDGER_ZERO_DEPOSIT: u64 = 4
+
+/// Closed-ledger row classification, most specific provenance first.
+pub fn ledger_classify_code(
+    empty_reap: bool,
+    tx_history_backfill: bool,
+    entry_fill_unverified: bool,
+    repaired: bool,
+    deposited_positive: bool,
+    realized_known: bool,
+) -> u64 {
+    if empty_reap {
+        return LEDGER_EMPTY_REAP
+    }
+    let repaired_economic = repaired && deposited_positive && realized_known
+    if tx_history_backfill && !repaired_economic {
+        return LEDGER_TX_HISTORY_BACKFILL
+    }
+    if entry_fill_unverified && !deposited_positive && !realized_known {
+        return LEDGER_ZERO_FILL_UNVERIFIED
+    }
+    if !deposited_positive && !realized_known {
+        return LEDGER_ZERO_DEPOSIT
+    }
+    LEDGER_ECONOMIC
+}
+
+/// Latest legacy ENTER index (newest-first timestamps) that caused a close, or
+/// -1 when none matches. Mirrors `findAttributionEnter`: decisions later than
+/// `opened_at + skew` are skipped; the first decision older than `opened_at -
+/// lookback` stops the scan (older entries are farther still).
+pub fn attribution_enter_index(
+    ts_desc: Vec<i64>,
+    opened_at_ms: i64,
+    lookback_ms: u64,
+    skew_ms: u64,
+) -> i64 {
+    let skew = skew_ms.to_i64()
+    let lookback = lookback_ms.to_i64()
+    for i in 0..ts_desc.len() {
+        let ts = ts_desc[i]
+        if ts > opened_at_ms + skew {
+            continue
+        }
+        if opened_at_ms - ts > lookback {
+            return 0 - 1
+        }
+        return i.to_i64()
+    }
+    0 - 1
+}
+
+/// Longest consecutive run of winning priced closes (chronological).
+pub fn win_streak_max(outcomes: Vec<u8>) -> u64 {
+    let best: u64 = 0
+    let run: u64 = 0
+    for i in 0..outcomes.len() {
+        if outcomes[i] != 0 {
+            run += 1
+            if run > best {
+                best = run
+            }
+        } else {
+            run = 0
+        }
+    }
+    best
+}
+
+/// Trailing consecutive winning priced closes at the end of the list.
+pub fn win_streak_current(outcomes: Vec<u8>) -> u64 {
+    let run: u64 = 0
+    for i in 0..outcomes.len() {
+        if outcomes[i] != 0 {
+            run += 1
+        } else {
+            run = 0
+        }
+    }
+    run
+}
+
+@derive(std.Json)
+pub struct HoldBucketCase {
+    pub name: str,
+    pub known: bool,
+    pub hold_ms: u64,
+    pub expected: u64,
+}
+
+@derive(std.Json)
+pub struct LedgerClassifyCase {
+    pub name: str,
+    pub empty_reap: bool,
+    pub tx_history_backfill: bool,
+    pub entry_fill_unverified: bool,
+    pub repaired: bool,
+    pub deposited_positive: bool,
+    pub realized_known: bool,
+    pub expected: u64,
+}
+
+@derive(std.Json)
+pub struct AttributionEnterCase {
+    pub name: str,
+    pub ts_desc: Vec<i64>,
+    pub opened_at_ms: i64,
+    pub lookback_ms: u64,
+    pub skew_ms: u64,
+    pub expected: i64,
+}
+
+@derive(std.Json)
+pub struct WinStreakCase {
+    pub name: str,
+    pub outcomes: Vec<u8>,
+    pub expected_max: u64,
+    pub expected_current: u64,
+}
+
+@derive(std.Json)
+pub struct AnalyticsFile {
+    pub hold_bucket: Vec<HoldBucketCase>,
+    pub ledger_classify: Vec<LedgerClassifyCase>,
+    pub attribution_enter: Vec<AttributionEnterCase>,
+    pub win_streak: Vec<WinStreakCase>,
+}
+
+priv fn begin_row(
+    mut out: std.bytes.Bytes,
+    first: bool,
+    family: str,
+    name: str,
+) -> bool {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    false
+}
+
+priv fn emit_hold_bucket_row(c: HoldBucketCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "hold_bucket", c.name)
+    out.push_str(",\"bucket\":")
+    out.push_u64(hold_bucket_code(c.known, c.hold_ms))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ledger_classify_row(
+    c: LedgerClassifyCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "ledger_classify", c.name)
+    out.push_str(",\"code\":")
+    out.push_u64(ledger_classify_code(
+        c.empty_reap,
+        c.tx_history_backfill,
+        c.entry_fill_unverified,
+        c.repaired,
+        c.deposited_positive,
+        c.realized_known,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_attribution_enter_row(
+    c: AttributionEnterCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "attribution_enter", c.name)
+    out.push_str(",\"pick\":")
+    out.push_i64(attribution_enter_index(
+        c.ts_desc,
+        c.opened_at_ms,
+        c.lookback_ms,
+        c.skew_ms,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_win_streak_row(c: WinStreakCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "win_streak", c.name)
+    out.push_str(",\"maxWinStreak\":")
+    out.push_u64(win_streak_max(c.outcomes))
+    out.push_str(",\"currentWinStreak\":")
+    out.push_u64(win_streak_current(c.outcomes))
+    out.push_str("}")
+    next
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<AnalyticsFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.hold_bucket.len() {
+        first = emit_hold_bucket_row(file.hold_bucket[i], mut out, first)
+    }
+    for i in 0..file.ledger_classify.len() {
+        first = emit_ledger_classify_row(file.ledger_classify[i], mut out, first)
+    }
+    for i in 0..file.attribution_enter.len() {
+        first = emit_attribution_enter_row(file.attribution_enter[i], mut out, first)
+    }
+    for i in 0..file.win_streak.len() {
+        first = emit_win_streak_row(file.win_streak[i], mut out, first)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

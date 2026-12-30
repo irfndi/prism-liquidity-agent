@@ -73,6 +73,7 @@ import {
   provenanceSourceNameOf,
 } from "./oracle-provenance.js";
 import type { ConfigHistoryEvent } from "../../engine/config-history.js";
+import { oracleAnalyticsOutput } from "./oracle-analytics.js";
 
 const fallingKnifeCaseArgSchema = z.object({
   name: z.string(),
@@ -962,6 +963,7 @@ const oracleOutputHandlers = new Map<string, (args: JsonValue) => string>([
   ["probe", oracleProbeOutput],
   ["robinhood", oracleRobinhoodOutput],
   ["robinhood-permissions", oracleRobinhoodPermissionsOutput],
+  ["analytics", oracleAnalyticsOutput],
 ]);
 
 export function oraclePrimaryKernelOutputText(family: string, args: JsonValue): string | null {

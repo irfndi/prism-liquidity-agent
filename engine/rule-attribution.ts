@@ -27,6 +27,12 @@ import {
   emptyQuarantineByReason,
   type QuarantineReason,
 } from "./ledger-classification.js";
+import {
+  attributionEnterIndexBatch,
+  classifyLedgerRowsKernel,
+  type AnalyticsKernelDeps,
+  type AttributionEnterQuery,
+} from "./blood-analytics-kernels.js";
 
 /** Default window in which an ENTER audit row is considered the cause of a position. */
 export const DEFAULT_ENTER_LOOKBACK_MS = 6 * 60 * 60 * 1000;
@@ -283,6 +289,28 @@ function recordIssued(
   }
 }
 
+/**
+ * Index of the latest legacy ENTER that caused a close, scanning newest-first
+ * timestamps, or -1 when none matches. Decisions later than `openedAt + skew`
+ * are skipped; the first decision older than `openedAt - lookback` stops the
+ * scan because every older entry is farther still. This is the TS oracle of the
+ * Blood `analytics` family's `attribution_enter_index`.
+ */
+export function pickAttributionEnterIndex(
+  tsDesc: readonly number[],
+  openedAt: number,
+  lookbackMs: number,
+  skewMs = CLOCK_SKEW_MS,
+): number {
+  for (let index = 0; index < tsDesc.length; index += 1) {
+    const ts = tsDesc[index]!;
+    if (ts > openedAt + skewMs) continue;
+    if (openedAt - ts > lookbackMs) return -1;
+    return index;
+  }
+  return -1;
+}
+
 /** Latest ENTER at or before `openedAt`, or null when outside the lookback. */
 function findAttributionEnter(
   poolDecisions: readonly AttributionDecision[] | undefined,
@@ -290,13 +318,15 @@ function findAttributionEnter(
   lookbackMs: number,
 ): AttributionDecision | null {
   if (poolDecisions === undefined || !Number.isFinite(openedAt)) return null;
-  for (const decision of poolDecisions) {
-    if (decision.ruleIds !== undefined && decision.ruleIds !== null) continue;
-    if (decision.timestamp > openedAt + CLOCK_SKEW_MS) continue;
-    if (openedAt - decision.timestamp > lookbackMs) return null;
-    return decision;
-  }
-  return null;
+  const legacy = poolDecisions.filter(
+    (decision) => decision.ruleIds === undefined || decision.ruleIds === null,
+  );
+  const index = pickAttributionEnterIndex(
+    legacy.map((decision) => decision.timestamp),
+    openedAt,
+    lookbackMs,
+  );
+  return index < 0 ? null : (legacy[index] ?? null);
 }
 
 interface EnterIndex {
@@ -357,23 +387,44 @@ function collectRejections(
   return rejections;
 }
 
-function resolveCloseAttribution(
-  close: AttributionPosition,
-  enters: EnterIndex,
-  lookbackMs: number,
-): CloseAttribution {
-  const exact =
-    close.positionId === undefined || close.positionId === null
-      ? undefined
-      : enters.byPosition.get(close.positionId)?.[0];
-  const enter =
-    exact ?? findAttributionEnter(enters.byPool.get(close.poolAddress), close.openedAt, lookbackMs);
-  if (enter === undefined || enter === null) return { attributed: false, tagged: false, tags: [] };
+const UNATTRIBUTED_CLOSE: CloseAttribution = { attributed: false, tagged: false, tags: [] };
+
+function closeAttributionForEnter(enter: AttributionDecision): CloseAttribution {
   const tags =
     enter.ruleIds === undefined || enter.ruleIds === null
       ? extractRuleTags(enter.reasoning)
       : enter.ruleIds;
   return { attributed: true, tagged: tags.length > 0, tags };
+}
+
+function exactAttributionEnter(
+  close: AttributionPosition,
+  enters: EnterIndex,
+): AttributionDecision | undefined {
+  return close.positionId === undefined || close.positionId === null
+    ? undefined
+    : enters.byPosition.get(close.positionId)?.[0];
+}
+
+function legacyPoolEnters(
+  enters: EnterIndex,
+  poolAddress: string,
+): readonly AttributionDecision[] | undefined {
+  const pool = enters.byPool.get(poolAddress);
+  if (pool === undefined) return undefined;
+  return pool.filter((decision) => decision.ruleIds === undefined || decision.ruleIds === null);
+}
+
+function resolveCloseAttribution(
+  close: AttributionPosition,
+  enters: EnterIndex,
+  lookbackMs: number,
+): CloseAttribution {
+  const exact = exactAttributionEnter(close, enters);
+  const enter =
+    exact ?? findAttributionEnter(enters.byPool.get(close.poolAddress), close.openedAt, lookbackMs);
+  if (enter === undefined || enter === null) return UNATTRIBUTED_CLOSE;
+  return closeAttributionForEnter(enter);
 }
 
 function applyCloseToPool(acc: PoolAccumulator, close: AttributionPosition): void {
@@ -497,35 +548,46 @@ function partitionQuarantinedCloses(
   return { closes, quarantinedCloses, quarantinedByReason };
 }
 
-export function buildRuleAttribution(input: {
+interface AttributionContext {
+  readonly now: number;
+  readonly windowMs: number;
+  readonly enterLookbackMs: number;
+  readonly decisions: readonly AttributionDecision[];
+  readonly allCloses: readonly AttributionPosition[];
+}
+
+function prepareAttributionContext(input: {
   readonly decisions: readonly AttributionDecision[];
   readonly positions: readonly AttributionPosition[];
   readonly now?: number;
   /** 0 (default) = all history. */
   readonly windowMs?: number;
   readonly enterLookbackMs?: number;
-}): RuleAttributionReport {
+}): AttributionContext {
   const now = input.now ?? Date.now();
   const windowMs = input.windowMs ?? 0;
   const enterLookbackMs = input.enterLookbackMs ?? DEFAULT_ENTER_LOOKBACK_MS;
   const cutoff = windowMs > 0 ? now - windowMs : Number.NEGATIVE_INFINITY;
-
   const decisions = input.decisions.filter((decision) => decision.timestamp >= cutoff);
   const allCloses = input.positions.filter(
     (position) => position.closedAt !== null && position.closedAt >= cutoff,
   );
-  // Non-economic ledger history (synthetic backfill / empty reap / zero
-  // basis) is excluded from closes, pools, rules and totals alike; the
-  // report carries its count and reasons instead.
-  const { closes, quarantinedCloses, quarantinedByReason } = partitionQuarantinedCloses(allCloses);
+  return { now, windowMs, enterLookbackMs, decisions, allCloses };
+}
 
-  const enters = indexEnters(decisions);
+function aggregateRuleAttribution(
+  context: AttributionContext,
+  partition: QuarantinePartition,
+  resolve: (close: AttributionPosition, index: number) => CloseAttribution,
+): RuleAttributionReport {
+  const { now, windowMs, enterLookbackMs, decisions } = context;
+  const { closes, quarantinedCloses, quarantinedByReason } = partition;
   const rejections = collectRejections(decisions);
   const rules = new Map<string, RuleAccumulator>();
   const pools = new Map<string, PoolAccumulator>();
   const totals = emptyTotals();
 
-  for (const close of closes) {
+  closes.forEach((close, index) => {
     const poolAcc = pools.get(close.poolAddress) ?? emptyPool(close);
     pools.set(close.poolAddress, poolAcc);
     applyCloseToPool(poolAcc, close);
@@ -533,7 +595,7 @@ export function buildRuleAttribution(input: {
     const realized = finiteOrNull(close.realizedPnlUsd);
     applyRealized(realized, totals, poolAcc);
 
-    const attribution = resolveCloseAttribution(close, enters, enterLookbackMs);
+    const attribution = resolve(close, index);
     if (!attribution.attributed) {
       totals.unattributedCloses += 1;
     } else if (!attribution.tagged) {
@@ -541,7 +603,7 @@ export function buildRuleAttribution(input: {
     } else {
       creditRules(attribution.tags, realized, rules);
     }
-  }
+  });
 
   return {
     generatedAt: now,
@@ -564,4 +626,101 @@ export function buildRuleAttribution(input: {
     quarantinedCloses,
     quarantinedByReason,
   };
+}
+
+export function buildRuleAttribution(input: {
+  readonly decisions: readonly AttributionDecision[];
+  readonly positions: readonly AttributionPosition[];
+  readonly now?: number;
+  /** 0 (default) = all history. */
+  readonly windowMs?: number;
+  readonly enterLookbackMs?: number;
+}): RuleAttributionReport {
+  const context = prepareAttributionContext(input);
+  // Non-economic ledger history (synthetic backfill / empty reap / zero
+  // basis) is excluded from closes, pools, rules and totals alike; the
+  // report carries its count and reasons instead.
+  const partition = partitionQuarantinedCloses(context.allCloses);
+  const enters = indexEnters(context.decisions);
+  return aggregateRuleAttribution(context, partition, (close) =>
+    resolveCloseAttribution(close, enters, context.enterLookbackMs),
+  );
+}
+
+function ledgerInputOf(close: AttributionPosition) {
+  return {
+    depositedUsd: close.depositedUsd,
+    realizedPnlUsd: close.realizedPnlUsd,
+    provenanceKind: close.provenanceKind,
+    emptyReap: close.emptyReap,
+    entryFillVerified: close.entryFillVerified,
+    repaired: close.repaired,
+  };
+}
+
+/**
+ * Blood-primary rule attribution: the legacy-ENTER window pick and the
+ * closed-ledger classification dispatch to the `analytics` kernel family; the
+ * float PnL aggregation stays TypeScript.
+ */
+export async function buildRuleAttributionKernelPrimary(
+  input: {
+    readonly decisions: readonly AttributionDecision[];
+    readonly positions: readonly AttributionPosition[];
+    readonly now?: number;
+    readonly windowMs?: number;
+    readonly enterLookbackMs?: number;
+  },
+  deps: AnalyticsKernelDeps = {},
+): Promise<RuleAttributionReport> {
+  const context = prepareAttributionContext(input);
+  const classifications = await classifyLedgerRowsKernel(
+    context.allCloses.map(ledgerInputOf),
+    deps,
+  );
+  const quarantinedByReason = emptyQuarantineByReason();
+  let quarantinedCloses = 0;
+  const closes: AttributionPosition[] = [];
+  context.allCloses.forEach((close, index) => {
+    const classification = classifications[index] ?? {
+      economic: true,
+      quarantineReason: null,
+    };
+    if (!classification.economic && classification.quarantineReason !== null) {
+      quarantinedCloses += 1;
+      quarantinedByReason[classification.quarantineReason] += 1;
+    } else {
+      closes.push(close);
+    }
+  });
+  const partition: QuarantinePartition = { closes, quarantinedCloses, quarantinedByReason };
+  const enters = indexEnters(context.decisions);
+
+  const queryIndexByClose = new Map<number, number>();
+  const queries: AttributionEnterQuery[] = [];
+  closes.forEach((close, index) => {
+    if (exactAttributionEnter(close, enters) !== undefined) return;
+    if (!Number.isFinite(close.openedAt)) return;
+    const legacy = legacyPoolEnters(enters, close.poolAddress);
+    if (legacy === undefined) return;
+    queryIndexByClose.set(index, queries.length);
+    queries.push({
+      tsDesc: legacy.map((decision) => decision.timestamp),
+      openedAtMs: close.openedAt,
+      lookbackMs: context.enterLookbackMs,
+      skewMs: CLOCK_SKEW_MS,
+    });
+  });
+  const picks = await attributionEnterIndexBatch(queries, deps);
+
+  return aggregateRuleAttribution(context, partition, (close, index) => {
+    const exact = exactAttributionEnter(close, enters);
+    if (exact !== undefined) return closeAttributionForEnter(exact);
+    const legacy = legacyPoolEnters(enters, close.poolAddress);
+    if (legacy === undefined || !Number.isFinite(close.openedAt)) return UNATTRIBUTED_CLOSE;
+    const queryIndex = queryIndexByClose.get(index);
+    const pick = queryIndex === undefined ? -1 : (picks[queryIndex] ?? -1);
+    const enter = pick < 0 ? undefined : legacy[pick];
+    return enter === undefined ? UNATTRIBUTED_CLOSE : closeAttributionForEnter(enter);
+  });
 }

@@ -104,7 +104,7 @@ afterEach(() => {
 });
 
 describe("readForensicsReport", () => {
-  it("joins audit ENTERs to closed positions and aggregates rejections", () => {
+  it("joins audit ENTERs to closed positions and aggregates rejections", async () => {
     const dbPath = makeDb();
     insertAudit(dbPath, {
       id: "a1",
@@ -132,7 +132,7 @@ describe("readForensicsReport", () => {
       realized: -12.5,
     });
 
-    const report = readForensicsReport(dbPath, { now: NOW, windowDays: 30 });
+    const report = await readForensicsReport(dbPath, { now: NOW, windowDays: 30 });
 
     expect(report.closes).toBe(1);
     expect(report.pricedCloses).toBe(1);
@@ -153,7 +153,7 @@ describe("readForensicsReport", () => {
     expect(report.pools[0]?.avgHoldDays).toBeCloseTo(2 - 1 / 1_440, 5);
   });
 
-  it("uses structured position identity for same-pool multi-position attribution", () => {
+  it("uses structured position identity for same-pool multi-position attribution", async () => {
     const dbPath = makeDb();
     insertAudit(dbPath, {
       id: "enter-p1",
@@ -194,13 +194,13 @@ describe("readForensicsReport", () => {
       realized: 20,
     });
 
-    const report = readForensicsReport(dbPath, { now: NOW, all: true });
+    const report = await readForensicsReport(dbPath, { now: NOW, all: true });
     expect(report.rules.find((row) => row.ruleId === "rule-a")?.creditedPnlUsd).toBe(-10);
     expect(report.rules.find((row) => row.ruleId === "rule-b")?.creditedPnlUsd).toBe(20);
     expect(report.rules.map((row) => row.ruleId)).not.toContain("wrong-rule");
   });
 
-  it("treats a structured empty rule list as authoritative", () => {
+  it("treats a structured empty rule list as authoritative", async () => {
     const dbPath = makeDb();
     insertAudit(dbPath, {
       id: "enter-empty",
@@ -222,12 +222,12 @@ describe("readForensicsReport", () => {
       realized: 5,
     });
 
-    const report = readForensicsReport(dbPath, { now: NOW, all: true });
+    const report = await readForensicsReport(dbPath, { now: NOW, all: true });
     expect(report.rules).toEqual([]);
     expect(report.untaggedCloses).toBe(1);
   });
 
-  it("honors the trailing window and --all", () => {
+  it("honors the trailing window and --all", async () => {
     const dbPath = makeDb();
     insertAudit(dbPath, {
       id: "a1",
@@ -262,18 +262,18 @@ describe("readForensicsReport", () => {
       realized: -1,
     });
 
-    const windowed = readForensicsReport(dbPath, { now: NOW, windowDays: 30 });
+    const windowed = await readForensicsReport(dbPath, { now: NOW, windowDays: 30 });
     expect(windowed.closes).toBe(1);
     expect(windowed.rules.map((row) => row.ruleId)).not.toContain("churn-guard");
 
-    const all = readForensicsReport(dbPath, { now: NOW, all: true });
+    const all = await readForensicsReport(dbPath, { now: NOW, all: true });
     expect(all.closes).toBe(2);
     expect(all.netPnlUsd).toBeCloseTo(-13.5, 8);
     expect(all.rules.map((row) => row.ruleId)).toContain("churn-guard");
   });
 
-  it("fails loudly when the database does not exist", () => {
-    expect(() => readForensicsReport(join(tmpdir(), "prism-does-not-exist.db"))).toThrow(
+  it("fails loudly when the database does not exist", async () => {
+    await expect(readForensicsReport(join(tmpdir(), "prism-does-not-exist.db"))).rejects.toThrow(
       /Database not found/,
     );
   });

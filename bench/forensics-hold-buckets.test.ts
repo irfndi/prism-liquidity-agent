@@ -97,7 +97,7 @@ function insertExitAudit(
 }
 
 describe("readHoldBucketReport (cli/forensics)", () => {
-  it("buckets by hold time × lane × exit reason with expectancy stats", () => {
+  it("buckets by hold time × lane × exit reason with expectancy stats", async () => {
     const dbPath = makeDb(true);
     // <1h launch loss, exit tagged [launch-drawdown]
     insertPosition(dbPath, {
@@ -120,7 +120,7 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     });
     insertExitAudit(dbPath, "pos-mid", NOW - 2 * HOUR, "[trailing-stop] banked");
 
-    const report = readHoldBucketReport(dbPath, { all: true, now: NOW });
+    const report = await readHoldBucketReport(dbPath, { all: true, now: NOW });
     expect(report.rows).toHaveLength(2);
 
     const short = report.rows.find((r) => r.bucket === "<1h")!;
@@ -142,7 +142,7 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     expect(report.quarantinedCloses).toBe(0);
   });
 
-  it("legacy DB without position_mode column falls back to the normal lane", () => {
+  it("legacy DB without position_mode column falls back to the normal lane", async () => {
     const dbPath = makeDb(false);
     insertPosition(dbPath, {
       id: "pos-legacy",
@@ -151,7 +151,7 @@ describe("readHoldBucketReport (cli/forensics)", () => {
       realized: 3,
       withMode: false,
     });
-    const report = readHoldBucketReport(dbPath, { all: true, now: NOW });
+    const report = await readHoldBucketReport(dbPath, { all: true, now: NOW });
     expect(report.rows).toHaveLength(1);
     expect(report.rows[0]!.lane).toBe("normal");
     expect(report.rows[0]!.bucket).toBe("1-6h");
@@ -159,7 +159,7 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     expect(report.rows[0]!.exitReason).toBe("unknown");
   });
 
-  it("window filter excludes closes older than the window", () => {
+  it("window filter excludes closes older than the window", async () => {
     const dbPath = makeDb(true);
     insertPosition(dbPath, {
       id: "pos-old",
@@ -177,13 +177,13 @@ describe("readHoldBucketReport (cli/forensics)", () => {
       mode: "launch",
       withMode: true,
     });
-    const report = readHoldBucketReport(dbPath, { windowDays: 30, now: NOW });
+    const report = await readHoldBucketReport(dbPath, { windowDays: 30, now: NOW });
     const lanes = report.rows.map((r) => r.closes);
     expect(report.rows).toHaveLength(1);
     expect(lanes[0]).toBe(1);
   });
 
-  it("parses hot-window colon exit tags and resolves reasons independent of the audit cutoff", () => {
+  it("parses hot-window colon exit tags and resolves reasons independent of the audit cutoff", async () => {
     const dbPath = makeDb(true);
     insertPosition(dbPath, {
       id: "pos-hot",
@@ -196,12 +196,12 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     // EXIT audit timestamped BEFORE the 30d window cutoff: the window filters
     // positions, not the reason lookup, so --window and --all agree.
     insertExitAudit(dbPath, "pos-hot", NOW - 40 * 24 * HOUR, "[hot-window:timebox] aged out");
-    const report = readHoldBucketReport(dbPath, { windowDays: 30, now: NOW });
+    const report = await readHoldBucketReport(dbPath, { windowDays: 30, now: NOW });
     expect(report.rows).toHaveLength(1);
     expect(report.rows[0]!.exitReason).toBe("hot-window:timebox");
   });
 
-  it("SOL stats ride the stored realized_pnl_sol; NULL stays unknown, USD win can be SOL loss", () => {
+  it("SOL stats ride the stored realized_pnl_sol; NULL stays unknown, USD win can be SOL loss", async () => {
     const dbPath = makeDb(true, true);
     // USD win, SOL loss (SOL beta between entry and exit).
     insertPosition(dbPath, {
@@ -224,7 +224,7 @@ describe("readHoldBucketReport (cli/forensics)", () => {
       withSol: true,
     });
 
-    const report = readHoldBucketReport(dbPath, { all: true, now: NOW });
+    const report = await readHoldBucketReport(dbPath, { all: true, now: NOW });
     const row = report.rows[0]!;
     expect(row.pricedCloses).toBe(2);
     expect(row.netPnlUsd).toBe(20);
@@ -237,7 +237,7 @@ describe("readHoldBucketReport (cli/forensics)", () => {
     expect(report.bucketTotals[0]!.sol.netPnlSol).toBeCloseTo(-0.02, 10);
   });
 
-  it("legacy DB without realized_pnl_sol column reads fine with empty SOL stats", () => {
+  it("legacy DB without realized_pnl_sol column reads fine with empty SOL stats", async () => {
     const dbPath = makeDb(true, false);
     insertPosition(dbPath, {
       id: "pos-legacy-sol",
@@ -246,13 +246,13 @@ describe("readHoldBucketReport (cli/forensics)", () => {
       realized: 4,
       withMode: true,
     });
-    const report = readHoldBucketReport(dbPath, { all: true, now: NOW });
+    const report = await readHoldBucketReport(dbPath, { all: true, now: NOW });
     expect(report.rows[0]!.netPnlUsd).toBe(4);
     expect(report.rows[0]!.sol.solPricedCloses).toBe(0);
     expect(report.rows[0]!.sol.netPnlSol).toBeNull();
   });
 
-  it("NULL open timestamp lands in the unknown bucket, never >48h via epoch zero", () => {
+  it("NULL open timestamp lands in the unknown bucket, never >48h via epoch zero", async () => {
     const dbPath = makeDb(true);
     insertPosition(dbPath, {
       id: "pos-notime",
@@ -261,7 +261,7 @@ describe("readHoldBucketReport (cli/forensics)", () => {
       realized: 2,
       withMode: true,
     });
-    const report = readHoldBucketReport(dbPath, { all: true, now: NOW });
+    const report = await readHoldBucketReport(dbPath, { all: true, now: NOW });
     expect(report.rows).toHaveLength(1);
     expect(report.rows[0]!.bucket).toBe("unknown");
   });

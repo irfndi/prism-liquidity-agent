@@ -93,8 +93,10 @@ import {
 } from "./market-stage-telemetry.js";
 import {
   summarizeReportTradeExtras,
+  summarizeReportTradeExtrasKernelPrimary,
   type ReportEquityCurvePoint,
   type ReportQuoteMintPerformance,
+  type ReportTradeExtras,
 } from "./report-quote-cohorts.js";
 
 /**
@@ -1437,6 +1439,7 @@ function computePerformanceSummary(
     readonly quarantinedTrades: number;
     readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
   },
+  precomputedExtras?: ReportTradeExtras,
 ): ReportPerformanceSummary {
   const priced = closed.filter(
     (position): position is PricedClosedPosition =>
@@ -1457,7 +1460,7 @@ function computePerformanceSummary(
     usd.netRealizedPnlUsd === null
       ? null
       : usd.netRealizedPnlUsd - usd.claimedFeesUsd - usd.claimedRewardsUsd;
-  const extras = summarizeReportTradeExtras(closed);
+  const extras = precomputedExtras ?? summarizeReportTradeExtras(closed);
 
   return {
     closedTrades: closed.length,
@@ -1783,10 +1786,19 @@ export function buildReportAnalytics(
     const daily = dailyPnlRows(closed, 30, nowMs);
     const binStepsByPool = yield* readClosedPoolBinSteps(input.db, closed, index);
     const modeledCostsByPosition = modeledCostsByPositionFrom(closed, ledgerMetadataByPosition);
-    const performance = computePerformanceSummary(closed, binStepsByPool, modeledCostsByPosition, {
-      quarantinedTrades: quarantineSummary.count,
-      quarantinedByReason: quarantineSummary.byReason,
-    });
+    const tradeExtras = yield* Effect.promise(() =>
+      summarizeReportTradeExtrasKernelPrimary(closed),
+    );
+    const performance = computePerformanceSummary(
+      closed,
+      binStepsByPool,
+      modeledCostsByPosition,
+      {
+        quarantinedTrades: quarantineSummary.count,
+        quarantinedByReason: quarantineSummary.byReason,
+      },
+      tradeExtras,
+    );
     const feeDisposition = summarizeFeeDisposition(
       closed.flatMap((position) => ledgerRead.eventsByPosition.get(position.positionId) ?? []),
     );
