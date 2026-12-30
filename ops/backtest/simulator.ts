@@ -13,6 +13,7 @@ import {
   DEFAULT_SOL_PRICE_USD,
   decomposePnl,
   modelEntryOverhead,
+  resolveNonMajorLegValueUsd,
 } from "../../engine/execution-reality.js";
 import { exitReasonTag } from "../../engine/exit-reason.js";
 import { measureFeeDecayFees1h } from "../../engine/fee-decay-exit.js";
@@ -21,7 +22,7 @@ import { replayVolumeAuthFeeBandForPool } from "./replay/ops-market-guards.js";
 import { stableDailyFeesUsd } from "../../engine/fee-capture.js";
 import { evaluateHotWindowEnter, hotWindowDayKey } from "../../engine/hot-window.js";
 import { createLogger } from "../../engine/logger.js";
-import { clmmPositionValue } from "../../engine/pnl.js";
+import { clmmPositionLegsUsd, clmmPositionValue } from "../../engine/pnl.js";
 import { replayStatsSourceComparable } from "./replay/provenance.js";
 import { snapshotPriceDrift } from "../../engine/scan-set.js";
 import { DLMMStrategy } from "../../engine/strategy-service.js";
@@ -265,8 +266,12 @@ export function runBacktestFromTicks(
    * Book entry overhead + rent lock into the decomposition accumulators and
    * return the total cash debit. Callers set position identity fields.
    */
-  function bookEntryAccounting(tick: HistoryTick, sizeUsd: number): number {
-    const entry = resolveEntryExecution(cfg, sizeUsd);
+  function bookEntryAccounting(
+    tick: HistoryTick,
+    sizeUsd: number,
+    singleSidedDeposit = false,
+  ): number {
+    const entry = resolveEntryExecution(cfg, sizeUsd, singleSidedDeposit);
     totalSlippageAndShortfallUsd += entry.nonRefundable.slippage;
     totalGasAndRentUsd += entry.nonRefundable.gasAndRent;
     positionEntryCostUsd = entry.nonRefundable.total;
@@ -279,14 +284,47 @@ export function runBacktestFromTicks(
     return entry.totalCashOutUsd;
   }
 
+  /** Funded entry legs for CLMM valuation: Y-only for a SOL bid, else the
+   *  legacy 50/50 fallback (absent fields). */
+  function positionEntryLegsUsd() {
+    return positionIsSolBid ? { entryAmountXUsd: 0, entryAmountYUsd: positionSizeUsd } : {};
+  }
+
+  /** Non-major leg USD a SOL-bid settlement actually sells (from the held legs). */
+  function solBidNonMajorLegUsd(tick: HistoryTick, exitNotionalUsd: number): number {
+    const legs = clmmPositionLegsUsd({
+      sizeUsd: positionSizeUsd,
+      anchorPrice: referencePrice,
+      anchorBinId: referenceBinId,
+      currentPrice: tick.pool.currentPrice,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      binStep: tick.pool.binStep,
+      ...positionEntryLegsUsd(),
+    });
+    return resolveNonMajorLegValueUsd({
+      positionValueUsd: exitNotionalUsd,
+      entryAmountXUsd: legs.xLegUsd,
+      entryAmountYUsd: legs.yLegUsd,
+      tokenXSymbol: tick.pool.tokenXSymbol,
+      tokenYSymbol: tick.pool.tokenYSymbol,
+    });
+  }
+
   /** Book exit costs (and refundable rent-lock return) into the decomposition. */
   function bookExitAccounting(tick: HistoryTick, exitNotionalUsd: number): ExitAccounting {
+    // A SOL bid's settlement sells only the non-major leg the position
+    // actually holds (zero while the resting bid holds pure SOL).
+    const nonMajorLegValueUsd = positionIsSolBid
+      ? solBidNonMajorLegUsd(tick, exitNotionalUsd)
+      : undefined;
     const exit = resolveExitExecution(cfg, {
       exitNotionalUsd,
       grossFeesUsd: positionFeesUsd,
       tickTimestampMs: tick.pool.timestamp,
       entryTimestampMs: entryTimestamp,
       pool: tick.pool,
+      ...(nonMajorLegValueUsd !== undefined ? { nonMajorLegValueUsd } : undefined),
     });
     totalSlippageAndShortfallUsd += exit.slippage;
     totalGasAndRentUsd += exit.gasAndRent;
@@ -377,6 +415,11 @@ export function runBacktestFromTicks(
     const markedValue = hasPosition ? markPositionValue(tick) : 0;
     const size =
       markedValue > 0 ? markedValue : positionSizeUsd > 0 ? positionSizeUsd : portfolioValue;
+    // A SOL bid's fee concentration follows its actual depth-band width, not
+    // the unrelated symmetric sweep half-width.
+    const feeHalfWidth = positionIsSolBid
+      ? Math.max(1, Math.round((currentUpperBinId - currentLowerBinId + 1) / 2))
+      : effectiveHalfWidth;
     // #324 parity: same resolution chain as live accrual. Ticks carry no
     // token decimals/prices, so valuedBins stays null (stable-capped tier
     // when the tick has fee windows, legacy otherwise).
@@ -385,7 +428,7 @@ export function runBacktestFromTicks(
       sizeUsd: size,
       tvlUsd: tvl,
       fees24hUsd: tick.pool.fees24hUsd,
-      effectiveHalfWidth,
+      effectiveHalfWidth: feeHalfWidth,
       binStep: tick.pool.binStep,
       lowerBinId: currentLowerBinId,
       upperBinId: currentUpperBinId,
@@ -394,14 +437,14 @@ export function runBacktestFromTicks(
       valuedBins: null,
       entryDistribution: "spot",
     });
-    // Concentration-aware dilution: a position spread over `effectiveHalfWidth`
-    // bins captures ~(refWidth ÷ effectiveWidth) of the fee income the
+    // Concentration-aware dilution: a position spread over `feeHalfWidth`
+    // bins captures ~(refWidth ÷ feeHalfWidth) of the fee income the
     // width-independent model assigns, because the same capital is thinned
     // across more bins and only bins near the active market earn fees. Only
     // applies when the caller opts in with a (narrow) reference width.
     const dilution =
-      cfg.feeShareDilutionRefWidth && cfg.feeShareDilutionRefWidth > 0 && effectiveHalfWidth > 0
-        ? Math.min(1, cfg.feeShareDilutionRefWidth / effectiveHalfWidth)
+      cfg.feeShareDilutionRefWidth && cfg.feeShareDilutionRefWidth > 0 && feeHalfWidth > 0
+        ? Math.min(1, cfg.feeShareDilutionRefWidth / feeHalfWidth)
         : 1;
     return (
       (baseFeesUsd / ticksPerYearForInterval) *
@@ -433,6 +476,7 @@ export function runBacktestFromTicks(
       lowerBinId: currentLowerBinId,
       upperBinId: currentUpperBinId,
       binStep: tick.pool.binStep,
+      ...positionEntryLegsUsd(),
     }).lpValueUsd;
   }
 
@@ -476,6 +520,7 @@ export function runBacktestFromTicks(
       lowerBinId: currentLowerBinId,
       upperBinId: currentUpperBinId,
       binStep: tick.pool.binStep,
+      ...positionEntryLegsUsd(),
     });
     return {
       poolAddress: tick.pool.address,
@@ -622,7 +667,7 @@ export function runBacktestFromTicks(
     trailingBreachCount = 0;
     currentLowerBinId = range.lowerBinId;
     currentUpperBinId = range.upperBinId;
-    const totalCashOutUsd = bookEntryAccounting(tick, sizeUsd);
+    const totalCashOutUsd = bookEntryAccounting(tick, sizeUsd, range.solBid);
     entryAprPct = captureEntryAprPct(tick);
     admitted++;
     enterAttempts++;
@@ -989,6 +1034,7 @@ export function runBacktestFromTicks(
       lowerBinId: currentLowerBinId,
       upperBinId: currentUpperBinId,
       binStep: tick.pool.binStep,
+      ...positionEntryLegsUsd(),
     });
     const ilCost = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
     // Realistic rebalance cost (shared execution-reality model unless legacy
@@ -1076,6 +1122,7 @@ export function runBacktestFromTicks(
         lowerBinId: currentLowerBinId,
         upperBinId: currentUpperBinId,
         binStep: tick.pool.binStep,
+        ...positionEntryLegsUsd(),
       });
       const driftIlUsd = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
       const driftExitNotionalUsd = hasPosition ? val.lpValueUsd : positionSizeUsd;
