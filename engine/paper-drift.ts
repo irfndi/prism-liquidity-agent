@@ -8,6 +8,11 @@ import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { classifyLedgerRow } from "./ledger-classification.js";
+import {
+  readPaperDriftLedgerKernel,
+  type PaperDriftLedgerKernelDeps,
+  type PaperDriftLedgerRows,
+} from "./blood-paper-drift-ledger-kernel.js";
 import type { JsonValue } from "./types.js";
 import {
   DAY_MS,
@@ -31,6 +36,8 @@ export interface PaperDriftReadOptions {
   readonly windowDays?: number;
   readonly now?: number;
   readonly top?: number;
+  /** Optional Blood kernel override (tests/outage); defaults to the resolved binary. */
+  readonly kernelDeps?: PaperDriftLedgerKernelDeps;
 }
 
 type DriftRole = "paper" | "live";
@@ -354,25 +361,16 @@ interface SettlementJobCostSummary {
   readonly sumUsd: number;
 }
 
-// oxlint-disable-next-line complexity -- table/column guards plus job-status fold.
-function readSettlementJobCosts(db: Database): Map<string, SettlementJobCostSummary> {
+interface SettlementJobCostRow {
+  readonly position_id: string;
+  readonly status: string;
+  readonly execution_cost_usd: number | null;
+}
+
+function settlementJobCostsFromRows(
+  rows: ReadonlyArray<SettlementJobCostRow>,
+): Map<string, SettlementJobCostSummary> {
   const map = new Map<string, SettlementJobCostSummary>();
-  if (
-    !tableExists(db, "settlement_jobs") ||
-    !hasColumn(db, "settlement_jobs", "position_id") ||
-    !hasColumn(db, "settlement_jobs", "status")
-  ) {
-    return map;
-  }
-  const costExpr = columnExpr(db, "settlement_jobs", "execution_cost_usd");
-  // SAFETY: the SELECT projects position_id/status from the existing settlement_jobs table.
-  const rows = db
-    .query(`SELECT position_id, status, ${costExpr} AS execution_cost_usd FROM settlement_jobs`)
-    .all() as Array<{
-    position_id: string;
-    status: string;
-    execution_cost_usd: number | null;
-  }>;
   for (const row of rows) {
     if (row.position_id.startsWith("rollback:") || row.position_id.startsWith("orphan:")) continue;
     const current = map.get(row.position_id) ?? {
@@ -390,6 +388,22 @@ function readSettlementJobCosts(db: Database): Map<string, SettlementJobCostSumm
     });
   }
   return map;
+}
+
+function readSettlementJobCosts(db: Database): Map<string, SettlementJobCostSummary> {
+  if (
+    !tableExists(db, "settlement_jobs") ||
+    !hasColumn(db, "settlement_jobs", "position_id") ||
+    !hasColumn(db, "settlement_jobs", "status")
+  ) {
+    return new Map<string, SettlementJobCostSummary>();
+  }
+  const costExpr = columnExpr(db, "settlement_jobs", "execution_cost_usd");
+  // SAFETY: the SELECT projects position_id/status from the existing settlement_jobs table.
+  const rows = db
+    .query(`SELECT position_id, status, ${costExpr} AS execution_cost_usd FROM settlement_jobs`)
+    .all() as SettlementJobCostRow[];
+  return settlementJobCostsFromRows(rows);
 }
 
 function measuredSettlementCost(summary: SettlementJobCostSummary | undefined): number | null {
@@ -561,7 +575,55 @@ interface SideRead {
   readonly dlmmProRows: ReadonlyArray<PaperDriftDlmmProRow> | null;
 }
 
-function readPaperDriftSide(dbPath: string, role: DriftRole, window: PaperDriftWindow): SideRead {
+function closedAtInWindow(closedAt: number | null, window: PaperDriftWindow): boolean {
+  if (window.windowMs <= 0) return true;
+  return closedAt !== null && closedAt >= window.cutoff;
+}
+
+function readPaperDriftSideFromKernel(
+  kernel: PaperDriftLedgerRows,
+  role: DriftRole,
+  window: PaperDriftWindow,
+): SideRead {
+  const windowPositions = kernel.positions.filter((row) => closedAtInWindow(row.closed_at, window));
+  const windowPositionIds = new Set(windowPositions.map((row) => row.position_id));
+  const eventCosts = new Map<string, EventCosts>();
+  for (const row of kernel.eventCosts) {
+    if (windowPositionIds.has(row.position_id)) applyEventCostRow(eventCosts, row);
+  }
+  const jobs =
+    role === "live"
+      ? settlementJobCostsFromRows(kernel.settlementJobs)
+      : new Map<string, SettlementJobCostSummary>();
+  const positions = filterClosedPositionsForRole(windowPositions, role, true).map((row) =>
+    toPositionRow(row, role, eventCosts.get(row.position_id), jobs),
+  );
+  return {
+    side: {
+      enterDecisions: kernel.enterDecisions
+        .filter(
+          (row) =>
+            window.windowMs <= 0 || (row.timestamp !== null && row.timestamp >= window.cutoff),
+        )
+        .map((row) => ({ poolAddress: row.pool_address, executed: Boolean(row.executed) })),
+      positions,
+    },
+    dlmmProRows:
+      role === "paper"
+        ? kernel.dlmmProPositions
+            .filter((row) => closedAtInWindow(row.closed_at, window))
+            .map((row) => ({
+              positionId: row.position_id,
+              pairName: row.pair_name,
+              closedAtMs: row.closed_at,
+              realizedPnlUsd: row.realized_pnl_usd,
+              entryTvlUsd: row.entry_tvl_usd,
+            }))
+        : null,
+  };
+}
+
+function readPaperDriftSideTs(dbPath: string, role: DriftRole, window: PaperDriftWindow): SideRead {
   const db = openReadonlyDb(dbPath, role);
   try {
     const eventCosts = eventCostsByPosition(db, window);
@@ -582,13 +644,25 @@ function readPaperDriftSide(dbPath: string, role: DriftRole, window: PaperDriftW
   }
 }
 
+function readPaperDriftSide(
+  dbPath: string,
+  role: DriftRole,
+  window: PaperDriftWindow,
+  deps: PaperDriftLedgerKernelDeps,
+): SideRead {
+  const kernel = readPaperDriftLedgerKernel(dbPath, deps);
+  if (kernel !== null) return readPaperDriftSideFromKernel(kernel, role, window);
+  return readPaperDriftSideTs(dbPath, role, window);
+}
+
 /** Read both profile DBs (read-only) and build the realism drift report. */
 export function readPaperDriftReport(options: PaperDriftReadOptions): PaperDriftReport {
   const paperDbPath = resolvePaperDriftDbPath(options.paperDbPath, "paper");
   const liveDbPath = resolvePaperDriftDbPath(options.liveDbPath, "live");
   const window = resolveWindow(options);
-  const paper = readPaperDriftSide(paperDbPath, "paper", window);
-  const live = readPaperDriftSide(liveDbPath, "live", window);
+  const kernelDeps = options.kernelDeps ?? {};
+  const paper = readPaperDriftSide(paperDbPath, "paper", window, kernelDeps);
+  const live = readPaperDriftSide(liveDbPath, "live", window, kernelDeps);
   return buildPaperDriftReport({
     paper: paper.side,
     live: live.side,

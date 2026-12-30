@@ -35,6 +35,12 @@ import {
   type AuditReplayLedgerDoc,
 } from "./oracle-audit-replay-ledger.js";
 import {
+  canonicalPaperDriftLedgerDocument,
+  paperDriftLedgerDocSchema,
+  readPaperDriftLedgerDoc,
+  type PaperDriftLedgerDoc,
+} from "./oracle-paper-drift-ledger.js";
+import {
   canonicalReportLedgerDocument,
   canonicalReportSnapshotsDocument,
   readReportLatestSnapshotsDoc,
@@ -331,6 +337,36 @@ export function taxExportLedgerParityDiffs(bin: string, dbPath: string): Diff[] 
   });
   const docText = readFileSync(out, "utf8");
   return taxExportLedgerDiffs(docText, readTaxExportLedgerDoc(dbPath));
+}
+
+/** Compare a Blood paper-drift-ledger document against the TS oracle document. */
+export function paperDriftLedgerDiffs(docText: string, want: PaperDriftLedgerDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = paperDriftLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the paper-drift-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalPaperDriftLedgerDocument(parsed.data);
+  const wantText = canonicalPaperDriftLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood paper-drift-ledger subcommand over a database and diff it against the TS oracle. */
+export function paperDriftLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-paper-drift-ledger-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["paper-drift-ledger", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return paperDriftLedgerDiffs(docText, readPaperDriftLedgerDoc(dbPath));
 }
 
 /** Compare a Blood report-ledger document against the TS oracle document. */

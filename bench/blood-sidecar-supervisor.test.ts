@@ -97,6 +97,10 @@ rl.on("line", (line) => {
     process.exit(4);
   }
   if (parsed.family === "hang") return;
+  if (parsed.family === "kernel-error") {
+    process.stdout.write(JSON.stringify({ id: parsed.id, family: parsed.family, ok: false, error: { code: "bad_args", message: "kernel rejected the fixture" } }) + "\\n");
+    return;
+  }
   process.stdout.write(JSON.stringify({ id: parsed.id, family: parsed.family, ok: true, result: JSON.stringify({ pid: process.pid }) }) + "\\n");
 });
 `;
@@ -378,6 +382,76 @@ describe("blood sidecar supervisor process lifecycle", () => {
     } finally {
       supervisor.close();
     }
+  });
+
+  it("reports read-only status telemetry for the capability soak", async () => {
+    const binary = crashOnSpawnChild("crash-status.js", 100);
+    const supervisor = new BloodSidecarSupervisor({
+      binary,
+      env: baseEnv(),
+      log: () => undefined,
+      correlationId: "blood-sidecar-telemetry",
+      config: {
+        restartBackoffMs: 5,
+        maxRestartBackoffMs: 5,
+        maxRestarts: 0,
+        circuitResetMs: 60_000,
+      },
+    });
+    try {
+      expect(supervisor.status()).toEqual({
+        correlationId: "blood-sidecar-telemetry",
+        circuitOpen: false,
+        restarts: 0,
+        rejectedPending: 0,
+        sidecarRssKb: null,
+      });
+      await expect(supervisor.request("ping", {})).rejects.toBeInstanceOf(BloodKernelWorkerError);
+      expect(supervisor.circuitOpen).toBe(true);
+      expect(supervisor.rejectedPending).toBe(1);
+      expect(supervisor.status()).toMatchObject({
+        circuitOpen: true,
+        rejectedPending: 1,
+        sidecarRssKb: null,
+      });
+    } finally {
+      supervisor.close();
+    }
+
+    const kernelError = new BloodSidecarSupervisor({
+      binary: writeChild("echo-kernel-error.js", ECHO_CHILD),
+      env: baseEnv(),
+      log: () => undefined,
+    });
+    try {
+      await expect(kernelError.request("kernel-error", {})).rejects.toMatchObject({
+        code: "kernel_error",
+      });
+      expect(kernelError.rejectedPending).toBe(1);
+    } finally {
+      kernelError.close();
+    }
+
+    const live = new BloodSidecarSupervisor({
+      binary: writeChild("echo-status.js", ECHO_CHILD),
+      env: baseEnv(),
+      log: () => undefined,
+    });
+    try {
+      const raw = await live.request("ping", {});
+      expect(JSON.parse(raw).pid).toBeGreaterThan(0);
+      const status = live.status();
+      expect(status.correlationId.startsWith("blood-sidecar-")).toBe(true);
+      expect(status.circuitOpen).toBe(false);
+      expect(status.restarts).toBe(0);
+      expect(status.rejectedPending).toBe(0);
+      if (process.platform === "linux") {
+        expect(status.sidecarRssKb).toBeGreaterThan(0);
+      }
+    } finally {
+      live.close();
+    }
+    expect(live.sidecarRssKb).toBeNull();
   });
 
   it("replaces an idle sidecar when the binary changes on disk", async () => {

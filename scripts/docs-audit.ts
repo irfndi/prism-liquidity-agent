@@ -1740,6 +1740,7 @@ const BLOOD_LEDGER_ORIGINS: readonly string[] = [
   "forensics-ledger",
   "report-ledger",
   "audit-replay-ledger",
+  "paper-drift-ledger",
   "jupiter-v2-evidence",
   "calibration-holdout-ledger",
   "promotion-readiness-ledger",

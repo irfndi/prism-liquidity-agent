@@ -19,6 +19,7 @@ import { normalizeConfigLayersDocumentTs } from "../../engine/config-document.js
 import { readLedgerAuditDoc } from "../../scripts/blood/oracle-ledger-audit.js";
 import { readForensicsLedgerDoc } from "../../scripts/blood/oracle-forensics-ledger.js";
 import { readAuditReplayLedgerDoc } from "../../scripts/blood/oracle-audit-replay-ledger.js";
+import { readPaperDriftLedgerDoc } from "../../scripts/blood/oracle-paper-drift-ledger.js";
 import {
   readReportLatestSnapshotsDoc,
   readReportLedgerDoc,
@@ -2157,6 +2158,16 @@ if (process.argv[2] === "audit-replay-ledger") {
   // SAFETY: test-only shim; the audit-replay closed-position read runs through
   // the TS oracle over the same database the Blood binary opens reader-only.
   writeFileSync(outputPath, JSON.stringify(readAuditReplayLedgerDoc(dbPath)));
+  process.exit(0);
+}
+
+if (process.argv[2] === "paper-drift-ledger") {
+  const dbPath = process.argv[3];
+  const outputPath = process.argv[4];
+  if (dbPath === undefined || outputPath === undefined) process.exit(1);
+  // SAFETY: test-only shim; the paper-drift ledger read runs through the TS
+  // oracle over the same database the Blood binary opens reader-only.
+  writeFileSync(outputPath, JSON.stringify(readPaperDriftLedgerDoc(dbPath)));
   process.exit(0);
 }
 
