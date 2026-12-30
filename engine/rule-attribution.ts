@@ -33,6 +33,9 @@ import {
   type AnalyticsKernelDeps,
   type AttributionEnterQuery,
 } from "./blood-analytics-kernels.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("blood-analytics-fallback");
 
 /** Default window in which an ENTER audit row is considered the cause of a position. */
 export const DEFAULT_ENTER_LOOKBACK_MS = 6 * 60 * 60 * 1000;
@@ -672,6 +675,26 @@ export async function buildRuleAttributionKernelPrimary(
     readonly enterLookbackMs?: number;
   },
   deps: AnalyticsKernelDeps = {},
+): Promise<RuleAttributionReport> {
+  try {
+    return await buildRuleAttributionWithKernels(input, deps);
+  } catch (error) {
+    logger.debug(
+      `[analytics] Blood rule-attribution kernel unavailable (${error instanceof Error ? error.message : String(error)}); using the TypeScript oracle`,
+    );
+    return buildRuleAttribution(input);
+  }
+}
+
+async function buildRuleAttributionWithKernels(
+  input: {
+    readonly decisions: readonly AttributionDecision[];
+    readonly positions: readonly AttributionPosition[];
+    readonly now?: number;
+    readonly windowMs?: number;
+    readonly enterLookbackMs?: number;
+  },
+  deps: AnalyticsKernelDeps,
 ): Promise<RuleAttributionReport> {
   const context = prepareAttributionContext(input);
   const classifications = await classifyLedgerRowsKernel(

@@ -109,9 +109,7 @@ async function dispatchRows(
   } catch (error) {
     const code = error instanceof BloodKernelWorkerError ? error.code : "worker_crashed";
     const message = error instanceof Error ? error.message : String(error);
-    logger.warn(
-      `[${FAMILY}] Blood analytics kernel unavailable (${code}: ${message}) — failing the report`,
-    );
+    logger.debug(`[${FAMILY}] Blood analytics kernel unavailable (${code}: ${message})`);
     throw new Error(`[${FAMILY}] Blood analytics kernel unavailable (${code}: ${message})`);
   }
 }

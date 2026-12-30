@@ -7,6 +7,7 @@ import {
   holdBucketBatch,
   winStreakKernel,
 } from "../engine/blood-analytics-kernels.js";
+import { buildHoldBucketReportKernelPrimary } from "../engine/hold-buckets.js";
 
 const FLAGS_OFF_ENV = {
   ...process.env,
@@ -69,7 +70,7 @@ describe("analytics Blood primary", () => {
     ).toEqual({ maxWinStreak: 3, currentWinStreak: 3 });
   });
 
-  it("fails the report loudly when the kernel is unavailable", async () => {
+  it("falls back to the retained TypeScript oracle when the kernel is unavailable", async () => {
     await expect(holdBucketBatch([3_600_000], { env: MISSING_BIN_ENV })).rejects.toThrow(
       /analytics kernel unavailable/,
     );
@@ -85,6 +86,19 @@ describe("analytics Blood primary", () => {
     await expect(winStreakKernel([true, true], { env: MISSING_BIN_ENV })).rejects.toThrow(
       /analytics kernel unavailable/,
     );
+    const report = await buildHoldBucketReportKernelPrimary(
+      [
+        {
+          openedAtMs: 0,
+          closedAtMs: 3_600_000,
+          realizedPnlUsd: 1,
+          positionMode: null,
+          exitReason: null,
+        },
+      ],
+      { env: MISSING_BIN_ENV },
+    );
+    expect(report.rows[0]?.bucket).toBe("1-6h");
   });
 
   it("keeps out-of-domain operands on the fail-safe values without dispatch", async () => {

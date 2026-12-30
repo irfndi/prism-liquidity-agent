@@ -12,6 +12,9 @@ import type { PositionRecord } from "./db-service.js";
 import { SOL_MINT, USDC_MINT } from "./constants.js";
 import { EURC_MINT } from "./depeg-liquidity-detector.js";
 import { winStreakKernel, type AnalyticsKernelDeps } from "./blood-analytics-kernels.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("blood-analytics-fallback");
 
 type QuoteMintCohort = "SOL" | "USDC" | "USDT" | "EURC" | "PYUSD" | "OTHER";
 
@@ -367,10 +370,18 @@ export async function summarizeReportTradeExtrasKernelPrimary(
   deps: AnalyticsKernelDeps = {},
 ): Promise<ReportTradeExtras> {
   const ordered = orderedPricedTrades(closed);
-  const streaks = await winStreakKernel(
-    ordered.map((trade) => trade.pnl > 0),
-    deps,
-  );
+  const outcomes = ordered.map((trade) => trade.pnl > 0);
+  let streaks: WinStreakCounts;
+  try {
+    streaks = await winStreakKernel(outcomes, deps);
+  } catch (error) {
+    // `prism report --json` must work without the Blood binary; keep the
+    // report working from the retained TypeScript oracle.
+    logger.debug(
+      `[analytics] Blood win-streak kernel unavailable (${error instanceof Error ? error.message : String(error)}); using the TypeScript oracle`,
+    );
+    streaks = winStreakCounts(outcomes);
+  }
   const curve = buildEquityCurve(ordered, streaks);
   return summarizeTradeExtrasWithCurve(closed, curve);
 }
