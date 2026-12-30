@@ -48,6 +48,39 @@ const SECRET_VALUES = {
 
 const FORBIDDEN_STRINGS = [...Object.keys(SECRET_VALUES), ...Object.values(SECRET_VALUES)];
 
+const ENV_ONLY_VALUES = {
+  CLOUDFLARE_ACCOUNT_ID: "cf-account-secret",
+  OPENCODE_ORG_ID: "opencode-org-secret",
+  PRISM_CONFIG_DIR: "/home/user/.config/prism",
+  PRISM_CREDENTIALS_FILE: "/home/user/.config/prism/credentials.json",
+  PRISM_DATA_DIR: "/home/user/.prism-data",
+  PRISM_VEC0_PATH: "/opt/vec0.so",
+  TELEGRAM_CHAT_ID: "123456789",
+  COPY_SIGNALS_V2_FEED_ID: "feed-secret-id",
+} as const;
+
+const BASE58_SECRET =
+  "ydsBq9F5mDwyb99fyRMVjm13qZ7HBH1HoF5R3bwBs5Ko15hHZhFfqbwVwBqKwVXyX5TjP3hBPZTyDbPMVVmbFMq7";
+
+const INNOCUOUS_SECRET_VALUES = {
+  CUSTOM_NOTE: "sk-abcdefghijklmnop1234567890",
+  CUSTOM_DISCORD_FEED: "https://discord.com/api/webhooks/1234567890/abcdefghijklmnop",
+  CUSTOM_WS_FEED: "wss://rpc.example/v2/abcdefghijklmnopqrstuvwx123456",
+  CUSTOM_PASS_NOTE: "password=hunter2",
+  CUSTOM_MISC: "secret=topsecretvalue token=tok_abcdef1234567890",
+  CUSTOM_BLOB: BASE58_SECRET,
+} as const;
+
+const INNOCUOUS_SECRET_FRAGMENTS = [
+  "sk-abcdefghijklmnop1234567890",
+  "discord.com",
+  "rpc.example",
+  "hunter2",
+  "topsecretvalue",
+  "tok_abcdef1234567890",
+  BASE58_SECRET,
+] as const;
+
 function secretEntries() {
   return { ...SECRET_VALUES };
 }
@@ -299,6 +332,298 @@ describe("config epoch secret-safe diffing", () => {
       outcome.first?.epochId,
       outcome.changed?.epochId,
     ]);
+  });
+
+  it("strips env-only keys from direct snapshot calls", () => {
+    const diff = computeConfigEpochDiff({}, { ...ENV_ONLY_VALUES, SCAN_INTERVAL_MS: "60000" });
+    expect(Object.keys(diff.snapshot)).toEqual(["SCAN_INTERVAL_MS"]);
+    expect(diff.changedKeys).toEqual(["SCAN_INTERVAL_MS"]);
+    expect(diff.diff).toEqual([{ key: "SCAN_INTERVAL_MS", before: null, after: "60000" }]);
+    const serialized = JSON.stringify(diff);
+    for (const [key, value] of Object.entries(ENV_ONLY_VALUES)) {
+      expect(serialized).not.toContain(key);
+      expect(serialized).not.toContain(value);
+    }
+  });
+
+  it("tracks known non-secret TOKEN/WALLET/RPC knobs and strips unknown credential-shaped keys", () => {
+    const previous = {
+      MAX_POSITIONS_PER_TOKEN: "1",
+      JUPITER_TOKEN_RISK_ENABLED: "false",
+      GOPLUS_TOKEN_RISK_ENABLED: "false",
+      ENTRY_SIZE_WALLET_FRACTION: "0.5",
+      MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD: "0",
+      RPC_MIN_INTERVAL_MS: "0",
+    };
+    const current = {
+      ...previous,
+      MAX_POSITIONS_PER_TOKEN: "2",
+      JUPITER_TOKEN_RISK_ENABLED: "true",
+      GOPLUS_TOKEN_RISK_ENABLED: "true",
+      ENTRY_SIZE_WALLET_FRACTION: "0.25",
+      MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD: "500000",
+      RPC_MIN_INTERVAL_MS: "250",
+    };
+    const diff = computeConfigEpochDiff(previous, current);
+    expect(Object.keys(diff.snapshot)).toEqual(Object.keys(previous).sort());
+    expect(diff.changedKeys).toEqual(Object.keys(previous).sort());
+    expect(diff.configHash).not.toBe(computeConfigEpochDiff(previous, previous).configHash);
+    const currentByKey = new Map(Object.entries(current));
+    for (const [key, before] of Object.entries(previous)) {
+      expect(diff.diff).toContainEqual({
+        key,
+        before,
+        after: currentByKey.get(key) ?? null,
+      });
+    }
+
+    const unknown = computeConfigEpochDiff(
+      {},
+      {
+        DISCORD_WEBHOOK: "https://discord.com/api/webhooks/1/abc",
+        CUSTOM_AUTH: "auth-value",
+        CUSTOM_CREDENTIAL: "credential-value",
+        CUSTOM_KEY: "key-value",
+        CUSTOM_TOKEN: "token-value",
+        CUSTOM_SECRET: "secret-value",
+        CUSTOM_URL: "https://example.com/?x=1",
+        CUSTOM_ENDPOINT: "https://example.com",
+        CUSTOM_PASSWORD: "password-value",
+        CUSTOM_PRIVATE: "private-value",
+        CUSTOM_WALLET: "wallet-value",
+        CUSTOM_RPC: "rpc-value",
+        SCAN_INTERVAL_MS: "60000",
+      },
+    );
+    expect(Object.keys(unknown.snapshot)).toEqual(["SCAN_INTERVAL_MS"]);
+    expect(unknown.changedKeys).toEqual(["SCAN_INTERVAL_MS"]);
+  });
+
+  // oxlint-disable-next-line complexity -- assertion bundle covering write-time and read-time secret scrubbing.
+  it("scrubs secret-shaped values under innocuous keys on write and re-redacts persisted diffs on read", async () => {
+    const diff = computeConfigEpochDiff({}, INNOCUOUS_SECRET_VALUES);
+    const serializedDiff = JSON.stringify(diff);
+    for (const fragment of INNOCUOUS_SECRET_FRAGMENTS) {
+      expect(serializedDiff).not.toContain(fragment);
+    }
+    for (const [key, rawValue] of Object.entries(INNOCUOUS_SECRET_VALUES)) {
+      expect(diff.snapshot[key]).toBeDefined();
+      expect(diff.snapshot[key]).not.toBe(rawValue);
+    }
+
+    const written = await runWithMemoryDb((db) =>
+      Effect.gen(function* () {
+        const record = yield* recordConfigEpoch({
+          db,
+          snapshot: { ...INNOCUOUS_SECRET_VALUES, SCAN_INTERVAL_MS: "60000" },
+          prismVersion: "0.31.2",
+          now: T0,
+        });
+        const rows = yield* db.getMetadataByPrefix("config_epoch:");
+        return { record, rows };
+      }),
+    );
+    expect(written.record).not.toBeNull();
+    for (const raw of written.rows.values()) {
+      for (const fragment of INNOCUOUS_SECRET_FRAGMENTS) {
+        expect(raw).not.toContain(fragment);
+      }
+    }
+
+    const legacyRecord = {
+      epochId: "legacy-1",
+      configHash: "a".repeat(64),
+      parentEpochId: null,
+      startedAtMs: T0,
+      changedKeys: [
+        "CUSTOM_NOTE",
+        "CUSTOM_WS_FEED",
+        "CUSTOM_PASS_NOTE",
+        "CUSTOM_MISC",
+        "CUSTOM_BLOB",
+        "CUSTOM_DISCORD_FEED",
+        "HELIUS_API_KEY",
+      ],
+      diff: [
+        {
+          key: "CUSTOM_NOTE",
+          before: "sk-oldoldoldoldoldoldold",
+          after: INNOCUOUS_SECRET_VALUES.CUSTOM_NOTE,
+        },
+        {
+          key: "CUSTOM_WS_FEED",
+          before: null,
+          after: INNOCUOUS_SECRET_VALUES.CUSTOM_WS_FEED,
+        },
+        {
+          key: "CUSTOM_PASS_NOTE",
+          before: "password=oldpassword",
+          after: INNOCUOUS_SECRET_VALUES.CUSTOM_PASS_NOTE,
+        },
+        {
+          key: "CUSTOM_MISC",
+          before: "secret=oldsecret",
+          after: INNOCUOUS_SECRET_VALUES.CUSTOM_MISC,
+        },
+        {
+          key: "CUSTOM_BLOB",
+          before: null,
+          after: INNOCUOUS_SECRET_VALUES.CUSTOM_BLOB,
+        },
+        {
+          key: "CUSTOM_DISCORD_FEED",
+          before: null,
+          after: INNOCUOUS_SECRET_VALUES.CUSTOM_DISCORD_FEED,
+        },
+        { key: "HELIUS_API_KEY", before: "old-helius-key", after: "new-helius-key" },
+      ],
+      prismVersion: "0.31.2",
+      snapshot: {
+        ...INNOCUOUS_SECRET_VALUES,
+        HELIUS_API_KEY: "helius-secret",
+        SCAN_INTERVAL_MS: "60000",
+      },
+    };
+
+    const legacyFromMemory = await runWithMemoryDb((db) =>
+      Effect.gen(function* () {
+        yield* db.setMetadata("config_epoch:legacy-1", JSON.stringify(legacyRecord));
+        return yield* readConfigEpochs(db);
+      }),
+    );
+    expect(legacyFromMemory).toHaveLength(1);
+    const legacy = legacyFromMemory[0];
+    expect(legacy?.snapshot.HELIUS_API_KEY).toBeUndefined();
+    expect(legacy?.snapshot.SCAN_INTERVAL_MS).toBe("60000");
+    expect(legacy?.diff.map((change) => change.key)).not.toContain("HELIUS_API_KEY");
+    expect(legacy?.changedKeys).not.toContain("HELIUS_API_KEY");
+    const serializedLegacy = JSON.stringify(legacy);
+    for (const fragment of [
+      ...INNOCUOUS_SECRET_FRAGMENTS,
+      "sk-oldoldoldoldoldoldold",
+      "oldpassword",
+      "oldsecret",
+      "old-helius-key",
+      "new-helius-key",
+      "helius-secret",
+    ]) {
+      expect(serializedLegacy).not.toContain(fragment);
+    }
+    for (const change of legacy?.diff ?? []) {
+      if (change.before !== null) expect(change.before).not.toContain("hunter2");
+      if (change.after !== null) expect(change.after).not.toContain("hunter2");
+    }
+
+    const dbPath = tempDbPath();
+    const setup = createDatabase(dbPath);
+    setup.close();
+    const sqlite = new Database(dbPath);
+    try {
+      sqlite
+        .query("INSERT OR REPLACE INTO metadata (key, value, updated_at) VALUES (?, ?, ?)")
+        .run("config_epoch:legacy-1", JSON.stringify(legacyRecord), T0);
+    } finally {
+      sqlite.close();
+    }
+    const report = buildEpochAttributionReport({ dbPath, generatedAtMs: NOW });
+    expect(report.configEpochs).toHaveLength(1);
+    const serializedReport = JSON.stringify(report.configEpochs[0]);
+    for (const fragment of INNOCUOUS_SECRET_FRAGMENTS) {
+      expect(serializedReport).not.toContain(fragment);
+    }
+    expect(report.configEpochs[0]?.diff.map((change) => change.key)).not.toContain(
+      "HELIUS_API_KEY",
+    );
+  });
+
+  it("prunes to the newest 200 config epochs and only deletes config_epoch keys", async () => {
+    const outcome = await runWithMemoryDb((db) =>
+      Effect.gen(function* () {
+        const seedCount = 205;
+        for (let i = 0; i < seedCount; i += 1) {
+          const epochId = `seed-${String(i).padStart(3, "0")}`;
+          yield* db.setMetadata(
+            `config_epoch:${epochId}`,
+            JSON.stringify({
+              epochId,
+              configHash: String(i).padStart(64, "0"),
+              parentEpochId: i === 0 ? null : `seed-${String(i - 1).padStart(3, "0")}`,
+              startedAtMs: T0 + i * HOUR,
+              changedKeys: [],
+              diff: [],
+              prismVersion: "0.31.2",
+              snapshot: { SCAN_INTERVAL_MS: String(60000 + i) },
+            }),
+          );
+        }
+        yield* db.setMetadata(
+          "configXepoch:keep",
+          JSON.stringify({
+            epochId: "fake",
+            configHash: "f".repeat(64),
+            parentEpochId: null,
+            startedAtMs: T0 - HOUR,
+            changedKeys: [],
+            diff: [],
+            prismVersion: "0.31.2",
+            snapshot: {},
+          }),
+        );
+        yield* db.setMetadata("other:keep", "keep-me");
+        const written = yield* recordConfigEpoch({
+          db,
+          snapshot: { SCAN_INTERVAL_MS: "999999" },
+          prismVersion: "0.31.2",
+          now: T0 + (seedCount + 10) * HOUR,
+        });
+        const records = yield* readConfigEpochs(db);
+        return {
+          written,
+          records,
+          keepPrefix: yield* db.getMetadata("configXepoch:keep"),
+          keepOther: yield* db.getMetadata("other:keep"),
+        };
+      }),
+    );
+    expect(outcome.written).not.toBeNull();
+    expect(outcome.records).toHaveLength(200);
+    expect(outcome.records[0]?.epochId).toBe("seed-006");
+    expect(outcome.records[199]?.epochId).toBe(outcome.written?.epochId);
+    expect(outcome.keepPrefix).not.toBeNull();
+    expect(outcome.keepOther).toBe("keep-me");
+  });
+
+  it("fails open without writing a root epoch when reading existing config epochs fails", async () => {
+    const writes: Array<{ readonly key: string; readonly value: string }> = [];
+    const failingDb: Pick<DbApi, "getMetadataByPrefix" | "setMetadata" | "deleteMetadata"> = {
+      getMetadataByPrefix: () => Effect.fail(new Error("metadata read failed")),
+      setMetadata: (key: string, value: string) =>
+        Effect.sync(() => {
+          writes.push({ key, value });
+        }),
+      deleteMetadata: () => Effect.void,
+    };
+    const result = await Effect.runPromise(
+      recordConfigEpoch({
+        db: failingDb,
+        snapshot: { SCAN_INTERVAL_MS: "60000" },
+        prismVersion: "0.31.2",
+        now: T0,
+      }),
+    );
+    expect(result).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("skips non-string runtime snapshot values cleanly", () => {
+    // SAFETY: JSON.parse returns the object literal below; the non-string values
+    // are intentional to exercise the runtime sanitizer guard.
+    const dirtySnapshot = JSON.parse(
+      '{"SCAN_INTERVAL_MS":"60000","BAD_NUMBER":123,"BAD_NULL":null,"BAD_OBJECT":{"nested":true}}',
+    ) as Readonly<Record<string, string>>;
+    const diff = computeConfigEpochDiff({}, dirtySnapshot);
+    expect(diff.snapshot).toEqual({ SCAN_INTERVAL_MS: "60000" });
+    expect(diff.changedKeys).toEqual(["SCAN_INTERVAL_MS"]);
   });
 });
 
@@ -552,5 +877,168 @@ describe("epoch attribution report", () => {
     expect(text).toContain("fee retention n/a");
     expect(text).toContain("win rate n/a");
     expect(text).not.toContain("net PnL $0.00");
+  });
+
+  it("attributes a close at the exact next epoch boundary to the next epoch (half-open windows)", () => {
+    const cfg1 = configRecordFor({
+      epochId: "cfg-1",
+      startedAtMs: T0,
+      snapshot: { SCAN_INTERVAL_MS: "60000" },
+      previousSnapshot: {},
+      parentEpochId: null,
+    });
+    const cfg2 = configRecordFor({
+      epochId: "cfg-2",
+      startedAtMs: EPOCH2_START,
+      snapshot: { SCAN_INTERVAL_MS: "30000" },
+      previousSnapshot: cfg1.snapshot,
+      parentEpochId: cfg1.epochId,
+    });
+    const report = buildEpochAttributionReport({
+      deployEpochs: [deployMarker("e1", T0), deployMarker("e2", EPOCH2_START)],
+      configEpochs: [cfg1, cfg2],
+      positions: [
+        {
+          positionId: "before-boundary",
+          poolAddress: "PoolA111",
+          openedAtMs: T0,
+          closedAtMs: EPOCH2_START - 1,
+          realizedPnlUsd: 1,
+          cumulativeFeesClaimedUsd: 0.1,
+        },
+        {
+          positionId: "at-boundary",
+          poolAddress: "PoolB111",
+          openedAtMs: T0,
+          closedAtMs: EPOCH2_START,
+          realizedPnlUsd: 2,
+          cumulativeFeesClaimedUsd: 0.2,
+        },
+      ],
+      auditRows: [],
+      generatedAtMs: NOW,
+    });
+    for (const epochs of [report.deployEpochs, report.configEpochs]) {
+      expect(epochs[0]?.closedCount).toBe(1);
+      expect(epochs[0]?.netPnlUsd).toBe(1);
+      expect(epochs[1]?.closedCount).toBe(1);
+      expect(epochs[1]?.netPnlUsd).toBe(2);
+    }
+  });
+
+  // oxlint-disable-next-line complexity -- assertion bundle covering empty DB, zero fees, non-finite PnL and invalid timestamps.
+  it("handles empty databases, zero gross fees, non-finite PnL and out-of-range timestamps", () => {
+    const emptyDbPath = tempDbPath();
+    new Database(emptyDbPath).close();
+    const emptyReport = buildEpochAttributionReport({ dbPath: emptyDbPath, generatedAtMs: NOW });
+    expect(emptyReport.deployEpochs).toEqual([]);
+    expect(emptyReport.configEpochs).toEqual([]);
+    const emptyText = renderEpochAttributionReport(emptyReport);
+    expect(emptyText).toContain("deploy epochs: 0 | config epochs: 0");
+    expect(emptyText).toContain("no epochs recorded yet");
+
+    const zeroFeeReport = buildEpochAttributionReport({
+      deployEpochs: [deployMarker("zero-fee", T0), deployMarker("out-of-range", 8.64e15 + 1)],
+      configEpochs: [],
+      positions: [
+        {
+          positionId: "z1",
+          poolAddress: "PoolZ111",
+          openedAtMs: T0,
+          closedAtMs: T0 + HOUR,
+          realizedPnlUsd: 5,
+          cumulativeFeesClaimedUsd: 0,
+        },
+        {
+          positionId: "z2",
+          poolAddress: "PoolZ111",
+          openedAtMs: T0,
+          closedAtMs: T0 + 2 * HOUR,
+          realizedPnlUsd: Number.NaN,
+          cumulativeFeesClaimedUsd: 0.5,
+        },
+        {
+          positionId: "z3",
+          poolAddress: "PoolZ111",
+          openedAtMs: T0,
+          closedAtMs: T0 + 3 * HOUR,
+          realizedPnlUsd: Number.POSITIVE_INFINITY,
+          cumulativeFeesClaimedUsd: 0.5,
+        },
+      ],
+      auditRows: [],
+      generatedAtMs: NOW,
+    });
+    const zeroFeeEpoch = zeroFeeReport.deployEpochs[0];
+    expect(zeroFeeEpoch?.closedCount).toBe(3);
+    expect(zeroFeeEpoch?.pricedCount).toBe(1);
+    expect(zeroFeeEpoch?.unpricedCount).toBe(2);
+    expect(zeroFeeEpoch?.netPnlUsd).toBe(5);
+    expect(zeroFeeEpoch?.grossFeesUsd).toBe(0);
+    expect(zeroFeeEpoch?.feeRetentionPct).toBeNull();
+    expect(zeroFeeEpoch?.priceIlDragUsd).toBe(5);
+    const zeroFeeText = renderEpochAttributionReport(zeroFeeReport);
+    expect(zeroFeeText).toContain("fee retention n/a");
+    expect(zeroFeeText).toContain("invalid");
+    expect(zeroFeeText).not.toContain("NaN");
+    expect(zeroFeeText).not.toContain("Infinity");
+
+    const nonFiniteReport = buildEpochAttributionReport({
+      deployEpochs: [deployMarker("non-finite", T0)],
+      configEpochs: [],
+      positions: [
+        {
+          positionId: "nf1",
+          poolAddress: "PoolN111",
+          openedAtMs: T0,
+          closedAtMs: T0 + HOUR,
+          realizedPnlUsd: Number.NaN,
+          cumulativeFeesClaimedUsd: 1,
+        },
+      ],
+      auditRows: [],
+      generatedAtMs: NOW,
+    });
+    const nonFiniteEpoch = nonFiniteReport.deployEpochs[0];
+    expect(nonFiniteEpoch?.pricedCount).toBe(0);
+    expect(nonFiniteEpoch?.unpricedCount).toBe(1);
+    expect(nonFiniteEpoch?.netPnlUsd).toBeNull();
+    expect(nonFiniteEpoch?.winRatePct).toBeNull();
+    expect(nonFiniteEpoch?.feeRetentionPct).toBeNull();
+    const nonFiniteText = renderEpochAttributionReport(nonFiniteReport);
+    expect(nonFiniteText).toContain("net PnL n/a");
+    expect(nonFiniteText).not.toContain("NaN");
+  });
+
+  it("scrubs secret-shaped exit tags so bracketed secrets never survive into reports", () => {
+    const secretTag = "sk-abcdefghijklmnop1234567890";
+    const report = buildEpochAttributionReport({
+      deployEpochs: [deployMarker("e1", T0)],
+      configEpochs: [],
+      positions: [
+        {
+          positionId: "p1",
+          poolAddress: "PoolA111",
+          openedAtMs: T0,
+          closedAtMs: T0 + HOUR,
+          realizedPnlUsd: 1,
+          cumulativeFeesClaimedUsd: 1,
+        },
+      ],
+      auditRows: [
+        {
+          positionId: "p1",
+          action: "EXIT",
+          reasoning: `[${secretTag}] executed`,
+          timestamp: T0 + HOUR,
+          executed: true,
+        },
+      ],
+      generatedAtMs: NOW,
+    });
+    const tag = report.deployEpochs[0]?.exitTagBreakdown[0]?.tag;
+    expect(tag).not.toContain(secretTag);
+    expect(JSON.stringify(report)).not.toContain(secretTag);
+    expect(renderEpochAttributionReport(report)).not.toContain(secretTag);
   });
 });

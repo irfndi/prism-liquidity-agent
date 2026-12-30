@@ -13,7 +13,8 @@ import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { buildNonSecretConfigSnapshot } from "./bug-bundle.js";
+import { buildNonSecretConfigSnapshot, scrubCompanionText } from "./bug-bundle.js";
+import { KNOWN_CONFIG_KEYS, isEnvOnlyConfigKey, isSecretConfigKey } from "./config/fields.js";
 import { loadConfigTomlValues, redactConfigValue } from "./config-toml.js";
 import type { DbApi } from "./contracts/db.js";
 import {
@@ -29,11 +30,31 @@ const CONFIG_EPOCH_METADATA_PREFIX = "config_epoch:";
 const CONFIG_EPOCH_MAX_RECORDS = 200;
 
 /**
- * Defense-in-depth key filter: any key that could carry a credential, URL or
- * wallet material is stripped before hashing, diffing or persistence even when
- * a caller passes an unfiltered snapshot.
+ * Defense-in-depth key filter: any known secret/env-only key is always stripped,
+ * and unknown keys matching a credential-shaped name are stripped too. Known
+ * non-secret, non-env-only keys (e.g. `MAX_POSITIONS_PER_TOKEN`,
+ * `RPC_MIN_INTERVAL_MS`, `ENTRY_SIZE_WALLET_FRACTION`) are exempt from the broad
+ * pattern so ordinary trading/risk knobs stay tracked.
  */
-const FORBIDDEN_CONFIG_KEY_PATTERN = /KEY|TOKEN|SECRET|URL|ENDPOINT|PASSWORD|PRIVATE|WALLET|RPC/i;
+const FORBIDDEN_UNKNOWN_CONFIG_KEY_PATTERN =
+  /WEBHOOK|AUTH|CREDENTIAL|KEY|TOKEN|SECRET|URL|ENDPOINT|PASSWORD|PRIVATE|WALLET|RPC/i;
+const KNOWN_CONFIG_KEY_SET: ReadonlySet<string> = new Set(KNOWN_CONFIG_KEYS);
+const WSS_URL_PATTERN = /wss?:\/\/[^\s"'<>]+/gi;
+const MAX_DATE_MS = 8.64e15;
+
+function isForbiddenConfigKey(key: string): boolean {
+  if (isSecretConfigKey(key) || isEnvOnlyConfigKey(key)) return true;
+  if (KNOWN_CONFIG_KEY_SET.has(key)) return false;
+  return FORBIDDEN_UNKNOWN_CONFIG_KEY_PATTERN.test(key);
+}
+
+function scrubConfigValue(key: string, value: string): string {
+  return scrubCompanionText(redactConfigValue(key, value)).replace(WSS_URL_PATTERN, "[url]");
+}
+
+function scrubNullableConfigValue(key: string, value: string | null): string | null {
+  return value === null ? null : scrubConfigValue(key, value);
+}
 
 const EPOCH_ATTRIBUTION_NOTE =
   "diagnostic only — closed positions are attributed to the deploy/config epoch active at CLOSE time (half-open [startedAtMs, nextStartedAtMs)); realized_pnl_usd NULL closes count as unpriced and are never zero-filled; feeRetentionPct = 100 * netPnlUsd / grossFeesUsd and is null when gross fees are zero or there are no priced closes";
@@ -84,10 +105,10 @@ const ConfigEpochRecordJsonSchema = Schema.fromJsonString(
 function sanitizeConfigSnapshot(snapshot: Readonly<Record<string, string>>) {
   const clean: Record<string, string> = {};
   for (const key of Object.keys(snapshot).sort()) {
-    if (FORBIDDEN_CONFIG_KEY_PATTERN.test(key)) continue;
+    if (isForbiddenConfigKey(key)) continue;
     const value = snapshot[key];
-    if (value === undefined) continue;
-    clean[key] = redactConfigValue(key, value);
+    if (!Schema.is(Schema.String)(value)) continue;
+    clean[key] = scrubConfigValue(key, value);
   }
   return clean;
 }
@@ -140,8 +161,12 @@ function parseConfigEpochRecord(raw: string): ConfigEpochRecord | null {
     const parsed = Schema.decodeUnknownSync(ConfigEpochRecordJsonSchema)(raw);
     const snapshot = sanitizeConfigSnapshot(parsed.snapshot);
     const diff = parsed.diff
-      .filter((change) => !FORBIDDEN_CONFIG_KEY_PATTERN.test(change.key))
-      .map((change) => ({ key: change.key, before: change.before, after: change.after }));
+      .filter((change) => !isForbiddenConfigKey(change.key))
+      .map((change) => ({
+        key: change.key,
+        before: scrubNullableConfigValue(change.key, change.before),
+        after: scrubNullableConfigValue(change.key, change.after),
+      }));
     return {
       epochId: parsed.epochId,
       configHash: parsed.configHash,
@@ -165,19 +190,27 @@ function sortConfigEpochs(records: ConfigEpochRecord[]): ConfigEpochRecord[] {
   );
 }
 
-/** Recorded config epochs, oldest first. Fail-open to an empty list. */
-export function readConfigEpochs(
+function readConfigEpochsStrict(
   db: Pick<DbApi, "getMetadataByPrefix">,
-): Effect.Effect<ReadonlyArray<ConfigEpochRecord>, never> {
+): Effect.Effect<ReadonlyArray<ConfigEpochRecord>, Error> {
   return db.getMetadataByPrefix(CONFIG_EPOCH_METADATA_PREFIX).pipe(
     Effect.map((rows) => {
       const records: ConfigEpochRecord[] = [];
-      for (const raw of rows.values()) {
+      for (const [key, raw] of rows) {
+        if (!key.startsWith(CONFIG_EPOCH_METADATA_PREFIX)) continue;
         const parsed = parseConfigEpochRecord(raw);
         if (parsed !== null) records.push(parsed);
       }
       return sortConfigEpochs(records);
     }),
+  );
+}
+
+/** Recorded config epochs, oldest first. Fail-open to an empty list. */
+export function readConfigEpochs(
+  db: Pick<DbApi, "getMetadataByPrefix">,
+): Effect.Effect<ReadonlyArray<ConfigEpochRecord>, never> {
+  return readConfigEpochsStrict(db).pipe(
     Effect.catch(() => Effect.succeed<ReadonlyArray<ConfigEpochRecord>>([])),
   );
 }
@@ -196,10 +229,11 @@ function pruneConfigEpochs(
   db: Pick<DbApi, "deleteMetadata">,
   records: ReadonlyArray<ConfigEpochRecord>,
 ): Effect.Effect<void, never> {
-  if (records.length <= CONFIG_EPOCH_MAX_RECORDS) return Effect.void;
-  const excess = records.length - CONFIG_EPOCH_MAX_RECORDS;
+  const sorted = sortConfigEpochs([...records]);
+  if (sorted.length <= CONFIG_EPOCH_MAX_RECORDS) return Effect.void;
+  const excess = sorted.length - CONFIG_EPOCH_MAX_RECORDS;
   return Effect.forEach(
-    records.slice(0, excess),
+    sorted.slice(0, excess),
     (record) =>
       db
         .deleteMetadata(`${CONFIG_EPOCH_METADATA_PREFIX}${record.epochId}`)
@@ -242,7 +276,9 @@ export function recordConfigEpoch(
   input: RecordConfigEpochInput,
 ): Effect.Effect<ConfigEpochRecord | null, never> {
   return Effect.gen(function* () {
-    const existing = yield* readConfigEpochs(input.db);
+    // Read failures propagate to the outer catch so a transient metadata error
+    // never degrades to `existing = []` and writes a spurious root epoch.
+    const existing = yield* readConfigEpochsStrict(input.db);
     const latest = existing.at(-1) ?? null;
     const currentSnapshot = input.snapshot ?? currentNonSecretConfigSnapshot();
     const diff = computeConfigEpochDiff(latest?.snapshot ?? {}, currentSnapshot);
@@ -435,7 +471,7 @@ function buildExitTagIndex(
     const current = selected.get(row.positionId);
     if (current !== undefined && !shouldReplaceExitTag(current, row)) continue;
     selected.set(row.positionId, {
-      tag: exitReasonTag(row.reasoning),
+      tag: scrubCompanionText(exitReasonTag(row.reasoning)).replace(WSS_URL_PATTERN, "[url]"),
       executed: row.executed,
       timestamp: row.timestamp,
     });
@@ -650,9 +686,13 @@ function columnExpr(db: Database, table: string, column: string): string {
 }
 
 function openReadonlyDatabase(dbPath: string): Database {
+  let db: Database | null = null;
   try {
-    return new Database(dbPath, { readonly: true });
+    db = new Database(dbPath, { readonly: true });
+    db.exec("PRAGMA busy_timeout = 5000;");
+    return db;
   } catch (error) {
+    db?.close();
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`epoch attribution database is unreadable: ${dbPath} (${detail})`);
   }
@@ -676,7 +716,10 @@ function readMetadataRows(db: Database, prefix: string): Map<string, string> {
   const selected = db
     .query("SELECT key, value FROM metadata WHERE substr(key, 1, ?) = ?")
     .all(prefix.length, prefix) as MetadataSqlRow[];
-  for (const row of selected) rows.set(row.key, row.value);
+  for (const row of selected) {
+    if (!row.key.startsWith(prefix)) continue;
+    rows.set(row.key, row.value);
+  }
   return rows;
 }
 
@@ -691,7 +734,8 @@ function parseDeployEpochsFromRows(rows: ReadonlyMap<string, string>): DeployEpo
 
 function parseConfigEpochsFromRows(rows: ReadonlyMap<string, string>): ConfigEpochRecord[] {
   const records: ConfigEpochRecord[] = [];
-  for (const raw of rows.values()) {
+  for (const [key, raw] of rows) {
+    if (!key.startsWith(CONFIG_EPOCH_METADATA_PREFIX)) continue;
     const parsed = parseConfigEpochRecord(raw);
     if (parsed !== null) records.push(parsed);
   }
@@ -764,18 +808,25 @@ interface AuditSqlRow {
   readonly executed: number | boolean | null;
 }
 
-function readAttributionAuditRows(db: Database): EpochAttributionAuditRow[] {
+function readAttributionAuditRows(
+  db: Database,
+  minTimestamp: number | null,
+): EpochAttributionAuditRow[] {
   if (!tableExists(db, "audit") || !hasColumn(db, "audit", "action")) return [];
+  const timestampExpr = columnExpr(db, "audit", "timestamp");
+  const bound = minTimestamp !== null && timestampExpr !== "NULL" ? minTimestamp : null;
+  const where = bound === null ? "action = 'EXIT'" : `action = 'EXIT' AND ${timestampExpr} >= ?`;
   const sql = `SELECT ${columnExpr(db, "audit", "position_id")} AS position_id,
         action AS action,
         ${columnExpr(db, "audit", "reasoning")} AS reasoning,
-        ${columnExpr(db, "audit", "timestamp")} AS timestamp,
+        ${timestampExpr} AS timestamp,
         ${columnExpr(db, "audit", "executed")} AS executed
       FROM audit
-      WHERE action = 'EXIT'
-      ORDER BY ${columnExpr(db, "audit", "timestamp")} ASC, rowid ASC`;
+      WHERE ${where}
+      ORDER BY ${timestampExpr} ASC, rowid ASC`;
+  const statement = db.query(sql);
   // SAFETY: the SELECT list is fixed and matches AuditSqlRow field-for-field (or NULL literals).
-  const rows = db.query(sql).all() as AuditSqlRow[];
+  const rows = (bound === null ? statement.all() : statement.all(bound)) as AuditSqlRow[];
   return rows.map((row) => ({
     positionId: row.position_id,
     action: row.action ?? "",
@@ -785,15 +836,42 @@ function readAttributionAuditRows(db: Database): EpochAttributionAuditRow[] {
   }));
 }
 
+function earliestAttributionTimestamp(input: {
+  readonly deployEpochs: ReadonlyArray<DeployEpochMarker>;
+  readonly configEpochs: ReadonlyArray<ConfigEpochRecord>;
+  readonly positions: ReadonlyArray<EpochAttributionPositionRow>;
+}): number | null {
+  let earliest = Number.POSITIVE_INFINITY;
+  const consider = (value: number | null): void => {
+    if (value !== null && Number.isFinite(value) && value < earliest) earliest = value;
+  };
+  for (const marker of input.deployEpochs) consider(marker.startedAtMs);
+  for (const record of input.configEpochs) consider(record.startedAtMs);
+  for (const position of input.positions) {
+    consider(position.openedAtMs);
+    consider(position.closedAtMs);
+  }
+  return Number.isFinite(earliest) ? earliest : null;
+}
+
 function readEpochAttributionRows(dbPath: string): EpochAttributionRowsInput {
   const db = openReadonlyDatabase(dbPath);
   try {
-    return {
-      deployEpochs: parseDeployEpochsFromRows(readMetadataRows(db, DEPLOY_EPOCH_METADATA_PREFIX)),
-      configEpochs: parseConfigEpochsFromRows(readMetadataRows(db, CONFIG_EPOCH_METADATA_PREFIX)),
-      positions: readAttributionPositions(db),
-      auditRows: readAttributionAuditRows(db),
-    };
+    const deployEpochs = parseDeployEpochsFromRows(
+      readMetadataRows(db, DEPLOY_EPOCH_METADATA_PREFIX),
+    );
+    const configEpochs = parseConfigEpochsFromRows(
+      readMetadataRows(db, CONFIG_EPOCH_METADATA_PREFIX),
+    );
+    const positions = readAttributionPositions(db);
+    const auditRows =
+      deployEpochs.length === 0 && configEpochs.length === 0
+        ? []
+        : readAttributionAuditRows(
+            db,
+            earliestAttributionTimestamp({ deployEpochs, configEpochs, positions }),
+          );
+    return { deployEpochs, configEpochs, positions, auditRows };
   } finally {
     db.close();
   }
@@ -826,7 +904,9 @@ function formatPct(value: number | null, digits = 1): string {
 }
 
 function formatTimestamp(ms: number | null): string {
-  return ms === null ? "open" : new Date(ms).toISOString();
+  if (ms === null) return "open";
+  if (!Number.isFinite(ms) || Math.abs(ms) > MAX_DATE_MS) return "invalid";
+  return new Date(ms).toISOString();
 }
 
 function formatValue(value: string | null): string {
