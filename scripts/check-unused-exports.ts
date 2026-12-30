@@ -105,6 +105,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "pure integer-bps tremor step kernel + window/threshold constants (Lean/Blood parity surface)",
   ],
   [
+    "engine/hot-window.ts",
+    "hot-window entry/exit predicates: the live exit code dispatches Blood decide-guards, and the pure TS exit oracle stays as a parity surface",
+  ],
+  [
     "engine/blood-trailing-tp-kernels.ts",
     "Blood-primary positive-PnL-floored trailing take-profit kernel dispatch + hard profit-floor constant (wired by the exit evaluation and risk watchdog; parity/telemetry surface)",
   ],

@@ -13,7 +13,10 @@ import { taggedExitReason } from "../exit-reason.js";
 import { isFeeDecayNormalLane, measureFeeDecayFees1h } from "../fee-decay-exit.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
 import { evaluateFeeIlExit, evaluateYieldRegressionExit } from "./decide-pool.js";
-import { evaluateYieldRegressionDecisionKernel } from "./decide-guards-kernels.js";
+import {
+  evaluateHoldBiasSuppressionKernel,
+  evaluateYieldRegressionDecisionKernel,
+} from "./decide-guards-kernels.js";
 import { evaluateLaunchFeeIlExit, evaluateLiveFeeIlExit } from "./fee-il-live-kernels.js";
 import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
 import { evaluateLiveTrailingStopExit } from "./capital-exit-kernels.js";
@@ -105,7 +108,7 @@ import {
   evaluateMakerUnwindWiring,
   makerUnwindFactsForPosition,
   type MakerUnwindWiringVerdict,
-} from "./live-rebalance-evaluation.js";
+} from "./live-maker-unwind-wiring.js";
 import { evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
 import { createLiveTaProjection } from "./live-ta-projection.js";
 import { failOpenPromise } from "../promise-seam.js";
@@ -151,7 +154,45 @@ function pruneMakerUnwindWindows(
   }
 }
 
-export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+type ExitEvaluationHelpers = Pick<
+  LivePoolFrame,
+  | "computePositionHodlUsd"
+  | "computeIlDominance"
+  | "evaluateFallenAngelExit"
+  | "evaluateTpTargetExit"
+  | "measureLaunchFees1h"
+  | "describeLaunchExitReason"
+  | "evaluateLaunchTpExit"
+  | "launchExitEvaluation"
+  | "evaluateLaunchExit"
+  | "sizeScaleInTopUp"
+  | "emitScaleInDecision"
+  | "maybeScaleInRunner"
+  | "conf1PositionExit"
+  | "maybePositionLossCapExit"
+  | "checkDeterministicExits"
+  | "checkVolumeAuthExit"
+  | "economicExitMature"
+  | "checkFeeDecayExit"
+  | "checkFeeDeathExit"
+  | "checkFeeIlExit"
+  | "checkYieldRegressionExit"
+  | "checkTrailingTpExit"
+  | "checkTrailingStopExit"
+  | "maybeScaleInRunnerForDecision"
+  | "firstEconomicExit"
+  | "decidePositionExit"
+  | "alertW15Signals"
+  | "evaluateLaunchLifecycleForPosition"
+  | "resolvePoolStateExitContext"
+  | "runPhase1ExitEvaluation"
+  | "pushHotBidSovereignExits"
+>;
+
+export function createExitEvaluationHelpers(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): ExitEvaluationHelpers {
   /**
    * Quantized exit policy for a position's lane (evolved lane volume-auth
    * threshold + the live exit config knobs). Built once per exit evaluation
@@ -1365,7 +1406,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         () => evaluateLiveFeeIlExit(context),
         () => false,
       );
-      const verdict = evaluateFeeIlExit(context, fires);
+      const holdBiasSuppressed = yield* failOpenPromise(
+        "cycle.fee-il-hold-bias-blood",
+        () => evaluateHoldBiasSuppressionKernel(context, { pool: frame.poolAddress }),
+        () => true,
+      );
+      const verdict = evaluateFeeIlExit(context, { fires, holdBiasSuppressed });
       if (!verdict.fires) return null;
       if (verdict.suppressedByHoldBias) {
         // Hold-bias: a fee/IL dip on an in-range position not yet down
@@ -1831,35 +1877,37 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
       }
     });
   }
-  frame.computePositionHodlUsd = computePositionHodlUsd;
-  frame.computeIlDominance = computeIlDominance;
-  frame.evaluateFallenAngelExit = evaluateFallenAngelExit;
-  frame.evaluateTpTargetExit = evaluateTpTargetExit;
-  frame.measureLaunchFees1h = measureLaunchFees1h;
-  frame.describeLaunchExitReason = describeLaunchExitReason;
-  frame.evaluateLaunchTpExit = evaluateLaunchTpExit;
-  frame.launchExitEvaluation = launchExitEvaluation;
-  frame.evaluateLaunchExit = evaluateLaunchExit;
-  frame.sizeScaleInTopUp = sizeScaleInTopUp;
-  frame.emitScaleInDecision = emitScaleInDecision;
-  frame.maybeScaleInRunner = maybeScaleInRunner;
-  frame.conf1PositionExit = conf1PositionExit;
-  frame.maybePositionLossCapExit = maybePositionLossCapExit;
-  frame.checkDeterministicExits = checkDeterministicExits;
-  frame.checkVolumeAuthExit = checkVolumeAuthExit;
-  frame.economicExitMature = economicExitMature;
-  frame.checkFeeDecayExit = checkFeeDecayExit;
-  frame.checkFeeDeathExit = checkFeeDeathExit;
-  frame.checkFeeIlExit = checkFeeIlExit;
-  frame.checkYieldRegressionExit = checkYieldRegressionExit;
-  frame.checkTrailingTpExit = checkTrailingTpExit;
-  frame.checkTrailingStopExit = checkTrailingStopExit;
-  frame.maybeScaleInRunnerForDecision = maybeScaleInRunnerForDecision;
-  frame.firstEconomicExit = firstEconomicExit;
-  frame.decidePositionExit = decidePositionExit;
-  frame.alertW15Signals = alertW15Signals;
-  frame.evaluateLaunchLifecycleForPosition = evaluateLaunchLifecycleForPosition;
-  frame.resolvePoolStateExitContext = resolvePoolStateExitContext;
-  frame.runPhase1ExitEvaluation = runPhase1ExitEvaluation;
-  frame.pushHotBidSovereignExits = pushHotBidSovereignExits;
+  return {
+    computePositionHodlUsd,
+    computeIlDominance,
+    evaluateFallenAngelExit,
+    evaluateTpTargetExit,
+    measureLaunchFees1h,
+    describeLaunchExitReason,
+    evaluateLaunchTpExit,
+    launchExitEvaluation,
+    evaluateLaunchExit,
+    sizeScaleInTopUp,
+    emitScaleInDecision,
+    maybeScaleInRunner,
+    conf1PositionExit,
+    maybePositionLossCapExit,
+    checkDeterministicExits,
+    checkVolumeAuthExit,
+    economicExitMature,
+    checkFeeDecayExit,
+    checkFeeDeathExit,
+    checkFeeIlExit,
+    checkYieldRegressionExit,
+    checkTrailingTpExit,
+    checkTrailingStopExit,
+    maybeScaleInRunnerForDecision,
+    firstEconomicExit,
+    decidePositionExit,
+    alertW15Signals,
+    evaluateLaunchLifecycleForPosition,
+    resolvePoolStateExitContext,
+    runPhase1ExitEvaluation,
+    pushHotBidSovereignExits,
+  };
 }

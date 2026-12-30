@@ -3664,3 +3664,45 @@ Parity: `scripts/blood/gen-analytics-fixtures.ts` +
 `oracle-primary-kernels.ts` test shim handler `oracle-analytics.ts`).
 `bench/blood-analytics-primary.test.ts` covers the dispatch, fail-safe and
 out-of-domain paths; `native/blood/kernel_tests.blood` pins the boundaries.
+
+## Phase 4 batch 29 — wire remaining `decide-guards` subkernels
+
+Completed the live wiring of the `decide-guards` family (`native/blood/decide_guard_kernels.blood`)
+started in batch 28. Every subkernel is now either live-primary or explicitly listed
+as a TS-only parity/replay oracle:
+
+- **`hold_bias` — live-primary** for `[fee-il]` EXIT suppression:
+  `evaluateHoldBiasSuppressionKernel` (`engine/cycle/decide-guards-kernels.ts`) is
+  dispatched in `checkFeeIlExit`, and `evaluateFeeIlExit` consumes the required
+  kernel decision. Fail SAFE: an unavailable kernel suppresses the economic EXIT
+  rather than fabricating one.
+- **`trailing_confirm_fires` — live-primary** for the trailing-stop EXIT:
+  `trailingConfirmFiresKernel` is dispatched in `evaluateLiveTrailingStopExit`
+  after the breach counter transition, and `evaluateTrailingStopExit` consumes the
+  required confirm decision. Fail SAFE: an unavailable kernel never confirms a
+  trailing EXIT.
+- **`hot_window` — live-primary** for the hot-window exit code:
+  `hotWindowExitCodeKernel` is dispatched in `hotWindowPositionExit`
+  (`engine/cycle/live-pool-support.ts`) and returns the ordered halt > oor >
+  timebox code. Fail SAFE: an unavailable kernel yields no EXIT. The below-market
+  SOL bid geometric OOR/runaway predicate stays in TS (`evaluateHotWindowSolBidExit`).
+- **`yield_regression` and `trailing_breach_next`** remain live-primary from
+  batch 28.
+- **TS-only (explicit reasons):**
+  - `loss_cap` — live loss-cap EXIT already dispatches Blood `exit-ta-guards`
+    `loss_magnitude` over the float-USD projection (`evaluateLossMagnitudeKernel`);
+    the micro-USD decide-guards kernel pins the offline quantized replay mirror.
+  - `il_dominance` — live IL dominance uses the float HODL/PnL projection
+    (`isIlDominant` in `engine/cycle/launch-helpers.ts`); the micro/ppm kernel is
+    the replay mirror only.
+  - `exit_ladder` — live exit precedence is the imperative early-return gate
+    chain in `live-exit-evaluation.ts`; the ordered code/confidence ladder is
+    replay-only.
+  - `pre_candidate_reject` — live ENTER precedence is the sequenced
+    side-effecting gate chain in `live-entry-gates.ts`; the combined code is
+    replay-only.
+
+The frozen replay guards in `ops/backtest/replay/decide-guards.ts` stay the parity
+oracle; the replay `decide-pool.ts` now passes their frozen hold-bias and confirm
+verdicts explicitly into the shared gates. `bench/blood-decide-guards-primary.test.ts`
+adds an oracle-parity and fail-safe regression test for each switched call site.

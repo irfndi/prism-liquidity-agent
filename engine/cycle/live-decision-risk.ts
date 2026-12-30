@@ -224,7 +224,20 @@ function resolveDecisionRiskResult(
   });
 }
 
-export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+type DecisionRiskHelpers = Pick<
+  LivePoolFrame,
+  | "resolveQueuedProposal"
+  | "applyDecisionProposal"
+  | "checkSupervisedHold"
+  | "applyCopySignalBoostStep"
+  | "evaluateDecisionRisk"
+  | "prepareEnterExecution"
+>;
+
+export function createDecisionRiskHelpers(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): DecisionRiskHelpers {
   // Supervised proposal resolve: latest approved DB-queue proposal for
   // this pool (autonomous mode never consults proposals).
   function resolveQueuedProposal(now: number): Effect.Effect<AgentProposal | null, never> {
@@ -1773,10 +1786,12 @@ export function installDecisionRiskHelpers(rt: LiveProgramRuntime, frame: LivePo
       return { done: false };
     });
   }
-  frame.resolveQueuedProposal = resolveQueuedProposal;
-  frame.applyDecisionProposal = applyDecisionProposal;
-  frame.checkSupervisedHold = checkSupervisedHold;
-  frame.applyCopySignalBoostStep = applyCopySignalBoostStep;
-  frame.evaluateDecisionRisk = evaluateDecisionRisk;
-  frame.prepareEnterExecution = prepareEnterExecution;
+  return {
+    resolveQueuedProposal,
+    applyDecisionProposal,
+    checkSupervisedHold,
+    applyCopySignalBoostStep,
+    evaluateDecisionRisk,
+    prepareEnterExecution,
+  };
 }
