@@ -6557,6 +6557,8 @@ test "scoring System One observed label threshold pins" {
         fees_known: true, fees_nano: 250_000_000,
     })
     assert scoring_kernels.spike_label(spike_true) == 1
+}
+
 test "TA fixed-point support, ATH proximity, policy, dip and profit-lock pins" {
     let state = exit_ta_guard_kernels.ta_fib_support_state(
         30_000_000, 10_000_000, 20_000_000, false,

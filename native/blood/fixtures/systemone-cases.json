@@ -655,6 +655,26 @@
       "expected_win_rate_nonnegative": true,
       "expected_profit_factor_lift": false,
       "expected_expectancy_lift": false
+    },
+    {
+      "name": "profit-factor-wide-product",
+      "high_pnls": [
+        4000000000,
+        -1000000000
+      ],
+      "low_pnls": [
+        2000000000,
+        -3000000000
+      ],
+      "expected_high_count": 2,
+      "expected_low_count": 2,
+      "expected_both_present": true,
+      "expected_positive_high_net_pnl": true,
+      "expected_positive_high_avg_pnl": true,
+      "expected_avg_pnl_lift": true,
+      "expected_win_rate_nonnegative": true,
+      "expected_profit_factor_lift": true,
+      "expected_expectancy_lift": true
     }
   ],
   "stress_halve": [

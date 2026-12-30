@@ -38,7 +38,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 49 kernel families (47 Blood primary, 2 fixture-covered unwired: `scoring`, `range-stats`), 14 frame families, 63 subcommands (+ `serve`), 363 named Blood tests, 18,523 fixture rows. The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
+**Current measured totals:** 49 kernel families (47 Blood primary, 2 fixture-covered unwired: `scoring`, `range-stats`), 14 frame families, 63 subcommands (+ `serve`), 363 named Blood tests, 18,524 fixture rows. The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
 
 **Blood-primary kernel families (47, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -3612,6 +3612,6 @@ switch in this slice):
   `range_stats_advance` to add elapsed on out-of-range observations flipped the
   `in0` advance rows; mutating `systemone_drain_label`'s strict collapse
   boundary to inclusive flipped `drain_4_n3` (1 mismatch).
-- After W25 (with the `scoring` and `decide-guards` slices merged): **18,523 fixture rows across 49 kernel
+- After W25 (with the `scoring` and `decide-guards` slices merged): **18,524 fixture rows across 49 kernel
   families** (plus the 14 frame families); `blood test` 363 tests pass, `blood lint`
   clean, `verify:blood` green.

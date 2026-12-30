@@ -135,6 +135,36 @@ fn cohort_summary(pnls: [i64]) -> CohortSummary {
     }
 }
 
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+/// Full 64×64 -> 128-bit product from four 32-bit limb products.
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+fn wide_less(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo < right.lo)
+}
+
 fn cohort_pf_gt(h: CohortSummary, l: CohortSummary) -> bool {
     let h_inf = h.gross_losses == 0 && h.gross_wins > 0
     let l_inf = l.gross_losses == 0 && l.gross_wins > 0
@@ -149,7 +179,10 @@ fn cohort_pf_gt(h: CohortSummary, l: CohortSummary) -> bool {
     } else if l.gross_losses == 0 {
         h.gross_wins > 0
     } else {
-        h.gross_wins * l.gross_losses > l.gross_wins * h.gross_losses
+        wide_less(
+            mul_wide(l.gross_wins.to_u64(), h.gross_losses.to_u64()),
+            mul_wide(h.gross_wins.to_u64(), l.gross_losses.to_u64()),
+        )
     }
 }
 
@@ -168,7 +201,7 @@ pub struct CohortFlags {
 
 /// Expectancy-lift flags over micro-USD PnL vectors (`computeCohort` +
 /// `pfComparable` + the `buildSystemOneReport` promotion checks), exact
-/// rational cross-multiplications.
+/// rational cross-multiplications (64×64 → 128-bit product compare).
 pub fn systemone_cohort_pair(high: [i64], low: [i64]) -> CohortFlags {
     let h = cohort_summary(high)
     let l = cohort_summary(low)

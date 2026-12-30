@@ -2130,7 +2130,7 @@ private def runKernel : String → List String → Option String
       let known ← parseBool c
       return toString (ta_ath_bidask_proximity current ath known)
   -- Range-stats integer counters.
-  | "range_stats_advance", [a, b, c, d, e, f, g] => do
+  | "range_stats_advance", [a, b, c, d, e, f] => do
       let hasPrev ← parseBool a
       let prevIn ← parseNat b
       let prevTracked ← parseNat c

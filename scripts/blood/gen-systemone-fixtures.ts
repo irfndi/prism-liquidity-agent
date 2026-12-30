@@ -322,6 +322,7 @@ const cohortInputs: ReadonlyArray<{
   { name: "winrate-tie", high: [1, -1], low: [2, -2] },
   { name: "winrate-negative", high: [1, -1, -1], low: [-1, -1, 3] },
   { name: "low-profit-factor-worse", high: [1, -1], low: [2, -0.5] },
+  { name: "profit-factor-wide-product", high: [4000, -1000], low: [2000, -3000] },
 ];
 const cohort = cohortInputs.map((c) => {
   const flags = evaluateSystemOneExpectancyLift(c.high, c.low);
