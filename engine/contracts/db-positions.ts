@@ -532,6 +532,11 @@ export interface DbPositionsApi {
        *  static instead of claiming no sample exists. */
       readonly unpricedEntryOverheads: number;
       readonly unpricedPrepFees: number;
+      /** T1-12: confirmed exit swap-shortfall fractions over recent settled
+       *  EXIT receipts (receipt actuals only). Optional so legacy mocks stay
+       *  valid; absent means no receipt sample. */
+      readonly swapShortfallPctSamples?: readonly number[];
+      readonly unpricedSwapShortfalls?: number;
     },
     Error
   >;

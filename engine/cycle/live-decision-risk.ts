@@ -11,7 +11,7 @@ import { resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
 import { activeDepthCapUsdKernel } from "../blood-policy-gates.js";
 import { hasNativeSolLeg } from "../entry-sol-budget.js";
 import {} from "../fee-capture.js";
-import {} from "../config/derived-policy.js";
+import { deriveActiveBandDepthFloorUsd } from "../config/derived-policy.js";
 import {} from "../paper-ledger.js";
 import { evaluatePaperValidation } from "../risk-service.js";
 import {} from "../sol-bid-research.js";
@@ -794,6 +794,7 @@ export function createDecisionRiskHelpers(
         | null,
         never
       > {
+        // oxlint-disable-next-line complexity -- active-band floor + depth-cap skip branches.
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return null;
           const sizeUsd = decision.positionSizeUsd;
@@ -811,6 +812,49 @@ export function createDecisionRiskHelpers(
             planResult.plan.upperBinId,
           );
           if (depthUsd === null) return null;
+          // T1-15 dynamic active-band depth floor: the minimum measured depth
+          // the derived ticket needs at the configured share fraction. Scales
+          // with the ticket size (equity $100 → $300 → $1,000+); Tier 0 only,
+          // and an unmeasured depth already returned above (fail-open).
+          if (rt.config.tier0Active === true) {
+            const requiredDepth = deriveActiveBandDepthFloorUsd({
+              ticketSizeUsd: sizeUsd,
+              depthShareFraction: fraction,
+            });
+            if (requiredDepth.binding === "derived" && depthUsd < requiredDepth.value) {
+              const reason = `[active-depth-floor] measured active-band depth $${depthUsd.toFixed(2)} below the derived floor $${requiredDepth.value.toFixed(2)} for a $${sizeUsd.toFixed(2)} ticket (${requiredDepth.rule}: ${requiredDepth.detail}) — ENTER skipped (capacity-style; ticket not raised)`;
+              yield* rt.audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId: frame.cycleId,
+                  poolAddress: frame.poolAddress,
+                  action: "ENTER",
+                  confidence: decision.confidence,
+                  reasoning: reason,
+                  metrics: frame.metrics,
+                  riskResult: { approved: false, reason },
+                  executed: false,
+                  paperTrading: rt.config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* rt.memory
+                .upsert({
+                  category: "warning",
+                  content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+                  poolAddress: frame.poolAddress,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              yield* finalizeAppliedProposalOrBlock(
+                rt.db,
+                unconsumedBlockedProposalSet(rt),
+                appliedQueuedProposalId,
+                false,
+                decision.action,
+              );
+              frame.finalDecisions.push(decision);
+              return { done: true };
+            }
+          }
           const capUsd = yield* failOpenPromise(
             "cycle.active-depth-cap-blood",
             () => activeDepthCapUsdKernel(depthUsd, fraction),

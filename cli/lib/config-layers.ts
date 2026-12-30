@@ -57,29 +57,42 @@ import {
 } from "../../engine/config/cycle-units.js";
 import { inspectConfigVersion } from "../../engine/config/version-status.js";
 import {
-  deriveLadderSlots,
-  deriveMinEntrySizePct,
-  LADDER_SLOTS_FORMULA,
-  LADDER_SLOTS_RULE,
-  MIN_TICKET_PCT_FORMULA,
-  MIN_TICKET_PCT_RULE,
-  ROUND_TRIP_THRESHOLDS_FORMULA,
-  ROUND_TRIP_THRESHOLDS_RULE,
-  LANE_TVL_FLOOR_FORMULA,
-  LANE_TVL_FLOOR_RULE,
-  SCAN_TOPOLOGY_FORMULA,
-  SCAN_TOPOLOGY_RULE,
   deriveLaneMinTvlUsd,
   deriveLossStops,
-  LOSS_ENVELOPE_FORMULA,
-  LOSS_ENVELOPE_RULE,
-  type LossStopDerivation,
   deriveMarketScanTopK,
+  deriveMinEntrySizePct,
   derivePositionSizeEstimateUsd,
+  deriveReceiptSwapCostPct,
   deriveRoundTripThresholds,
   deriveScanCycleBudgetMs,
   deriveUniversePageSize,
+  deriveLadderSlots,
+  LADDER_SLOTS_FORMULA,
+  LADDER_SLOTS_RULE,
+  LANE_TVL_FLOOR_FORMULA,
+  LANE_TVL_FLOOR_RULE,
+  LOSS_ENVELOPE_FORMULA,
+  LOSS_ENVELOPE_RULE,
+  MIN_TICKET_PCT_FORMULA,
+  MIN_TICKET_PCT_RULE,
+  RECEIPT_SWAP_COST_FORMULA,
+  RECEIPT_SWAP_COST_SAMPLE_LIMIT,
+  ROUND_TRIP_THRESHOLDS_FORMULA,
+  ROUND_TRIP_THRESHOLDS_RULE,
+  SCAN_TOPOLOGY_FORMULA,
+  SCAN_TOPOLOGY_RULE,
+  SOL_RESERVES_FORMULA,
+  SOL_RESERVES_RULE,
+  TIER1_SWAP_COST_BOUNDS,
+  TIER1_SWAP_COST_KEYS,
+  type LossStopDerivation,
 } from "../../engine/config/derived-policy.js";
+import {
+  DEFAULT_SOL_COST_SAMPLE_LIMIT,
+  readSettledSwapShortfallSamplesSync,
+  readSolCostSamplesSync,
+} from "../../engine/config/derived-samples.js";
+import { deriveSolReserves } from "../../engine/derived-money-path.js";
 
 export const FALLEN_ANGEL_PREREQ_MESSAGE =
   "FALLEN_ANGEL_ENABLED has no effect until ENABLE_POOL_DISCOVERY=true (paper) or AUTONOMOUS_TOKEN_MODE!=off";
@@ -712,6 +725,107 @@ function derivedLossStopsFor(key: string, layers: ConfigLayerMaps): DerivedCycle
   };
 }
 
+function tier0LayerActive(layers: ConfigLayerMaps): boolean {
+  return (layers.prismToml?.size ?? 0) > 0 || (layers.preset?.size ?? 0) > 0;
+}
+
+/** Read-only DB path for the measured Tier 1 sample readers (config show is
+ *  display-only and never writes; a missing/unreadable DB yields no samples). */
+function resolvedDbPathForLayers(layers: ConfigLayerMaps): string {
+  const raw = resolveConfigKeySource("SQLITE_DB_PATH", layers).value;
+  return raw !== null && raw.trim() !== "" ? raw.trim() : getPrismDbPath();
+}
+
+/**
+ * Tier 1 T1-12: elastic swap-cost assumptions derive from the rolling median
+ * confirmed swap shortfall in recent settled receipts when Tier 0 is active
+ * and no layer pinned the key. Explicit values return null so their source is
+ * reported instead.
+ */
+const TIER1_SWAP_COST_BOUNDS_BY_KEY = new Map<
+  string,
+  (typeof TIER1_SWAP_COST_BOUNDS)[keyof typeof TIER1_SWAP_COST_BOUNDS]
+>(TIER1_SWAP_COST_KEYS.map((key) => [key, TIER1_SWAP_COST_BOUNDS[key]]));
+
+function derivedReceiptSwapCostFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  const bounds = TIER1_SWAP_COST_BOUNDS_BY_KEY.get(key);
+  if (bounds === undefined) return null;
+  if (!tier0LayerActive(layers)) return null;
+  if (normalizedLayerValue(key, resolveConfigKeySource(key, layers).value) !== null) return null;
+  const samples = readSettledSwapShortfallSamplesSync(
+    resolvedDbPathForLayers(layers),
+    RECEIPT_SWAP_COST_SAMPLE_LIMIT,
+  );
+  const derived = deriveReceiptSwapCostPct({
+    shortfallPctSamples: samples.shortfallPctSamples,
+    ...bounds,
+  });
+  return {
+    display: String(derived.value),
+    derivation: {
+      rule: derived.rule,
+      formula: RECEIPT_SWAP_COST_FORMULA,
+      inputs: {
+        sampleCount: derived.sampleCount,
+        medianShortfallPct: derived.medianShortfallPct ?? "unknown",
+        minPct: derived.minPct,
+        maxPct: derived.maxPct,
+        binding: derived.binding,
+        detail: derived.detail,
+      },
+      fallback: derived.binding !== "derived",
+    },
+  };
+}
+
+const SOL_RESERVE_KEYS: ReadonlySet<string> = new Set([
+  "SOL_MIN_ENTRY_LAMPORTS",
+  "SOL_GAS_RESERVE_LAMPORTS",
+]);
+
+/**
+ * Tier 1 T1-16: the SOL lamport reserves derive from measured entry overheads
+ * and prep-tx fees when Tier 0 is active and no layer pinned the key. The
+ * static literal stays the fallback; explicit values return null.
+ */
+function derivedSolReservesFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  if (!SOL_RESERVE_KEYS.has(key)) return null;
+  if (!tier0LayerActive(layers)) return null;
+  if (normalizedLayerValue(key, resolveConfigKeySource(key, layers).value) !== null) return null;
+  const samples = readSolCostSamplesSync(
+    resolvedDbPathForLayers(layers),
+    DEFAULT_SOL_COST_SAMPLE_LIMIT,
+  );
+  const configuredMinEntryLamports =
+    rawLayerNumber(resolveConfigKeySource("SOL_MIN_ENTRY_LAMPORTS", layers).value) ?? 180_000_000;
+  const configuredGasReserveLamports =
+    rawLayerNumber(resolveConfigKeySource("SOL_GAS_RESERVE_LAMPORTS", layers).value) ?? 20_000_000;
+  const reserves = deriveSolReserves({
+    entryOverheadLamportsSamples: samples.entryOverheadsLamports,
+    prepTxFeeLamportsSamples: samples.prepTxFeeLamports,
+    configuredMinEntryLamports,
+    configuredGasReserveLamports,
+    unpricedEntryOverheadCount: samples.unpricedEntryOverheads,
+    unpricedPrepFeeCount: samples.unpricedPrepFees,
+  });
+  const derived = key === "SOL_MIN_ENTRY_LAMPORTS" ? reserves.minEntry : reserves.gasReserve;
+  return {
+    display: String(derived.value),
+    derivation: {
+      rule: SOL_RESERVES_RULE,
+      formula: SOL_RESERVES_FORMULA,
+      inputs: {
+        entrySampleCount: samples.entryOverheadsLamports.length,
+        prepFeeSampleCount: samples.prepTxFeeLamports.length,
+        value: derived.value,
+        binding: derived.binding,
+        detail: derived.detail,
+      },
+      fallback: derived.binding !== "derived",
+    },
+  };
+}
+
 async function derivedValueFor(
   key: string,
   layers: ConfigLayerMaps,
@@ -723,7 +837,9 @@ async function derivedValueFor(
     derivedLossStopsFor(key, layers) ??
     derivedRoundTripThresholdFor(key, layers) ??
     derivedLaneTvlFloorFor(key, layers) ??
-    derivedScanTopologyFor(key, layers)
+    derivedScanTopologyFor(key, layers) ??
+    derivedReceiptSwapCostFor(key, layers) ??
+    derivedSolReservesFor(key, layers)
   );
 }
 
@@ -885,6 +1001,9 @@ export async function buildShowRows(
   // T1-2 min-ticket percentage floor is derived when Tier 0 is active.
   if ((built.prismToml?.size ?? 0) > 0 || (built.preset?.size ?? 0) > 0) {
     universe.add("MIN_ENTRY_SIZE_PCT");
+    for (const key of TIER1_SWAP_COST_KEYS) universe.add(key);
+    universe.add("SOL_MIN_ENTRY_LAMPORTS");
+    universe.add("SOL_GAS_RESERVE_LAMPORTS");
   }
   // T1-11 loss stops derive from the operator envelope MAX_LOSS_PCT.
   if (rawLayerNumber(resolveConfigKeySource("MAX_LOSS_PCT", layers).value) !== null) {

@@ -569,4 +569,16 @@ export interface AppConfigStrategy {
    *  mode is concentrated in nature; the standard MAX_OPEN_POSITIONS cap still
    *  applies on top of this. */
   readonly fallenAngelMaxPositions?: number;
+  /** True when a Tier 0 `prism.toml` (or preset) is active for this load. Set
+   *  only when true so legacy configs stay byte-identical; gates the measured
+   *  Tier 1 runtime derivations (T1-13/T1-14/T1-15). */
+  readonly tier0Active?: boolean;
+  /** Operator `risk.max_loss_pct` envelope when explicitly set (T1-11/T1-14). */
+  readonly maxLossPct?: number;
+  /** True when `TRAILING_STOP_PCT` was pinned in an explicit layer — an
+   *  explicit operator override always wins over T1-14. */
+  readonly trailingStopPctExplicit?: boolean;
+  /** True when `EXIT_IMPACT_MAX_PCT` was pinned in an explicit layer — an
+   *  explicit operator override always wins over T1-13. */
+  readonly exitImpactMaxPctExplicit?: boolean;
 }

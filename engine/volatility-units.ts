@@ -47,6 +47,20 @@ function stddevBinsToMilliBins(stddevBins: number): number | null {
   return Math.round(stddevBins * VOLATILITY_STDDEV_MILLI_SCALE);
 }
 
+/**
+ * Synchronous linear price-bps projection (`stddevBins × binStep`) for
+ * derivation inputs that cannot await the Blood kernel (e.g. the T1-14
+ * volatility-scaled trailing stop built in the synchronous exit-policy
+ * builder). The EXIT gate itself still compares through the kernel; this
+ * projection matches its milli-bin quantization. Null when unknown/invalid.
+ */
+export function priceBpsFromStddevBins(stddevBins: number, binStep: number): number | null {
+  if (!Number.isFinite(binStep) || binStep <= 0) return null;
+  const milliBins = stddevBinsToMilliBins(stddevBins);
+  if (milliBins === null) return null;
+  return (milliBins * Math.round(binStep)) / VOLATILITY_STDDEV_MILLI_SCALE;
+}
+
 /** Normalized price volatility in basis points, or null when unknown.
  *  Float projection over the Blood `volatility_price_bps_milli` kernel. */
 export async function binVolatilityPriceBps(

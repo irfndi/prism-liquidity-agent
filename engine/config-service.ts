@@ -98,10 +98,16 @@ import {
   deriveLaneMinTvlUsd,
   deriveMarketScanTopK,
   derivePositionSizeEstimateUsd,
+  deriveReceiptSwapCostPct,
   deriveRoundTripThresholds,
   deriveScanCycleBudgetMs,
   deriveUniversePageSize,
+  RECEIPT_SWAP_COST_SAMPLE_LIMIT,
+  TIER1_SWAP_COST_BOUNDS,
+  TIER1_SWAP_COST_KEYS,
+  type Tier1SwapCostKey,
 } from "./config/derived-policy.js";
+import { readSettledSwapShortfallSamplesSync } from "./config/derived-samples.js";
 import { TIER0_ACTIVE_ENV } from "./config/prism-toml.js";
 import { enforcePaperOnlyStartupGuard } from "./config/paper-only-guard.js";
 
@@ -803,6 +809,7 @@ export function applyCapitalTierDefaults(
 function applyTier1DerivedDefaults(
   cfg: AppConfig,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  isTest = false,
 ): AppConfig {
   let next = cfg;
   if (cfg.ladderEnabled === true) {
@@ -829,6 +836,39 @@ function applyTier1DerivedDefaults(
   if (env[TIER0_ACTIVE_ENV] === "1") {
     next = applyRoundTripThresholdDefaults(next, env);
     next = applyTier1FloorAndTopologyDefaults(next, env);
+    next = applyTier1SwapCostDefaults(next, env, isTest);
+  }
+  return next;
+}
+
+/** T1-12: derive unset swap-cost assumptions from the rolling median confirmed
+ *  swap shortfall in recent settled receipts; an explicit pin always wins and
+ *  fewer samples than the minimum keep the documented static fallback. */
+function applyTier1SwapCostDefaults(
+  cfg: AppConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  isTest: boolean,
+): AppConfig {
+  if (isTest) return cfg;
+  const samples = readSettledSwapShortfallSamplesSync(
+    cfg.sqliteDbPath,
+    RECEIPT_SWAP_COST_SAMPLE_LIMIT,
+  ).shortfallPctSamples;
+  let next = cfg;
+  const fields: Readonly<Record<Tier1SwapCostKey, keyof AppConfig>> = {
+    RUNNER_SWAP_COST_PCT: "runnerSwapCostPct",
+    CAPITAL_PREP_SLIPPAGE_PCT: "capitalPrepSlippagePct",
+    SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT: "solBidResearchExitSwapCostPct",
+  };
+  for (const key of TIER1_SWAP_COST_KEYS) {
+    if (!envValueUnset(key, env)) continue;
+    const bounds = TIER1_SWAP_COST_BOUNDS[key];
+    const derived = deriveReceiptSwapCostPct({
+      shortfallPctSamples: samples,
+      ...bounds,
+    });
+    if (derived.binding !== "derived") continue;
+    next = { ...next, [fields[key]]: derived.value };
   }
   return next;
 }
@@ -1035,11 +1075,16 @@ const loadConfig = Effect.gen(function* () {
   // leaves the env/defaults untouched. Skipped entirely in test mode so the
   // suite stays deterministic and DB-free. See engine/db-config.ts.
   const withDb = applyDbOverridesIfPresent(
-    applyTier1DerivedDefaults(applyCapitalTierDefaults(cfg, env), env),
+    applyTier1DerivedDefaults(applyCapitalTierDefaults(cfg, env), env, isTest),
     isTest,
     env,
   );
-  const resolved = clampEntryVolumeAuthFloor(withDb.config);
+  const resolvedBase = clampEntryVolumeAuthFloor(withDb.config);
+  // Tier 0 presence is a runtime marker for the measured Tier 1 derivations
+  // (T1-13/T1-14/T1-15); only attached when true so legacy profiles stay
+  // byte-identical.
+  const resolved: AppConfig =
+    env[TIER0_ACTIVE_ENV] === "1" ? { ...resolvedBase, tier0Active: true } : resolvedBase;
   // Fail-closed paper-only guard: an armed paper-only Tier 2 switch supplied
   // by config.toml/.env/process env/DB on a live box is disabled before the
   // engine sees it, with a structured warning for every key.

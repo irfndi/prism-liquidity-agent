@@ -526,6 +526,111 @@ The 52 keys governed by these rules are listed in §5.2.
   layer is present). The volatility EXIT threshold remains the separate
   `VOLATILITY_EXIT_PRICE_BPS` (T1/Phase 2) knob.
 
+### T1-12 — Measured receipt-shortfall swap costs
+
+- **Governs**: `RUNNER_SWAP_COST_PCT`, `CAPITAL_PREP_SLIPPAGE_PCT`,
+  `SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT`
+- **Formula**:
+
+  ```
+  swapCostPct = clamp(median(confirmed swap shortfall fraction
+                             over recent settled receipts), minPct, maxPct)
+  ```
+
+  Bounds (`minPct`, `maxPct`): `RUNNER_SWAP_COST_PCT` and
+  `CAPITAL_PREP_SLIPPAGE_PCT` `[0.005, 0.05]`,
+  `SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT` `[0.03, 0.25]`. Samples are receipt
+  ACTUALS only (`actualSwapCostUsd / depositedUsd` or the recorded actual
+  shortfall bps aliases on settled EXIT metadata; modeled shortfalls never
+  count).
+- **Reads**: recent settled EXIT receipts in the local ledger (rolling window,
+  `RECEIPT_SWAP_COST_SAMPLE_LIMIT`).
+- **Fallback**: fewer than `RECEIPT_SWAP_COST_MIN_SAMPLES` (3) usable samples
+  → the documented static constant (never a fabricated 0); an explicit
+  override in any layer always wins.
+- **Implemented** (`deriveReceiptSwapCostPct`; applied by
+  `applyTier1SwapCostDefaults` only while Tier 0 is active; `prism config
+  show` reports `T1-12` provenance with sample count/median/bounds, and the
+  per-cycle `[derived-money]` audit row carries the T1-12 swap-cost line).
+
+### T1-13 — Expected-fee-capture `EXIT_IMPACT_MAX_PCT`
+
+- **Governs**: `EXIT_IMPACT_MAX_PCT`
+- **Formula**:
+
+  ```
+  exitImpactMaxPct = clamp(expectedRemainingHoldFeeCapturePct, 0.01, 0.10)
+  ```
+
+  `expectedRemainingHoldFeeCapturePct` is the pool's Data-API-measured fee APR
+  (`feesMeasuredOf`) over the configured expected-profit holding horizon.
+- **Reads**: measured pool fees only (secondary/modeled/heuristic fees are
+  unmeasured and never enter).
+- **Fallback**: unmeasured pool fees → the configured/default static
+  `EXIT_IMPACT_MAX_PCT` (0.05); an explicit `EXIT_IMPACT_MAX_PCT` always wins.
+- **Implemented** (`deriveExitImpactMaxPct`; wired in the exit-impact probe
+  gate for Tier 0 profiles, with the derivation named in the decision
+  reasoning/audit row).
+
+### T1-14 — Volatility-scaled trailing stop
+
+- **Governs**: effective trailing stop (extends T1-11 `TRAILING_STOP_PCT`)
+- **Formula**:
+
+  ```
+  base            = max_loss_pct × 2/3
+  trailingStopPct = clamp(base × (volatilityPriceBps / volatilityExitPriceBps),
+                          minFloorPct, max_loss_pct)
+  ```
+
+  `volatilityPriceBps = activeBinStddevBins × binStep` (the same linear
+  conversion as the Phase 2 price-bps volatility kernel, projected
+  synchronously for the exit-policy builder); `minFloorPct` defaults to `0.02`.
+- **Reads**: Tier 0 `risk.max_loss_pct`; measured pool volatility and
+  `VOLATILITY_EXIT_PRICE_BPS` as the reference.
+- **Fallback**: unknown pool volatility → static `2/3 × max_loss_pct`; no
+  envelope → the loaded trailing stop; explicit `TRAILING_STOP_PCT` always
+  wins.
+- **Implemented** (`deriveVolatilityScaledTrailingStopPct`; applied in the
+  live exit-policy builder for Tier 0 profiles only).
+
+### T1-15 — Dynamic active-band depth floor
+
+- **Governs**: measured active-band depth floor on ENTER (extends #875's depth
+  share cap)
+- **Formula**:
+
+  ```
+  requiredDepthUsd = max(staticFloorUsd, ticketSizeUsd / depthShareFraction)
+  ```
+
+  `staticFloorUsd` is the documented `ACTIVE_BAND_DEPTH_FLOOR_STATIC_USD`
+  ($50) fallback; the derived ticket scales the floor automatically (equity
+  $100 → $300 → $1,000+).
+- **Reads**: derived ENTER ticket size, configured
+  `ENTRY_SIZE_ACTIVE_BIN_DEPTH_FRACTION`, measured range-band depth.
+- **Fallback**: unknown ticket/fraction → static floor; unmeasured depth →
+  no floor (unchanged fail-open) and the existing depth share cap still runs.
+- **Implemented** (`deriveActiveBandDepthFloorUsd`; applied in the shared
+  ENTER execution tail for Tier 0 profiles, skipped with an audited
+  `[active-depth-floor]` capacity-style row when measured depth is below the
+  floor).
+
+### T1-16 — Derived SOL lamport reserves
+
+- **Governs**: `SOL_MIN_ENTRY_LAMPORTS`, `SOL_GAS_RESERVE_LAMPORTS`
+- **Formula**: the existing `deriveSolReserves` identity in
+  `engine/derived-money-path.ts` — median measured entry overhead lamports
+  (static floor) and median measured prep-tx fee lamports × transaction count
+  (static fallback), priced at the SOL price recorded with each sample.
+- **Reads**: measured entry overheads (`positions.entry_overhead_usd`) and prep
+  receipts (`prepReceipts[].feeUsd`).
+- **Fallback**: no priced sample → the static lamport constants; explicit
+  `SOL_*_LAMPORTS` overrides always win.
+- **Implemented** (`prism config show` reports `T1-16` provenance from the
+  same sample reader used at runtime; the per-cycle `[derived-money]` audit
+  row reports the derived entry/gas reserves).
+
 ## 4. Tier 2 — research flags (hidden, paper-only by default)
 
 Tier 2 is every knob that expresses an **experiment** rather than an
