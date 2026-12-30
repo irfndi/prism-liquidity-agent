@@ -1,0 +1,182 @@
+// Read-only SQLite ledger parity prototype ("ledger-parity" family).
+//
+// Opens a COPY of a Prism ledger database with bsqlite (read-only) and emits
+// the same aggregate documents as the TypeScript ledger queries:
+//   - closed positions with realized PnL (getRealizedPnlTotal /
+//     getClosedRealizedTotals shapes, plus a win/loss split),
+//   - settlement job status counts,
+//   - event/audit drift (closed positions vs EXIT event and EXIT audit row,
+//     exercising json_extract over position_events.metadata),
+//   - fee-conversion pending status counts and due-job count.
+//
+// No caller switch and no writes: this is the schema/read-capability probe for
+// a possible ledger move to Blood. The TS oracle is
+// "scripts/blood/oracle-ledger-parity.ts"; the fixture is
+// "bench/fixtures/ledger-parity-fixture.sqlite", generated from the real
+// migrations by "scripts/blood/gen-ledger-parity-fixture.ts".
+namespace ledger_parity
+
+@derive(std.Json)
+pub struct ClosedRealized {
+    pub closed_positions: i64,
+    pub priced_usd_positions: i64,
+    pub realized_pnl_usd_micro: i64,
+    pub wins_usd_micro: i64,
+    pub losses_usd_micro: i64,
+    pub priced_sol_positions: i64,
+    pub realized_pnl_sol_micro: i64,
+}
+
+@derive(std.Json)
+pub struct StatusCount {
+    pub status: str,
+    pub n: i64,
+}
+
+@derive(std.Json)
+pub struct EventAuditDrift {
+    pub closed_positions: i64,
+    pub missing_exit_event: i64,
+    pub missing_exit_audit: i64,
+    pub exit_without_modeled_costs: i64,
+    pub exit_with_gross_withdrawn: i64,
+}
+
+@derive(std.Json)
+pub struct FeeStatusCount {
+    pub status: str,
+    pub n: i64,
+    pub estimated_usd_micro: i64,
+    pub oldest_created_at: i64,
+}
+
+@derive(std.Json)
+pub struct FeeConversion {
+    pub by_status: Vec<FeeStatusCount>,
+    pub due_count: i64,
+}
+
+@derive(std.Json)
+pub struct LedgerDoc {
+    pub closed_realized: ClosedRealized,
+    pub settlement_status: Vec<StatusCount>,
+    pub event_audit_drift: EventAuditDrift,
+    pub fee_conversion: FeeConversion,
+}
+
+const CLOSED_REALIZED_SQL: str = "SELECT
+  COUNT(*) AS closed_positions,
+  COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308 THEN 1 ELSE 0 END), 0) AS priced_usd_positions,
+  CAST(ROUND(COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308 THEN realized_pnl_usd ELSE 0 END), 0) * 1000000) AS INTEGER) AS realized_pnl_usd_micro,
+  CAST(ROUND(COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308 AND realized_pnl_usd > 0 THEN realized_pnl_usd ELSE 0 END), 0) * 1000000) AS INTEGER) AS wins_usd_micro,
+  CAST(ROUND(COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308 AND realized_pnl_usd < 0 THEN realized_pnl_usd ELSE 0 END), 0) * 1000000) AS INTEGER) AS losses_usd_micro,
+  COALESCE(SUM(CASE WHEN realized_pnl_sol IS NOT NULL AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308 THEN 1 ELSE 0 END), 0) AS priced_sol_positions,
+  CAST(ROUND(COALESCE(SUM(CASE WHEN realized_pnl_sol IS NOT NULL AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308 THEN realized_pnl_sol ELSE 0 END), 0) * 1000000) AS INTEGER) AS realized_pnl_sol_micro
+FROM positions
+WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL"
+
+const SETTLEMENT_STATUS_SQL: str = "SELECT status, COUNT(*) AS n
+FROM settlement_jobs
+GROUP BY status
+ORDER BY status ASC"
+
+const EVENT_AUDIT_DRIFT_SQL: str = "SELECT
+  COUNT(*) AS closed_positions,
+  COALESCE(SUM(CASE WHEN e.position_id IS NULL THEN 1 ELSE 0 END), 0) AS missing_exit_event,
+  COALESCE(SUM(CASE WHEN a.position_id IS NULL THEN 1 ELSE 0 END), 0) AS missing_exit_audit,
+  COALESCE(SUM(CASE WHEN e.position_id IS NOT NULL AND json_extract(e.metadata, '$.modeledCostsUsd') IS NULL THEN 1 ELSE 0 END), 0) AS exit_without_modeled_costs,
+  COALESCE(SUM(CASE WHEN e.position_id IS NOT NULL AND json_extract(e.metadata, '$.grossWithdrawnUsd') IS NOT NULL THEN 1 ELSE 0 END), 0) AS exit_with_gross_withdrawn
+FROM positions p
+LEFT JOIN position_events e ON e.position_id = p.position_id AND e.event = 'EXIT'
+LEFT JOIN (SELECT DISTINCT position_id FROM audit WHERE action = 'EXIT') a ON a.position_id = p.position_id
+WHERE COALESCE(p.closed_at, p.paper_exited_at) IS NOT NULL"
+
+const FEE_STATUS_SQL: str = "SELECT status, COUNT(*) AS n,
+  CAST(ROUND(COALESCE(SUM(CASE WHEN estimated_usd IS NOT NULL AND estimated_usd > -1e308 AND estimated_usd < 1e308 THEN estimated_usd ELSE 0 END), 0) * 1000000) AS INTEGER) AS estimated_usd_micro,
+  COALESCE(MIN(created_at), 0) AS oldest_created_at
+FROM fee_conversion_pending
+GROUP BY status
+ORDER BY status ASC"
+
+const FEE_DUE_SQL: str = "SELECT COUNT(*) AS n
+FROM fee_conversion_pending
+WHERE status IN ('pending', 'partial') AND next_retry_at <= 1700000700000
+  AND (claim_owner IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= 1700000700000)"
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let closed_rs = db.query(CLOSED_REALIZED_SQL) ?? { return .None }
+    let closed_row = closed_rs.rows.get_view(0) ?? { return .None }
+    let c0 = closed_row.vals.get_view(0) ?? { return .None }
+    let c1 = closed_row.vals.get_view(1) ?? { return .None }
+    let c2 = closed_row.vals.get_view(2) ?? { return .None }
+    let c3 = closed_row.vals.get_view(3) ?? { return .None }
+    let c4 = closed_row.vals.get_view(4) ?? { return .None }
+    let c5 = closed_row.vals.get_view(5) ?? { return .None }
+    let c6 = closed_row.vals.get_view(6) ?? { return .None }
+    let closed = ClosedRealized {
+        closed_positions: c0.as_i64() ?? 0,
+        priced_usd_positions: c1.as_i64() ?? 0,
+        realized_pnl_usd_micro: c2.as_i64() ?? 0,
+        wins_usd_micro: c3.as_i64() ?? 0,
+        losses_usd_micro: c4.as_i64() ?? 0,
+        priced_sol_positions: c5.as_i64() ?? 0,
+        realized_pnl_sol_micro: c6.as_i64() ?? 0,
+    }
+
+    let settlement_rs = db.query(SETTLEMENT_STATUS_SQL) ?? { return .None }
+    let settlement: Vec<StatusCount> = Vec.new()
+    for i in 0..settlement_rs.rows.len() {
+        let row = settlement_rs.rows.get_view(i) ?? { continue }
+        let s0 = row.vals.get_view(0) ?? { continue }
+        let s1 = row.vals.get_view(1) ?? { continue }
+        let status = s0.as_str() ?? ""
+        settlement.push(StatusCount { status: status, n: s1.as_i64() ?? 0 })
+    }
+
+    let drift_rs = db.query(EVENT_AUDIT_DRIFT_SQL) ?? { return .None }
+    let drift_row = drift_rs.rows.get_view(0) ?? { return .None }
+    let d0 = drift_row.vals.get_view(0) ?? { return .None }
+    let d1 = drift_row.vals.get_view(1) ?? { return .None }
+    let d2 = drift_row.vals.get_view(2) ?? { return .None }
+    let d3 = drift_row.vals.get_view(3) ?? { return .None }
+    let d4 = drift_row.vals.get_view(4) ?? { return .None }
+    let drift = EventAuditDrift {
+        closed_positions: d0.as_i64() ?? 0,
+        missing_exit_event: d1.as_i64() ?? 0,
+        missing_exit_audit: d2.as_i64() ?? 0,
+        exit_without_modeled_costs: d3.as_i64() ?? 0,
+        exit_with_gross_withdrawn: d4.as_i64() ?? 0,
+    }
+
+    let fee_rs = db.query(FEE_STATUS_SQL) ?? { return .None }
+    let fee_rows: Vec<FeeStatusCount> = Vec.new()
+    for i in 0..fee_rs.rows.len() {
+        let row = fee_rs.rows.get_view(i) ?? { continue }
+        let f0 = row.vals.get_view(0) ?? { continue }
+        let f1 = row.vals.get_view(1) ?? { continue }
+        let f2 = row.vals.get_view(2) ?? { continue }
+        let f3 = row.vals.get_view(3) ?? { continue }
+        let status = f0.as_str() ?? ""
+        fee_rows.push(FeeStatusCount {
+            status: status,
+            n: f1.as_i64() ?? 0,
+            estimated_usd_micro: f2.as_i64() ?? 0,
+            oldest_created_at: f3.as_i64() ?? 0,
+        })
+    }
+
+    let due_rs = db.query(FEE_DUE_SQL) ?? { return .None }
+    let due_row = due_rs.rows.get_view(0) ?? { return .None }
+    let due_cell = due_row.vals.get_view(0) ?? { return .None }
+
+    let doc = LedgerDoc {
+        closed_realized: closed,
+        settlement_status: settlement,
+        event_audit_drift: drift,
+        fee_conversion: FeeConversion { by_status: fee_rows, due_count: due_cell.as_i64() ?? 0 },
+    }
+    .Some(std.json.encode(doc))
+}

@@ -29,7 +29,7 @@ device C and parity-gated against the Blood CPU binary for dev sweeps — see
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
 host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
 Blood shadow-oracle parity lane covers its integer decision surface (51 kernel
-families, 14 frame families, 65 subcommands, plus `serve`), and nothing in
+families, 14 frame families, 66 subcommands, plus `serve`), and nothing in
 the TS engine, production path, or release product called it. The retirement
 removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
 `systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
@@ -42,7 +42,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 51 kernel families (all 51 Blood primary), 14 frame families, 65 subcommands (+ `serve`), 368 named Blood tests, 18,632 fixture rows. The 51st family is `config-layers`, the primary path for the config loader's TOML + `.env` document normalization (`engine/blood-config-layers-kernel.ts` → `engine/config-document.ts`; synchronous via the frame runner, since config loading runs before the Effect layers); the TS loader stays as the fallback on outage and the parity oracle (`scripts/blood/oracle-config-layers.ts`). The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
+**Current measured totals:** 51 kernel families (all 51 Blood primary), 14 frame families, 66 subcommands (+ `serve`), 368 named Blood tests, 18,632 fixture rows plus the synthetic read-only ledger fixture. The 66th subcommand, `ledger-parity`, is a read-only SQLite ledger parity prototype (`native/blood/ledger_parity.blood` on `bsqlite` over `bench/fixtures/ledger-parity-fixture.sqlite`; TS oracle `scripts/blood/oracle-ledger-parity.ts`, generator `scripts/blood/gen-ledger-parity-fixture.ts`); it is not a kernel family and no runtime caller is switched. The 51st family is `config-layers`, the primary path for the config loader's TOML + `.env` document normalization (`engine/blood-config-layers-kernel.ts` → `engine/config-document.ts`; synchronous via the frame runner, since config loading runs before the Effect layers); the TS loader stays as the fallback on outage and the parity oracle (`scripts/blood/oracle-config-layers.ts`). The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
 
 **Blood-primary kernel families (51, no TypeScript twin except `analytics`, `scoring` and `range-stats` which keep their TS oracle twins as fail-safe fallbacks):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -2212,7 +2212,7 @@ money in whole cents. The host keeps the float indicator projection
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (65 subcommands, plus `serve` for the persistent worker mode:
+  (66 subcommands, plus `serve` for the persistent worker mode:
   `pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
   `shortfall`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `ticket-sizing`,
   `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`, `fee-decay`,
@@ -2223,7 +2223,7 @@ money in whole cents. The host keeps the float indicator projection
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
   `report`, `portfolio`, `doctor`, `proposals`, `watch`, `status`, `pnl-audit`,
   `robinhood`, `robinhood-permissions`, `trailing-tp`, `launch-exit`,
-  `small-predicates`, `decide-guards`, `scoring`, `range-stats`, `analytics`, `config-layers`), each a pure `str -> str` transform over its fixture.
+  `small-predicates`, `decide-guards`, `scoring`, `range-stats`, `analytics`, `config-layers`, `ledger-parity`), each a pure `str -> str` transform over its fixture except the read-only origin `ledger-parity DB.sqlite OUT.json`, which opens a SQLite ledger copy through `bsqlite` and writes the aggregate document.
 - `native/blood/kernel_tests.blood` — 368 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale

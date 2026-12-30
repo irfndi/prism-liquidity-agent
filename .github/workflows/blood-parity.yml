@@ -17,6 +17,7 @@ on:
     paths:
       - "native/blood/**"
       - "scripts/blood/**"
+      - "bench/fixtures/ledger-parity-fixture.sqlite"
       - ".github/workflows/blood-parity.yml"
       - "engine/autonomous/settlement-execution.ts"
       - "engine/autonomous/settlement-retry.ts"
@@ -218,7 +219,8 @@ jobs:
           bun run scripts/blood/gen-launch-exit-fixtures.ts
           bun run scripts/blood/gen-small-predicates-fixtures.ts
           bun run scripts/blood/gen-scoring-fixtures.ts
-          git diff --exit-code native/blood/fixtures/
+          bun run scripts/blood/gen-ledger-parity-fixture.ts
+          git diff --exit-code native/blood/fixtures/ bench/fixtures/ledger-parity-fixture.sqlite
 
       - name: Blood kernels check + test + lint
         continue-on-error: true

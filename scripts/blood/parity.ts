@@ -86,6 +86,7 @@ import { strategyGuard } from "./parity-strategy-guard.js";
 import { systemOne } from "./parity-systemone.js";
 import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
+import { LEDGER_FIXTURE_REL, ledgerParityPixtureDiffs } from "./parity-ledger.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1812,7 +1813,13 @@ const selectedFrames = FRAME_FAMILIES.filter(
   (f) => requested.length === 0 || requested.includes(f.id),
 );
 const companionCardSelected = requested.length === 0 || requested.includes("companion-card");
-if (selected.length === 0 && selectedFrames.length === 0 && !companionCardSelected) {
+const ledgerSelected = requested.length === 0 || requested.includes("ledger-parity");
+if (
+  selected.length === 0 &&
+  selectedFrames.length === 0 &&
+  !companionCardSelected &&
+  !ledgerSelected
+) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
 }
@@ -1851,12 +1858,20 @@ for (const family of selectedFrames)
 if (companionCardSelected) {
   ok = report("companion-card golden frames", companionCardFrameDiffs(bin)) && ok;
 }
+if (ledgerSelected) {
+  ok =
+    report(
+      "ledger-parity blood parity",
+      ledgerParityPixtureDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
+    ) && ok;
+}
 
 if (ok) {
   const ids = [
     ...selected.map((f) => f.id),
     ...selectedFrames.map((f) => f.id),
     ...(companionCardSelected ? ["companion-card"] : []),
+    ...(ledgerSelected ? ["ledger-parity"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);
