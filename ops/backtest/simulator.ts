@@ -21,6 +21,9 @@ import { measureFeeDecayFees1h } from "../../engine/fee-decay-exit.js";
 
 import { stableDailyFeesUsd } from "../../engine/fee-capture.js";
 import { evaluateHotWindowEnter, hotWindowDayKey } from "../../engine/hot-window.js";
+import { resolveNormalEnterTpLadder } from "../../engine/cycle/program-policy.js";
+import { DEFAULT_WIN_REENTRY_MIN_NET_USD } from "../../engine/cooldown.js";
+import { isTpRearmEligible, planTpRearm } from "../../engine/tp-rearm.js";
 import { createLogger } from "../../engine/logger.js";
 import { clmmPositionLegsUsd, clmmPositionValue } from "../../engine/pnl.js";
 import { bloodReplayKernels } from "./replay/replay-kernels.js";
@@ -32,6 +35,7 @@ import {
   entryCostIsLegacy,
   feeHaircutScale,
   paperSwapCostPct,
+  resolveCloseCostUsd,
   resolveEntryExecution,
   resolveExitExecution,
   splitLegacyCost,
@@ -177,12 +181,17 @@ export async function runBacktestFromTicks(
   const hotCfg = resolveReplayHotWindowConfig(cfg);
   const hotSolBidCfg = resolveReplayHotWindowSolBidConfig(cfg);
   let positionMode: "normal" | "hot-window" = "normal";
-  // Single-sided SOL bid bookkeeping (hot-window lane geometry + fill evidence).
-  let positionIsSolBid = false;
+  // Single-sided Y funding: the hot-window SOL bid band and a TP re-arm bid.
+  let positionSingleSidedY = false;
   let positionEntryActiveBinId = 0;
   let hotSolBidFilled = false;
   const hotTripsByDay = new Map<string, number>();
   const hotRealizedByDay = new Map<string, number>();
+  // Take-profit ladder (`[tp-target]`, normal lane) + TP re-arm stamp. Both
+  // mirror live: the ladder is built at ENTER from the config rung, the stamp
+  // is the `tp_rearm:<pool>` metadata the next ENTER's plan reads.
+  let positionTpTargetPrice: number | null = null;
+  let tpRearmAtMs: number | null = null;
 
   /** Daily-loss halt verdict for a tick instant (live: today's hot realized < −halt). */
   function isHotHalted(atMs: number): boolean {
@@ -257,9 +266,10 @@ export async function runBacktestFromTicks(
     entryAprPct = 0;
     feeDecayPeakFees1hUsd = null;
     positionMode = "normal";
-    positionIsSolBid = false;
+    positionSingleSidedY = false;
     positionEntryActiveBinId = 0;
     hotSolBidFilled = false;
+    positionTpTargetPrice = null;
   }
 
   interface ExitAccounting {
@@ -292,7 +302,7 @@ export async function runBacktestFromTicks(
   /** Funded entry legs for CLMM valuation: Y-only for a SOL bid, else the
    *  legacy 50/50 fallback (absent fields). */
   function positionEntryLegsUsd() {
-    return positionIsSolBid ? { entryAmountXUsd: 0, entryAmountYUsd: positionSizeUsd } : {};
+    return positionSingleSidedY ? { entryAmountXUsd: 0, entryAmountYUsd: positionSizeUsd } : {};
   }
 
   /** Non-major leg USD a SOL-bid settlement actually sells (from the held legs). */
@@ -320,7 +330,7 @@ export async function runBacktestFromTicks(
   function bookExitAccounting(tick: HistoryTick, exitNotionalUsd: number): ExitAccounting {
     // A SOL bid's settlement sells only the non-major leg the position
     // actually holds (zero while the resting bid holds pure SOL).
-    const nonMajorLegValueUsd = positionIsSolBid
+    const nonMajorLegValueUsd = positionSingleSidedY
       ? solBidNonMajorLegUsd(tick, exitNotionalUsd)
       : undefined;
     const exit = resolveExitExecution(cfg, {
@@ -422,7 +432,7 @@ export async function runBacktestFromTicks(
       markedValue > 0 ? markedValue : positionSizeUsd > 0 ? positionSizeUsd : portfolioValue;
     // A SOL bid's fee concentration follows its actual depth-band width, not
     // the unrelated symmetric sweep half-width.
-    const feeHalfWidth = positionIsSolBid
+    const feeHalfWidth = positionSingleSidedY
       ? Math.max(1, Math.round((currentUpperBinId - currentLowerBinId + 1) / 2))
       : effectiveHalfWidth;
     // #324 parity: same resolution chain as live accrual. Ticks carry no
@@ -541,8 +551,8 @@ export async function runBacktestFromTicks(
       outOfRange: !inRange,
       hodlValueUsd: val.hodlValueUsd,
       cumulativeFeesClaimedUsd: positionFeesUsd,
-      entryAmountXUsd: positionIsSolBid ? 0 : null,
-      entryAmountYUsd: positionIsSolBid ? positionSizeUsd : null,
+      entryAmountXUsd: positionSingleSidedY ? 0 : null,
+      entryAmountYUsd: positionSingleSidedY ? positionSizeUsd : null,
       entryActiveBinId: positionEntryActiveBinId,
       solBidFilled: hotSolBidFilled,
       positionMode,
@@ -664,9 +674,10 @@ export async function runBacktestFromTicks(
     if (isBelowMinTicket(sizeUsd, minTicketUsd)) return null;
     hasPosition = true;
     positionMode = "hot-window";
-    positionIsSolBid = range.solBid;
+    positionSingleSidedY = range.solBid;
     positionEntryActiveBinId = tick.pool.activeBinId;
     hotSolBidFilled = false;
+    positionTpTargetPrice = null;
     positionSizeUsd = sizeUsd;
     positionPeakUsd = sizeUsd;
     trailingBreachCount = 0;
@@ -684,7 +695,7 @@ export async function runBacktestFromTicks(
 
   /** Persist a below-market SOL bid fill once evidence (in-band/deep tick or fees) exists. */
   function updateHotSolBidFill(tick: HistoryTick): void {
-    if (!hasPosition || !positionIsSolBid || hotSolBidFilled) return;
+    if (!hasPosition || !positionSingleSidedY || hotSolBidFilled) return;
     if (positionFeesUsd > 0) {
       hotSolBidFilled = true;
       return;
@@ -693,6 +704,105 @@ export async function runBacktestFromTicks(
     const lower =
       hotSolBidCfg.exitOnBelowRange === false ? Number.MIN_SAFE_INTEGER : currentLowerBinId;
     if (active >= lower && active <= currentUpperBinId) hotSolBidFilled = true;
+  }
+
+  /**
+   * Projected net PnL of the open position at this tick's mark, the input the
+   * live `[tp-target]` profit gate reads (`projectPositionNetPnlUsd`): mark +
+   * banked fees − deployed size − prior entry/rebalance debits − modeled
+   * close cost. Mirrors the replay TA-projection arithmetic.
+   */
+  function projectedNetPnlUsd(
+    tick: HistoryTick,
+    replayPosition: ReturnType<typeof buildReplayPosition>,
+  ): number {
+    if (replayPosition === undefined) return Number.NaN;
+    const closeCost = resolveCloseCostUsd(cfg, {
+      positionSizeUsd,
+      exitNotionalUsd: replayPosition.currentValueUsd,
+      grossFeesUsd: positionFeesUsd,
+      tickTimestampMs: tick.pool.timestamp,
+      entryTimestampMs: entryTimestamp,
+      pool: tick.pool,
+    });
+    return (
+      replayPosition.currentValueUsd +
+      positionFeesUsd -
+      positionSizeUsd -
+      (positionEntryCostUsd + positionRebalanceCostsUsd) -
+      closeCost
+    );
+  }
+
+  /**
+   * Live `evaluateTpTargetExit`: a normal-lane position carrying the armed TP
+   * rung exits at confidence 1 when the tick price reaches the rung AND the
+   * projected net PnL clears `TAKE_PROFIT_MIN_NET_USD` (0 disables the floor).
+   */
+  function tpTargetExitReason(
+    tick: HistoryTick,
+    replayPosition: ReturnType<typeof buildReplayPosition>,
+  ): string | null {
+    if (positionTpTargetPrice === null || positionMode !== "normal") return null;
+    const price = tick.pool.currentPrice;
+    if (!(price >= positionTpTargetPrice)) return null;
+    const baseReason = `[tp-target] Price ${price.toFixed(6)} reached target ${positionTpTargetPrice.toFixed(6)} — take profit`;
+    const minNetUsd = cfg.takeProfitMinNetUsd ?? 0.05;
+    if (!(Number.isFinite(minNetUsd) && minNetUsd > 0)) return baseReason;
+    const netUsd = projectedNetPnlUsd(tick, replayPosition);
+    if (!(Number.isFinite(netUsd) && netUsd >= minNetUsd)) return null;
+    return `${baseReason} (projected net $${netUsd.toFixed(2)})`;
+  }
+
+  /** Driver-side EXIT override carrying the TP-target lifecycle reason. */
+  function withTpTargetExit(
+    replay: Awaited<ReturnType<typeof runReplayKernel>>,
+    reasoning: string | null,
+  ): Awaited<ReturnType<typeof runReplayKernel>> {
+    if (reasoning === null) return replay;
+    return {
+      ...replay,
+      riskApproved: true,
+      decision: { ...replay.decision, action: "EXIT", confidence: 1, reasoning },
+    };
+  }
+
+  /** Single-rung TP target armed at a normal-lane ENTER (null when disabled). */
+  function armedTpTargetPrice(tick: HistoryTick): number | null {
+    const tpLadder = resolveNormalEnterTpLadder(
+      tick.pool.currentPrice,
+      cfg.takeProfitEnabled,
+      cfg.takeProfitPct,
+      cfg.trailingStopPct,
+    );
+    return tpLadder?.ladder.rungs[0]?.targetPrice ?? null;
+  }
+
+  /**
+   * Live `maybeArmTpRearm`: a verified winning `[tp-target]` close skips the
+   * pool cooldown and stamps the re-arm window (driver memory = the persisted
+   * `tp_rearm:<pool>` metadata). Returns true when the re-arm armed.
+   */
+  function maybeArmTpRearm(reasoning: string, realizedPnlUsd: number, atMs: number): boolean {
+    if (cfg.tpRearmEnabled !== true) return false;
+    if (exitReasonTag(reasoning) !== "tp-target") return false;
+    const winReentryMinNetUsd = cfg.winReentryMinNetUsd ?? DEFAULT_WIN_REENTRY_MIN_NET_USD;
+    if (!isTpRearmEligible(reasoning, realizedPnlUsd, winReentryMinNetUsd)) return false;
+    tpRearmAtMs = atMs;
+    return true;
+  }
+
+  /** Live `loadTpRearmPlan`: below-market dip offset for the next normal ENTER. */
+  function resolveTpRearmPlanForTick(tick: HistoryTick) {
+    if (cfg.tpRearmEnabled !== true) return null;
+    return planTpRearm({
+      rearmAtMs: tpRearmAtMs,
+      nowMs: tick.pool.timestamp,
+      windowMs: cfg.tpRearmWindowMs ?? 3_600_000,
+      binStep: tick.pool.binStep,
+      dipPct: cfg.tpRearmDipPct ?? 0.03,
+      halfWidthBins: effectiveHalfWidth,
+    });
   }
 
   // oxlint-disable-next-line complexity -- kernel input assembly across replay gates.
@@ -922,7 +1032,7 @@ export async function runBacktestFromTicks(
     // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
     const driftRingStartIdx = Math.max(0, i - 11);
     const netDriftBins = tick.pool.activeBinId - ticks[driftRingStartIdx]!.pool.activeBinId;
-    const replay = await runReplayKernel(
+    const kernelReplay = await runReplayKernel(
       tick,
       metrics,
       replayPosition,
@@ -930,6 +1040,9 @@ export async function runBacktestFromTicks(
       netDriftBins,
       i,
     );
+    // `[tp-target]` lifecycle exit preempts the kernel's exit chain (live
+    // `checkLifecycleExit` runs before the deterministic/economic gates).
+    const replay = withTpTargetExit(kernelReplay, tpTargetExitReason(tick, replayPosition));
     trailingBreachCount = replay.trailingBreachCount;
     if (!replay.riskApproved) {
       recordRejection(replay.rejectTag ?? "[risk-gate]");
@@ -957,78 +1070,106 @@ export async function runBacktestFromTicks(
     tickIndex: number,
     portfolioValueUsd: number,
   ): number {
-    let value = portfolioValueUsd;
     if (replay.decision.action === "ENTER") {
       if (cooldowns.blocks(tick.pool.timestamp)) {
         // Live parity: a pool on cooldown never re-enters, so the tick is a
         // rejection (and the census sees it), not a phantom hold.
         recordRejection("[cooldown]");
         skipTick(tick);
-        return value;
+        return portfolioValueUsd;
       }
-      hasPosition = true;
-      positionMode = "normal";
-      positionIsSolBid = false;
-      positionEntryActiveBinId = tick.pool.activeBinId;
-      hotSolBidFilled = false;
-      positionSizeUsd = replay.adjustedSizeUsd;
-      positionPeakUsd = positionSizeUsd;
-      trailingBreachCount = 0;
-      // Re-center the range on ENTER (live recommendBinRange at the active
-      // bin): the range was initialized once at tick 0, so without this a
-      // re-entry days later was marked/accrued against a stale range around
-      // an old price — instant-OOR or wrong-shape IL arbitrarily far from live.
-      currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
-      currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
-      const totalCashOutUsd = bookEntryAccounting(tick, positionSizeUsd);
-      entryAprPct = captureEntryAprPct(tick);
-      value -= totalCashOutUsd;
-      admitted++;
-      enterAttempts++;
-      referencePrice = tick.pool.currentPrice;
-      referenceBinId = tick.pool.activeBinId;
-      return value;
+      return enterReplayPosition(replay, tick, portfolioValueUsd);
     }
     if (replay.decision.action === "EXIT") {
-      // The IL-dominance exit fires EARLIER than the trail stop, so it caps
-      // the unbounded OOR bleed instead of waiting for a drawn-down breach.
-      // (Exit-kind census tags derive from the reasoning in exitReasonTag.)
-      const exitNotionalUsd = resolveExitNotional(replayPosition?.currentValueUsd, positionSizeUsd);
-      const { exit, rentRefundUsd } = bookExitAccounting(tick, exitNotionalUsd);
-      // Settle the position at its exit value on EVERY exit kind: the
-      // portfolio was never marked down during the hold (fees accrue in,
-      // price moves don't), so the full (exitNotional − size) delta — token
-      // depreciation AND IL — must land here. Previously only IL-dominance
-      // exits deducted anything (and only the IL slice), so trailing-stop
-      // sweeps reported stop exits as free.
-      const ilUsd =
-        replayPosition !== undefined
-          ? Math.max(0, (replayPosition.hodlValueUsd ?? 0) - replayPosition.currentValueUsd)
-          : 0;
-      totalIl += ilUsd;
-      // AX-P: feed the hot daily-loss halt ledger (live sums closed hot rows).
-      if (isHotHeld()) {
-        bookHotRealized(
-          tick.pool.timestamp,
-          exitNotionalUsd + positionFeesUsd - exit.total - entryDepositedUsd,
-        );
-      }
-      value += exitNotionalUsd - positionSizeUsd - exit.total + rentRefundUsd;
-      const realizedExitUsd = exitNotionalUsd + positionFeesUsd - exit.total;
-      cooldowns.arm(
-        exitReasonTag(replay.decision.reasoning),
-        tick.pool.timestamp,
-        realizedExitUsd - entryDepositedUsd,
-      );
-      recordExit(exitReasonTag(replay.decision.reasoning), tickIndex, realizedExitUsd);
-      hasPosition = false;
-      positionSizeUsd = 0;
-      positionPeakUsd = 0;
-      trailingBreachCount = 0;
-      return value;
+      return settleReplayExit(replay, replayPosition, tick, tickIndex, portfolioValueUsd);
     }
     // HOLD: peak already ratcheted pre-kernel on pre-accrual equity (live
     // refreshPositionValue order) — nothing left to bookkeep here.
+    return portfolioValueUsd;
+  }
+
+  /** Normal-lane ENTER settlement: funding geometry, costs, TP ladder, state. */
+  function enterReplayPosition(
+    replay: Awaited<ReturnType<typeof runReplayKernel>>,
+    tick: HistoryTick,
+    portfolioValueUsd: number,
+  ): number {
+    hasPosition = true;
+    positionMode = "normal";
+    // TP re-arm: inside the window after a winning `[tp-target]` close the
+    // ENTER is a below-market single-sided Y bid ladder (live `planTpRearm`
+    // dip offset + `[tp-rearm]` shape).
+    const tpRearm = resolveTpRearmPlanForTick(tick);
+    positionSingleSidedY = tpRearm !== null;
+    positionEntryActiveBinId = tick.pool.activeBinId;
+    hotSolBidFilled = false;
+    positionSizeUsd = replay.adjustedSizeUsd;
+    positionPeakUsd = positionSizeUsd;
+    trailingBreachCount = 0;
+    // Re-center the range on ENTER (live recommendBinRange at the active
+    // bin): the range was initialized once at tick 0, so without this a
+    // re-entry days later was marked/accrued against a stale range around
+    // an old price — instant-OOR or wrong-shape IL arbitrarily far from live.
+    const dipOffsetBins = tpRearm?.dipOffsetBins ?? 0;
+    currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth + dipOffsetBins;
+    currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth + dipOffsetBins;
+    const totalCashOutUsd = bookEntryAccounting(tick, positionSizeUsd, tpRearm !== null);
+    positionTpTargetPrice = armedTpTargetPrice(tick);
+    entryAprPct = captureEntryAprPct(tick);
+    admitted++;
+    enterAttempts++;
+    referencePrice = tick.pool.currentPrice;
+    referenceBinId = tick.pool.activeBinId;
+    return portfolioValueUsd - totalCashOutUsd;
+  }
+
+  /** EXIT settlement: mark-to-market delta, costs, cooldown / TP re-arm, census. */
+  function settleReplayExit(
+    replay: Awaited<ReturnType<typeof runReplayKernel>>,
+    replayPosition: ReturnType<typeof buildReplayPosition>,
+    tick: HistoryTick,
+    tickIndex: number,
+    portfolioValueUsd: number,
+  ): number {
+    // The IL-dominance exit fires EARLIER than the trail stop, so it caps
+    // the unbounded OOR bleed instead of waiting for a drawn-down breach.
+    // (Exit-kind census tags derive from the reasoning in exitReasonTag.)
+    const exitNotionalUsd = resolveExitNotional(replayPosition?.currentValueUsd, positionSizeUsd);
+    const { exit, rentRefundUsd } = bookExitAccounting(tick, exitNotionalUsd);
+    // Settle the position at its exit value on EVERY exit kind: the
+    // portfolio was never marked down during the hold (fees accrue in,
+    // price moves don't), so the full (exitNotional − size) delta — token
+    // depreciation AND IL — must land here. Previously only IL-dominance
+    // exits deducted anything (and only the IL slice), so trailing-stop
+    // sweeps reported stop exits as free.
+    const ilUsd =
+      replayPosition !== undefined
+        ? Math.max(0, (replayPosition.hodlValueUsd ?? 0) - replayPosition.currentValueUsd)
+        : 0;
+    totalIl += ilUsd;
+    // AX-P: feed the hot daily-loss halt ledger (live sums closed hot rows).
+    if (isHotHeld()) {
+      bookHotRealized(
+        tick.pool.timestamp,
+        exitNotionalUsd + positionFeesUsd - exit.total - entryDepositedUsd,
+      );
+    }
+    const value =
+      portfolioValueUsd + exitNotionalUsd - positionSizeUsd - exit.total + rentRefundUsd;
+    const realizedExitUsd = exitNotionalUsd + positionFeesUsd - exit.total;
+    const exitTag = exitReasonTag(replay.decision.reasoning);
+    const realizedPnlUsd = realizedExitUsd - entryDepositedUsd;
+    // A verified winning `[tp-target]` close arms the re-arm window and
+    // skips the pool cooldown (live maybeArmTpRearm); every other exit
+    // arms its cooldown as before.
+    if (!maybeArmTpRearm(replay.decision.reasoning, realizedPnlUsd, tick.pool.timestamp)) {
+      cooldowns.arm(exitTag, tick.pool.timestamp, realizedPnlUsd);
+    }
+    recordExit(exitTag, tickIndex, realizedExitUsd);
+    hasPosition = false;
+    positionSizeUsd = 0;
+    positionPeakUsd = 0;
+    trailingBreachCount = 0;
     return value;
   }
 

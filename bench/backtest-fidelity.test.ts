@@ -1285,6 +1285,82 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
   });
 
+  describe("normal-lane TP target + TP re-arm (TAKE_PROFIT / TP_REARM replay parity)", () => {
+    // 24 flat ticks (the normal-lane ENTER lands inside the flat strip) then a
+    // flat +2.67% move: the tick price crosses the single-rung TP target armed
+    // at the ENTER price (entry × (1 + TAKE_PROFIT_PCT)).
+    const tpTicks = () => {
+      const snaps: PoolSnapshot[] = [];
+      for (let k = 0; k < 24; k++) {
+        snaps.push(
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            currentPrice: 150,
+            activeBinId: 5000,
+            binArray: makeBinArray(5000),
+          }),
+        );
+      }
+      for (let k = 0; k < 12; k++) {
+        snaps.push(
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + (24 + k) * 600_000,
+            currentPrice: 154,
+            activeBinId: 5026,
+            binArray: makeBinArray(5026),
+          }),
+        );
+      }
+      return snapshotsToTicks(snaps);
+    };
+    const tpConfig = (over: Partial<BacktestConfig> = {}): BacktestConfig => ({
+      ...BASE_CONFIG,
+      halfWidth: 60,
+      minHoldTicks: 1,
+      driftThreshold: 10,
+      ilProtectionEnabled: false,
+      taExhaustionEnabled: false,
+      ...over,
+    });
+
+    it("exits with [tp-target] once the armed rung is reached (only when takeProfitEnabled)", async () => {
+      const on = await runBacktestFromTicks(
+        tpTicks(),
+        tpConfig({ takeProfitEnabled: true, takeProfitPct: 0.02 }),
+      );
+      expect(on.exitsByReason?.["tp-target"] ?? 0).toBeGreaterThan(0);
+
+      const off = await runBacktestFromTicks(tpTicks(), tpConfig({ takeProfitEnabled: false }));
+      expect(off.exitsByReason?.["tp-target"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("holds the [tp-target] exit behind the TAKE_PROFIT_MIN_NET_USD projected-net floor", async () => {
+      const blocked = await runBacktestFromTicks(
+        tpTicks(),
+        tpConfig({
+          takeProfitEnabled: true,
+          takeProfitPct: 0.02,
+          takeProfitMinNetUsd: 1_000_000,
+        }),
+      );
+      expect(blocked.exitsByReason?.["tp-target"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("re-arms a below-market bid after a winning [tp-target] close when tpRearmEnabled", async () => {
+      const base = { takeProfitEnabled: true, takeProfitPct: 0.02 } as const;
+      const off = await runBacktestFromTicks(tpTicks(), tpConfig({ ...base }));
+      const on = await runBacktestFromTicks(
+        tpTicks(),
+        tpConfig({ ...base, tpRearmEnabled: true, tpRearmWindowMs: 3_600_000 }),
+      );
+      expect(off.exitsByReason?.["tp-target"] ?? 0).toBeGreaterThan(0);
+      expect(on.exitsByReason?.["tp-target"] ?? 0).toBeGreaterThan(0);
+      // The re-arm adds a below-market re-entry the plain cooldown path never
+      // takes: the armed bid is a fresh admission in the same strip.
+      expect(on.admitted ?? 0).toBeGreaterThan(off.admitted ?? 0);
+    }, 15_000);
+  });
+
   describe("evolved-threshold inputs (AX-P replay parity)", () => {
     // Flat 6-tick strip (span <1h keeps the binStep-proxy IL): fees $4/day
     // at TVL $100k → feeIl ≈1.6 — above the evolved candidate floor

@@ -167,6 +167,13 @@ export function backtestDefaultsFromAppConfig(app: AppConfig): Partial<BacktestC
     ["hotWindowSolBidTopOffsetPct", app.hotWindowSolBidTopOffsetPct],
     ["hotWindowSolBidRunawayPct", app.hotWindowSolBidRunawayPct],
     ["hotWindowSolBidExitOnBelowRange", app.hotWindowSolBidExitOnBelowRange],
+    ["takeProfitEnabled", app.takeProfitEnabled],
+    ["takeProfitPct", app.takeProfitPct],
+    ["takeProfitMinNetUsd", app.takeProfitMinNetUsd],
+    ["tpRearmEnabled", app.tpRearmEnabled],
+    ["tpRearmWindowMs", app.tpRearmWindowMs],
+    ["tpRearmDipPct", app.tpRearmDipPct],
+    ["winReentryMinNetUsd", app.winReentryMinNetUsd],
   ]);
 }
 

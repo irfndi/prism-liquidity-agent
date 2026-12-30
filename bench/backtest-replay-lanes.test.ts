@@ -80,6 +80,16 @@ describe("backtest unmodeled replay lanes guard", () => {
     );
   });
 
+  it("treats the normal-lane TP target + TP re-arm as modeled", () => {
+    const tpFlags = {
+      fallenAngelEnabled: false,
+      takeProfitEnabled: true,
+      tpRearmEnabled: true,
+    };
+    expect(detectEnabledUnmodeledReplayLanes(tpFlags)).toEqual([]);
+    expect(UNMODELED_REPLAY_LANES.map((lane) => lane.envVar)).not.toContain("TP_REARM_ENABLED");
+  });
+
   it("loads enabled lane flags from the effective config", async () => {
     vi.stubEnv("FALLEN_ANGEL_ENABLED", "true");
     const live = await loadLiveBacktestConfig();
