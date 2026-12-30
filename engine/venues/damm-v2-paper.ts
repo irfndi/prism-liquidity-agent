@@ -12,7 +12,12 @@
  *   interpolated or defaulted;
  * - fee accrual requires recorded/measured pool fees (`fees24hUsd`) and is
  *   strictly capped by the pool's measured fee flow — never fabricated from
- *   turnover or a heuristic fee rate;
+ *   turnover or a heuristic fee rate; a bounded position that is out of range
+ *   accrues zero fees;
+ * - LP marks use ONE unhedged USD mark-to-market basis for both full-range
+ *   (`depositedUsd * sqrt(priceRatio)`) and bounded ranges
+ *   (`depositedUsd * V(P) / V(P0)`); IL-vs-HODL is exposed separately by
+ *   `constantProductIlVsHodlPct` and never conflated with the USD mark;
  * - open positions are marked separately from closed positions and never enter
  *   closed-trade metrics or the promotion-readiness gate.
  */
@@ -68,7 +73,7 @@ interface DammV2FeeAccrual {
   readonly accrualUsd: number;
 }
 
-interface DammV2LpValueParams {
+export interface DammV2LpValueParams {
   readonly depositedUsd: number;
   readonly entryPriceUsd: number;
   readonly currentPriceUsd: number;
@@ -76,7 +81,7 @@ interface DammV2LpValueParams {
   readonly upperPriceUsd: number | null;
 }
 
-type DammV2ExitReason = "stop-loss" | "take-profit" | "fee-decay" | "max-hold";
+export type DammV2ExitReason = "stop-loss" | "take-profit" | "fee-decay" | "max-hold";
 
 interface DammV2PaperExitInput {
   readonly depositedUsd: number;
@@ -94,7 +99,7 @@ interface DammV2PaperExitDecision {
   readonly realizedPnlUsd: number;
 }
 
-type DammV2GateRejectionReason =
+export type DammV2GateRejectionReason =
   | "price-unknown"
   | "tvl-unknown"
   | "tvl-below-min"
@@ -108,12 +113,12 @@ type DammV2GateRejectionReason =
   | "range-invalid"
   | "capacity";
 
-interface DammV2GateRejectionCount {
+export interface DammV2GateRejectionCount {
   readonly reason: DammV2GateRejectionReason;
   readonly count: number;
 }
 
-interface DammV2PaperPosition {
+export interface DammV2PaperPosition {
   readonly positionId: string;
   readonly poolAddress: string;
   readonly status: "open" | "closed";
@@ -152,14 +157,14 @@ export interface DammV2PromotionThresholds {
   readonly maxUnpricedSkipped: number;
 }
 
-interface DammV2PromotionCriterion {
+export interface DammV2PromotionCriterion {
   readonly name: string;
   readonly pass: boolean;
   readonly actual: string;
   readonly required: string;
 }
 
-interface DammV2PromotionReadiness {
+export interface DammV2PromotionReadiness {
   readonly ready: boolean;
   readonly thresholds: DammV2PromotionThresholds;
   readonly criteria: ReadonlyArray<DammV2PromotionCriterion>;
@@ -265,96 +270,207 @@ function finitePositive(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
 
-function numberOrDefault(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) ? value : fallback;
+function isPositiveFinite(value: number): boolean {
+  return value > 0;
 }
 
-function positiveOrDefault(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
+function isPositiveInteger(value: number): boolean {
+  return Number.isInteger(value) && value >= 1;
 }
 
-function nonNegativeOrDefault(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
+function isNonNegativeInteger(value: number): boolean {
+  return Number.isInteger(value) && value >= 0;
+}
+
+function resolveConfigNumber(
+  field: keyof DammV2PaperConfig,
+  value: number | undefined,
+  fallback: number,
+  requirement: string,
+  isValid: (candidate: number) => boolean,
+): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || !isValid(value)) {
+    throw new RangeError(
+      `DammV2 paper config.${field} must be ${requirement}; received ${String(value)}`,
+    );
+  }
+  return value;
 }
 
 function resolveRangeHalfWidthPct(value: number | null | undefined): number | null {
   if (value === undefined) return DEFAULT_DAMM_V2_PAPER_CONFIG.rangeHalfWidthPct;
+  if (value === null) return null;
+  if (!Number.isFinite(value) || value <= 0 || value >= 1) {
+    throw new RangeError(
+      `DammV2 paper config.rangeHalfWidthPct must be null or a finite number in (0, 1); received ${String(value)}`,
+    );
+  }
   return value;
 }
 
-/** Merge partial overrides over the deterministic default configuration. */
+/** Merge partial overrides over the deterministic default configuration, failing loudly on invalid input. */
 function resolveDammV2PaperConfig(overrides: Partial<DammV2PaperConfig> = {}): DammV2PaperConfig {
+  const defaults = DEFAULT_DAMM_V2_PAPER_CONFIG;
+  const portfolioUsd = resolveConfigNumber(
+    "portfolioUsd",
+    overrides.portfolioUsd,
+    defaults.portfolioUsd,
+    "a finite number > 0",
+    isPositiveFinite,
+  );
+  const entrySizeUsd = resolveConfigNumber(
+    "entrySizeUsd",
+    overrides.entrySizeUsd,
+    defaults.entrySizeUsd,
+    "a finite number > 0",
+    isPositiveFinite,
+  );
+  const maxOpenPositions = resolveConfigNumber(
+    "maxOpenPositions",
+    overrides.maxOpenPositions,
+    defaults.maxOpenPositions,
+    "an integer >= 1",
+    isPositiveInteger,
+  );
+  const refreshIntervalMs = resolveConfigNumber(
+    "refreshIntervalMs",
+    overrides.refreshIntervalMs,
+    defaults.refreshIntervalMs,
+    "a finite number > 0",
+    isPositiveFinite,
+  );
+  const minTvlUsd = resolveConfigNumber(
+    "minTvlUsd",
+    overrides.minTvlUsd,
+    defaults.minTvlUsd,
+    "a finite number >= 0",
+    isNonNegativeFinite,
+  );
+  const minVolume24hUsd = resolveConfigNumber(
+    "minVolume24hUsd",
+    overrides.minVolume24hUsd,
+    defaults.minVolume24hUsd,
+    "a finite number >= 0",
+    isNonNegativeFinite,
+  );
+  const minFeeAprPct = resolveConfigNumber(
+    "minFeeAprPct",
+    overrides.minFeeAprPct,
+    defaults.minFeeAprPct,
+    "a finite number >= 0",
+    isNonNegativeFinite,
+  );
+  const minPoolAgeHours = resolveConfigNumber(
+    "minPoolAgeHours",
+    overrides.minPoolAgeHours,
+    defaults.minPoolAgeHours,
+    "a finite number >= 0",
+    isNonNegativeFinite,
+  );
+  const maxPoolAgeHours = resolveConfigNumber(
+    "maxPoolAgeHours",
+    overrides.maxPoolAgeHours,
+    defaults.maxPoolAgeHours,
+    "a finite number > 0",
+    isPositiveFinite,
+  );
+  if (minPoolAgeHours > maxPoolAgeHours) {
+    throw new RangeError(
+      `DammV2 paper config.minPoolAgeHours (${String(minPoolAgeHours)}) must be <= config.maxPoolAgeHours (${String(maxPoolAgeHours)})`,
+    );
+  }
   return {
-    portfolioUsd: nonNegativeOrDefault(
-      overrides.portfolioUsd,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.portfolioUsd,
-    ),
-    entrySizeUsd: positiveOrDefault(
-      overrides.entrySizeUsd,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.entrySizeUsd,
-    ),
-    maxOpenPositions: Math.max(
-      0,
-      Math.floor(
-        nonNegativeOrDefault(
-          overrides.maxOpenPositions,
-          DEFAULT_DAMM_V2_PAPER_CONFIG.maxOpenPositions,
-        ),
-      ),
-    ),
-    refreshIntervalMs: positiveOrDefault(
-      overrides.refreshIntervalMs,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.refreshIntervalMs,
-    ),
-    minTvlUsd: nonNegativeOrDefault(overrides.minTvlUsd, DEFAULT_DAMM_V2_PAPER_CONFIG.minTvlUsd),
-    minVolume24hUsd: nonNegativeOrDefault(
-      overrides.minVolume24hUsd,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.minVolume24hUsd,
-    ),
-    minFeeAprPct: nonNegativeOrDefault(
-      overrides.minFeeAprPct,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.minFeeAprPct,
-    ),
-    minPoolAgeHours: nonNegativeOrDefault(
-      overrides.minPoolAgeHours,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.minPoolAgeHours,
-    ),
-    maxPoolAgeHours: positiveOrDefault(
-      overrides.maxPoolAgeHours,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.maxPoolAgeHours,
-    ),
-    takeProfitPct: nonNegativeOrDefault(
+    portfolioUsd,
+    entrySizeUsd,
+    maxOpenPositions,
+    refreshIntervalMs,
+    minTvlUsd,
+    minVolume24hUsd,
+    minFeeAprPct,
+    minPoolAgeHours,
+    maxPoolAgeHours,
+    takeProfitPct: resolveConfigNumber(
+      "takeProfitPct",
       overrides.takeProfitPct,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.takeProfitPct,
+      defaults.takeProfitPct,
+      "a finite number >= 0",
+      isNonNegativeFinite,
     ),
-    stopLossPct: nonNegativeOrDefault(
+    stopLossPct: resolveConfigNumber(
+      "stopLossPct",
       overrides.stopLossPct,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.stopLossPct,
+      defaults.stopLossPct,
+      "a finite number >= 0",
+      isNonNegativeFinite,
     ),
-    maxHoldMs: positiveOrDefault(overrides.maxHoldMs, DEFAULT_DAMM_V2_PAPER_CONFIG.maxHoldMs),
-    feeDecayExitRatio: nonNegativeOrDefault(
+    maxHoldMs: resolveConfigNumber(
+      "maxHoldMs",
+      overrides.maxHoldMs,
+      defaults.maxHoldMs,
+      "a finite number > 0",
+      isPositiveFinite,
+    ),
+    feeDecayExitRatio: resolveConfigNumber(
+      "feeDecayExitRatio",
       overrides.feeDecayExitRatio,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.feeDecayExitRatio,
+      defaults.feeDecayExitRatio,
+      "a finite number >= 0",
+      isNonNegativeFinite,
     ),
-    feeDecayMinHoldMs: nonNegativeOrDefault(
+    feeDecayMinHoldMs: resolveConfigNumber(
+      "feeDecayMinHoldMs",
       overrides.feeDecayMinHoldMs,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.feeDecayMinHoldMs,
+      defaults.feeDecayMinHoldMs,
+      "a finite number >= 0",
+      isNonNegativeFinite,
     ),
-    entrySwapCostPct: nonNegativeOrDefault(
+    entrySwapCostPct: resolveConfigNumber(
+      "entrySwapCostPct",
       overrides.entrySwapCostPct,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.entrySwapCostPct,
+      defaults.entrySwapCostPct,
+      "a finite number >= 0",
+      isNonNegativeFinite,
     ),
-    exitSwapCostPct: nonNegativeOrDefault(
+    exitSwapCostPct: resolveConfigNumber(
+      "exitSwapCostPct",
       overrides.exitSwapCostPct,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.exitSwapCostPct,
+      defaults.exitSwapCostPct,
+      "a finite number >= 0",
+      isNonNegativeFinite,
     ),
-    txCostUsd: nonNegativeOrDefault(overrides.txCostUsd, DEFAULT_DAMM_V2_PAPER_CONFIG.txCostUsd),
+    txCostUsd: resolveConfigNumber(
+      "txCostUsd",
+      overrides.txCostUsd,
+      defaults.txCostUsd,
+      "a finite number >= 0",
+      isNonNegativeFinite,
+    ),
     rangeHalfWidthPct: resolveRangeHalfWidthPct(overrides.rangeHalfWidthPct),
-    rangeConcentrationCap: positiveOrDefault(
+    rangeConcentrationCap: resolveConfigNumber(
+      "rangeConcentrationCap",
       overrides.rangeConcentrationCap,
-      DEFAULT_DAMM_V2_PAPER_CONFIG.rangeConcentrationCap,
+      defaults.rangeConcentrationCap,
+      "a finite number >= 1",
+      (candidate) => candidate >= 1,
     ),
   };
+}
+
+function resolvePromotionNumber(
+  field: keyof DammV2PromotionThresholds,
+  value: number | undefined,
+  fallback: number,
+  requirement: string,
+  isValid: (candidate: number) => boolean,
+): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || !isValid(value)) {
+    throw new RangeError(
+      `DammV2 promotion threshold.${field} must be ${requirement}; received ${String(value)}`,
+    );
+  }
+  return value;
 }
 
 function resolvePromotionThresholds(
@@ -362,30 +478,66 @@ function resolvePromotionThresholds(
 ): DammV2PromotionThresholds {
   const defaults = DEFAULT_DAMM_V2_PROMOTION_THRESHOLDS;
   return {
-    minClosedCount: Math.max(
-      0,
-      Math.floor(nonNegativeOrDefault(overrides.minClosedCount, defaults.minClosedCount)),
+    minClosedCount: resolvePromotionNumber(
+      "minClosedCount",
+      overrides.minClosedCount,
+      defaults.minClosedCount,
+      "an integer >= 0",
+      isNonNegativeInteger,
     ),
-    minProfitFactor: nonNegativeOrDefault(overrides.minProfitFactor, defaults.minProfitFactor),
-    minNetPnlUsd: numberOrDefault(overrides.minNetPnlUsd, defaults.minNetPnlUsd),
-    maxDrawdownPct: nonNegativeOrDefault(overrides.maxDrawdownPct, defaults.maxDrawdownPct),
-    maxUnpricedSkipped: Math.max(
-      0,
-      Math.floor(nonNegativeOrDefault(overrides.maxUnpricedSkipped, defaults.maxUnpricedSkipped)),
+    minProfitFactor: resolvePromotionNumber(
+      "minProfitFactor",
+      overrides.minProfitFactor,
+      defaults.minProfitFactor,
+      "a finite number >= 0",
+      isNonNegativeFinite,
+    ),
+    minNetPnlUsd: resolvePromotionNumber(
+      "minNetPnlUsd",
+      overrides.minNetPnlUsd,
+      defaults.minNetPnlUsd,
+      "a finite number",
+      () => true,
+    ),
+    maxDrawdownPct: resolvePromotionNumber(
+      "maxDrawdownPct",
+      overrides.maxDrawdownPct,
+      defaults.maxDrawdownPct,
+      "a finite number >= 0",
+      isNonNegativeFinite,
+    ),
+    maxUnpricedSkipped: resolvePromotionNumber(
+      "maxUnpricedSkipped",
+      overrides.maxUnpricedSkipped,
+      defaults.maxUnpricedSkipped,
+      "an integer >= 0",
+      isNonNegativeInteger,
     ),
   };
 }
 
 /**
- * Constant-product LP value relative to holding the entry basket, for a price
- * multiplier `priceRatio = currentPrice / entryPrice`.
- * `2 * sqrt(r) / (1 + r)` — symmetric for r and 1/r, equal to 1 at r = 1.
- * Returns null for non-finite or non-positive ratios.
+ * Constant-product IL-vs-HODL ratio for a price multiplier
+ * `priceRatio = currentPrice / entryPrice`: `2 * sqrt(r) / (1 + r) - 1`.
+ * Symmetric for r and 1/r, zero at r = 1, `-5.71909584179365%` at r = 2 or
+ * 0.5. This is NOT the LP USD mark — it compares the LP value against holding
+ * the entry basket. Returns null for non-finite or non-positive ratios.
  */
-function constantProductLpValueRatio(priceRatio: number): number | null {
+export function constantProductIlRatio(priceRatio: number): number | null {
   if (!finitePositive(priceRatio)) return null;
-  const ratio = (2 * Math.sqrt(priceRatio)) / (1 + priceRatio);
-  return Number.isFinite(ratio) && ratio > 0 ? ratio : null;
+  const ratio = (2 * Math.sqrt(priceRatio)) / (1 + priceRatio) - 1;
+  return Number.isFinite(ratio) ? ratio : null;
+}
+
+/**
+ * Constant-product IL-vs-HODL percentage for a price multiplier
+ * `priceRatio = currentPrice / entryPrice`:
+ * `(2 * sqrt(r) / (1 + r) - 1) * 100`. At r = 2 (2x up) or r = 0.5 (0.5x
+ * down) this is `-5.71909584179365`. Returns null for invalid ratios.
+ */
+export function constantProductIlVsHodlPct(priceRatio: number): number | null {
+  const ratio = constantProductIlRatio(priceRatio);
+  return ratio === null ? null : ratio * 100;
 }
 
 function concentratedValuePerLiquidity(
@@ -417,8 +569,16 @@ function isValidConcentratedBound(
   );
 }
 
-function concentratedLpValueUsd(params: DammV2LpValueParams): number | null {
+/**
+ * Unhedged USD mark-to-market of a bounded concentrated-liquidity position:
+ * `depositedUsd * V(P, Pa, Pb) / V(P0, Pa, Pb)` where `V` is the constant-
+ * product liquidity value in quote currency. As `[Pa, Pb] -> [0, ∞]` this
+ * converges monotonically to the full-range unhedged mark
+ * `depositedUsd * sqrt(currentPrice / entryPrice)`. Invalid inputs return null.
+ */
+export function concentratedLpValueUsd(params: DammV2LpValueParams): number | null {
   const { depositedUsd, entryPriceUsd, currentPriceUsd, lowerPriceUsd, upperPriceUsd } = params;
+  if (!finitePositive(depositedUsd) || !finitePositive(currentPriceUsd)) return null;
   if (!isValidConcentratedBound(entryPriceUsd, lowerPriceUsd, upperPriceUsd)) return null;
   if (upperPriceUsd === null) return null;
   const entryValue = concentratedValuePerLiquidity(entryPriceUsd, lowerPriceUsd, upperPriceUsd);
@@ -429,12 +589,16 @@ function concentratedLpValueUsd(params: DammV2LpValueParams): number | null {
 }
 
 /**
- * Simulated USD mark of a DAMM v2 paper LP position. A null bounded range is
- * the full-range constant-product model (`deposited * 2√r/(1+r)`); a bounded
- * range uses the exact concentrated-liquidity value curve normalized at entry.
+ * Simulated unhedged USD mark-to-market of a DAMM v2 paper LP position. A null
+ * bounded range is the full-range constant-product model
+ * (`depositedUsd * sqrt(currentPrice / entryPrice)`, the exact USD value of a
+ * 50/50 USD-quoted pool); a bounded range uses the exact concentrated-liquidity
+ * value curve normalized at entry (`depositedUsd * V(P) / V(P0)`). Both share
+ * the same unhedged USD basis and converge as the range widens. IL-vs-HODL is
+ * a separate diagnostic (`constantProductIlVsHodlPct`), never the USD mark.
  * Invalid inputs return null (never a fabricated mark).
  */
-function computeDammV2LpValueUsd(params: DammV2LpValueParams): number | null {
+export function computeDammV2LpValueUsd(params: DammV2LpValueParams): number | null {
   if (
     !finitePositive(params.depositedUsd) ||
     !finitePositive(params.entryPriceUsd) ||
@@ -444,9 +608,9 @@ function computeDammV2LpValueUsd(params: DammV2LpValueParams): number | null {
   }
   const fullRange = params.lowerPriceUsd === null && params.upperPriceUsd === null;
   if (fullRange) {
-    const ratio = constantProductLpValueRatio(params.currentPriceUsd / params.entryPriceUsd);
-    if (ratio === null) return null;
-    const value = params.depositedUsd * ratio;
+    const priceRatio = params.currentPriceUsd / params.entryPriceUsd;
+    if (!finitePositive(priceRatio)) return null;
+    const value = params.depositedUsd * Math.sqrt(priceRatio);
     return Number.isFinite(value) && value >= 0 ? value : null;
   }
   return concentratedLpValueUsd(params);
@@ -774,6 +938,11 @@ function collectEvents(pools: ReadonlyArray<DammV2PoolSeries>): EventCollection 
         invalidSnapshotsSkipped += 1;
         continue;
       }
+      const tsMs = snapshot.tsSec * 1000;
+      if (!Number.isFinite(tsMs)) {
+        invalidSnapshotsSkipped += 1;
+        continue;
+      }
       const key = `${pool.poolAddress}\u0000${String(snapshot.tsSec)}`;
       if (seen.has(key)) {
         duplicateSnapshotsSkipped += 1;
@@ -783,7 +952,7 @@ function collectEvents(pools: ReadonlyArray<DammV2PoolSeries>): EventCollection 
       events.push({
         poolAddress: pool.poolAddress,
         tsSec: snapshot.tsSec,
-        tsMs: snapshot.tsSec * 1000,
+        tsMs,
         snapshot,
       });
     }
@@ -804,11 +973,15 @@ function sumOpenDeposited(state: ReplayState): number {
   return total;
 }
 
+function entryCostFor(config: DammV2PaperConfig): number {
+  return config.entrySizeUsd * config.entrySwapCostPct + config.txCostUsd;
+}
+
 function exceedsCapacity(state: ReplayState): boolean {
   if (state.openByPool.size >= state.config.maxOpenPositions) return true;
   const deployedUsd = sumOpenDeposited(state);
   const availableCashUsd = state.config.portfolioUsd + state.closedNetPnlUsd - deployedUsd;
-  return availableCashUsd < state.config.entrySizeUsd;
+  return availableCashUsd < state.config.entrySizeUsd + entryCostFor(state.config);
 }
 
 function accrualForSnapshot(
@@ -816,8 +989,23 @@ function accrualForSnapshot(
   sanitized: SanitizedSnapshot,
   elapsedMs: number,
   config: DammV2PaperConfig,
+  currentPriceUsd: number,
+  lowerPriceUsd: number | null,
+  upperPriceUsd: number | null,
 ): number {
-  if (sanitized.fees24hUsd === null || sanitized.tvlUsd === null || !(elapsedMs > 0)) {
+  if (
+    sanitized.fees24hUsd === null ||
+    sanitized.tvlUsd === null ||
+    !(elapsedMs > 0) ||
+    !finitePositive(currentPriceUsd)
+  ) {
+    return 0;
+  }
+  if (
+    lowerPriceUsd !== null &&
+    upperPriceUsd !== null &&
+    (currentPriceUsd <= lowerPriceUsd || currentPriceUsd >= upperPriceUsd)
+  ) {
     return 0;
   }
   const accrual = computeDammV2FeeAccrual({
@@ -869,14 +1057,15 @@ function advanceOpenPosition(
   sanitized: SanitizedSnapshot,
   tsMs: number,
 ): void {
-  if (sanitized.priceUsd === null) {
+  const currentPriceUsd = sanitized.priceUsd;
+  if (currentPriceUsd === null) {
     state.unpricedSkipped += 1;
     return;
   }
   const currentValueUsd = computeDammV2LpValueUsd({
     depositedUsd: position.depositedUsd,
     entryPriceUsd: position.entryPriceUsd,
-    currentPriceUsd: sanitized.priceUsd,
+    currentPriceUsd,
     lowerPriceUsd: position.lowerPriceUsd,
     upperPriceUsd: position.upperPriceUsd,
   });
@@ -885,7 +1074,15 @@ function advanceOpenPosition(
     return;
   }
   const elapsedMs = Math.max(tsMs - position.lastAccruedAtMs, 0);
-  const accrualUsd = accrualForSnapshot(position.depositedUsd, sanitized, elapsedMs, state.config);
+  const accrualUsd = accrualForSnapshot(
+    position.depositedUsd,
+    sanitized,
+    elapsedMs,
+    state.config,
+    currentPriceUsd,
+    position.lowerPriceUsd,
+    position.upperPriceUsd,
+  );
   position.currentValueUsd = currentValueUsd;
   position.lastMarkedAtMs = tsMs;
   position.lastAccruedAtMs = tsMs;
@@ -924,8 +1121,7 @@ function admitCandidate(
     incrementGate(state, "capacity");
     return;
   }
-  const entryCostUsd =
-    state.config.entrySizeUsd * state.config.entrySwapCostPct + state.config.txCostUsd;
+  const entryCostUsd = entryCostFor(state.config);
   const position: OpenPositionState = {
     positionId: `damm-v2-paper-${event.poolAddress}-${String(event.tsSec)}`,
     poolAddress: event.poolAddress,
@@ -1047,7 +1243,6 @@ interface ClosedMetrics {
   readonly profitFactorUnbounded: boolean;
   readonly grossFeesUsd: number;
   readonly totalCostsUsd: number;
-  readonly totalDepositedUsd: number;
   readonly feeRetentionPct: number | null;
 }
 
@@ -1086,7 +1281,6 @@ function closedMetricsOf(closed: ReadonlyArray<DammV2PaperPosition>): ClosedMetr
   let netPnlUsd = 0;
   let grossFeesUsd = 0;
   let totalCostsUsd = 0;
-  let totalDepositedUsd = 0;
   for (const position of closed) {
     const pnl = closedPnlOf(position);
     netPnlUsd += pnl;
@@ -1101,7 +1295,6 @@ function closedMetricsOf(closed: ReadonlyArray<DammV2PaperPosition>): ClosedMetr
     }
     grossFeesUsd += position.accruedFeesUsd;
     totalCostsUsd += position.entryCostUsd + (position.exitCostUsd ?? 0);
-    totalDepositedUsd += position.depositedUsd;
   }
   const { profitFactor, profitFactorUnbounded } = profitFactorOf(
     closed.length,
@@ -1121,7 +1314,6 @@ function closedMetricsOf(closed: ReadonlyArray<DammV2PaperPosition>): ClosedMetr
     profitFactorUnbounded,
     grossFeesUsd,
     totalCostsUsd,
-    totalDepositedUsd,
     feeRetentionPct,
   };
 }
@@ -1133,7 +1325,7 @@ interface DrawdownSummary {
 
 function drawdownOf(
   closed: ReadonlyArray<DammV2PaperPosition>,
-  totalDepositedUsd: number,
+  portfolioUsd: number,
 ): DrawdownSummary {
   if (closed.length === 0) return { maxDrawdownUsd: null, maxDrawdownPct: null };
   const chronological = [...closed].sort(
@@ -1141,15 +1333,20 @@ function drawdownOf(
       (left.closedAtMs ?? 0) - (right.closedAtMs ?? 0) ||
       compareStrings(left.positionId, right.positionId),
   );
-  let running = 0;
-  let peak = 0;
+  let cumulativeRealizedPnlUsd = 0;
+  let peakEquity = portfolioUsd;
   let maxDrawdownUsd = 0;
+  let maxDrawdownPct = 0;
   for (const position of chronological) {
-    running += closedPnlOf(position);
-    if (running > peak) peak = running;
-    maxDrawdownUsd = Math.max(maxDrawdownUsd, peak - running);
+    cumulativeRealizedPnlUsd += closedPnlOf(position);
+    const equity = portfolioUsd + cumulativeRealizedPnlUsd;
+    if (equity > peakEquity) peakEquity = equity;
+    const drawdownUsd = peakEquity - equity;
+    maxDrawdownUsd = Math.max(maxDrawdownUsd, drawdownUsd);
+    if (peakEquity > 0) {
+      maxDrawdownPct = Math.max(maxDrawdownPct, (drawdownUsd / peakEquity) * 100);
+    }
   }
-  const maxDrawdownPct = totalDepositedUsd > 0 ? (maxDrawdownUsd / totalDepositedUsd) * 100 : null;
   return { maxDrawdownUsd, maxDrawdownPct };
 }
 
@@ -1263,7 +1460,7 @@ export function evaluateDammV2PaperCohort(input: DammV2PaperCohortInput): DammV2
   const closed = replay.positions.filter((position) => position.status === "closed");
   const open = replay.positions.filter((position) => position.status === "open");
   const metrics = closedMetricsOf(closed);
-  const drawdown = drawdownOf(closed, metrics.totalDepositedUsd);
+  const drawdown = drawdownOf(closed, replay.config.portfolioUsd);
   const openMetrics = openMetricsOf(open);
   const thresholds = resolvePromotionThresholds(input.promotion ?? {});
   const winRatePct = closed.length > 0 ? (metrics.wins / closed.length) * 100 : null;

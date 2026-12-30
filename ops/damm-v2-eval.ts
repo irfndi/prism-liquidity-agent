@@ -11,10 +11,18 @@
  * Recorder DB inputs fail closed on fee inputs unless the capture actually
  * recorded them:
  * - `bars.fees_usd` (per-bar measured fee USD), or
- * - `pools.fee_rate_ppm` (recorded base fee rate applied to recorded bar
- *   volume).
+ * - `pools.fee_rate_ppm` (recorded base fee rate in ppm, finite in
+ *   `[0, 1_000_000]`, applied to recorded bar volume).
  * Without either, every candidate snapshot is rejected `fees-unknown` rather
  * than fabricating fees from heuristic turnover.
+ *
+ * Look-ahead caveat: `pools.dex_liquidity_usd` is a single static (latest)
+ * DexScreener liquidity observation, applied as `tvlUsd` to every historical
+ * bar of the pool. TVL admission and fee-APR math on recorder captures are
+ * therefore look-ahead biased. `volume24hUsd` is the trailing 24h sum of the
+ * recorded bar volumes (never the static Gecko 24h volume), and `fees24hUsd`
+ * is the trailing 24h sum of measured per-bar fees (or `fee_rate_ppm *
+ * volume_usd` when the capture has a valid fee rate and no per-bar fees).
  *
  * Usage:
  *   bun ops/damm-v2-eval.ts --db <recorder.db> [--json]
@@ -60,7 +68,6 @@ interface PoolRow {
   readonly address: string;
   readonly created_at_ms: number | null;
   readonly dex_liquidity_usd: number | null;
-  readonly gecko_volume24h_usd: number | null;
   readonly fee_rate_ppm: number | null;
 }
 
@@ -125,14 +132,15 @@ function rollingSumAt(
   uptoIndex: number,
 ): number | null {
   const cutoff = rows[uptoIndex]?.tsSec;
-  const current = rows[uptoIndex]?.amount;
-  if (cutoff === undefined || current === undefined || !Number.isFinite(current)) return null;
+  if (cutoff === undefined || !Number.isFinite(cutoff)) return null;
   const lowerBound = cutoff - ROLLING_WINDOW_SEC + 1;
   let sum = 0;
   for (let index = uptoIndex; index >= 0; index -= 1) {
     const row = rows[index];
     if (row === undefined || row.tsSec < lowerBound) break;
-    if (!Number.isFinite(row.amount)) return null;
+    if (!Number.isFinite(row.tsSec) || !Number.isFinite(row.amount) || row.amount < 0) {
+      return null;
+    }
     sum += row.amount;
   }
   return sum;
@@ -159,14 +167,17 @@ function readPoolSeries(db: Database, poolRow: PoolRow, hasBarFees: boolean): Da
     volumeUsd: row.volume_usd,
     feesUsd: finiteOrNull(row.fees_usd),
   }));
+  const feeRatePpm = finiteOrNull(poolRow.fee_rate_ppm);
+  const validFeeRatePpm =
+    feeRatePpm !== null && feeRatePpm >= 0 && feeRatePpm <= 1_000_000 ? feeRatePpm : null;
   const volumePoints = bars.map((bar) => ({ tsSec: bar.tsSec, amount: bar.volumeUsd }));
   const feePoints = bars.map((bar) => ({
     tsSec: bar.tsSec,
     amount:
       bar.feesUsd !== null
         ? bar.feesUsd
-        : poolRow.fee_rate_ppm !== null
-          ? bar.volumeUsd * (poolRow.fee_rate_ppm / 1_000_000)
+        : validFeeRatePpm !== null
+          ? bar.volumeUsd * (validFeeRatePpm / 1_000_000)
           : Number.NaN,
   }));
   const snapshots: DammV2PoolSnapshot[] = bars.map((bar, index) => {
@@ -175,8 +186,10 @@ function readPoolSeries(db: Database, poolRow: PoolRow, hasBarFees: boolean): Da
     return {
       tsSec: bar.tsSec,
       priceUsd: finiteOrNull(bar.close),
+      // Static latest DexScreener liquidity applied across every historical
+      // bar: look-ahead biased by design for this read-only capture evaluator.
       tvlUsd: finiteOrNull(poolRow.dex_liquidity_usd),
-      volume24hUsd: rollingVolume ?? finiteOrNull(poolRow.gecko_volume24h_usd),
+      volume24hUsd: rollingVolume,
       fees24hUsd: rollingFees,
       poolCreatedAtMs: finiteOrNull(poolRow.created_at_ms),
     };
@@ -191,13 +204,25 @@ function loadFromDatabase(dbPath: string): DammV2PoolSeries[] {
     db.exec("PRAGMA busy_timeout = 5000;");
     const poolColumns = tableColumns(db, "pools");
     const barColumns = tableColumns(db, "bars");
-    if (!poolColumns.has("address") || !barColumns.has("pool") || !barColumns.has("ts_sec")) {
-      throw new UsageError("database is not a damm-recorder capture (missing pools/bars columns)");
+    const requiredPoolColumns = ["address", "created_at_ms", "dex_liquidity_usd"] as const;
+    const requiredBarColumns = ["pool", "ts_sec", "close", "volume_usd"] as const;
+    const missingColumns = [
+      ...requiredPoolColumns
+        .filter((column) => !poolColumns.has(column))
+        .map((column) => `pools.${column}`),
+      ...requiredBarColumns
+        .filter((column) => !barColumns.has(column))
+        .map((column) => `bars.${column}`),
+    ];
+    if (missingColumns.length > 0) {
+      throw new UsageError(
+        `database is not a damm-recorder capture (missing columns: ${missingColumns.join(", ")})`,
+      );
     }
     const feeRateSelect = poolColumns.has("fee_rate_ppm") ? "fee_rate_ppm" : "NULL AS fee_rate_ppm";
     const poolRows = db
       .query<PoolRow, []>(
-        `SELECT address, created_at_ms, dex_liquidity_usd, gecko_volume24h_usd, ${feeRateSelect}
+        `SELECT address, created_at_ms, dex_liquidity_usd, ${feeRateSelect}
          FROM pools ORDER BY address ASC`,
       )
       .all();
@@ -208,38 +233,30 @@ function loadFromDatabase(dbPath: string): DammV2PoolSeries[] {
   }
 }
 
-function parseDecodedSnapshots(
-  raw: Schema.Schema.Type<typeof SnapshotFileObjectSchema>,
-): ReadonlyArray<Schema.Schema.Type<typeof PoolSeriesSchema>> {
+function decodeSnapshotFile<T>(raw: T): ReadonlyArray<Schema.Schema.Type<typeof PoolSeriesSchema>> {
   try {
-    return Schema.decodeUnknownSync(SnapshotFileArraySchema)(raw);
-  } catch {
-    try {
-      return Schema.decodeUnknownSync(SnapshotFileObjectSchema)(raw).pools;
-    } catch (error) {
-      throw new UsageError(
-        `snapshot file failed schema validation: ${error instanceof Error ? error.message : "invalid"}`,
-      );
+    if (Array.isArray(raw)) {
+      return Schema.decodeUnknownSync(SnapshotFileArraySchema)(raw);
     }
+    return Schema.decodeUnknownSync(SnapshotFileObjectSchema)(raw).pools;
+  } catch (error) {
+    throw new UsageError(
+      `snapshot file failed schema validation: ${error instanceof Error ? error.message : "invalid"}`,
+    );
   }
 }
 
 function loadFromSnapshotsFile(path: string): DammV2PoolSeries[] {
   if (!existsSync(path)) throw new UsageError(`snapshot file not found: ${path}`);
-  let parsed: Schema.Schema.Type<typeof SnapshotFileObjectSchema> = { pools: [] };
+  let raw: unknown;
   try {
-    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
-    try {
-      parsed = { pools: Schema.decodeUnknownSync(SnapshotFileArraySchema)(raw) };
-    } catch {
-      parsed = Schema.decodeUnknownSync(SnapshotFileObjectSchema)(raw);
-    }
+    raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     throw new UsageError(
       `snapshot file is not valid JSON: ${error instanceof Error ? error.message : "parse failed"}`,
     );
   }
-  const pools = parseDecodedSnapshots(parsed);
+  const pools = decodeSnapshotFile(raw);
   return pools.map((pool) => ({
     poolAddress: pool.poolAddress,
     snapshots: pool.snapshots.map((snapshot) => ({
@@ -260,7 +277,15 @@ function main(): void {
       ? loadFromDatabase(args.dbPath)
       : loadFromSnapshotsFile(args.snapshotsPath ?? "");
   const report = evaluateDammV2PaperCohort({ pools });
-  console.log(args.jsonOutput ? JSON.stringify(report, null, 2) : renderDammV2CohortReport(report));
+  if (args.jsonOutput) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  const note =
+    args.dbPath !== null
+      ? "\nnote: recorder DB tvlUsd applies the static latest pools.dex_liquidity_usd to every historical bar (look-ahead bias); volume24hUsd is the trailing 24h sum of recorded bar volume."
+      : "";
+  console.log(`${renderDammV2CohortReport(report)}${note}`);
 }
 
 if (import.meta.main) {

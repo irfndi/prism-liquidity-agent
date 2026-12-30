@@ -6,11 +6,21 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  computeDammV2LpValueUsd,
+  concentratedLpValueUsd,
+  constantProductIlRatio,
+  constantProductIlVsHodlPct,
   evaluateDammV2PaperCohort,
   renderDammV2CohortReport,
+  type DammV2ExitReason,
+  type DammV2GateRejectionCount,
+  type DammV2GateRejectionReason,
   type DammV2PaperConfig,
+  type DammV2PaperPosition,
   type DammV2PoolSeries,
   type DammV2PoolSnapshot,
+  type DammV2PromotionCriterion,
+  type DammV2PromotionReadiness,
   type DammV2PromotionThresholds,
 } from "../engine/venues/damm-v2-paper.js";
 import { initializeDatabase, upsertDiscoveredPools } from "../ops/damm-recorder.js";
@@ -84,7 +94,7 @@ function winSeries(poolAddress: string, startSec: number, fees24hUsd: number): D
 function lossSeries(poolAddress: string, startSec: number): DammV2PoolSeries {
   return series(poolAddress, [
     snapshot(startSec, { fees24hUsd: 0 }),
-    snapshot(startSec + HOUR_SEC, { priceUsd: 10 }),
+    snapshot(startSec + HOUR_SEC, { priceUsd: 25 }),
   ]);
 }
 
@@ -112,16 +122,24 @@ function runEval(args: ReadonlyArray<string>): CliRun {
 }
 
 describe("constant-product IL math", () => {
-  it("matches 2*sqrt(r)/(1+r) exactly and is symmetric for 2x up and 0.5x down", () => {
-    const expectedRatio = (2 * Math.sqrt(2)) / 3;
-    const expectedIlPct = (expectedRatio - 1) * 100;
+  it("reports exact IL-vs-HODL at 2x/0.5x and marks full-range LP on an unhedged USD basis", () => {
+    const expectedIlPct = ((2 * Math.sqrt(2)) / 3 - 1) * 100;
+    expect(expectedIlPct).toBeCloseTo(-5.71909584179365, 10);
+    expect(constantProductIlRatio(2)).toBeCloseTo(-0.0571909584179365, 12);
+    expect(constantProductIlRatio(0.5)).toBeCloseTo(-0.0571909584179365, 12);
+    expect(constantProductIlRatio(1)).toBeCloseTo(0, 12);
+    expect(constantProductIlRatio(0)).toBeNull();
+    expect(constantProductIlRatio(Number.NaN)).toBeNull();
+    expect(constantProductIlVsHodlPct(2)).toBeCloseTo(-5.71909584179365, 10);
+    expect(constantProductIlVsHodlPct(0.5)).toBeCloseTo(-5.71909584179365, 10);
+    expect(constantProductIlVsHodlPct(1)).toBeCloseTo(0, 10);
+    expect(constantProductIlVsHodlPct(Number.POSITIVE_INFINITY)).toBeNull();
 
     const up = evaluateDammV2PaperCohort({
       pools: [
         series("PoolUp", [
           snapshot(T0_SEC, { priceUsd: 100 }),
           snapshot(T0_SEC + HOUR_SEC, { priceUsd: 200 }),
-          snapshot(T0_SEC + 25 * HOUR_SEC, { priceUsd: 200 }),
         ]),
       ],
       config: config(),
@@ -131,36 +149,54 @@ describe("constant-product IL math", () => {
         series("PoolDown", [
           snapshot(T0_SEC, { priceUsd: 100 }),
           snapshot(T0_SEC + HOUR_SEC, { priceUsd: 50 }),
-          snapshot(T0_SEC + 25 * HOUR_SEC, { priceUsd: 50 }),
         ]),
       ],
       config: config(),
     });
 
-    const upPosition = up.positions[0];
-    const downPosition = down.positions[0];
+    const upPosition: DammV2PaperPosition | undefined = up.positions[0];
+    const downPosition: DammV2PaperPosition | undefined = down.positions[0];
     expect(upPosition).toBeDefined();
     expect(downPosition).toBeDefined();
     if (upPosition === undefined || downPosition === undefined) return;
     expect(upPosition.status).toBe("closed");
-    expect(upPosition.exitReason).toBe("max-hold");
-    expect(downPosition.exitReason).toBe("max-hold");
+    expect(downPosition.status).toBe("closed");
+    const upExit: DammV2ExitReason = "take-profit";
+    const downExit: DammV2ExitReason = "stop-loss";
+    expect(upPosition.exitReason).toBe(upExit);
+    expect(downPosition.exitReason).toBe(downExit);
 
+    const upMarkUsd = 100 * Math.sqrt(2);
+    const downMarkUsd = 100 * Math.sqrt(0.5);
     expect(upPosition.depositedUsd).toBe(100);
-    expect(upPosition.currentValueUsd).toBeCloseTo(100 * expectedRatio, 10);
-    expect(downPosition.currentValueUsd).toBeCloseTo(100 * expectedRatio, 10);
-    expect((upPosition.currentValueUsd / upPosition.depositedUsd - 1) * 100).toBeCloseTo(
-      expectedIlPct,
+    expect(upPosition.currentValueUsd).toBeCloseTo(upMarkUsd, 10);
+    expect(downPosition.currentValueUsd).toBeCloseTo(downMarkUsd, 10);
+    // Full-range USD mark is the unhedged constant-product value, not the IL ratio.
+    expect(upPosition.currentValueUsd).toBeGreaterThan(upPosition.depositedUsd);
+    expect(downPosition.currentValueUsd).toBeLessThan(downPosition.depositedUsd);
+    expect(
+      computeDammV2LpValueUsd({
+        depositedUsd: 100,
+        entryPriceUsd: 100,
+        currentPriceUsd: 200,
+        lowerPriceUsd: null,
+        upperPriceUsd: null,
+      }),
+    ).toBeCloseTo(upMarkUsd, 10);
+
+    // Exact USD PnL identity: mark - deposit + fees - entry/exit costs.
+    const entryCost = 100 * 0.005 + 0.001;
+    const upExitCost = upMarkUsd * 0.005 + 0.001;
+    const downExitCost = downMarkUsd * 0.005 + 0.001;
+    expect(upPosition.realizedPnlUsd).toBeCloseTo(upMarkUsd - 100 + 0 - entryCost - upExitCost, 10);
+    expect(downPosition.realizedPnlUsd).toBeCloseTo(
+      downMarkUsd - 100 + 0 - entryCost - downExitCost,
       10,
     );
-    expect(expectedIlPct).toBeCloseTo(-5.71909584179365, 10);
-
-    const expectedRealized = (depositedUsd: number, valueUsd: number): number =>
-      valueUsd - (valueUsd * 0.005 + 0.001) - depositedUsd - (depositedUsd * 0.005 + 0.001);
-    expect(upPosition.realizedPnlUsd).toBeCloseTo(expectedRealized(100, 100 * expectedRatio), 10);
-    expect(downPosition.realizedPnlUsd).toBeCloseTo(upPosition.realizedPnlUsd ?? 0, 10);
     expect(up.closedCount).toBe(1);
     expect(up.openCount).toBe(0);
+    expect(down.closedCount).toBe(1);
+    expect(down.openCount).toBe(0);
   });
 
   it("values an unchanged price at exactly the deposit (zero IL)", () => {
@@ -199,10 +235,50 @@ describe("constant-product IL math", () => {
     expect(position.lowerPriceUsd).toBeCloseTo(lower, 10);
     expect(position.upperPriceUsd).toBeCloseTo(upper, 10);
     expect(position.currentValueUsd).toBeCloseTo(expectedValue, 10);
-    // Bounded concentration holds more of the 10% move than a full-range LP would.
-    const fullRangeValue = 100 * ((2 * Math.sqrt(1.1)) / (1 + 1.1));
-    expect(position.currentValueUsd).toBeGreaterThan(fullRangeValue);
+    // At the upper bound the bounded LP is fully in quote, so its unhedged USD
+    // upside is capped below a full-range LP that still holds token exposure.
+    // Concentration raises fee share, not directional upside at the range edge.
+    const fullRangeValue = 100 * Math.sqrt(1.1);
+    expect(fullRangeValue).toBeCloseTo(104.88088481701516, 10);
+    expect(position.currentValueUsd).toBeLessThan(fullRangeValue);
     expect(position.currentValueUsd).toBeGreaterThan(100);
+  });
+
+  it("converges bounded concentrated valuation monotonically to the full-range unhedged USD mark", () => {
+    const depositedUsd = 100;
+    const entryPriceUsd = 100;
+    const scales = [2, 4, 10, 100, 1_000, 1_000_000];
+    for (const priceRatio of [2, 0.5]) {
+      const currentPriceUsd = entryPriceUsd * priceRatio;
+      const fullRangeMark = depositedUsd * Math.sqrt(priceRatio);
+      const marks = scales.map((scale) =>
+        concentratedLpValueUsd({
+          depositedUsd,
+          entryPriceUsd,
+          currentPriceUsd,
+          lowerPriceUsd: entryPriceUsd / scale,
+          upperPriceUsd: entryPriceUsd * scale,
+        }),
+      );
+      for (const mark of marks) {
+        expect(mark).not.toBeNull();
+        if (mark === null) return;
+        expect(mark).toBeLessThan(fullRangeMark);
+      }
+      for (let index = 1; index < marks.length; index += 1) {
+        expect(marks[index] ?? 0).toBeGreaterThan(marks[index - 1] ?? 0);
+      }
+      expect(marks[marks.length - 1] ?? 0).toBeCloseTo(fullRangeMark, 1);
+      expect(
+        computeDammV2LpValueUsd({
+          depositedUsd,
+          entryPriceUsd,
+          currentPriceUsd,
+          lowerPriceUsd: null,
+          upperPriceUsd: null,
+        }),
+      ).toBeCloseTo(fullRangeMark, 10);
+    }
   });
 });
 
@@ -271,6 +347,39 @@ describe("fee accrual + cost accounting", () => {
     expect(report.closedCount).toBe(0);
     expect(report.openCount).toBe(1);
   });
+
+  it("accrues zero fees when a bounded-range position is out of range", () => {
+    const outOfRange = evaluateDammV2PaperCohort({
+      pools: [
+        series("PoolOor", [
+          snapshot(T0_SEC, { priceUsd: 100, fees24hUsd: 0 }),
+          snapshot(T0_SEC + HOUR_SEC, { priceUsd: 120, fees24hUsd: 960_000 }),
+        ]),
+      ],
+      config: config({ rangeHalfWidthPct: 0.1, takeProfitPct: 1 }),
+    });
+    const oorPosition = outOfRange.positions[0];
+    expect(oorPosition).toBeDefined();
+    if (oorPosition === undefined) return;
+    expect(oorPosition.status).toBe("open");
+    expect(oorPosition.accruedFeesUsd).toBe(0);
+
+    const inRange = evaluateDammV2PaperCohort({
+      pools: [
+        series("PoolInRange", [
+          snapshot(T0_SEC, { priceUsd: 100, fees24hUsd: 0 }),
+          snapshot(T0_SEC + HOUR_SEC, { priceUsd: 105, fees24hUsd: 960_000 }),
+        ]),
+      ],
+      config: config({ rangeHalfWidthPct: 0.1, takeProfitPct: 1 }),
+    });
+    const inRangePosition = inRange.positions[0];
+    expect(inRangePosition).toBeDefined();
+    if (inRangePosition === undefined) return;
+    expect(inRangePosition.status).toBe("open");
+    // share = min((100 / 1_000_000) * 5, 1) = 0.0005; 1h pool fees = 40_000 -> 20.
+    expect(inRangePosition.accruedFeesUsd).toBeCloseTo(20, 10);
+  });
 });
 
 describe("fail-closed admission gates", () => {
@@ -302,16 +411,23 @@ describe("fail-closed admission gates", () => {
       series("RejectAgeOld", [
         snapshot(T0_SEC, { ...validFields, poolCreatedAtMs: T0_MS - 48 * HOUR_MS }),
       ]),
-      series("RejectRange", [snapshot(T0_SEC, { ...validFields })]),
+      // Defensive overflow guard: finite positive price * (1 + halfWidth) can
+      // still overflow to Infinity, which must reject rather than fabricate bounds.
+      series("RejectRangeOverflow", [
+        snapshot(T0_SEC, { ...validFields, priceUsd: Number.MAX_VALUE }),
+      ]),
     ];
 
     const report = evaluateDammV2PaperCohort({
       pools,
-      config: { ...base, rangeHalfWidthPct: 1.5 },
+      config: { ...base, rangeHalfWidthPct: 0.5 },
     });
     expect(report.closedCount).toBe(0);
     expect(report.openCount).toBe(0);
-    const counts = new Map(report.gateRejections.map((row) => [row.reason, row.count]));
+    const rejections: ReadonlyArray<DammV2GateRejectionCount> = report.gateRejections;
+    const counts: ReadonlyMap<DammV2GateRejectionReason, number> = new Map(
+      rejections.map((row) => [row.reason, row.count]),
+    );
     expect(counts.get("price-unknown")).toBe(1);
     expect(counts.get("tvl-unknown")).toBe(1);
     expect(counts.get("tvl-below-min")).toBe(1);
@@ -325,6 +441,81 @@ describe("fail-closed admission gates", () => {
     expect(counts.get("range-invalid")).toBe(1);
     // Every gate count is total rejections, one per rejected pool snapshot.
     expect(report.gateRejections.reduce((sum, row) => sum + row.count, 0)).toBe(11);
+  });
+
+  it("throws RangeError on invalid config or promotion overrides instead of substituting defaults", () => {
+    const invalidConfigs: ReadonlyArray<[string, Partial<DammV2PaperConfig>]> = [
+      ["portfolioUsd", { portfolioUsd: Number.NaN }],
+      ["portfolioUsd", { portfolioUsd: Number.POSITIVE_INFINITY }],
+      ["portfolioUsd", { portfolioUsd: -1 }],
+      ["portfolioUsd", { portfolioUsd: 0 }],
+      ["entrySizeUsd", { entrySizeUsd: 0 }],
+      ["entrySizeUsd", { entrySizeUsd: -5 }],
+      ["entrySizeUsd", { entrySizeUsd: Number.NaN }],
+      ["maxOpenPositions", { maxOpenPositions: 0 }],
+      ["maxOpenPositions", { maxOpenPositions: 1.5 }],
+      ["refreshIntervalMs", { refreshIntervalMs: 0 }],
+      ["minTvlUsd", { minTvlUsd: -1 }],
+      ["minVolume24hUsd", { minVolume24hUsd: Number.NaN }],
+      ["minFeeAprPct", { minFeeAprPct: -0.1 }],
+      ["minPoolAgeHours", { minPoolAgeHours: 10, maxPoolAgeHours: 5 }],
+      ["maxPoolAgeHours", { maxPoolAgeHours: 0 }],
+      ["takeProfitPct", { takeProfitPct: -1 }],
+      ["stopLossPct", { stopLossPct: Number.POSITIVE_INFINITY }],
+      ["maxHoldMs", { maxHoldMs: -1 }],
+      ["feeDecayExitRatio", { feeDecayExitRatio: -1 }],
+      ["feeDecayMinHoldMs", { feeDecayMinHoldMs: Number.NaN }],
+      ["entrySwapCostPct", { entrySwapCostPct: -0.01 }],
+      ["exitSwapCostPct", { exitSwapCostPct: Number.POSITIVE_INFINITY }],
+      ["txCostUsd", { txCostUsd: -0.001 }],
+      ["rangeHalfWidthPct", { rangeHalfWidthPct: 0 }],
+      ["rangeHalfWidthPct", { rangeHalfWidthPct: 1 }],
+      ["rangeHalfWidthPct", { rangeHalfWidthPct: 1.5 }],
+      ["rangeHalfWidthPct", { rangeHalfWidthPct: Number.NaN }],
+      ["rangeConcentrationCap", { rangeConcentrationCap: 0.5 }],
+      ["rangeConcentrationCap", { rangeConcentrationCap: Number.NaN }],
+    ];
+    for (const [field, overrides] of invalidConfigs) {
+      expect(() => evaluateDammV2PaperCohort({ pools: [], config: overrides })).toThrow(RangeError);
+      expect(() => evaluateDammV2PaperCohort({ pools: [], config: overrides })).toThrow(
+        new RegExp(field),
+      );
+    }
+
+    const invalidPromotion: ReadonlyArray<[string, Partial<DammV2PromotionThresholds>]> = [
+      ["minClosedCount", { minClosedCount: -1 }],
+      ["minClosedCount", { minClosedCount: 1.5 }],
+      ["minProfitFactor", { minProfitFactor: -0.1 }],
+      ["minProfitFactor", { minProfitFactor: Number.NaN }],
+      ["minProfitFactor", { minProfitFactor: Number.POSITIVE_INFINITY }],
+      ["minNetPnlUsd", { minNetPnlUsd: Number.NaN }],
+      ["maxDrawdownPct", { maxDrawdownPct: -1 }],
+      ["maxUnpricedSkipped", { maxUnpricedSkipped: -1 }],
+      ["maxUnpricedSkipped", { maxUnpricedSkipped: 0.5 }],
+    ];
+    for (const [field, overrides] of invalidPromotion) {
+      expect(() => evaluateDammV2PaperCohort({ pools: [], promotion: overrides })).toThrow(
+        RangeError,
+      );
+      expect(() => evaluateDammV2PaperCohort({ pools: [], promotion: overrides })).toThrow(
+        new RegExp(field),
+      );
+    }
+  });
+
+  it("counts entry cost against available cash for capacity", () => {
+    const report = evaluateDammV2PaperCohort({
+      pools: [series("PoolCapacity", [snapshot(T0_SEC)])],
+      config: config({
+        portfolioUsd: 100,
+        entrySizeUsd: 100,
+        entrySwapCostPct: 0.005,
+        txCostUsd: 0.001,
+      }),
+    });
+    expect(report.openCount).toBe(0);
+    expect(report.closedCount).toBe(0);
+    expect(report.gateRejections).toEqual([{ reason: "capacity", count: 1 }]);
   });
 
   it("counts unpriced price marks on an open position as unpricedSkipped and leaves the mark stale", () => {
@@ -357,12 +548,13 @@ describe("fail-closed admission gates", () => {
           snapshot(T0_SEC, { fees24hUsd: 0 }),
           snapshot(T0_SEC, { fees24hUsd: 0 }),
           snapshot(Number.NaN, { fees24hUsd: 0 }),
+          snapshot(Number.MAX_VALUE, { fees24hUsd: 0 }),
           snapshot(T0_SEC + 25 * HOUR_SEC, { fees24hUsd: 0 }),
         ]),
       ],
       config: config(),
     });
-    expect(report.invalidSnapshotsSkipped).toBe(1);
+    expect(report.invalidSnapshotsSkipped).toBe(2);
     expect(report.duplicateSnapshotsSkipped).toBe(1);
     expect(report.snapshotsProcessed).toBe(2);
     expect(report.closedCount).toBe(1);
@@ -495,16 +687,38 @@ describe("promotion-readiness gate", () => {
     );
     const report = evaluateDammV2PaperCohort({
       pools,
-      config: config({ maxOpenPositions: 30, portfolioUsd: 100_000 }),
+      config: config({ maxOpenPositions: 30, portfolioUsd: 4_000 }),
     });
     expect(report.closedCount).toBe(20);
     expect(report.netPnlUsd).toBeLessThan(0);
     expect(report.profitFactor).toBe(0);
+    expect(report.maxDrawdownPct ?? 0).toBeGreaterThan(20);
     expect(report.promotionReadiness.ready).toBe(false);
     const unmet = report.promotionReadiness.unmetCriteria.join("\n");
     expect(unmet).toContain("netPnlUsd");
     expect(unmet).toContain("profitFactor");
     expect(unmet).toContain("maxDrawdownPct");
+  });
+
+  it("computes maxDrawdownPct against portfolio equity across repeated sequential losses", () => {
+    const pools = Array.from({ length: 20 }, (_, index) => {
+      const startSec = T0_SEC + index * 30 * HOUR_SEC;
+      return series(`DrawdownPool${String(index)}`, [
+        snapshot(startSec, { priceUsd: 100, fees24hUsd: 0 }),
+        snapshot(startSec + 25 * HOUR_SEC, { priceUsd: 80, fees24hUsd: 0 }),
+      ]);
+    });
+    const report = evaluateDammV2PaperCohort({
+      pools,
+      config: config({ portfolioUsd: 1_000, entrySizeUsd: 100, maxOpenPositions: 1 }),
+      promotion: PROMOTION_THRESHOLDS,
+    });
+    expect(report.closedCount).toBe(20);
+    expect(report.netPnlUsd).toBeLessThan(-200);
+    expect(report.maxDrawdownUsd).toBeCloseTo(-report.netPnlUsd, 10);
+    expect(report.maxDrawdownPct).toBeCloseTo((Math.abs(report.netPnlUsd) / 1_000) * 100, 10);
+    expect(report.maxDrawdownPct ?? 0).toBeGreaterThan(20);
+    expect(report.promotionReadiness.unmetCriteria.join("\n")).toContain("maxDrawdownPct");
   });
 
   it("passes with 20 closed trades, positive net PnL and profit factor > 1.1", () => {
@@ -531,9 +745,11 @@ describe("promotion-readiness gate", () => {
     expect(report.maxDrawdownPct).not.toBeNull();
     expect(report.maxDrawdownPct ?? 100).toBeLessThanOrEqual(20);
     expect(report.unpricedSkipped).toBe(0);
-    expect(report.promotionReadiness.unmetCriteria).toEqual([]);
-    expect(report.promotionReadiness.ready).toBe(true);
-    expect(report.promotionReadiness.criteria.every((criterion) => criterion.pass)).toBe(true);
+    const readiness: DammV2PromotionReadiness = report.promotionReadiness;
+    const criteria: ReadonlyArray<DammV2PromotionCriterion> = readiness.criteria;
+    expect(readiness.unmetCriteria).toEqual([]);
+    expect(readiness.ready).toBe(true);
+    expect(criteria.every((criterion) => criterion.pass)).toBe(true);
   });
 
   it("renders a deterministic text report alongside the JSON report", () => {
@@ -588,8 +804,8 @@ describe("ops/damm-v2-eval read-only CLI over recorder-shaped captures", () => {
           );
       const rows: ReadonlyArray<readonly [number, number, number]> = [
         [T0_SEC, 100, 10_000],
-        [T0_SEC + HOUR_SEC, 200, 10_000],
-        [T0_SEC + 25 * HOUR_SEC, 200, 10_000],
+        [T0_SEC + HOUR_SEC, 100, 10_000],
+        [T0_SEC + 25 * HOUR_SEC, 100, 10_000],
       ];
       for (const [tsSec, price, volume] of rows) {
         if (withFees) {
@@ -657,6 +873,118 @@ describe("ops/damm-v2-eval read-only CLI over recorder-shaped captures", () => {
     expect(textRun.exitCode, textRun.stderr).toBe(0);
     expect(textRun.stdout).toContain("Meteora DAMM v2 (cp-amm) paper cohort");
     expect(textRun.stdout).toContain("closed=1 open=0");
+    expect(textRun.stdout).toContain("look-ahead bias");
+  });
+
+  function seedSinglePoolDb(
+    dbPath: string,
+    options: {
+      readonly feeRatePpm?: number | null;
+      readonly volumes: ReadonlyArray<number>;
+      readonly geckoVolume24hUsd?: number;
+    },
+  ): void {
+    const db = new Database(dbPath, { create: true, readwrite: true });
+    try {
+      initializeDatabase(db);
+      db.exec("ALTER TABLE pools ADD COLUMN fee_rate_ppm INTEGER;");
+      upsertDiscoveredPools(
+        db,
+        [
+          {
+            address: "DammEvalPool111",
+            name: "TEST / SOL",
+            createdAtMs: CREATED_MS,
+            token0Mint: null,
+            token1Mint: null,
+            geckoReserveUsd: null,
+            geckoVolume24hUsd: options.geckoVolume24hUsd ?? 10_000,
+          },
+        ],
+        T0_MS,
+      );
+      db.query(
+        "UPDATE pools SET dex_liquidity_usd = 50_000, gecko_volume24h_usd = ?, fee_rate_ppm = ? WHERE address = ?",
+      ).run(options.geckoVolume24hUsd ?? 10_000, options.feeRatePpm ?? null, "DammEvalPool111");
+      const insert = db.query(
+        "INSERT INTO bars (pool, ts_sec, open, high, low, close, volume_usd) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      options.volumes.forEach((volume, index) => {
+        const tsSec = T0_SEC + index * HOUR_SEC;
+        insert.run("DammEvalPool111", tsSec, 100, 100, 100, 100, volume);
+      });
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } finally {
+      db.close();
+    }
+  }
+
+  it("rejects a database missing required recorder columns with a clear error", () => {
+    const dbPath = path.join(tempRoot, "missing-columns.db");
+    const db = new Database(dbPath, { create: true, readwrite: true });
+    try {
+      db.exec(`
+        CREATE TABLE pools (address TEXT PRIMARY KEY, created_at_ms INTEGER);
+        CREATE TABLE bars (pool TEXT, ts_sec INTEGER, volume_usd REAL);
+      `);
+    } finally {
+      db.close();
+    }
+    const run = runEval(["--db", dbPath]);
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr).toContain("missing columns");
+    expect(run.stderr).toContain("pools.dex_liquidity_usd");
+    expect(run.stderr).toContain("bars.close");
+  });
+
+  it("rejects negative bar volume and never falls back to static Gecko volume", () => {
+    const dbPath = path.join(tempRoot, "negative-volume.db");
+    seedSinglePoolDb(dbPath, {
+      feeRatePpm: 25_000,
+      volumes: [-10_000, 10_000],
+      geckoVolume24hUsd: 10_000,
+    });
+    const run = runEval(["--db", dbPath, "--json"]);
+    expect(run.exitCode, run.stderr).toBe(0);
+    // SAFETY: the CLI emitted JSON for the DammV2PaperCohortReport shape asserted below.
+    const report = JSON.parse(run.stdout) as {
+      readonly closedCount: number;
+      readonly openCount: number;
+      readonly gateRejections: ReadonlyArray<{ readonly reason: string; readonly count: number }>;
+    };
+    expect(report.closedCount).toBe(0);
+    expect(report.openCount).toBe(0);
+    expect(report.gateRejections).toEqual([{ reason: "volume-unknown", count: 2 }]);
+  });
+
+  it("validates fee_rate_ppm as finite in [0, 1_000_000] before applying it to bar volume", () => {
+    for (const [label, feeRatePpm] of [
+      ["negative", -1],
+      ["above-one-million", 1_000_001],
+    ] as const) {
+      const dbPath = path.join(tempRoot, `bad-fee-rate-${label}.db`);
+      seedSinglePoolDb(dbPath, { feeRatePpm, volumes: [10_000] });
+      const run = runEval(["--db", dbPath, "--json"]);
+      expect(run.exitCode, run.stderr).toBe(0);
+      // SAFETY: the CLI emitted JSON for the DammV2PaperCohortReport shape asserted below.
+      const report = JSON.parse(run.stdout) as {
+        readonly gateRejections: ReadonlyArray<{ readonly reason: string; readonly count: number }>;
+      };
+      expect(report.gateRejections).toEqual([{ reason: "fees-unknown", count: 1 }]);
+    }
+
+    const validPath = path.join(tempRoot, "valid-fee-rate.db");
+    seedSinglePoolDb(validPath, { feeRatePpm: 25_000, volumes: [10_000] });
+    const validRun = runEval(["--db", validPath, "--json"]);
+    expect(validRun.exitCode, validRun.stderr).toBe(0);
+    // SAFETY: the CLI emitted JSON for the DammV2PaperCohortReport shape asserted below.
+    const validReport = JSON.parse(validRun.stdout) as {
+      readonly openCount: number;
+      readonly positions: ReadonlyArray<{ readonly entryFeeAprPct: number }>;
+    };
+    expect(validReport.openCount).toBe(1);
+    // 10_000 volume * 25_000 ppm = 250 fees/24h; 250 * 365 * 100 / 50_000 = 182.5% APR.
+    expect(validReport.positions[0]?.entryFeeAprPct).toBeCloseTo(182.5, 10);
   });
 
   it("evaluates a JSON snapshot file and rejects invalid inputs cleanly", () => {
@@ -695,6 +1023,33 @@ describe("ops/damm-v2-eval read-only CLI over recorder-shaped captures", () => {
     const badJson = runEval(["--snapshots", badJsonPath]);
     expect(badJson.exitCode).toBe(1);
     expect(badJson.stderr).toContain("not valid JSON");
+
+    const badSchemaPath = path.join(tempRoot, "bad-schema.json");
+    writeFileSync(badSchemaPath, JSON.stringify({ pools: [{ poolAddress: 42, snapshots: [] }] }));
+    const badSchema = runEval(["--snapshots", badSchemaPath]);
+    expect(badSchema.exitCode).toBe(1);
+    expect(badSchema.stderr).toContain("failed schema validation");
+    expect(badSchema.stderr).not.toContain("not valid JSON");
+
+    const arrayPath = path.join(tempRoot, "array-snapshots.json");
+    writeFileSync(
+      arrayPath,
+      JSON.stringify([
+        series("ArrayJsonPool", [
+          snapshot(T0_SEC, { fees24hUsd: 96_000 }),
+          snapshot(T0_SEC + 25 * HOUR_SEC, { fees24hUsd: 96_000 }),
+        ]),
+      ]),
+    );
+    const arrayRun = runEval(["--snapshots", arrayPath, "--json"]);
+    expect(arrayRun.exitCode, arrayRun.stderr).toBe(0);
+    // SAFETY: the CLI emitted JSON for the DammV2PaperCohortReport shape asserted below.
+    const arrayReport = JSON.parse(arrayRun.stdout) as {
+      readonly closedCount: number;
+      readonly positions: ReadonlyArray<{ readonly poolAddress: string }>;
+    };
+    expect(arrayReport.closedCount).toBe(1);
+    expect(arrayReport.positions[0]?.poolAddress).toBe("ArrayJsonPool");
   });
 
   afterAll(() => {

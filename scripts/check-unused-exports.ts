@@ -141,6 +141,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "opt-in DLMM Pro native limit-order unwind planner/executor awaiting scan-loop wiring (TLA+ surface)",
   ],
   [
+    "engine/venues/damm-v2-paper.ts",
+    "pure DAMM v2 paper simulator + cohort evaluator: public LP valuation/IL math helpers and report types consumed by ops/damm-v2-eval.ts and calibration/parity tests",
+  ],
+  [
     "engine/blood-kernels-worker.ts",
     "opt-in Blood NDJSON kernel worker client (default-off behind PRISM_BLOOD_KERNEL_WORKER; wired into the [ta-gate] ENTER damper for the canary soak)",
   ],
