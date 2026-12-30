@@ -220,6 +220,25 @@ fn run_family(family: str, text: str) -> Option<str> {
     }
 }
 
+fn ledger_output_aliases_input(input: str, output: str) -> bool needs { std.sys.Fs } {
+    if input == output {
+        return true
+    }
+    let resolved_input = try { std.path.resolve(input)? } catch { _ => std.path.normalize(input) }
+    let resolved_output = try { std.path.resolve(output)? } catch { _ => std.path.normalize(output) }
+    if resolved_input == resolved_output {
+        return true
+    }
+    let left: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(input)?) } catch { _ => .None }
+    let right: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(output)?) } catch { _ => .None }
+    if left is .Some(a) && right is .Some(b) {
+        if a.file_id() is .Some(ida) && b.file_id() is .Some(idb) {
+            return ida == idb
+        }
+    }
+    false
+}
+
 pub fn main() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
     if args.len() >= 1 && args[0] == "serve" {
@@ -231,6 +250,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
     let family = args[0]
     if family == "ledger-parity" {
+        if ledger_output_aliases_input(args[1], args[2]) {
+            std.sys.Stdio.eprintln("prism-blood-kernels: ledger-parity output path must differ from the input database")
+            return 2
+        }
         let results = ledger_parity.run_path(args[1]) ?? {
             std.sys.Stdio.eprintln("prism-blood-kernels: cannot read ledger ${args[1]}")
             return 1
