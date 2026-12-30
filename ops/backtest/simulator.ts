@@ -4,6 +4,26 @@
  * with the live paper cost model. Per-pool and portfolio-free by design.
  */
 import { trailingEquityUsd } from "../../engine/cycle/launch-helpers.js";
+import {
+  launchEquityTakeProfitTriggered,
+  measureCurrentLaunchFees1h,
+  resolveLaunchDrawdownPct,
+} from "../../engine/cycle/launch-helpers.js";
+import { evaluateBidaskFlip } from "../../engine/bidask-flip.js";
+import { resolveFeeDensityPerDay } from "../../engine/cycle/program-policy.js";
+import { SOL_MINT } from "../../engine/constants.js";
+import { DEFAULT_RUNNER_MIN_DRIFT_BINS } from "../../engine/market-runner.js";
+import { planRunnerChaseUp } from "../../engine/runner-chase-relist.js";
+import { isKnownFallingKnife, windowPriceChangePct } from "../../engine/scan-set.js";
+import {
+  resolveSolBidBand,
+  SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
+  SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT,
+  solBidBandCandidate,
+  solBidPaperCloseCostsUsd,
+} from "../../engine/sol-bid-research.js";
+import { launchEntrySizeUsd } from "../../engine/launch-position.js";
+import { feesMeasuredOf } from "../../engine/fee-known-replay.js";
 import { evaluateReplayPool } from "./replay/evaluate-pool.js";
 import { ReplayKernelSession } from "./replay/kernel-batch.js";
 import type { ReplayEvaluationInput, ReplayPosition } from "./replay/evaluate-pool.js";
@@ -13,6 +33,7 @@ import {
   DEFAULT_PAPER_TX_COST_USD,
   DEFAULT_SOL_PRICE_USD,
   decomposePnl,
+  isMajorLeg,
   modelEntryOverhead,
   resolveNonMajorLegValueUsd,
 } from "../../engine/execution-reality.js";
@@ -74,6 +95,7 @@ import {
 import { matchStrategyLane } from "../../engine/cycle/strategy-lane.js";
 import type { PoolState } from "../../engine/types.js";
 import type { BacktestConfig, BacktestResultWithPassiveBenchmarks, HistoryTick } from "./types.js";
+import type { EntryStrategySpec } from "../../engine/types.js";
 
 const log = createLogger("Backtest");
 
@@ -108,6 +130,7 @@ function previousTickStatsProvider(tick: HistoryTick | undefined): PoolState["st
   return tick === undefined ? undefined : tick.pool.statsProvider;
 }
 
+// oxlint-disable-next-line complexity -- replay driver tick loop with lane dispatch and lifecycle overrides.
 export async function runBacktestFromTicks(
   ticks: ReadonlyArray<HistoryTick>,
   cfg: BacktestConfig,
@@ -180,11 +203,29 @@ export async function runBacktestFromTicks(
   // and its closed-hot realized sum (readHotWindowDayState), at tick granularity.
   const hotCfg = resolveReplayHotWindowConfig(cfg);
   const hotSolBidCfg = resolveReplayHotWindowSolBidConfig(cfg);
-  let positionMode: "normal" | "hot-window" = "normal";
-  // Single-sided Y funding: the hot-window SOL bid band and a TP re-arm bid.
+  let positionMode: "normal" | "hot-window" | "launch" = "normal";
+  // Single-sided Y funding: the hot-window SOL bid band, a TP re-arm bid and
+  // the paper SOL deep-bid research lane; single-sided X funding: a flipped
+  // bid-ask ask ladder (token bag re-listed above market).
   let positionSingleSidedY = false;
+  let positionSingleSidedX = false;
   let positionEntryActiveBinId = 0;
   let hotSolBidFilled = false;
+  // Entry deposit distribution (live `entryDistribution`): `bidask` positions
+  // are the input shape the bid-ask flip REBALANCE acts on. `spot` default
+  // keeps every pre-lane replay byte-identical.
+  let positionEntryDistribution: EntryStrategySpec = "spot";
+  // Last range-establishing print (ENTER or REBALANCE), live `lastRebalanceAt`.
+  let lastRangeChangeAtMs = 0;
+  // Paper SOL deep-bid research lane state: sticky fill marker, anchor bin of
+  // the current deep-band placement (chase-up clock), launch fee peak, and the
+  // current out-of-range stint timer (stale-no-fee exit).
+  let solBidFilled = false;
+  let solBidAnchorBinId = 0;
+  let solBidBandHalfWidthBins = 0;
+  let launchPeakFees1hUsd: number | null = null;
+  let outOfRangeSinceMs: number | null = null;
+  const researchActive = cfg.solBidResearchEnabled === true;
   const hotTripsByDay = new Map<string, number>();
   const hotRealizedByDay = new Map<string, number>();
   // Take-profit ladder (`[tp-target]`, normal lane) + TP re-arm stamp. Both
@@ -201,8 +242,7 @@ export async function runBacktestFromTicks(
 
   /** Whether the currently open position is a hot-window hold. */
   function isHotHeld(): boolean {
-    const mode: "normal" | "hot-window" = positionMode;
-    return mode === "hot-window";
+    return positionMode === "hot-window";
   }
 
   /** Book a closed hot position's realized PnL into its close-day ledger. */
@@ -267,8 +307,16 @@ export async function runBacktestFromTicks(
     feeDecayPeakFees1hUsd = null;
     positionMode = "normal";
     positionSingleSidedY = false;
+    positionSingleSidedX = false;
     positionEntryActiveBinId = 0;
     hotSolBidFilled = false;
+    positionEntryDistribution = "spot";
+    lastRangeChangeAtMs = 0;
+    solBidFilled = false;
+    solBidAnchorBinId = 0;
+    solBidBandHalfWidthBins = 0;
+    launchPeakFees1hUsd = null;
+    outOfRangeSinceMs = null;
     positionTpTargetPrice = null;
   }
 
@@ -299,14 +347,17 @@ export async function runBacktestFromTicks(
     return entry.totalCashOutUsd;
   }
 
-  /** Funded entry legs for CLMM valuation: Y-only for a SOL bid, else the
-   *  legacy 50/50 fallback (absent fields). */
+  /** Funded entry legs for CLMM valuation: Y-only for a SOL bid / TP re-arm
+   *  bid, X-only for a flipped bid-ask ask ladder, else the legacy 50/50
+   *  fallback (absent fields). */
   function positionEntryLegsUsd() {
-    return positionSingleSidedY ? { entryAmountXUsd: 0, entryAmountYUsd: positionSizeUsd } : {};
+    if (positionSingleSidedY) return { entryAmountXUsd: 0, entryAmountYUsd: positionSizeUsd };
+    if (positionSingleSidedX) return { entryAmountXUsd: positionSizeUsd, entryAmountYUsd: 0 };
+    return {};
   }
 
-  /** Non-major leg USD a SOL-bid settlement actually sells (from the held legs). */
-  function solBidNonMajorLegUsd(tick: HistoryTick, exitNotionalUsd: number): number {
+  /** Non-major leg USD a single-sided settlement actually sells (from the held legs). */
+  function singleSidedNonMajorLegUsd(tick: HistoryTick, exitNotionalUsd: number): number {
     const legs = clmmPositionLegsUsd({
       sizeUsd: positionSizeUsd,
       anchorPrice: referencePrice,
@@ -328,11 +379,20 @@ export async function runBacktestFromTicks(
 
   /** Book exit costs (and refundable rent-lock return) into the decomposition. */
   function bookExitAccounting(tick: HistoryTick, exitNotionalUsd: number): ExitAccounting {
-    // A SOL bid's settlement sells only the non-major leg the position
-    // actually holds (zero while the resting bid holds pure SOL).
-    const nonMajorLegValueUsd = positionSingleSidedY
-      ? solBidNonMajorLegUsd(tick, exitNotionalUsd)
+    // A single-sided position's settlement sells only the non-major leg it
+    // actually holds (zero while a resting SOL bid holds pure quote).
+    const singleSided = positionSingleSidedY || positionSingleSidedX;
+    const nonMajorLegValueUsd = singleSided
+      ? singleSidedNonMajorLegUsd(tick, exitNotionalUsd)
       : undefined;
+    if (positionMode === "launch" && researchActive) {
+      const exit = researchCloseCost(tick, nonMajorLegValueUsd ?? 0);
+      totalSlippageAndShortfallUsd += exit.slippage;
+      totalGasAndRentUsd += exit.gasAndRent;
+      const rentRefundUsd = positionRentLockUsd;
+      positionRentLockUsd = 0;
+      return { exit, rentRefundUsd };
+    }
     const exit = resolveExitExecution(cfg, {
       exitNotionalUsd,
       grossFeesUsd: positionFeesUsd,
@@ -346,6 +406,34 @@ export async function runBacktestFromTicks(
     const rentRefundUsd = positionRentLockUsd;
     positionRentLockUsd = 0;
     return { exit, rentRefundUsd };
+  }
+
+  /** Research-lane close cost: live `solBidPaperCloseCostsUsd` — only the
+   *  acquired token-X leg is swapped back to SOL; tx/harvest/conversion stay. */
+  function researchCloseCost(tick: HistoryTick, xLegValueUsd: number): ExitExecution {
+    const ageDays =
+      entryTimestamp > 0 ? Math.max(0, (tick.pool.timestamp - entryTimestamp) / 86_400_000) : 0;
+    const swapCostPct =
+      cfg.solBidResearchExitSwapCostPct ?? SOL_BID_RESEARCH_DEFAULT_EXIT_SWAP_COST_PCT;
+    const total = solBidPaperCloseCostsUsd({
+      positionSizeUsd,
+      ageDays,
+      cumulativeGrossFeesUsd: positionFeesUsd,
+      exitSwapCostPct: swapCostPct,
+      xLegValueUsd,
+      harvestCostUsd: cfg.paperHarvestCostUsd,
+      conversionCostPct: cfg.paperConversionCostPct,
+      txCostUsd: cfg.paperTxCostUsd,
+    });
+    const slippage = Math.max(0, swapCostPct) * Math.max(0, xLegValueUsd);
+    return {
+      total,
+      slippage,
+      gasAndRent: Math.max(0, total - slippage),
+      shortfallBps: 0,
+      shortfallUsd: 0,
+      chunks: 1,
+    };
   }
 
   const strategyReturns: number[] = [0];
@@ -450,7 +538,7 @@ export async function runBacktestFromTicks(
       activeBinId: tick.pool.activeBinId,
       stableDailyFeesUsd: stableDailyFeesUsd(tick.pool.feeYieldWindows, tvl),
       valuedBins: null,
-      entryDistribution: "spot",
+      entryDistribution: positionEntryDistribution,
     });
     // Concentration-aware dilution: a position spread over `feeHalfWidth`
     // bins captures ~(refWidth ÷ feeHalfWidth) of the fee income the
@@ -675,6 +763,11 @@ export async function runBacktestFromTicks(
     hasPosition = true;
     positionMode = "hot-window";
     positionSingleSidedY = range.solBid;
+    positionSingleSidedX = false;
+    positionEntryDistribution = "spot";
+    lastRangeChangeAtMs = tick.pool.timestamp;
+    outOfRangeSinceMs = null;
+    launchPeakFees1hUsd = null;
     positionEntryActiveBinId = tick.pool.activeBinId;
     hotSolBidFilled = false;
     positionTpTargetPrice = null;
@@ -704,6 +797,375 @@ export async function runBacktestFromTicks(
     const lower =
       hotSolBidCfg.exitOnBelowRange === false ? Number.MIN_SAFE_INTEGER : currentLowerBinId;
     if (active >= lower && active <= currentUpperBinId) hotSolBidFilled = true;
+  }
+
+  // ── Paper SOL deep-bid research lane (`SOL_BID_RESEARCH_ENABLED`) ──────────
+  /**
+   * Resolve the deep flat SOL bid band the live research lane opens (live
+   * `resolveSolBidBand` with the Blood `sol-bid` width verdict; replay's
+   * width check is the kernel's fallback predicate over the same candidate).
+   */
+  function resolveResearchBand(tick: HistoryTick) {
+    const depthPct = cfg.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT;
+    const maxWidthBins = Math.max(3, Math.floor(cfg.maxRebalanceRangeBins ?? 200) + 1);
+    const input = { binStep: tick.pool.binStep, depthPct, maxWidthBins };
+    const candidate = solBidBandCandidate(input);
+    return resolveSolBidBand(
+      input,
+      (required, cap) =>
+        candidate !== null &&
+        candidate.binCount === required &&
+        candidate.maxWidthBins === cap &&
+        required <= cap,
+    );
+  }
+
+  type ResearchEnterResult =
+    | { readonly kind: "entered"; readonly portfolioValueUsd: number }
+    | { readonly kind: "rejected"; readonly tag: string };
+
+  /**
+   * Launch-lane research ENTER (driver-side, mirroring the live launch lane's
+   * SOL deep-bid path). Live admits only pools on the launch radar / market
+   * runner list; replay has no discovery state, so the replayed pool is
+   * treated as launch-admitted when `launchExecutionEnabled` is on. The live
+   * launch net-yield / token-risk / allocation overlays are not reproduced.
+   */
+  // oxlint-disable-next-line complexity -- quote/drift/band/sizing entry gate chain.
+  function trySolBidResearchEnter(
+    tick: HistoryTick,
+    portfolioValueUsd: number,
+    netDriftBins: number,
+    driftKnown: boolean,
+    known24hChange: number | null,
+  ): ResearchEnterResult | null {
+    if (!researchActive || hasPosition || cfg.launchExecutionEnabled !== true) return null;
+    if (tick.pool.tokenY !== SOL_MINT) {
+      recordRejection("[sol-bid-research]");
+      return { kind: "rejected", tag: "[sol-bid-research]" };
+    }
+    const driftFloor = cfg.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS;
+    const hasNonMajorLeg = !(
+      isMajorLeg(tick.pool.tokenX, tick.pool.tokenXSymbol) &&
+      isMajorLeg(tick.pool.tokenY, tick.pool.tokenYSymbol)
+    );
+    const knownKnife = isKnownFallingKnife({
+      driftKnown,
+      changePct: known24hChange,
+      hasNonMajorLeg,
+    });
+    if (netDriftBins < driftFloor || knownKnife) {
+      recordRejection("[launch-drift-gate]");
+      return { kind: "rejected", tag: "[launch-drift-gate]" };
+    }
+    const band = resolveResearchBand(tick);
+    if (!band.feasible) {
+      recordRejection("[sol-bid-range]");
+      return { kind: "rejected", tag: "[sol-bid-range]" };
+    }
+    const rawSizeUsd = launchEntrySizeUsd({
+      walletUsd: portfolioValueUsd,
+      poolTvlUsd: tick.pool.tvlUsd,
+      maxSizeUsd: cfg.launchPositionMaxSizeUsd ?? 100,
+      walletFraction: cfg.entrySizeWalletFraction,
+      tvlFraction: cfg.entrySizeTvlFraction,
+    });
+    const ceilingPct = cfg.maxEntrySizePct ?? 0;
+    const sizeUsd =
+      ceilingPct > 0 ? Math.min(rawSizeUsd, portfolioValueUsd * ceilingPct) : rawSizeUsd;
+    const minTicketUsd = dynamicMinEntrySizeUsd({
+      equityUsd: portfolioValueUsd,
+      minEntrySizeUsd: cfg.minEntrySizeUsd,
+      minEntrySizePct: cfg.minEntrySizePct,
+    });
+    if (isBelowMinTicket(sizeUsd, minTicketUsd)) {
+      recordRejection("[min-ticket]");
+      return { kind: "rejected", tag: "[min-ticket]" };
+    }
+    const openedValue = openResearchPosition(tick, sizeUsd, portfolioValueUsd, band);
+    return { kind: "entered", portfolioValueUsd: openedValue };
+  }
+
+  /** Open the paper SOL deep-bid: launch-mode single-sided Y band below market. */
+  function openResearchPosition(
+    tick: HistoryTick,
+    sizeUsd: number,
+    portfolioValueUsd: number,
+    band: { readonly binCount: number; readonly halfWidthBins: number },
+  ): number {
+    hasPosition = true;
+    positionMode = "launch";
+    positionSingleSidedY = true;
+    positionSingleSidedX = false;
+    positionEntryDistribution = "spot";
+    lastRangeChangeAtMs = tick.pool.timestamp;
+    solBidFilled = false;
+    solBidAnchorBinId = tick.pool.activeBinId;
+    solBidBandHalfWidthBins = band.halfWidthBins;
+    launchPeakFees1hUsd = null;
+    outOfRangeSinceMs = null;
+    positionEntryActiveBinId = tick.pool.activeBinId;
+    hotSolBidFilled = false;
+    positionTpTargetPrice = null;
+    positionSizeUsd = sizeUsd;
+    positionPeakUsd = sizeUsd;
+    trailingBreachCount = 0;
+    currentLowerBinId = tick.pool.activeBinId - band.binCount;
+    currentUpperBinId = tick.pool.activeBinId - 1;
+    const totalCashOutUsd = bookEntryAccounting(tick, sizeUsd, true);
+    entryAprPct = captureEntryAprPct(tick);
+    admitted++;
+    enterAttempts++;
+    referencePrice = tick.pool.currentPrice;
+    referenceBinId = tick.pool.activeBinId;
+    return portfolioValueUsd - totalCashOutUsd;
+  }
+
+  /** Sticky paper fill marker: fees booked or the active bin reached the band. */
+  function updateSolBidFill(tick: HistoryTick): void {
+    if (!researchActive || !hasPosition || positionMode !== "launch") return;
+    if (!positionSingleSidedY || solBidFilled) return;
+    if (positionFeesUsd > 0 || tick.pool.activeBinId <= currentUpperBinId) solBidFilled = true;
+  }
+
+  /** Rebalance/reshape overhead (tx + priority, no swap leg). */
+  function rebalanceOverheadUsd(notionalUsd: number): CostSplit {
+    if (entryCostIsLegacy(cfg)) return splitLegacyCost(cfg, notionalUsd, cfg.entryCostBps, true);
+    const model = modelEntryOverhead({
+      positionSizeUsd: notionalUsd,
+      swapCostPct: 0,
+      txCostUsd: cfg.paperTxCostUsd ?? DEFAULT_PAPER_TX_COST_USD,
+      priorityFeeUsd: cfg.paperPriorityFeeUsd ?? DEFAULT_PAPER_PRIORITY_FEE_USD,
+      rentLockLamports: 0,
+      solPriceUsd: cfg.solPriceUsd ?? DEFAULT_SOL_PRICE_USD,
+    });
+    return {
+      total: model.nonRefundableUsd,
+      slippage: model.swapCostUsd,
+      gasAndRent: model.txGasUsd + model.priorityFeeUsd,
+    };
+  }
+
+  /**
+   * Research lane chase-up reprice clock: an UNFILLED below-market bid whose
+   * price rose `runnerChaseUpEveryBins` above its anchor is re-anchored up as
+   * the same deep band at the current active bin (`planRunnerChaseUp`). A
+   * filled bid never chases (the fill marker blocks it). Returns the updated
+   * portfolio value, or null when no chase applies.
+   */
+  function maybeChaseResearchBid(
+    tick: HistoryTick,
+    tickIndex: number,
+    portfolioValueUsd: number,
+  ): number | null {
+    if (!researchActive || !hasPosition || positionMode !== "launch") return null;
+    if (!positionSingleSidedY || cfg.runnerChaseUpEnabled !== true || solBidFilled) return null;
+    const halfWidthBins = solBidBandHalfWidthBins;
+    const planned = planRunnerChaseUp({
+      anchorBinId: solBidAnchorBinId,
+      activeBinId: tick.pool.activeBinId,
+      everyBins: cfg.runnerChaseUpEveryBins ?? 1,
+      dipOffsetBins: -(halfWidthBins + 1),
+      halfWidthBins,
+    });
+    if (planned === null) return null;
+    const costSplit = rebalanceOverheadUsd(positionSizeUsd);
+    const delta = -costSplit.total;
+    totalSlippageAndShortfallUsd += costSplit.slippage;
+    totalGasAndRentUsd += costSplit.gasAndRent;
+    positionRebalanceCostsUsd += costSplit.total;
+    positionSizeUsd = Math.max(0, positionSizeUsd + delta);
+    positionPeakUsd = Math.max(positionSizeUsd, positionPeakUsd + delta);
+    currentLowerBinId = planned.newLowerBinId;
+    currentUpperBinId = planned.newUpperBinId;
+    referencePrice = tick.pool.currentPrice;
+    referenceBinId = tick.pool.activeBinId;
+    positionEntryActiveBinId = tick.pool.activeBinId;
+    solBidAnchorBinId = tick.pool.activeBinId;
+    lastRangeChangeAtMs = tick.pool.timestamp;
+    lastRebalanceTick = tickIndex;
+    rebalances++;
+    return portfolioValueUsd + delta;
+  }
+
+  /** Live `bidaskFlipHalfWidth` over the replay config slice. */
+  function replayBidaskFlipHalfWidth(): number {
+    const maxHalf = Math.max(1, Math.floor((cfg.maxRebalanceRangeBins ?? 200) / 2));
+    const configuredHalf = cfg.bidaskFlipHalfWidthBins ?? 0;
+    if (configuredHalf > 0) return Math.min(Math.floor(configuredHalf), maxHalf);
+    return Math.min(Math.floor(effectiveHalfWidth), maxHalf);
+  }
+
+  /**
+   * Bid-ask flip-up REBALANCE (`BIDASK_FLIP_ENABLED`): an OOR-below
+   * `entryDistribution="bidask"` normal-lane position has its token bag
+   * re-listed as an ask ladder wholly above the active bin. Live facts not
+   * carried by replay: bonus-stage ownership is false (the bonus lane is not
+   * modeled), the paper-row guard is satisfied (replay has no live pubkey).
+   */
+  // oxlint-disable-next-line complexity -- flip facts assembly across guards.
+  function maybeApplyBidaskFlip(
+    tick: HistoryTick,
+    tickIndex: number,
+    known24hChange: number | null,
+    portfolioValueUsd: number,
+  ): number | null {
+    if (cfg.bidaskFlipEnabled !== true || !hasPosition || positionMode !== "normal") return null;
+    const decision = evaluateBidaskFlip({
+      enabled: true,
+      entryDistribution: positionEntryDistribution,
+      positionMode,
+      launchRunner: null,
+      paperTrading: true,
+      positionPubKey: null,
+      staleRead: false,
+      activeBinId: tick.pool.activeBinId,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      timeSinceRebalanceMs: lastRangeChangeAtMs > 0 ? tick.pool.timestamp - lastRangeChangeAtMs : 0,
+      cooldownMs: cfg.bidaskFlipCooldownMs ?? 1_800_000,
+      feeDensityPerDay: resolveFeeDensityPerDay(
+        tick.pool.statsSource,
+        tick.pool.tvlUsd,
+        tick.pool.fees24hUsd,
+      ),
+      minFeeDensityPerDay: cfg.bidaskFlipMinFeeDensity ?? 0,
+      known24hPriceChangePct: known24hChange,
+      maxDrawdown24hPct: cfg.bidaskFlipMaxDrawdown24hPct ?? 0.25,
+      bonusStageActive: false,
+      halfWidthBins: replayBidaskFlipHalfWidth(),
+      gapBins: cfg.bidaskFlipGapBins ?? 1,
+    });
+    if (!decision.flip || decision.range === null) return null;
+    const val = clmmPositionValue({
+      sizeUsd: positionSizeUsd,
+      anchorPrice: referencePrice,
+      anchorBinId: referenceBinId,
+      currentPrice: tick.pool.currentPrice,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      binStep: tick.pool.binStep,
+      ...positionEntryLegsUsd(),
+    });
+    const ilUsd = Math.max(0, val.hodlValueUsd - val.lpValueUsd);
+    const costSplit = rebalanceOverheadUsd(val.lpValueUsd);
+    const rebase = rebaseAfterEconomicRebalance({
+      positionSizeUsd,
+      lpValueUsd: val.lpValueUsd,
+      costUsd: costSplit.total,
+    });
+    rebalances++;
+    totalIl += ilUsd;
+    totalSlippageAndShortfallUsd += costSplit.slippage;
+    totalGasAndRentUsd += costSplit.gasAndRent;
+    positionRebalanceCostsUsd += costSplit.total + Math.max(0, -rebase.markDeltaUsd);
+    positionPeakUsd = Math.max(rebase.newPositionSizeUsd, positionPeakUsd + rebase.equityDeltaUsd);
+    positionSizeUsd = rebase.newPositionSizeUsd;
+    currentLowerBinId = decision.range.newLowerBinId;
+    currentUpperBinId = decision.range.newUpperBinId;
+    referencePrice = tick.pool.currentPrice;
+    referenceBinId = tick.pool.activeBinId;
+    positionEntryActiveBinId = tick.pool.activeBinId;
+    // The withdrawn token bag is re-listed as a single-sided X ask ladder.
+    positionSingleSidedX = true;
+    positionSingleSidedY = false;
+    lastRangeChangeAtMs = tick.pool.timestamp;
+    lastRebalanceTick = tickIndex;
+    return portfolioValueUsd + rebase.equityDeltaUsd;
+  }
+
+  /** Launch-lifecycle EXIT override (timebox > volume-decay > drawdown >
+   *  fee-IL > stale-no-fee) via the `launch-exit` Blood kernel. The research
+   *  lane's unfilled bid only chases upward — lifecycle exits arm on fill. */
+  // oxlint-disable-next-line complexity -- launch lifecycle input assembly + reason projection.
+  async function launchLifecycleExitReason(
+    tick: HistoryTick,
+    metrics: ReturnType<typeof strategy.computeMetrics>,
+    replayPosition: ReturnType<typeof buildReplayPosition>,
+  ): Promise<string | null> {
+    if (!hasPosition || positionMode !== "launch") return null;
+    if (researchActive && !solBidFilled) return null;
+    const currentFees1hUsd = measureCurrentLaunchFees1h(
+      tick.pool.statsSource,
+      tick.pool.feeYieldWindows?.["1h"] ?? null,
+      tick.pool.tvlUsd,
+    );
+    if (
+      currentFees1hUsd !== null &&
+      (launchPeakFees1hUsd === null || currentFees1hUsd > launchPeakFees1hUsd)
+    ) {
+      launchPeakFees1hUsd = currentFees1hUsd;
+    }
+    const currentValueUsd = replayPosition?.currentValueUsd ?? positionSizeUsd;
+    const entryX = positionSingleSidedY ? 0 : positionSingleSidedX ? positionSizeUsd : null;
+    const entryY = positionSingleSidedY ? positionSizeUsd : positionSingleSidedX ? 0 : null;
+    const equityUsd = trailingEquityUsd({
+      currentValueUsd,
+      cumulativeFeesClaimedUsd: positionFeesUsd,
+      cumulativeRewardsClaimedUsd: 0,
+      depositedUsd: positionSizeUsd,
+      entryAmountXUsd: entryX,
+      entryAmountYUsd: entryY,
+    });
+    const tpPct = cfg.launchTakeProfitPct ?? 0;
+    if (
+      launchEquityTakeProfitTriggered({
+        currentValueUsd,
+        cumulativeFeesClaimedUsd: positionFeesUsd,
+        cumulativeRewardsClaimedUsd: 0,
+        depositedUsd: positionSizeUsd,
+        thresholdPct: tpPct,
+        denomination: "usd",
+      })
+    ) {
+      return `[launch-tp] Equity PnL reached +${(tpPct * 100).toFixed(1)}% target (usd) — take profit`;
+    }
+    const feesMeasuredFresh = tick.pool.statsSource === "datapi" && feesMeasuredOf(metrics);
+    const drawdownPct = resolveLaunchDrawdownPct(
+      true,
+      cfg.launchRunnerDrawdownPct,
+      cfg.launchExitDrawdownPct,
+    );
+    const verdict = await kernelSession.run((resolver) => {
+      const kernels = bloodReplayKernels(resolver);
+      const feeIlExitFires =
+        metrics.feeIlModel === null || metrics.feeIlModel === undefined
+          ? false
+          : kernels.feeIlExitFires(metrics.feeIlModel, {
+              feesMeasured: feesMeasuredFresh,
+              mature: true,
+              binUtilizationKnown: metrics.binUtilizationKnown,
+            });
+      return kernels.launchExit({
+        createdAtMs: entryTimestamp,
+        nowMs: tick.pool.timestamp,
+        timeboxHours: cfg.launchTimeboxHours ?? 6,
+        volumeDecayExitPct: cfg.launchVolumeDecayExitPct ?? 0.1,
+        drawdownPct,
+        currentFees1hUsd,
+        peakFees1hUsd: launchPeakFees1hUsd,
+        currentValueUsd: equityUsd,
+        peakValueUsd: Math.max(positionPeakUsd, positionSizeUsd),
+        feeIlExitFires,
+        staleExitMinutes: cfg.launchStaleExitMinutes ?? 20,
+        outOfRangeSinceMs,
+        feesMeasuredFresh,
+      });
+    });
+    if (!verdict.exit || verdict.reason === null) return null;
+    if (verdict.reason === "timebox") {
+      return `[launch-timebox] Launch position held ${((tick.pool.timestamp - entryTimestamp) / 3_600_000).toFixed(1)}h >= ${cfg.launchTimeboxHours ?? 6}h timebox`;
+    }
+    if (verdict.reason === "volume-decay") {
+      return `[launch-volume-decay] 1h fees $${(currentFees1hUsd ?? 0).toFixed(2)} below ${((cfg.launchVolumeDecayExitPct ?? 0.1) * 100).toFixed(0)}% of peak $${(launchPeakFees1hUsd ?? 0).toFixed(2)}`;
+    }
+    if (verdict.reason === "drawdown") {
+      return `[launch-drawdown] value $${equityUsd.toFixed(2)} <= ${(1 - drawdownPct) * 100}% of peak $${Math.max(positionPeakUsd, positionSizeUsd).toFixed(2)}`;
+    }
+    if (verdict.reason === "fee-il") {
+      return `[launch-fee-il] fee/IL ${metrics.feeIlRatio.toFixed(2)} < 0.5`;
+    }
+    return `[launch-stale-no-fee] out of range with measured 1h fees $${(currentFees1hUsd ?? 0).toFixed(2)} <= $0.01`;
   }
 
   /**
@@ -754,8 +1216,8 @@ export async function runBacktestFromTicks(
     return `${baseReason} (projected net $${netUsd.toFixed(2)})`;
   }
 
-  /** Driver-side EXIT override carrying the TP-target lifecycle reason. */
-  function withTpTargetExit(
+  /** Driver-side EXIT override carrying a lifecycle exit reason. */
+  function withLifecycleExit(
     replay: Awaited<ReturnType<typeof runReplayKernel>>,
     reasoning: string | null,
   ): Awaited<ReturnType<typeof runReplayKernel>> {
@@ -924,11 +1386,16 @@ export async function runBacktestFromTicks(
     tick: HistoryTick,
     tickIndex: number,
     feesThisTick: number,
+    known24hChange: number | null,
     portfolioValueUsd: number,
   ): number {
-    return isHotHeld()
-      ? portfolioValueUsd
-      : applyRebalanceDriftOrReenter(tick, tickIndex, feesThisTick, portfolioValueUsd);
+    if (isHotHeld()) return portfolioValueUsd;
+    if (hasPosition && positionMode === "launch") {
+      return maybeChaseResearchBid(tick, tickIndex, portfolioValueUsd) ?? portfolioValueUsd;
+    }
+    const flipped = maybeApplyBidaskFlip(tick, tickIndex, known24hChange, portfolioValueUsd);
+    if (flipped !== null) return flipped;
+    return applyRebalanceDriftOrReenter(tick, tickIndex, feesThisTick, portfolioValueUsd);
   }
 
   /**
@@ -938,11 +1405,35 @@ export async function runBacktestFromTicks(
    * alive so pre-filter failure never suppresses hot exits). Returns true
    * when the tick is fully handled/skipped.
    */
+  // oxlint-disable-next-line complexity -- lane entry dispatch + prefilter fallback.
   function skipTickForHotEnterOrPrefilter(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
+    netDriftBins: number,
+    driftKnown: boolean,
+    known24hChange: number | null,
   ): boolean {
-    const hotResult = tryHotWindowEnter(tick, portfolioValue, metrics);
+    if (researchActive) {
+      const researchResult = trySolBidResearchEnter(
+        tick,
+        portfolioValue,
+        netDriftBins,
+        driftKnown,
+        known24hChange,
+      );
+      if (researchResult !== null) {
+        if (researchResult.kind === "entered") {
+          portfolioValue = researchResult.portfolioValueUsd;
+          previousTvl = tick.pool.tvlUsd;
+          appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
+          prevPortfolioValue = portfolioValue;
+        } else {
+          skipTick(tick);
+        }
+        return true;
+      }
+    }
+    const hotResult = researchActive ? null : tryHotWindowEnter(tick, portfolioValue, metrics);
     if (hotResult !== null) {
       if (hotResult.kind === "entered") {
         portfolioValue = hotResult.portfolioValueUsd;
@@ -956,7 +1447,7 @@ export async function runBacktestFromTicks(
       return true;
     }
     const rejectionTag = evaluateTickPreFilter(tick, metrics);
-    const effectiveRejection = hasPosition && isHotHeld() ? null : rejectionTag;
+    const effectiveRejection = hasPosition && (isHotHeld() || researchActive) ? null : rejectionTag;
     return handlePrefilterRejection(tick, effectiveRejection);
   }
 
@@ -1005,10 +1496,30 @@ export async function runBacktestFromTicks(
       feeRateBand,
     );
 
-    if (skipTickForHotEnterOrPrefilter(tick, metrics)) continue;
+    // Net drift over the trailing ≤12-tick active-bin ring (live binHistory
+    // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
+    const driftRingStartIdx = Math.max(0, i - 11);
+    const netDriftBins = tick.pool.activeBinId - ticks[driftRingStartIdx]!.pool.activeBinId;
+    const known24hChange = windowPriceChangePct(
+      driftSnapshots,
+      previousTick
+        ? { currentPrice: previousTick.pool.currentPrice, timestamp: previousTick.pool.timestamp }
+        : undefined,
+      tick.pool.currentPrice,
+      tick.pool.timestamp,
+    );
+
+    if (skipTickForHotEnterOrPrefilter(tick, metrics, netDriftBins, i > 0, known24hChange)) {
+      continue;
+    }
 
     updateHotSolBidFill(tick);
+    updateSolBidFill(tick);
     const inRange = isBinInRange(tick.pool.activeBinId, currentLowerBinId, currentUpperBinId);
+    if (hasPosition) {
+      if (!inRange && outOfRangeSinceMs === null) outOfRangeSinceMs = tick.pool.timestamp;
+      else if (inRange) outOfRangeSinceMs = null;
+    }
     // Live order (refreshPositionValue): ratchet the EQUITY peak on the
     // PRE-accrual equity first, THEN accrue this tick's paper fees. Ratcheting
     // post-accrual would record fee-driven peaks live never records and could
@@ -1030,8 +1541,6 @@ export async function runBacktestFromTicks(
     feeDecayCurrentFees1hUsd = feeDecayObservation.currentFees1hUsd;
     // Net drift over the trailing ≤12-tick active-bin ring (live binHistory
     // cap = max(volatilityLookback 12, recovery 10, 2) — ticks are the ring).
-    const driftRingStartIdx = Math.max(0, i - 11);
-    const netDriftBins = tick.pool.activeBinId - ticks[driftRingStartIdx]!.pool.activeBinId;
     const kernelReplay = await runReplayKernel(
       tick,
       metrics,
@@ -1040,9 +1549,12 @@ export async function runBacktestFromTicks(
       netDriftBins,
       i,
     );
-    // `[tp-target]` lifecycle exit preempts the kernel's exit chain (live
-    // `checkLifecycleExit` runs before the deterministic/economic gates).
-    const replay = withTpTargetExit(kernelReplay, tpTargetExitReason(tick, replayPosition));
+    // Launch-lifecycle, `[tp-target]` lifecycle exits preempt the kernel's
+    // exit chain (live `checkLifecycleExit` runs before the deterministic /
+    // economic gates).
+    const launchLifecycleReason = await launchLifecycleExitReason(tick, metrics, replayPosition);
+    const withLaunchExit = withLifecycleExit(kernelReplay, launchLifecycleReason);
+    const replay = withLifecycleExit(withLaunchExit, tpTargetExitReason(tick, replayPosition));
     trailingBreachCount = replay.trailingBreachCount;
     if (!replay.riskApproved) {
       recordRejection(replay.rejectTag ?? "[risk-gate]");
@@ -1051,7 +1563,7 @@ export async function runBacktestFromTicks(
     }
     portfolioValue = applyReplayDecision(replay, replayPosition, tick, i, portfolioValue);
 
-    portfolioValue = applyPostDecisionDrift(tick, i, feesThisTick, portfolioValue);
+    portfolioValue = applyPostDecisionDrift(tick, i, feesThisTick, known24hChange, portfolioValue);
 
     previousTvl = tick.pool.tvlUsd;
     appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
@@ -1071,6 +1583,13 @@ export async function runBacktestFromTicks(
     portfolioValueUsd: number,
   ): number {
     if (replay.decision.action === "ENTER") {
+      if (researchActive) {
+        // Live research isolation: only the SOL deep-bid launch lane may open
+        // positions; the normal lane stays silent.
+        recordRejection("[sol-bid-research]");
+        skipTick(tick);
+        return portfolioValueUsd;
+      }
       if (cooldowns.blocks(tick.pool.timestamp)) {
         // Live parity: a pool on cooldown never re-enters, so the tick is a
         // rejection (and the census sees it), not a phantom hold.
@@ -1101,6 +1620,11 @@ export async function runBacktestFromTicks(
     // dip offset + `[tp-rearm]` shape).
     const tpRearm = resolveTpRearmPlanForTick(tick);
     positionSingleSidedY = tpRearm !== null;
+    positionSingleSidedX = false;
+    positionEntryDistribution = cfg.entryDistribution ?? "spot";
+    lastRangeChangeAtMs = tick.pool.timestamp;
+    outOfRangeSinceMs = null;
+    launchPeakFees1hUsd = null;
     positionEntryActiveBinId = tick.pool.activeBinId;
     hotSolBidFilled = false;
     positionSizeUsd = replay.adjustedSizeUsd;
@@ -1244,6 +1768,7 @@ export async function runBacktestFromTicks(
     referencePrice = tick.pool.currentPrice;
     referenceBinId = tick.pool.activeBinId;
     lastRebalanceTick = tickIndex;
+    lastRangeChangeAtMs = tick.pool.timestamp;
     return nextValue;
   }
 
