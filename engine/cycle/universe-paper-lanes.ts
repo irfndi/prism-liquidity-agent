@@ -575,6 +575,10 @@ export function createUniversePaperLaneHelpers(rt: LiveProgramRuntime): Universe
       ...savedRows,
     ];
     const summary = summarizeDlmmProPaperBook(book);
+    const admissionSkips = changes.admissionSkips.map((skip) => ({
+      pool: skip.poolAddress,
+      reason: skip.reason,
+    }));
     logger.info("DLMM Pro paper", {
       opened: changes.openedPositions
         .filter((position) => savedIds.has(position.positionId))
@@ -595,6 +599,7 @@ export function createUniversePaperLaneHelpers(rt: LiveProgramRuntime): Universe
           realizedPnlUsd: closed.realizedPnlUsd,
           closeCostsUsd: closed.closeCostsUsd,
         })),
+      admissionSkips,
       summary: {
         openPositions: summary.openPositions,
         openUnrealizedPnlUsd: summary.openUnrealizedPnlUsd,
@@ -699,7 +704,7 @@ export function createUniversePaperLaneHelpers(rt: LiveProgramRuntime): Universe
         });
         return;
       }
-      if (persisted.savedRows.length > 0) {
+      if (persisted.savedRows.length > 0 || changes.admissionSkips.length > 0) {
         rt.logDlmmProPaperChanges(changes, persisted.savedRows, existingPositions);
       }
     });

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import { z } from "zod";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -23,17 +24,21 @@ import {
 } from "../engine/blood-kernels-worker.js";
 import { createDatabase } from "../engine/db.js";
 import { DbLive, readDlmmProPaperBookReadOnly } from "../engine/db-service.js";
+import { createPaperStore } from "../engine/db/paper.js";
+import { logger } from "../engine/cycle/cycle-support.js";
+import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
+import { createUniversePaperLaneHelpers } from "../engine/cycle/universe-paper-lanes.js";
 import {
   dlmmProPaperConfigFrom,
   evaluateDlmmProPaperLane,
   type DlmmProPaperConfig,
 } from "../engine/dlmm-pro-paper-service.js";
 import type { FeeSchedule } from "../engine/pool-kind.js";
-import type { DlmmProPoolObservation } from "../engine/services.js";
+import type { DlmmProMarketApi, DlmmProPoolObservation } from "../engine/services.js";
 import { DbService } from "../engine/services.js";
 import type { DlmmProPaperPositionRecord } from "../engine/types.js";
 import { evaluateClmmPaperExit, type ClmmPaperConfig } from "../engine/venues/clmm-paper-kernel.js";
-import { defaultAppConfig } from "./helpers.js";
+import { defaultAppConfig, asOwner } from "./helpers.js";
 
 const OBSERVED_AT = Date.parse("2026-12-15T00:00:00Z");
 const POOL = "DlmmProCooldownPool111111111111111111111111";
@@ -47,6 +52,7 @@ const HOUR_MS = 3_600_000;
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   clearConfigWarnings();
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -479,6 +485,56 @@ describe("DLMM Pro paper per-pool loss cooldown", () => {
     expect(changes.admissionSkips).toEqual([{ poolAddress: POOL, reason: "loss-cooldown" }]);
   });
 
+  it("refreshDlmmProPaperLane logs the loss-cooldown admission skip when no rows are saved", async () => {
+    const dir = mkdtemp("prism-paper-cooldown-refresh-");
+    const dbPath = path.join(dir, "paper.db");
+    const sqlite = createDatabase(dbPath);
+    try {
+      const store = createPaperStore(sqlite);
+      await Effect.runPromise(
+        store.saveDlmmProPaperPosition(
+          closedPosition({
+            positionId: "refresh-loss",
+            closedAt: OBSERVED_AT - 60_000,
+            closeReason: "stop-loss",
+            realizedPnlUsd: -5,
+          }),
+        ),
+      );
+      const market: DlmmProMarketApi = {
+        getPool: () => Effect.succeed(null),
+        getTopPools: () => Effect.succeed([observation()]),
+      };
+      const rt = asOwner<LiveProgramRuntime>({
+        config: defaultAppConfig({
+          dlmmProPaperLossCooldownMs: HOUR_MS,
+          dlmmProPaperTopK: 5,
+        }),
+        db: store,
+        dlmmProMarketOption: Option.some(market),
+      });
+      const helpers = createUniversePaperLaneHelpers(rt);
+      Object.assign(rt, helpers);
+      const infoSpy = vi.spyOn(logger, "info");
+
+      await Effect.runPromise(helpers.refreshDlmmProPaperLane(OBSERVED_AT, 60_000));
+
+      const rows = await Effect.runPromise(store.getDlmmProPaperPositions());
+      expect(rows).toHaveLength(1);
+      expect(rows.filter((row) => row.closedAt === null)).toEqual([]);
+      expect(infoSpy).toHaveBeenCalledWith(
+        "DLMM Pro paper",
+        expect.objectContaining({
+          opened: [],
+          closed: [],
+          admissionSkips: [{ pool: POOL, reason: "loss-cooldown" }],
+        }),
+      );
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it("maps DLMM_PRO_PAPER_LOSS_COOLDOWN_MS through dlmmProPaperConfigFrom", () => {
     const config = dlmmProPaperConfigFrom(
       defaultAppConfig({ dlmmProPaperLossCooldownMs: 2 * HOUR_MS }),
@@ -822,6 +878,32 @@ describe("DLMM Pro paper cooldown/trailing config keys", () => {
         DLMM_PRO_PAPER_TRAILING_TP_DROP_PCT: "0.1",
       }),
     ).rejects.toThrow(/DLMM_PRO_PAPER_TRAILING_TP/);
+  });
+
+  it("warns only the configured key when only one trailing TP field is set", async () => {
+    vi.stubEnv("DLMM_PRO_PAPER_TRAILING_TP_ACTIVATION_PCT", "0.05");
+    vi.stubEnv("DLMM_PRO_PAPER_TRAILING_TP_DROP_PCT", "0");
+    clearConfigWarnings();
+    const activationOnly = await loadConfig();
+    expect(activationOnly.dlmmProPaperTrailingTpActivationPct).toBe(0);
+    expect(activationOnly.dlmmProPaperTrailingTpDropPct).toBe(0);
+    expect(configWarnings.some((w) => w.name === "DLMM_PRO_PAPER_TRAILING_TP_ACTIVATION_PCT")).toBe(
+      true,
+    );
+    expect(configWarnings.some((w) => w.name === "DLMM_PRO_PAPER_TRAILING_TP_DROP_PCT")).toBe(
+      false,
+    );
+
+    vi.stubEnv("DLMM_PRO_PAPER_TRAILING_TP_ACTIVATION_PCT", "0");
+    vi.stubEnv("DLMM_PRO_PAPER_TRAILING_TP_DROP_PCT", "0.02");
+    clearConfigWarnings();
+    const dropOnly = await loadConfig();
+    expect(dropOnly.dlmmProPaperTrailingTpActivationPct).toBe(0);
+    expect(dropOnly.dlmmProPaperTrailingTpDropPct).toBe(0);
+    expect(configWarnings.some((w) => w.name === "DLMM_PRO_PAPER_TRAILING_TP_ACTIVATION_PCT")).toBe(
+      false,
+    );
+    expect(configWarnings.some((w) => w.name === "DLMM_PRO_PAPER_TRAILING_TP_DROP_PCT")).toBe(true);
   });
 
   it("supports the new leaves in prism.toml [venues.dlmm_pro] with integer validation", () => {
