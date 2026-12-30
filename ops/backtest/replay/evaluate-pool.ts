@@ -55,6 +55,10 @@ export interface ReplayPosition {
    */
   readonly entryAmountXUsd?: number | null;
   readonly entryAmountYUsd?: number | null;
+  /** Active bin when the range was opened / last re-anchored (SOL bid runaway anchor). */
+  readonly entryActiveBinId?: number | null;
+  /** Proven fill evidence for a below-market SOL hot bid (in-band/deep tick or fees). */
+  readonly solBidFilled?: boolean | undefined;
   /** Launch-mode positions are exempt from the generic trailing stop. */
   readonly positionMode?: "launch" | "normal" | "hot-window";
 }
@@ -223,7 +227,22 @@ export interface ReplayEvaluationInput {
    * (legacy callers; a hot-mode position without config falls through to the
    * generic chain — the driver always supplies it when the lane is on).
    */
-  readonly hotWindow?: { readonly config: HotWindowConfig; readonly halted: boolean } | undefined;
+  readonly hotWindow?:
+    | {
+        readonly config: HotWindowConfig;
+        readonly halted: boolean;
+        /** Opt-in single-sided SOL bid lane config (absent = symmetric lane). */
+        readonly solBid?:
+          | {
+              readonly enabled: boolean;
+              readonly depthPct?: number | null | undefined;
+              readonly topOffsetPct?: number | null | undefined;
+              readonly runawayPct?: number | null | undefined;
+              readonly exitOnBelowRange?: boolean | undefined;
+            }
+          | undefined;
+      }
+    | undefined;
   /** Master switch for the IL-dominance fast EXIT (default false = off). */
   readonly ilProtectionEnabled?: boolean;
   /** Multiply cumulative fees: exit when IL exceeds fees × factor. */
@@ -281,6 +300,8 @@ function buildReplayContext(input: ReplayEvaluationInput) {
           cumulativeRewardsClaimedUsd: input.position.cumulativeRewardsClaimedUsd,
           entryAmountXUsd: input.position.entryAmountXUsd,
           entryAmountYUsd: input.position.entryAmountYUsd,
+          entryActiveBinId: input.position.entryActiveBinId,
+          solBidFilled: input.position.solBidFilled,
           hodlValueUsd: input.position.hodlValueUsd,
           outOfRange: input.position.outOfRange === true,
           ageMs: input.positionAgeMs,

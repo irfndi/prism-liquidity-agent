@@ -60,6 +60,13 @@ import {
 import { createReplayCooldowns, resolveReplayCooldownConfig } from "./cooldowns.js";
 import { buildExpectedProfitInputs, buildTaInputs, captureEntryAprPct } from "./replay-inputs.js";
 import { resolveReplayHotWindowConfig } from "./replay-config.js";
+import { resolveReplayHotWindowSolBidConfig } from "./replay-config.js";
+import {
+  buildQuantizedDecisionPolicy,
+  buildQuantizedPoolContext,
+  buildQuantizedPoolFacts,
+} from "../../engine/cycle/quantized-pool-context.js";
+import { matchStrategyLane } from "../../engine/cycle/strategy-lane.js";
 import type { PoolState } from "../../engine/types.js";
 import type { BacktestConfig, BacktestResultWithPassiveBenchmarks, HistoryTick } from "./types.js";
 
@@ -162,7 +169,12 @@ export function runBacktestFromTicks(
   // Trips/day + realized-by-day mirror live's hot_trips:<day> metadata counter
   // and its closed-hot realized sum (readHotWindowDayState), at tick granularity.
   const hotCfg = resolveReplayHotWindowConfig(cfg);
+  const hotSolBidCfg = resolveReplayHotWindowSolBidConfig(cfg);
   let positionMode: "normal" | "hot-window" = "normal";
+  // Single-sided SOL bid bookkeeping (hot-window lane geometry + fill evidence).
+  let positionIsSolBid = false;
+  let positionEntryActiveBinId = 0;
+  let hotSolBidFilled = false;
   const hotTripsByDay = new Map<string, number>();
   const hotRealizedByDay = new Map<string, number>();
 
@@ -239,6 +251,9 @@ export function runBacktestFromTicks(
     entryAprPct = 0;
     feeDecayPeakFees1hUsd = null;
     positionMode = "normal";
+    positionIsSolBid = false;
+    positionEntryActiveBinId = 0;
+    hotSolBidFilled = false;
   }
 
   interface ExitAccounting {
@@ -476,6 +491,10 @@ export function runBacktestFromTicks(
       outOfRange: !inRange,
       hodlValueUsd: val.hodlValueUsd,
       cumulativeFeesClaimedUsd: positionFeesUsd,
+      entryAmountXUsd: positionIsSolBid ? 0 : null,
+      entryAmountYUsd: positionIsSolBid ? positionSizeUsd : null,
+      entryActiveBinId: positionEntryActiveBinId,
+      solBidFilled: hotSolBidFilled,
       positionMode,
     };
   }
@@ -502,11 +521,57 @@ export function runBacktestFromTicks(
 
   type HotWindowEnterResult =
     | { readonly kind: "entered"; readonly portfolioValueUsd: number }
-    | { readonly kind: "min-ticket" };
+    | { readonly kind: "min-ticket" }
+    | { readonly kind: "rejected"; readonly tag: string };
+
+  interface HotWindowEntryRange {
+    readonly lowerBinId: number;
+    readonly upperBinId: number;
+    readonly solBid: boolean;
+  }
+
+  /**
+   * Entry band for a hot-window ENTER. With the opt-in single-sided SOL bid
+   * lane on, the band comes from the hot-window `StrategyLane.sizeAndRange`
+   * dispatch (the same pure geometry live uses); null means the lane refused
+   * the plan (non-SOL quote or infeasible width) and the ENTER is skipped.
+   * With the knob off the driver's symmetric range is unchanged.
+   */
+  function resolveHotWindowEntryRange(
+    tick: HistoryTick,
+    metrics: ReturnType<typeof strategy.computeMetrics>,
+  ): HotWindowEntryRange | null {
+    if (!hotSolBidCfg.enabled) {
+      return {
+        lowerBinId: tick.pool.activeBinId - effectiveHalfWidth,
+        upperBinId: tick.pool.activeBinId + effectiveHalfWidth,
+        solBid: false,
+      };
+    }
+    const pool = buildQuantizedPoolFacts({
+      poolAddress: tick.pool.address,
+      pool: tick.pool,
+      metrics,
+      activeBinId: tick.pool.activeBinId,
+    });
+    const policy = buildQuantizedDecisionPolicy({
+      lane: "hot-window",
+      hotWindow: {
+        config: hotCfg!,
+        halted: isHotHalted(tick.pool.timestamp),
+        solBid: hotSolBidCfg,
+      },
+    });
+    const context = buildQuantizedPoolContext({ pool, policy });
+    const range = matchStrategyLane(context).sizeAndRange(context);
+    if (range.lowerBinId === null || range.upperBinId === null) return null;
+    return { lowerBinId: range.lowerBinId, upperBinId: range.upperBinId, solBid: true };
+  }
 
   function tryHotWindowEnter(
     tick: HistoryTick,
     portfolioValueUsd: number,
+    metrics: ReturnType<typeof strategy.computeMetrics>,
   ): HotWindowEnterResult | null {
     if (hotCfg === null || hasPosition || !hotEnterBudgetsAllow(tick)) return null;
     const ratio =
@@ -517,11 +582,14 @@ export function runBacktestFromTicks(
       tvlUsd: tick.pool.tvlUsd,
     });
     if (!verdict.qualify) return null;
+    const range = resolveHotWindowEntryRange(tick, metrics);
+    if (range === null) return { kind: "rejected", tag: "[hot-window-sol-bid]" };
     const openedValue = openHotPosition(
       tick,
       verdict.sizeUsd,
       hotWindowDayKey(tick.pool.timestamp),
       portfolioValueUsd,
+      range,
     );
     if (openedValue === null) {
       recordRejection("[min-ticket]");
@@ -536,6 +604,7 @@ export function runBacktestFromTicks(
     sizeUsd: number,
     dayKey: string,
     portfolioValueUsd: number,
+    range: HotWindowEntryRange,
   ): number | null {
     const minTicketUsd = dynamicMinEntrySizeUsd({
       equityUsd: portfolioValueUsd,
@@ -545,11 +614,14 @@ export function runBacktestFromTicks(
     if (isBelowMinTicket(sizeUsd, minTicketUsd)) return null;
     hasPosition = true;
     positionMode = "hot-window";
+    positionIsSolBid = range.solBid;
+    positionEntryActiveBinId = tick.pool.activeBinId;
+    hotSolBidFilled = false;
     positionSizeUsd = sizeUsd;
     positionPeakUsd = sizeUsd;
     trailingBreachCount = 0;
-    currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth;
-    currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth;
+    currentLowerBinId = range.lowerBinId;
+    currentUpperBinId = range.upperBinId;
     const totalCashOutUsd = bookEntryAccounting(tick, sizeUsd);
     entryAprPct = captureEntryAprPct(tick);
     admitted++;
@@ -558,6 +630,19 @@ export function runBacktestFromTicks(
     referencePrice = tick.pool.currentPrice;
     referenceBinId = tick.pool.activeBinId;
     return portfolioValueUsd - totalCashOutUsd;
+  }
+
+  /** Persist a below-market SOL bid fill once evidence (in-band/deep tick or fees) exists. */
+  function updateHotSolBidFill(tick: HistoryTick): void {
+    if (!hasPosition || !positionIsSolBid || hotSolBidFilled) return;
+    if (positionFeesUsd > 0) {
+      hotSolBidFilled = true;
+      return;
+    }
+    const active = tick.pool.activeBinId;
+    const lower =
+      hotSolBidCfg.exitOnBelowRange === false ? Number.MIN_SAFE_INTEGER : currentLowerBinId;
+    if (active >= lower && active <= currentUpperBinId) hotSolBidFilled = true;
   }
 
   // oxlint-disable-next-line complexity -- kernel input assembly across replay gates.
@@ -624,7 +709,9 @@ export function runBacktestFromTicks(
       positionAgeMs: taInputs.positionAgeMs,
       taPolicy: taInputs.taPolicy,
       hotWindow:
-        hotCfg === null ? undefined : { config: hotCfg, halted: isHotHalted(tick.pool.timestamp) },
+        hotCfg === null
+          ? undefined
+          : { config: hotCfg, halted: isHotHalted(tick.pool.timestamp), solBid: hotSolBidCfg },
       // Lifetime debits the projection must carry: paid entry charge +
       // prior rebalance debits (settlement-aligned projection, BR8 review).
       taRebalanceCostsUsd: positionEntryCostUsd + positionRebalanceCostsUsd,
@@ -692,7 +779,7 @@ export function runBacktestFromTicks(
     tick: HistoryTick,
     metrics: ReturnType<typeof strategy.computeMetrics>,
   ): boolean {
-    const hotResult = tryHotWindowEnter(tick, portfolioValue);
+    const hotResult = tryHotWindowEnter(tick, portfolioValue, metrics);
     if (hotResult !== null) {
       if (hotResult.kind === "entered") {
         portfolioValue = hotResult.portfolioValueUsd;
@@ -700,6 +787,7 @@ export function runBacktestFromTicks(
         appendTickReturn(strategyReturns, prevPortfolioValue, portfolioValue);
         prevPortfolioValue = portfolioValue;
       } else {
+        if (hotResult.kind === "rejected") recordRejection(hotResult.tag);
         skipTick(tick);
       }
       return true;
@@ -751,6 +839,7 @@ export function runBacktestFromTicks(
 
     if (skipTickForHotEnterOrPrefilter(tick, metrics)) continue;
 
+    updateHotSolBidFill(tick);
     const inRange = isBinInRange(tick.pool.activeBinId, currentLowerBinId, currentUpperBinId);
     // Live order (refreshPositionValue): ratchet the EQUITY peak on the
     // PRE-accrual equity first, THEN accrue this tick's paper fees. Ratcheting
@@ -813,6 +902,9 @@ export function runBacktestFromTicks(
       }
       hasPosition = true;
       positionMode = "normal";
+      positionIsSolBid = false;
+      positionEntryActiveBinId = tick.pool.activeBinId;
+      hotSolBidFilled = false;
       positionSizeUsd = replay.adjustedSizeUsd;
       positionPeakUsd = positionSizeUsd;
       trailingBreachCount = 0;

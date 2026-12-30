@@ -19,7 +19,6 @@ function allLaneFlags(value: boolean) {
     fallenAngelEnabled: value,
     supportRangeEnabled: value,
     solBidResearchEnabled: value,
-    hotWindowSingleSidedSolEnabled: value,
     bidaskFlipEnabled: value,
     bonusStageEnabled: value,
     tpRearmEnabled: value,
@@ -71,6 +70,14 @@ describe("backtest unmodeled replay lanes guard", () => {
 
     expect(formatUnmodeledReplayLanesMessage([], "replay")).toBeNull();
     expect(formatUnmodeledReplayLanesMessage([], "synthetic")).toBeNull();
+  });
+
+  it("treats the hot-window single-sided SOL bid lane as modeled", () => {
+    const solBidFlags = { fallenAngelEnabled: false, hotWindowSingleSidedSolEnabled: true };
+    expect(detectEnabledUnmodeledReplayLanes(solBidFlags)).toEqual([]);
+    expect(UNMODELED_REPLAY_LANES.map((lane) => lane.envVar)).not.toContain(
+      "HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED",
+    );
   });
 
   it("loads enabled lane flags from the effective config", async () => {

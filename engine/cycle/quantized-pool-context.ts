@@ -217,6 +217,8 @@ interface QuantizedPoolKnownFlags {
 
 export interface QuantizedPoolFacts {
   readonly address: string;
+  /** Quote-leg (tokenY) mint; null when the snapshot does not carry one. */
+  readonly quoteMint: string | null;
   /** Venue identity the normalized `facts` projection was built for. */
   readonly venue: VenueId;
   /** Venue-normalized bps/integer facts gates read (bin fields capability-gated). */
@@ -258,6 +260,10 @@ export interface QuantizedPositionFacts {
   readonly entryAmountXMicro: bigint | null;
   readonly entryAmountYMicro: bigint | null;
   readonly hodlValueMicro: bigint | null;
+  /** Active bin at position open / last re-anchor (the valuation anchor). */
+  readonly entryActiveBinId: number | null;
+  /** Proven fill evidence for a below-market SOL hot bid (handle never left the band). */
+  readonly solBidFilled: boolean;
   readonly outOfRange: boolean;
   readonly ageMs: number | null;
   readonly trailingBreachCount: number;
@@ -336,12 +342,21 @@ interface QuantizedRiskPolicy {
   readonly entrySizeFloorMicro: bigint | null;
 }
 
+interface QuantizedHotWindowSolBidPolicy {
+  readonly depthPctBps: number | null;
+  readonly topOffsetPctBps: number | null;
+  readonly runawayPctBps: number | null;
+  readonly exitOnBelowRange: boolean;
+}
+
 interface QuantizedHotWindowPolicy {
   readonly entrySizeMicro: bigint | null;
   readonly minPoolTvlMicro: bigint | null;
   readonly maxPoolTvlMicro: bigint | null;
   readonly holdMaxMs: number | null;
   readonly halted: boolean;
+  /** Present only when the opt-in single-sided SOL bid lane is enabled. */
+  readonly solBid: QuantizedHotWindowSolBidPolicy | null;
 }
 
 export interface QuantizedDecisionPolicy {
@@ -429,6 +444,8 @@ export interface QuantizedPositionInput {
   readonly entryAmountYUsd?: number | null | undefined;
   readonly hodlValueUsd?: number | null | undefined;
   readonly outOfRange?: boolean | null | undefined;
+  readonly entryActiveBinId?: number | null | undefined;
+  readonly solBidFilled?: boolean | null | undefined;
   readonly ageMs?: number | null | undefined;
   readonly trailingBreachCount?: number | null | undefined;
   readonly entryAprPct?: number | null | undefined;
@@ -499,7 +516,20 @@ export interface QuantizedPolicyInput {
   readonly taEnterBlocked?: boolean | undefined;
   readonly trailingWindowSuffix?: string | undefined;
   readonly hotWindow?:
-    | { readonly config: HotWindowConfig; readonly halted: boolean }
+    | {
+        readonly config: HotWindowConfig;
+        readonly halted: boolean;
+        readonly solBid?:
+          | {
+              readonly enabled: boolean;
+              readonly depthPct?: number | null | undefined;
+              readonly topOffsetPct?: number | null | undefined;
+              readonly runawayPct?: number | null | undefined;
+              readonly exitOnBelowRange?: boolean | undefined;
+            }
+          | null
+          | undefined;
+      }
     | null
     | undefined;
   readonly minPoolTvlUsd?: number | null | undefined;
@@ -611,6 +641,7 @@ export function buildQuantizedPoolFacts(input: QuantizedPoolFactsInput): Quantiz
   });
   return deepFreeze({
     address: input.poolAddress,
+    quoteMint: pool.tokenY !== undefined && pool.tokenY !== "" ? pool.tokenY : null,
     venue,
     facts,
     statsSource,
@@ -676,6 +707,8 @@ export function buildQuantizedPositionFacts(input: QuantizedPositionInput): Quan
     entryAmountXMicro: quantizeMicroUsd(input.entryAmountXUsd),
     entryAmountYMicro: quantizeMicroUsd(input.entryAmountYUsd),
     hodlValueMicro: quantizeMicroUsd(input.hodlValueUsd),
+    entryActiveBinId: quantizeBins(input.entryActiveBinId),
+    solBidFilled: input.solBidFilled === true,
     outOfRange: input.outOfRange === true,
     ageMs: quantizeDurationMs(input.ageMs),
     trailingBreachCount: quantizeCount(input.trailingBreachCount) ?? 0,
@@ -868,6 +901,15 @@ export function buildQuantizedDecisionPolicy(
           maxPoolTvlMicro: quantizeMicroUsd(input.hotWindow.config.maxPoolTvlUsd),
           holdMaxMs: quantizeDurationMs(input.hotWindow.config.holdMaxMs),
           halted: input.hotWindow.halted === true,
+          solBid:
+            input.hotWindow.solBid?.enabled === true
+              ? deepFreeze({
+                  depthPctBps: quantizeBps(input.hotWindow.solBid.depthPct ?? 0.35),
+                  topOffsetPctBps: quantizeBps(input.hotWindow.solBid.topOffsetPct ?? 0),
+                  runawayPctBps: quantizeBps(input.hotWindow.solBid.runawayPct ?? 0),
+                  exitOnBelowRange: input.hotWindow.solBid.exitOnBelowRange !== false,
+                })
+              : null,
         });
   return deepFreeze({
     lane: input.lane ?? "normal",
