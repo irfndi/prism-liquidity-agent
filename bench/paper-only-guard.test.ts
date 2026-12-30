@@ -9,10 +9,7 @@ import {
   clearConfigWarnings,
   configWarnings,
 } from "../engine/config-service.js";
-import {
-  PAPER_ONLY_ARMED_SWITCHES,
-  enforcePaperOnlyStartupGuard,
-} from "../engine/config/paper-only-guard.js";
+import { enforcePaperOnlyStartupGuard } from "../engine/config/paper-only-guard.js";
 import { RESEARCH_FLAG_REGISTRY } from "../engine/config/research-registry.js";
 import {
   admitConfigTomlValues,
@@ -50,13 +47,27 @@ afterEach(() => {
 });
 
 describe("paper-only research registry switches", () => {
-  it("marks every armed switch key as a paperOnly Tier 2 registry entry", () => {
-    const registry = new Map(RESEARCH_FLAG_REGISTRY.map((entry) => [entry.key, entry]));
-    expect(PAPER_ONLY_ARMED_SWITCHES.length).toBeGreaterThan(0);
-    for (const armed of PAPER_ONLY_ARMED_SWITCHES) {
-      const entry = registry.get(armed.key);
-      expect(entry, armed.key).toBeDefined();
-      expect(entry?.paperOnly, armed.key).toBe(true);
+  it("enforces every paperOnly activation switch from the Tier 2 registry on live", async () => {
+    const paperOnlySwitches = RESEARCH_FLAG_REGISTRY.filter(
+      (entry) =>
+        entry.paperOnly &&
+        entry.key.endsWith("_ENABLED") &&
+        entry.key !== "SYSTEMONE_MODELS_DEV_ENABLED",
+    ).map((entry) => entry.key);
+    expect(paperOnlySwitches.length).toBeGreaterThan(0);
+    for (const key of paperOnlySwitches) {
+      clearConfigWarnings();
+      let rejected = false;
+      try {
+        await loadFromEnv({ ...baseEnvItems(), [key]: "true" });
+      } catch {
+        rejected = true;
+      }
+      if (rejected) continue;
+      expect(
+        configWarnings.some((w) => w.name === key && w.applied.includes("[paper-only-guard]")),
+        key,
+      ).toBe(true);
     }
   });
 

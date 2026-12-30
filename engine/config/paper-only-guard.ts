@@ -14,7 +14,7 @@
  */
 import type { AppConfig } from "./types.js";
 
-export interface PaperOnlyArmedSwitch {
+interface PaperOnlyArmedSwitch {
   readonly key: string;
   readonly isArmed: (cfg: AppConfig) => boolean;
   readonly disable: (cfg: AppConfig) => AppConfig;
@@ -54,7 +54,7 @@ function booleanSwitch(
 }
 
 /** Every paper-only Tier 2 key that is an activation switch (boolean). */
-export const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
+const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
   booleanSwitch("BIDASK_FLIP_ENABLED", "bidaskFlipEnabled"),
   booleanSwitch("BIN_CROWDING_ENABLED", "binCrowdingEnabled"),
   booleanSwitch("BONUS_STAGE_ENABLED", "bonusStageEnabled"),
