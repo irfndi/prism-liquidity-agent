@@ -17,6 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { normalizeConfigLayersDocumentTs } from "../../engine/config-document.js";
 import { readLedgerAuditDoc } from "../../scripts/blood/oracle-ledger-audit.js";
+import { readForensicsLedgerDoc } from "../../scripts/blood/oracle-forensics-ledger.js";
 import type { JsonValue } from "../../engine/types.js";
 import { oraclePrimaryKernelOutputText } from "../../scripts/blood/oracle-primary-kernels.js";
 import {
@@ -2126,6 +2127,16 @@ if (process.argv[2] === "ledger-audit") {
   // SAFETY: test-only shim; the audit query runs through the TS oracle over the
   // same database the Blood binary would open reader-only.
   writeFileSync(outputPath, JSON.stringify(readLedgerAuditDoc(dbPath)));
+  process.exit(0);
+}
+
+if (process.argv[2] === "forensics-ledger") {
+  const dbPath = process.argv[3];
+  const outputPath = process.argv[4];
+  if (dbPath === undefined || outputPath === undefined) process.exit(1);
+  // SAFETY: test-only shim; the forensics reads run through the TS oracle over
+  // the same database the Blood binary would open reader-only.
+  writeFileSync(outputPath, JSON.stringify(readForensicsLedgerDoc(dbPath)));
   process.exit(0);
 }
 

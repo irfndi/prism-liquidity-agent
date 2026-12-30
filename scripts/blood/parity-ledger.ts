@@ -22,6 +22,12 @@ import {
   readLedgerAuditDoc,
   type LedgerAuditDoc,
 } from "./oracle-ledger-audit.js";
+import {
+  canonicalForensicsLedgerDocument,
+  forensicsLedgerDocSchema,
+  readForensicsLedgerDoc,
+  type ForensicsLedgerDoc,
+} from "./oracle-forensics-ledger.js";
 
 export const LEDGER_FIXTURE_REL = "bench/fixtures/ledger-parity-fixture.sqlite";
 
@@ -96,4 +102,34 @@ export function ledgerAuditParityDiffs(bin: string, dbPath: string): Diff[] {
   });
   const docText = readFileSync(out, "utf8");
   return ledgerAuditDiffs(docText, readLedgerAuditDoc(dbPath));
+}
+
+/** Compare a Blood forensics-ledger document against the TS oracle document. */
+export function forensicsLedgerDiffs(docText: string, want: ForensicsLedgerDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = forensicsLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the forensics-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalForensicsLedgerDocument(parsed.data);
+  const wantText = canonicalForensicsLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood forensics-ledger subcommand over a database and diff it against the TS oracle. */
+export function forensicsLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-forensics-ledger-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["forensics-ledger", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return forensicsLedgerDiffs(docText, readForensicsLedgerDoc(dbPath));
 }

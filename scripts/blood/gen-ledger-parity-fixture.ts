@@ -252,7 +252,7 @@ try {
       100,
       null,
       1.0025,
-      '{"fillVerified":true,"kind":"normal"}',
+      '{"fillVerified":true,"kind":"normal","marketStage":"growth"}',
       1699999000000,
     ],
     [
@@ -313,7 +313,7 @@ try {
       40,
       null,
       1.0,
-      '{"fillVerified":true,"kind":"normal"}',
+      '{"fillVerified":true,"kind":"normal","marketStage":"reversal"}',
       1699999400000,
     ],
     [
