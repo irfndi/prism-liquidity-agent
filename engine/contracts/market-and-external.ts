@@ -304,6 +304,7 @@ export type AlertType =
   | "engine_heartbeat_stale"
   | "safety_pause"
   | "settlement_failed"
+  | "settlement_actualization_skipped"
   | "pnl_audit"
   | "test";
 

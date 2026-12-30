@@ -588,6 +588,7 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
   engine_heartbeat_stale: "Engine heartbeat stale",
   safety_pause: "Safety pause",
   settlement_failed: "Settlement failed",
+  settlement_actualization_skipped: "Settlement actualization skipped",
   pnl_audit: "PnL audit alarm",
 };
 
