@@ -67,6 +67,7 @@
 //   prism-blood-kernels scoring CASES.json OUT.json
 //   prism-blood-kernels range-stats CASES.json OUT.json
 //   prism-blood-kernels analytics CASES.json OUT.json
+//   prism-blood-kernels ledger-parity DB.sqlite OUT.json
 //   prism-blood-kernels serve
 //
 // Each family is a pure `str -> str` transform in its own file; this file only reads the
@@ -80,7 +81,7 @@
 // unchanged — no math here.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 65] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "config-layers", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats", "analytics"]
+pub const FAMILIES: [str; 66] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "config-layers", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats", "analytics", "ledger-parity"]
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
         pool_score_kernels.run(text)
@@ -212,6 +213,8 @@ fn run_family(family: str, text: str) -> Option<str> {
         range_stats_kernels.run(text)
     } else if family == "analytics" {
         analytics_kernels.run(text)
+    } else if family == "ledger-parity" {
+        .None
     } else {
         .None
     }
@@ -227,6 +230,23 @@ pub fn main() -> u8 needs { std.sys.Host } {
         return 2
     }
     let family = args[0]
+    if family == "ledger-parity" {
+        let results = ledger_parity.run_path(args[1]) ?? {
+            std.sys.Stdio.eprintln("prism-blood-kernels: cannot read ledger ${args[1]}")
+            return 1
+        }
+        let out = results.clone()
+        out.push("\n")
+        let wrote = try {
+            std.sys.Fs.write(args[2], std.bytes.of_str(out))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !wrote {
+            std.sys.Stdio.eprintln("prism-blood-kernels: cannot write ${args[2]}")
+            return 1
+        }
+        return 0
+    }
     let text = try {
         std.sys.Fs.read_text(args[1])?
     } catch {
