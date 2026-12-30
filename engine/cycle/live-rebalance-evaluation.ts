@@ -131,6 +131,7 @@ import type { ChaseUpPlan } from "../runner-chase-relist.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { RunnerNetBleed } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { resolvePositionRealizedTimeInRangePct, thresholdsFor } from "./runtime-lane-helpers.js";
 
 function resolveRebalanceForwardDailyFeesUsd(frame: LivePoolFrame): number {
   if (!feesMeasuredOf(frame.metrics)) return 0;
@@ -283,7 +284,7 @@ export function createRebalanceEvaluationHelpers(
       // (null or <= 0) is not bleeding.
       const timeInRangePct = yield* failOpenPromise(
         "cycle.realized-time-in-range",
-        () => rt.resolvePositionRealizedTimeInRangePct(pos.positionId),
+        () => resolvePositionRealizedTimeInRangePct(rt, pos.positionId),
         () => null,
       );
       if (timeInRangePct === null || !(timeInRangePct > 0)) {
@@ -871,7 +872,7 @@ export function createRebalanceEvaluationHelpers(
     // stays put; anything else falls through to the pool's default HOLD.
     if (
       !decision &&
-      frame.feeIlRatio > rt.thresholdsFor(pos).minFeeIlRatio &&
+      frame.feeIlRatio > thresholdsFor(rt, pos).minFeeIlRatio &&
       !frame.hasRecentWarning
     ) {
       return {

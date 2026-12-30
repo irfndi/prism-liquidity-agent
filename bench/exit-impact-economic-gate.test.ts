@@ -211,7 +211,6 @@ describe("measured exit-impact wired into [entry-net-gate] (launch/runner)", () 
     };
     const rt = {
       config,
-      resolveEmpiricalTimeInRangePct: () => 0.65,
       audit: {
         recordDecision: (row: unknown) =>
           Effect.sync(() => {
@@ -271,7 +270,6 @@ describe("measured exit-impact wired into [entry-net-gate] (launch/runner)", () 
         expectedProfitMinNetUsd: 0,
         paperTrading: true,
       },
-      resolveEmpiricalTimeInRangePct: () => 1,
       audit: {
         recordDecision: (row: unknown) =>
           Effect.sync(() => {

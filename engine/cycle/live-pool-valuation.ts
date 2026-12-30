@@ -89,6 +89,7 @@ import type { PaperShadowHedgeMarkDetails } from "../paper-ledger.js";
 import type { MeteoraPoolStats } from "../services.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { prospectiveLaneFor } from "./runtime-lane-helpers.js";
 import type { CompoundYieldGate } from "../compound-yield-gate.js";
 
 /**
@@ -1625,7 +1626,8 @@ export function createPoolValuationHelpers(
         pool,
         metrics,
         rt.config.hotWindowEnabled === true && !safetyRejected,
-        rt.prospectiveLaneFor(
+        prospectiveLaneFor(
+          rt,
           frame.poolAddress,
           rt.config.hotWindowEnabled === true && !safetyRejected,
           // Prospective only (threshold selection): the full runner

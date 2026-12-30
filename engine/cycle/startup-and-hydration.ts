@@ -15,21 +15,13 @@ import { classifyMarketStage } from "../market-stage.js";
 import { initialDerivedMoney, initialDerivedMoneySnapshot } from "./runtime-capital.js";
 import { errorReporter } from "../error-reporter.js";
 import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
-import { parseJsonMetadata } from "../paper-ledger.js";
 import { tokenBlockRowBlocksEnter } from "../execution-helpers.js";
 import { routeProbeNegativeTtlMs, routeProbePositiveTtlMs } from "../route-probe.js";
-import {
-  DEFAULT_COLD_START_IN_RANGE_PCT,
-  DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
-  estimateEmpiricalTimeInRange,
-} from "../range-stats.js";
-import { resolvePositionRealizedTimeInRangePrimary } from "../blood-range-stats-kernels.js";
 import {
   SHUTDOWN_DRAIN_DEADLINE_MS,
   interruptEngineFibers,
   runGracefulShutdown,
 } from "../shutdown-drain.js";
-import { usdToSol } from "../sol-equity.js";
 import { StalePositionReadTracker } from "../stale-position-read.js";
 import { FallingKnifeHysteresisTracker } from "../falling-knife.js";
 import { EquityPeakSpikeCorroborator } from "../pnl.js";
@@ -41,17 +33,22 @@ import {
   LANE_IDS,
   LaneId,
   LaneOutcomeRecord,
-  clampEvolvedThresholds,
   computeSignalWeights,
   evolveThresholds,
   hydrateThresholds,
-  laneIdOfMode,
-  prospectiveLaneId,
   refreshConfigBackedThresholds,
   thresholdOverrideWarning,
   type ThresholdOverride,
 } from "../strategy-service.js";
-import { PoolState, SignalWeights } from "../types.js";
+import { PoolState } from "../types.js";
+import {
+  configThresholdsFrom,
+  laneIdOf,
+  parseLaneThresholdsJson,
+  parseSignalWeightsJson,
+  solBaselineAfterEmptyReapCorrection,
+  todayIso,
+} from "./runtime-lane-helpers.js";
 import { MAX_TRACKED_POOL_STATE, logger } from "./cycle-support.js";
 import { loadPaperCashLedger } from "./paper-execution.js";
 import {
@@ -76,7 +73,6 @@ import type { DailyBaselineSeedContributions } from "../autonomous-runtime.js";
 import type { AppConfig } from "../config-service.js";
 import type { EntryFailureBackoff } from "../entry-backoff.js";
 import type { PositionRangeStats } from "../range-stats.js";
-import type { LaneThresholdsRecord, SignalWeightsRecord } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 /** Boot/hydration, daily-baseline state, shutdown wiring and threshold/signal-weight helpers extracted from program.ts. */
@@ -98,9 +94,6 @@ type StartupHelpers = Pick<
   | "onSigint"
   | "onSigterm"
   | "removeShutdownListeners"
-  | "coldStartInRangePrior"
-  | "resolveEmpiricalTimeInRangePct"
-  | "resolvePositionRealizedTimeInRangePct"
   | "correctDailyBaselineForEmptyReap"
   | "recordExecutionOutcome"
   | "findBlockedToken"
@@ -108,21 +101,11 @@ type StartupHelpers = Pick<
   | "pruneRouteProbeCache"
   | "writeRouteProbeCache"
   | "pushBinHistory"
-  | "todayIso"
-  | "configThresholdsFrom"
   | "evolveLaneThresholds"
   | "evolveLaneSignalWeights"
   | "flushPendingDailyBaselineWrite"
   | "queueDailyBaselinePersist"
-  | "buildDailySeedContributions"
-  | "solBaselineAfterEmptyReapCorrection"
-  | "laneIdOf"
-  | "prospectiveLaneFor"
   | "refreshThresholdsAfterReload"
-  | "thresholdsFor"
-  | "readFiniteLaneNumber"
-  | "parseLaneThresholdsJson"
-  | "parseSignalWeightsJson"
 >;
 
 export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
@@ -210,34 +193,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
     process.off("SIGINT", rt.onSigint);
     process.off("SIGTERM", rt.onSigterm);
   };
-  const coldStartInRangePrior = (): number => {
-    const configured = rt.config.expectedProfitColdStartInRangePct;
-    return configured !== undefined && Number.isFinite(configured)
-      ? configured
-      : DEFAULT_COLD_START_IN_RANGE_PCT;
-  };
-  const resolveEmpiricalTimeInRangePct = (
-    activeBinSeries: ReadonlyArray<number>,
-    halfWidthBins: number,
-  ): number =>
-    estimateEmpiricalTimeInRange({
-      activeBinSeries,
-      halfWidthBins,
-      coldStartPrior: rt.coldStartInRangePrior(),
-    }).timeInRangePct;
-  const resolvePositionRealizedTimeInRangePct = async (
-    positionId: string,
-  ): Promise<number | null> => {
-    const resolved = await resolvePositionRealizedTimeInRangePrimary(
-      {
-        scanIntervalMs: rt.config.scanIntervalMs,
-        defaultFloorMs: DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
-        overrideMs: rt.config.minYieldExitAgeMs,
-      },
-      rt.positionRangeStatsCache.get(positionId),
-    );
-    return resolved.fraction;
-  };
   /** Retry the latest absolute baseline snapshot until metadata persistence succeeds. */
   function flushPendingDailyBaselineWrite(): Effect.Effect<void, never> {
     return Effect.gen(function* () {
@@ -270,41 +225,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
       };
       yield* rt.flushPendingDailyBaselineWrite();
     });
-  }
-  /** Per-position marks included in the currently seeded baseline equity. */
-  function buildDailySeedContributions(day: string): DailyBaselineSeedContributions {
-    const contributions: Record<string, number> = {};
-    for (const pos of rt.trackedPositions.values()) {
-      contributions[pos.positionId] =
-        Number.isFinite(pos.currentValueUsd) && pos.currentValueUsd > 0 ? pos.currentValueUsd : 0;
-    }
-    return { day, contributions };
-  }
-  /**
-   * SOL twin of the empty-reap baseline correction: the seeded USD
-   * contribution converted at the seed-time SOL price is the position's SOL
-   * baseline contribution. Returns the corrected SOL baseline, or null when
-   * the SOL side is unknown / no correction applies.
-   */
-  function solBaselineAfterEmptyReapCorrection(input: {
-    readonly seededContributionUsd: number | undefined;
-    readonly reapDay: string;
-    readonly positionTimestampMs: number;
-  }): number | null {
-    if (rt.dailyBaselineEquitySol === null || input.seededContributionUsd === undefined)
-      return null;
-    const solContribution = usdToSol(input.seededContributionUsd, rt.dailyBaselineSolPriceUsd);
-    if (solContribution === null) return null;
-    const correctedSol = applyEmptyReapBaselineCorrection({
-      baselineDay: rt.dailyBaselineDay,
-      baselineEquityUsd: rt.dailyBaselineEquitySol,
-      reapDay: input.reapDay,
-      reapMarkUsd: solContribution,
-      isEmptyReap: true,
-      positionTimestampMs: input.positionTimestampMs,
-      seededContributionUsd: solContribution,
-    });
-    return correctedSol.adjusted ? correctedSol.equityUsd : null;
   }
   // Empty-reap baseline correction: subtract the position's SEED-TIME
   // contribution (persisted with the baseline) from today's baseline, once,
@@ -350,7 +270,7 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
         });
         if (corrected.adjusted) rt.dailyBaselineEquityUsd = corrected.equityUsd;
         if (corrected.adjusted) {
-          const nextSolBaseline = rt.solBaselineAfterEmptyReapCorrection({
+          const nextSolBaseline = solBaselineAfterEmptyReapCorrection(rt, {
             seededContributionUsd,
             reapDay,
             positionTimestampMs: input.positionTimestampMs,
@@ -466,12 +386,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
     setBoundedMap(rt.binHistory, poolAddress, arr, MAX_TRACKED_POOL_STATE);
     setBoundedMap(rt.binHistoryLastPushAt, poolAddress, now, MAX_TRACKED_POOL_STATE);
   };
-  const todayIso = (): string => new Date().toISOString().slice(0, 10);
-  const configThresholdsFrom = (): EvolvableThresholds => ({
-    minFeeIlRatio: rt.config.minFeeIlRatio,
-    volumeAuthThreshold: rt.config.volumeAuthThreshold,
-    minBinUtilization: rt.config.minBinUtilization,
-  });
   // ─── Per-lane evolved thresholds + signal weights (AX-I, AX-L) ─────────
   // Outcomes carry the producing lane (signal_snapshots.position_mode);
   // each lane evolves its own thresholds/weights so launch-runner outcomes
@@ -479,20 +393,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
   // position-known sites (thresholdsFor) and at ENTER/pre-filter sites via
   // the prospective lane (branch precedence classifier). The hard fee/IL
   // ENTER floor stays on the static config minimum by design.
-  function laneIdOf(mode: string | null | undefined): LaneId {
-    return laneIdOfMode(mode);
-  }
-  function prospectiveLaneFor(
-    poolAddress: string,
-    hotLaneOwnsPool: boolean,
-    isLaunchPool: boolean,
-  ): LaneId {
-    return prospectiveLaneId({
-      hotLaneOwnsPool,
-      isFallenAngel: rt.fallenAngelCandidatePools.has(poolAddress),
-      isLaunch: isLaunchPool || rt.launchScanPools.has(poolAddress),
-    });
-  }
   /**
    * Rebase config-backed thresholds after a cycle-boundary config reload.
    * The screener reads `config` live, but these copies do not: without this a
@@ -504,38 +404,16 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
     const refreshed = refreshConfigBackedThresholds(
       { global: rt.evolvedThresholds, lanes: rt.laneThresholds },
       { globalEvolved: rt.globalThresholdsEvolved, evolvedLanes: rt.evolvedLaneThresholds },
-      rt.configThresholdsFrom(),
+      configThresholdsFrom(rt),
     );
     rt.evolvedThresholds = refreshed.global;
     for (const lane of LANE_IDS) rt.laneThresholds[lane] = refreshed.lanes[lane];
-  }
-  function thresholdsFor(pos: PositionRecord): EvolvableThresholds {
-    return rt.laneThresholds[rt.laneIdOf(pos.positionMode)];
-  }
-  function readFiniteLaneNumber<T>(value: T): number | null {
-    if (Object.prototype.toString.call(value) !== "[object Number]") return null;
-    // SAFETY: The preceding runtime branch establishes the asserted primitive type.
-    const number = value as number;
-    return Number.isFinite(number) ? number : null;
-  }
-  function parseLaneThresholdsJson(raw: string): EvolvableThresholds | null {
-    const parsed = parseJsonMetadata(raw);
-    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
-    // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
-    const rec = parsed as LaneThresholdsRecord;
-    const minFeeIlRatio = rt.readFiniteLaneNumber(rec.minFeeIlRatio);
-    const volumeAuthThreshold = rt.readFiniteLaneNumber(rec.volumeAuthThreshold);
-    const minBinUtilization = rt.readFiniteLaneNumber(rec.minBinUtilization);
-    if (minFeeIlRatio === null || volumeAuthThreshold === null || minBinUtilization === null) {
-      return null;
-    }
-    return clampEvolvedThresholds({ minFeeIlRatio, volumeAuthThreshold, minBinUtilization });
   }
   /** Per-lane evolution pass over the same outcome window as the global one. */
   const evolveLaneThresholds = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
     Effect.gen(function* () {
       for (const lane of LANE_IDS) {
-        const laneOutcomes = outcomes.filter((o) => rt.laneIdOf(o.positionMode) === lane);
+        const laneOutcomes = outcomes.filter((o) => laneIdOf(o.positionMode) === lane);
         const laneResult = evolveThresholds(laneOutcomes, rt.laneThresholds[lane], {
           maxChangePct: rt.config.evolutionMaxChangePct,
           minOutcomes: rt.config.evolutionInterval,
@@ -557,33 +435,10 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
         });
       }
     });
-  function parseSignalWeightsJson(raw: string): SignalWeights | null {
-    const parsed = parseJsonMetadata(raw);
-    if (Object.prototype.toString.call(parsed) !== "[object Object]") return null;
-    // SAFETY: The tag check above establishes a plain object; fields are re-validated below.
-    const rec = parsed as SignalWeightsRecord;
-    const feeIlRatio = rt.readFiniteLaneNumber(rec.feeIlRatio);
-    const volumeAuthenticity = rt.readFiniteLaneNumber(rec.volumeAuthenticity);
-    const binUtilization = rt.readFiniteLaneNumber(rec.binUtilization);
-    const tvlUsd = rt.readFiniteLaneNumber(rec.tvlUsd);
-    const tvlVelocity = rt.readFiniteLaneNumber(rec.tvlVelocity);
-    const updatedAt = rt.readFiniteLaneNumber(rec.updatedAt);
-    if (
-      feeIlRatio === null ||
-      volumeAuthenticity === null ||
-      binUtilization === null ||
-      tvlUsd === null ||
-      tvlVelocity === null ||
-      updatedAt === null
-    ) {
-      return null;
-    }
-    return { feeIlRatio, volumeAuthenticity, binUtilization, tvlUsd, tvlVelocity, updatedAt };
-  }
   const evolveLaneSignalWeights = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
     Effect.gen(function* () {
       for (const lane of LANE_IDS) {
-        const laneOutcomes = outcomes.filter((o) => rt.laneIdOf(o.positionMode) === lane);
+        const laneOutcomes = outcomes.filter((o) => laneIdOf(o.positionMode) === lane);
         const laneWeights = computeSignalWeights(laneOutcomes, rt.laneSignalWeights[lane], {
           windowDays: rt.config.signalWeightWindowDays,
           minOutcomes: rt.config.signalWeightMinOutcomes,
@@ -606,9 +461,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
     onSigint,
     onSigterm,
     removeShutdownListeners,
-    coldStartInRangePrior,
-    resolveEmpiricalTimeInRangePct,
-    resolvePositionRealizedTimeInRangePct,
     correctDailyBaselineForEmptyReap,
     recordExecutionOutcome,
     findBlockedToken,
@@ -616,21 +468,11 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
     pruneRouteProbeCache,
     writeRouteProbeCache,
     pushBinHistory,
-    todayIso,
-    configThresholdsFrom,
     evolveLaneThresholds,
     evolveLaneSignalWeights,
     flushPendingDailyBaselineWrite,
     queueDailyBaselinePersist,
-    buildDailySeedContributions,
-    solBaselineAfterEmptyReapCorrection,
-    laneIdOf,
-    prospectiveLaneFor,
     refreshThresholdsAfterReload,
-    thresholdsFor,
-    readFiniteLaneNumber,
-    parseLaneThresholdsJson,
-    parseSignalWeightsJson,
   };
 }
 
@@ -928,7 +770,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
       const lastDay = yield* rt.db
         .getMetadata(rt.PAPER_DAYS_LAST_KEY)
         .pipe(Effect.catch(() => Effect.succeed(null)));
-      const today = rt.todayIso();
+      const today = todayIso();
       if (lastDay === today) return 0;
       const stored = yield* rt.db
         .getMetadata(rt.PAPER_DAYS_KEY)
@@ -958,7 +800,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // or an evolution pass. Config reloads only rebase the values that are still
     // config-backed, so independently evolved thresholds are never overwritten.
     rt.globalThresholdsEvolved = false;
-    rt.evolvedThresholds = rt.configThresholdsFrom();
+    rt.evolvedThresholds = configThresholdsFrom(rt);
     let persistedGlobal: EvolvableThresholds | null = null;
     const persistedLanes: Partial<Record<LaneId, EvolvableThresholds>> = {};
     rt.loadEvolvedThresholds = Effect.gen(function* () {
@@ -973,7 +815,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
           .getMetadata(`${EVOLVED_LANE_THRESHOLD_PREFIX}${lane}`)
           .pipe(Effect.catch(() => Effect.succeed(null)));
         if (raw === null) continue;
-        const parsed = rt.parseLaneThresholdsJson(raw);
+        const parsed = parseLaneThresholdsJson(raw);
         if (parsed !== null) persistedLanes[lane] = parsed;
       }
     });
@@ -982,7 +824,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // global and every lane straight from config; persisted rows (clamped into
     // their Lean-pinned bands) win and are logged when they override config.
     const hydrated = hydrateThresholds({
-      configured: rt.configThresholdsFrom(),
+      configured: configThresholdsFrom(rt),
       persistedGlobal,
       persistedLanes,
     });
@@ -1004,7 +846,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
         repaired: hydrated.global,
       });
     }
-    logThresholdOverrides(rt.configThresholdsFrom(), hydrated.overrides);
+    logThresholdOverrides(configThresholdsFrom(rt), hydrated.overrides);
     rt.tryEvolveThresholds = Effect.gen(function* () {
       const countStr = yield* rt.db
         .getMetadata(rt.EVOLUTION_COUNT_KEY)
@@ -1097,7 +939,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
           .getMetadata(`signal_weights:${lane}`)
           .pipe(Effect.catch(() => Effect.succeed(null)));
         if (raw === null) continue;
-        const parsed = rt.parseSignalWeightsJson(raw);
+        const parsed = parseSignalWeightsJson(raw);
         if (parsed !== null) rt.laneSignalWeights[lane] = parsed;
       }
     });

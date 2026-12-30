@@ -583,7 +583,6 @@ function gateStub(minNetValue: number) {
   // asserts its audit/geometry behavior, never another service method.
   const rt = asOwner<LiveProgramRuntime>({
     config,
-    resolveEmpiricalTimeInRangePct: () => 1,
     audit: { recordDecision: () => Effect.void },
   });
   // SAFETY: the frame carries every pool/metrics input the gate reads; the
@@ -601,7 +600,9 @@ function gateStub(minNetValue: number) {
     }),
     rangeHalfWidth: 15,
     volatilityStddev: 0,
-    recentBins: [],
+    // Pinned at the active bin: the empirical time-in-range estimate is 1.0,
+    // matching the fixture's own expected-profit arithmetic.
+    recentBins: [ACTIVE, ACTIVE, ACTIVE, ACTIVE, ACTIVE, ACTIVE, ACTIVE],
     cycleId: "cycle-normal-bidask-geometry",
     poolAddress: POOL,
     cycleBinArray: undefined,

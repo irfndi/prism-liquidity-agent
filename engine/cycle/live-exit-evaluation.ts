@@ -132,6 +132,7 @@ import type {
 } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import { launchPositionMaxSizeUsdFor } from "./runtime-capital.js";
+import { laneIdOf, readFiniteLaneNumber, thresholdsFor } from "./runtime-lane-helpers.js";
 
 /** Wall-clock confirmation window label for the trailing-stop EXIT reasoning. */
 function trailingStopWindowLabel(config: {
@@ -202,9 +203,9 @@ export function createExitEvaluationHelpers(
    */
   function liveExitPolicyFor(pos: PositionRecord): QuantizedDecisionPolicy {
     return buildQuantizedDecisionPolicy({
-      lane: rt.laneIdOf(pos.positionMode),
+      lane: laneIdOf(pos.positionMode),
       ilProtectionEnabled: rt.config.ilProtectionEnabled === true,
-      volumeAuthThreshold: rt.thresholdsFor(pos).volumeAuthThreshold,
+      volumeAuthThreshold: thresholdsFor(rt, pos).volumeAuthThreshold,
       entryVolumeAuthMin: rt.config.entryVolumeAuthMin,
       trailingStopPct: rt.config.trailingStopPct,
       trailingStopConfirmCycles: rt.config.trailingStopConfirmCycles,
@@ -1458,7 +1459,7 @@ export function createExitEvaluationHelpers(
         if (Object.prototype.toString.call(parsedBaseline) === "[object Object]") {
           // SAFETY: the tag check proves a plain object; the field is re-validated below.
           const baseline = parsedBaseline as { entryAprPct?: unknown };
-          entryAprPct = rt.readFiniteLaneNumber(baseline.entryAprPct);
+          entryAprPct = readFiniteLaneNumber(baseline.entryAprPct);
         }
       }
       const yieldContext = liveExitContextFor(pos, { entryAprPct: entryAprPct });

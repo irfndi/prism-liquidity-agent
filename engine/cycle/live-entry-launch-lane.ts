@@ -35,6 +35,10 @@ import * as Effect from "effect/Effect";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
+  resolveEmpiricalTimeInRangePct,
+  resolvePositionRealizedTimeInRangePct,
+} from "./runtime-lane-helpers.js";
+import {
   effectiveMaxOpenPositions,
   launchPositionMaxSizeUsdFor,
   percentageEntryCeilingPctFor,
@@ -56,7 +60,7 @@ function incumbentTimeInRangeByPositionId(
     for (const incumbent of rt.trackedPositions.values()) {
       const realized = yield* failOpenPromise(
         "cycle.launch-lane-realized-time-in-range",
-        () => rt.resolvePositionRealizedTimeInRangePct(incumbent.positionId),
+        () => resolvePositionRealizedTimeInRangePct(rt, incumbent.positionId),
         () => null,
       );
       if (realized !== null) {
@@ -65,7 +69,7 @@ function incumbentTimeInRangeByPositionId(
       }
       const series = rt.binHistory.get(incumbent.poolAddress) ?? [];
       const halfWidth = Math.max(1, Math.floor((incumbent.upperBinId - incumbent.lowerBinId) / 2));
-      timeInRange.set(incumbent.positionId, rt.resolveEmpiricalTimeInRangePct(series, halfWidth));
+      timeInRange.set(incumbent.positionId, resolveEmpiricalTimeInRangePct(rt, series, halfWidth));
     }
     return timeInRange;
   });
@@ -168,7 +172,8 @@ export function runLaunchLaneStage(
           // so never rotate a real incumbent out for it — and never
           // estimate its time-in-range from the normal half-width.
           if (!rotationBand.ok) return;
-          const runnerTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
+          const runnerTimeInRangePct = resolveEmpiricalTimeInRangePct(
+            rt,
             frame.recentBins,
             rotationBand.halfWidthBins,
           );

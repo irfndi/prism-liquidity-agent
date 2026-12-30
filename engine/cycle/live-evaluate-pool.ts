@@ -55,6 +55,7 @@ import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { DailyDrawdownPauseStatus } from "../daily-drawdown-pause.js";
 import { createPoolAdvisoryFrame, type LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { buildDailySeedContributions, prospectiveLaneFor } from "./runtime-lane-helpers.js";
 
 type EvaluatePoolHelpers = Pick<LivePoolFrame, "evaluateDailyDrawdown">;
 
@@ -100,7 +101,7 @@ function createEvaluatePoolHelpers(
             ? equitySolAtSeed - realizedTodaySol
             : null;
         rt.dailyBaselineSolPriceUsd = rt.dailyBaselineEquitySol !== null ? solPriceForSeed : null;
-        rt.dailyBaselineSeedContributions = rt.buildDailySeedContributions(frame.dayKey);
+        rt.dailyBaselineSeedContributions = buildDailySeedContributions(rt, frame.dayKey);
         yield* rt.queueDailyBaselinePersist(rt.dailyBaselineSeedContributions);
       } else {
         yield* rt.flushPendingDailyBaselineWrite();
@@ -521,7 +522,8 @@ function runEvaluatePool(
     frame.momentumMetrics = { ...frame.metrics, netDriftBins: frame.netDriftBins };
     // Prospective lane for ENTER-side gates (AX-L): branch precedence
     // classifier over facts already computed for this pool-cycle.
-    frame.prospectiveLane = rt.prospectiveLaneFor(
+    frame.prospectiveLane = prospectiveLaneFor(
+      rt,
       frame.poolAddress,
       frame.hotLane !== null,
       frame.isMarketRunner(frame.poolAddress),
