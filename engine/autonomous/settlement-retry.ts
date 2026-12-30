@@ -309,24 +309,20 @@ function blockhashExpiryProof(
 ): Effect.Effect<boolean, never> {
   const lastValidBlockHeight = job.lastValidBlockHeight;
   const txSignature = job.txSignature;
-  const getStatus = input.adapter.getSwapStatus;
-  const getFinalizedHeight = input.adapter.getFinalizedBlockHeight;
+  const getProof = input.adapter.getBlockhashExpiryProof;
   if (
     lastValidBlockHeight == null ||
     !Number.isSafeInteger(lastValidBlockHeight) ||
     txSignature === null ||
-    getStatus === undefined ||
-    getFinalizedHeight === undefined
+    getProof === undefined
   ) {
     return Effect.succeed(false);
   }
   return Effect.gen(function* () {
-    const finalizedHeight = yield* getFinalizedHeight();
-    if (!Number.isSafeInteger(finalizedHeight) || finalizedHeight <= lastValidBlockHeight) {
-      return false;
-    }
-    const status = yield* getStatus(txSignature);
-    return status.state === "not_found";
+    const proof = yield* getProof(txSignature);
+    if (!Number.isSafeInteger(proof.finalizedBlockHeight)) return false;
+    if (proof.finalizedBlockHeight <= lastValidBlockHeight) return false;
+    return proof.signatureStatus === "not_found";
   }).pipe(
     Effect.catch((error) => {
       logger.warn(
@@ -363,14 +359,16 @@ function retainSubmittedSettlement(
   return Effect.gen(function* () {
     const proven = yield* blockhashExpiryProof(input, job);
     if (!proven) return retained;
-    const state = yield* Effect.promise(() =>
-      settlementRetryStateKernel({
-        preparedNoSig: false,
-        transient: false,
-        expired: false,
-        blockhashExpiredConfirmed: true,
-      }),
-    );
+    const state = yield* Effect.tryPromise({
+      try: () =>
+        settlementRetryStateKernel({
+          preparedNoSig: false,
+          transient: false,
+          expired: false,
+          blockhashExpiredConfirmed: true,
+        }),
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (state !== null && state !== 3) return retained;
     return {
       ...job,

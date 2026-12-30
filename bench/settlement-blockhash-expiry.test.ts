@@ -99,7 +99,7 @@ describe("settlement blockhash expiry recovery (#1254)", () => {
     const job = settlementJob();
     const savedJobs: SettlementJobRecord[] = [];
     let statusReads = 0;
-    let heightReads = 0;
+    let proofReads = 0;
     const adapter = makeAdapter(
       {},
       {
@@ -107,17 +107,20 @@ describe("settlement blockhash expiry recovery (#1254)", () => {
           statusReads += 1;
           return Effect.succeed({ state: "not_found" as const, error: null });
         },
-        getFinalizedBlockHeight: () => {
-          heightReads += 1;
-          return Effect.succeed(101);
+        getBlockhashExpiryProof: () => {
+          proofReads += 1;
+          return Effect.succeed({
+            finalizedBlockHeight: 101,
+            signatureStatus: "not_found" as const,
+          });
         },
       },
     );
 
     const [processed] = await runSettlementProcessor([job], adapter, savedJobs);
 
-    expect(heightReads).toBe(1);
-    expect(statusReads).toBe(2);
+    expect(proofReads).toBe(1);
+    expect(statusReads).toBe(1);
     expect(processed).toMatchObject({
       status: "retryable",
       txSignature: null,
@@ -135,7 +138,8 @@ describe("settlement blockhash expiry recovery (#1254)", () => {
       {},
       {
         getSwapStatus: () => Effect.succeed({ state: "not_found" as const, error: null }),
-        getFinalizedBlockHeight: () => Effect.succeed(100),
+        getBlockhashExpiryProof: () =>
+          Effect.succeed({ finalizedBlockHeight: 100, signatureStatus: "not_found" as const }),
       },
     );
 
@@ -156,7 +160,7 @@ describe("settlement blockhash expiry recovery (#1254)", () => {
       {},
       {
         getSwapStatus: () => Effect.succeed({ state: "not_found" as const, error: null }),
-        getFinalizedBlockHeight: () => Effect.fail(new Error("RPC timeout")),
+        getBlockhashExpiryProof: () => Effect.fail(new Error("RPC timeout")),
       },
     );
 
@@ -191,19 +195,12 @@ describe("settlement blockhash expiry recovery (#1254)", () => {
   it("fails closed when the post-expiry status re-check is no longer not_found", async () => {
     const job = settlementJob();
     const savedJobs: SettlementJobRecord[] = [];
-    let statusReads = 0;
     const adapter = makeAdapter(
       {},
       {
-        getSwapStatus: () => {
-          statusReads += 1;
-          return Effect.succeed(
-            statusReads === 1
-              ? { state: "not_found" as const, error: null }
-              : { state: "processed" as const, error: null },
-          );
-        },
-        getFinalizedBlockHeight: () => Effect.succeed(101),
+        getSwapStatus: () => Effect.succeed({ state: "not_found" as const, error: null }),
+        getBlockhashExpiryProof: () =>
+          Effect.succeed({ finalizedBlockHeight: 101, signatureStatus: "processed" as const }),
       },
     );
 
@@ -219,17 +216,11 @@ describe("settlement blockhash expiry recovery (#1254)", () => {
   it("fails closed when the post-expiry status re-check RPC errors", async () => {
     const job = settlementJob();
     const savedJobs: SettlementJobRecord[] = [];
-    let statusReads = 0;
     const adapter = makeAdapter(
       {},
       {
-        getSwapStatus: () => {
-          statusReads += 1;
-          return statusReads === 1
-            ? Effect.succeed({ state: "not_found" as const, error: null })
-            : Effect.fail(new Error("RPC unavailable"));
-        },
-        getFinalizedBlockHeight: () => Effect.succeed(101),
+        getSwapStatus: () => Effect.succeed({ state: "not_found" as const, error: null }),
+        getBlockhashExpiryProof: () => Effect.fail(new Error("RPC unavailable")),
       },
     );
 
@@ -250,9 +241,12 @@ describe("settlement blockhash expiry recovery (#1254)", () => {
       {},
       {
         getSwapStatus: () => Effect.succeed({ state: "not_found" as const, error: null }),
-        getFinalizedBlockHeight: () => {
+        getBlockhashExpiryProof: () => {
           heightReads += 1;
-          return Effect.succeed(101);
+          return Effect.succeed({
+            finalizedBlockHeight: 101,
+            signatureStatus: "not_found" as const,
+          });
         },
       },
     );
@@ -315,6 +309,56 @@ describe("settlement blockhash expiry recovery (#1254)", () => {
     expect(submittedSave?.lastValidBlockHeight).toBe(123_456);
     expect(submittedSave?.txSignature).toBe("broadcast-signature");
     expect(processed?.status).toBe("confirmed");
+  });
+
+  it("does not inherit the previous transaction's expiry height on a replacement broadcast", async () => {
+    const job = settlementJob({
+      status: "submitted",
+      txSignature: "old-sig",
+      lastValidBlockHeight: 100,
+    });
+    const quote = swapQuote(job);
+    const prepared: PreparedSwap = {
+      quote,
+      transactionBase64: "prepared",
+      transactionFormat: "versioned",
+      preparedAt: 1,
+    };
+    const simulation: SwapSimulation = { successful: true, logs: [], unitsConsumed: null };
+    const savedJobs: SettlementJobRecord[] = [];
+    let solBalance = 1_000_000_000n;
+    const adapter = makeAdapter(
+      {},
+      {
+        getSwapStatus: () => Effect.succeed({ state: "failed" as const, error: "tx failed" }),
+        getTokenPrices: () => Effect.succeed({ [SOL_MINT]: 1, [job.tokenMint]: 1 }),
+        getTokenDecimals: () => Effect.succeed(6),
+        getTokenBalance: () => Effect.succeed(1_000_000_000_000_000_000n),
+        getNativeSolBalance: () => Effect.succeed(solBalance),
+        quoteSwap: () => Effect.succeed(quote),
+        prepareSwap: () => Effect.succeed(prepared),
+        simulateSwap: () => Effect.succeed(simulation),
+        submitSwap: (
+          _prepared: PreparedSwap,
+          onBroadcast: ((signature: string) => Effect.Effect<void, Error>) | undefined,
+        ) =>
+          Effect.gen(function* () {
+            if (onBroadcast) yield* onBroadcast("new-sig");
+            solBalance += 1_000n;
+            return "new-sig";
+          }),
+      },
+    );
+
+    const [processed] = await runSettlementProcessor([job], adapter, savedJobs);
+
+    const preparedSave = savedJobs.find((saved) => saved.status === "prepared");
+    expect(preparedSave?.lastValidBlockHeight).toBeNull();
+    const submittedSave = savedJobs.find(
+      (saved) => saved.status === "submitted" && saved.txSignature === "new-sig",
+    );
+    expect(submittedSave?.lastValidBlockHeight).toBeNull();
+    expect(processed?.lastValidBlockHeight).toBeNull();
   });
 
   it("persists the column and allows only the proven-expiry clear transition in SQLite", async () => {
