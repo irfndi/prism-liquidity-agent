@@ -81,8 +81,10 @@ function pendingChunkBookedUsd(
   return row.estimatedUsd * ratio;
 }
 
-export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
-  rt.claimAllFees = (): Effect.Effect<void> =>
+type ClaimFeesHelpers = Pick<LiveProgramRuntime, "claimAllFees">;
+
+export function createClaimFeesHelpers(rt: LiveProgramRuntime): ClaimFeesHelpers {
+  const claimAllFees = (): Effect.Effect<void> =>
     Effect.gen(function* () {
       // The claim pass runs before the scan cycle exists, so the gate rows it
       // records carry a pass id of their own (`claim-…`) instead of borrowing a
@@ -1774,4 +1776,5 @@ export function installClaimFeesHelpers(rt: LiveProgramRuntime): void {
       // fails the cycle; unconverted legs stay queued with bounded backoff.
       yield* drainDueFeeConversions();
     });
+  return { claimAllFees };
 }

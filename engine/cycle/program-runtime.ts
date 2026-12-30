@@ -57,12 +57,12 @@ import { StrategyLive } from "../strategy-service.js";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { installStartupHelpers, startupLiveRuntime } from "./startup-and-hydration.js";
+import { createStartupHelpers, startupLiveRuntime } from "./startup-and-hydration.js";
 import { resolveAutonomousExecution } from "./program-policy.js";
-import { installScanUniverseHelpers } from "./scan-universe.js";
-import { installPostCycleHelpers } from "./post-cycle-maintenance.js";
-import { installClaimFeesHelpers } from "./live-claim-fees.js";
-import { installPoolScreeningHelpers } from "./live-pool-screening.js";
+import { createScanUniverseHelpers } from "./scan-universe.js";
+import { createPostCycleHelpers } from "./post-cycle-maintenance.js";
+import { createClaimFeesHelpers } from "./live-claim-fees.js";
+import { createPoolScreeningHelpers } from "./live-pool-screening.js";
 import { createPoolSupportHelpers } from "./live-pool-support.js";
 import { installEvaluatePool } from "./live-evaluate-pool.js";
 import { installPositionRiskWatchdog } from "./position-risk-watchdog.js";
@@ -255,11 +255,11 @@ export const program = Effect.gen(function* () {
     copySignalsOption,
   } as LiveProgramRuntime;
 
-  installStartupHelpers(rt);
-  installScanUniverseHelpers(rt);
-  installPostCycleHelpers(rt);
-  installClaimFeesHelpers(rt);
-  installPoolScreeningHelpers(rt);
+  Object.assign(rt, createStartupHelpers(rt));
+  Object.assign(rt, createScanUniverseHelpers(rt));
+  Object.assign(rt, createPostCycleHelpers(rt));
+  Object.assign(rt, createClaimFeesHelpers(rt));
+  Object.assign(rt, createPoolScreeningHelpers(rt));
   Object.assign(rt, createPoolSupportHelpers(rt));
   installEvaluatePool(rt);
   installPositionRiskWatchdog(rt);

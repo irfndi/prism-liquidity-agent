@@ -91,11 +91,38 @@ import type { LiveProgramRuntime } from "./live-program-types.js";
 /** Lookback for the recent-warning-memory gate. */
 const RECENT_WARNING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
+type PoolScreeningHelpers = Pick<
+  LiveProgramRuntime,
+  | "findPendingProposal"
+  | "parseAprObsRing"
+  | "runnerAprMaxGapMs"
+  | "recordRunnerAprObservation"
+  | "trackRunnerApr"
+  | "shouldPreserveCachedBlacklist"
+  | "readDatapiObservation"
+  | "resolveDatapiStats"
+  | "lowestEnabledLaneTvlFloorUsd"
+  | "resolveSecondaryPoolStats"
+  | "prefetchColdPathCachesForCycle"
+  | "secondaryFeeRateForPool"
+  | "resolvePoolStats"
+  | "capturePoolSnapshot"
+  | "classifyFreezeTrust"
+  | "screenPoolSafety"
+  | "screenHolderClusters"
+  | "recordHolderClusterRejection"
+  | "screenFreezeAuthority"
+  | "classifyFreezeLegs"
+  | "describeFreezeLegs"
+  | "resolveUnknownFreezeLegs"
+  | "gatePoolQuality"
+>;
+
+export function createPoolScreeningHelpers(rt: LiveProgramRuntime): PoolScreeningHelpers {
   // ─── Agent check-ins ────────────────────────────────────────────────────────
 
   /** Latest approved, non-stale proposal for the pool (supervised apply). */
-  rt.findPendingProposal = (
+  const findPendingProposal = (
     proposals: ReadonlyArray<AgentProposal>,
     poolAddress: string,
     staleMs: number,
@@ -1766,16 +1793,7 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
       return { metrics, warnings, hasRecentWarning, entryEligible };
     });
   }
-  rt.parseAprObsRing = parseAprObsRing;
-  rt.runnerAprMaxGapMs = runnerAprMaxGapMs;
-  rt.recordRunnerAprObservation = recordRunnerAprObservation;
-  rt.trackRunnerApr = trackRunnerApr;
-  rt.shouldPreserveCachedBlacklist = shouldPreserveCachedBlacklist;
-  rt.readDatapiObservation = readDatapiObservation;
-  rt.resolveDatapiStats = resolveDatapiStats;
-  rt.lowestEnabledLaneTvlFloorUsd = lowestEnabledLaneTvlFloorUsd;
-  rt.resolveSecondaryPoolStats = resolveSecondaryPoolStats;
-  rt.prefetchColdPathCachesForCycle = () =>
+  const prefetchColdPathCachesForCycle = () =>
     Effect.gen(function* () {
       const prefetch = rt.adapter.prefetchMintAuthorities;
       if (prefetch !== undefined) {
@@ -1804,18 +1822,31 @@ export function installPoolScreeningHelpers(rt: LiveProgramRuntime): void {
             );
       yield* prefetchSecondaryPoolStatsForCycle();
     });
-  rt.secondaryFeeRateForPool = secondaryFeeRateForPool;
-  rt.resolvePoolStats = resolvePoolStats;
-  rt.capturePoolSnapshot = capturePoolSnapshot;
-  rt.classifyFreezeTrust = classifyFreezeTrust;
-  rt.screenPoolSafety = screenPoolSafety;
-  rt.screenHolderClusters = screenHolderClusters;
-  rt.recordHolderClusterRejection = recordHolderClusterRejection;
-  rt.screenFreezeAuthority = screenFreezeAuthority;
-  rt.classifyFreezeLegs = classifyFreezeLegs;
-  rt.describeFreezeLegs = describeFreezeLegs;
-  rt.resolveUnknownFreezeLegs = resolveUnknownFreezeLegs;
-  rt.gatePoolQuality = gatePoolQuality;
+  return {
+    findPendingProposal,
+    parseAprObsRing,
+    runnerAprMaxGapMs,
+    recordRunnerAprObservation,
+    trackRunnerApr,
+    shouldPreserveCachedBlacklist,
+    readDatapiObservation,
+    resolveDatapiStats,
+    lowestEnabledLaneTvlFloorUsd,
+    resolveSecondaryPoolStats,
+    prefetchColdPathCachesForCycle,
+    secondaryFeeRateForPool,
+    resolvePoolStats,
+    capturePoolSnapshot,
+    classifyFreezeTrust,
+    screenPoolSafety,
+    screenHolderClusters,
+    recordHolderClusterRejection,
+    screenFreezeAuthority,
+    classifyFreezeLegs,
+    describeFreezeLegs,
+    resolveUnknownFreezeLegs,
+    gatePoolQuality,
+  };
 }
 
 /**

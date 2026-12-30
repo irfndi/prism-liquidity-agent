@@ -56,7 +56,12 @@ import type { DailyDrawdownPauseStatus } from "../daily-drawdown-pause.js";
 import { createPoolAdvisoryFrame, type LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
-function installEvaluatePoolHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+type EvaluatePoolHelpers = Pick<LivePoolFrame, "evaluateDailyDrawdown">;
+
+function createEvaluatePoolHelpers(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): EvaluatePoolHelpers {
   // Daily drawdown: rollover reset + safety-pause arm/resolve.
   function evaluateDailyDrawdown(): Effect.Effect<{ dailyDrawdownPct: number }, Error> {
     return Effect.gen(function* () {
@@ -157,7 +162,7 @@ function installEvaluatePoolHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame
       return { dailyDrawdownPct: rt.dailyDrawdownPct };
     });
   }
-  frame.evaluateDailyDrawdown = evaluateDailyDrawdown;
+  return { evaluateDailyDrawdown };
 }
 
 export function installEvaluatePool(rt: LiveProgramRuntime): void {
@@ -193,7 +198,7 @@ function runEvaluatePool(
     Object.assign(frame, createEntryGateHelpers(rt, frame));
     Object.assign(frame, createDecisionRiskHelpers(rt, frame));
     Object.assign(frame, createDecisionExecutionHelpers(rt, frame));
-    installEvaluatePoolHelpers(rt, frame);
+    Object.assign(frame, createEvaluatePoolHelpers(rt, frame));
     frame.cycleId = frame.cycle.cycleId;
     // Defined before the gate-phase call: maintenance refresh closures below
     // run when the gate phase throws (issue #232), before `entryGates` exists.
