@@ -246,7 +246,7 @@ function rowToAnchorSnapshot(row: DbRow): SnapshotAnchor {
   };
 }
 
-function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {
+export function rowToSnapshot(row: DbRow, light = false): PoolSnapshot {
   return {
     poolAddress: String(row.pool_address),
     timestamp: Number(row.timestamp),

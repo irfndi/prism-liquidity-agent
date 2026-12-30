@@ -1621,6 +1621,7 @@ export function readHarnessReadModel(
       input.includeAnalytics === true
         ? yield* buildReportAnalytics({
             db,
+            dbPath,
             nowMs: now,
             walletAddress,
             agentInstanceId: config.agentInstanceId,

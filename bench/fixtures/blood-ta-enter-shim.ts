@@ -19,6 +19,11 @@ import { normalizeConfigLayersDocumentTs } from "../../engine/config-document.js
 import { readLedgerAuditDoc } from "../../scripts/blood/oracle-ledger-audit.js";
 import { readForensicsLedgerDoc } from "../../scripts/blood/oracle-forensics-ledger.js";
 import { readAuditReplayLedgerDoc } from "../../scripts/blood/oracle-audit-replay-ledger.js";
+import {
+  readReportLatestSnapshotsDoc,
+  readReportLedgerDoc,
+  readReportSnapshotsDoc,
+} from "../../scripts/blood/oracle-report-ledger.js";
 import type { JsonValue } from "../../engine/types.js";
 import { oraclePrimaryKernelOutputText } from "../../scripts/blood/oracle-primary-kernels.js";
 import {
@@ -2148,6 +2153,23 @@ if (process.argv[2] === "audit-replay-ledger") {
   // SAFETY: test-only shim; the audit-replay closed-position read runs through
   // the TS oracle over the same database the Blood binary opens reader-only.
   writeFileSync(outputPath, JSON.stringify(readAuditReplayLedgerDoc(dbPath)));
+  process.exit(0);
+}
+
+if (process.argv[2] === "report-ledger") {
+  const dbPath = process.argv[3];
+  const outputPath = process.argv[4];
+  if (dbPath === undefined || outputPath === undefined) process.exit(1);
+  const extra = process.argv.slice(5);
+  // SAFETY: test-only shim; the report ledger queries run through the TS oracle
+  // over the same database the Blood binary would open reader-only.
+  const doc =
+    extra[0] === "snapshots"
+      ? readReportSnapshotsDoc(dbPath, extra.slice(3), Number(extra[1]), Number(extra[2]))
+      : extra[0] === "latest"
+        ? readReportLatestSnapshotsDoc(dbPath, extra.slice(1))
+        : readReportLedgerDoc(dbPath, extra[0] ?? "", extra[1] ?? "primary");
+  writeFileSync(outputPath, JSON.stringify(doc));
   process.exit(0);
 }
 

@@ -92,6 +92,8 @@ import {
   forensicsLedgerParityDiffs,
   ledgerAuditParityDiffs,
   ledgerParityPixtureDiffs,
+  reportLedgerParityDiffs,
+  reportSnapshotsParityDiffs,
 } from "./parity-ledger.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
@@ -1824,6 +1826,7 @@ const ledgerAuditSelected = requested.length === 0 || requested.includes("ledger
 const forensicsLedgerSelected = requested.length === 0 || requested.includes("forensics-ledger");
 const auditReplayLedgerSelected =
   requested.length === 0 || requested.includes("audit-replay-ledger");
+const reportLedgerSelected = requested.length === 0 || requested.includes("report-ledger");
 if (
   selected.length === 0 &&
   selectedFrames.length === 0 &&
@@ -1831,6 +1834,7 @@ if (
   !ledgerSelected &&
   !ledgerAuditSelected &&
   !forensicsLedgerSelected &&
+  !reportLedgerSelected &&
   !auditReplayLedgerSelected
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
@@ -1899,6 +1903,15 @@ if (auditReplayLedgerSelected) {
       auditReplayLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
     ) && ok;
 }
+if (reportLedgerSelected) {
+  const fixture = join(ROOT, LEDGER_FIXTURE_REL);
+  ok = report("report-ledger blood parity", reportLedgerParityDiffs(bin, fixture)) && ok;
+  ok =
+    report(
+      "report-ledger snapshots blood parity",
+      reportSnapshotsParityDiffs(bin, fixture, ["pool-a", "pool-b", "pool-e"], 0, 9999999999999),
+    ) && ok;
+}
 
 if (ok) {
   const ids = [
@@ -1909,6 +1922,7 @@ if (ok) {
     ...(ledgerAuditSelected ? ["ledger-audit"] : []),
     ...(forensicsLedgerSelected ? ["forensics-ledger"] : []),
     ...(auditReplayLedgerSelected ? ["audit-replay-ledger"] : []),
+    ...(reportLedgerSelected ? ["report-ledger"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);

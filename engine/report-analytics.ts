@@ -3,6 +3,13 @@ import { failOpenPromise } from "./promise-seam.js";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { DbApi } from "./services.js";
+import type { PositionEventRow } from "./contracts/db-positions.js";
+import {
+  readReportLatestSnapshotsKernel,
+  readReportSnapshotsKernel,
+  type ReportLedgerKernelDeps,
+} from "./blood-report-ledger-kernel.js";
+import { loadReportLedger, type LoadedReportLedger } from "./report-ledger.js";
 import type { PositionRecord } from "./db-service.js";
 import type { JsonValue, PoolSnapshot } from "./types.js";
 import {
@@ -59,10 +66,7 @@ import {
   type ReportFeeEfficiencyBlock,
 } from "./report-book-economics.js";
 import { CYCLE_HEALTH_METADATA_KEY, parseCycleHealth } from "./cycle-health.js";
-import {
-  summarizeSyntheticSettlements,
-  type SyntheticSettlementSummary,
-} from "./synthetic-settlements.js";
+import type { SyntheticSettlementSummary } from "./synthetic-settlements.js";
 import {
   readConfigHistory,
   type ConfigHistoryChange,
@@ -490,6 +494,10 @@ export interface ReportAnalyticsInput {
   readonly meteoraHistoryOptions?: MeteoraHistoryClientOptions | undefined;
   /** LP-score diagnostic options (e.g. optional open-position inclusion). */
   readonly lpScoreOptions?: ReportLpScoreOptions | undefined;
+  /** Local SQLite ledger path; when set the read-only Blood `report-ledger` kernel is primary. */
+  readonly dbPath?: string | undefined;
+  /** Blood kernel deps override (tests / outage simulation). */
+  readonly ledgerKernelDeps?: ReportLedgerKernelDeps | undefined;
 }
 
 interface SnapshotIndex {
@@ -500,6 +508,11 @@ interface SnapshotIndex {
    * at/before this instant lost the print that describes them.
    */
   readonly observationFloorByPool: ReadonlyMap<string, number>;
+}
+
+interface SnapshotReadResult {
+  readonly index: SnapshotIndex;
+  readonly latestByPool: ReadonlyMap<string, PoolSnapshot> | undefined;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -668,28 +681,14 @@ function markoutRowsFor(
   return rows;
 }
 
-function readClosedPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
-  return db.getClosedPositions().pipe(
-    // Newest-first only orders the snapshot pool priority; the set itself is
-    // kept whole so every aggregate sees the same trade population.
-    Effect.map((rows) =>
-      [...rows].sort((left, right) => {
-        const leftAt = left.closedAt ?? left.paperExitedAt ?? 0;
-        const rightAt = right.closedAt ?? right.paperExitedAt ?? 0;
-        return rightAt - leftAt;
-      }),
-    ),
-    Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
-  );
-}
-
-function readOpenPositions(db: DbApi): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
-  return db.getAllPositions().pipe(
-    // Keep the FULL open-position population here: coverage is computed from
-    // it, and only rendering may drop rows. Slicing before coverage made
-    // `omittedOpenPositions` under-report positions the range bars never showed.
-    Effect.catch(() => Effect.succeed<ReadonlyArray<PositionRecord>>([])),
-  );
+function sortedClosedPositions(rows: ReadonlyArray<PositionRecord>): ReadonlyArray<PositionRecord> {
+  // Newest-first only orders the snapshot pool priority; the set itself is
+  // kept whole so every aggregate sees the same trade population.
+  return [...rows].sort((left, right) => {
+    const leftAt = left.closedAt ?? left.paperExitedAt ?? 0;
+    const rightAt = right.closedAt ?? right.paperExitedAt ?? 0;
+    return rightAt - leftAt;
+  });
 }
 
 /**
@@ -714,32 +713,58 @@ export function isReportPerformanceCohortPosition(
   return true;
 }
 
+function buildSnapshotIndex(
+  pools: ReadonlyArray<string>,
+  rowsByPool: ReadonlyMap<string, ReadonlyArray<PoolSnapshot>>,
+): SnapshotIndex {
+  const byPool = new Map<string, ReadonlyArray<PoolSnapshot>>();
+  const observationFloorByPool = new Map<string, number>();
+  for (const pool of pools) {
+    const rows = rowsByPool.get(pool) ?? [];
+    // Retention keeps the NEWEST rows. When trimming discards older rows
+    // their timestamps are the floor: a horizon anchored before it has no
+    // surviving observation and must stay UNKNOWN rather than be measured
+    // against a much later price.
+    const discarded = rows.slice(0, Math.max(0, rows.length - REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
+    const lastDiscarded = discarded.at(-1);
+    if (lastDiscarded !== undefined && Number.isFinite(lastDiscarded.timestamp)) {
+      observationFloorByPool.set(pool, lastDiscarded.timestamp);
+    }
+    byPool.set(pool, rows.slice(-REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
+  }
+  return { byPool, observationFloorByPool };
+}
+
 function readSnapshots(
-  db: DbApi,
+  ledger: LoadedReportLedger,
   pools: ReadonlyArray<string>,
   startMs: number,
   endMs: number,
-): Effect.Effect<SnapshotIndex, never> {
+): Effect.Effect<SnapshotReadResult, never> {
   return Effect.gen(function* () {
-    const byPool = new Map<string, ReadonlyArray<PoolSnapshot>>();
-    const observationFloorByPool = new Map<string, number>();
+    if (ledger.dbPath !== undefined) {
+      const kernel = readReportSnapshotsKernel(ledger.dbPath, pools, startMs, endMs, ledger.deps);
+      if (kernel !== null) {
+        const grouped = new Map<string, PoolSnapshot[]>();
+        for (const snapshot of kernel.snapshots) {
+          const list = grouped.get(snapshot.poolAddress);
+          if (list === undefined) grouped.set(snapshot.poolAddress, [snapshot]);
+          else list.push(snapshot);
+        }
+        return {
+          index: buildSnapshotIndex(pools, grouped),
+          latestByPool: kernel.latestByPool,
+        };
+      }
+    }
+    const grouped = new Map<string, ReadonlyArray<PoolSnapshot>>();
     for (const pool of pools) {
-      if (byPool.size >= REPORT_MAX_SNAPSHOT_POOLS) break;
-      const rows = yield* db
+      const rows = yield* ledger.db
         .getLightSnapshots(pool, startMs, endMs)
         .pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<PoolSnapshot>>([])));
-      // Retention keeps the NEWEST rows. When trimming discards older rows
-      // their timestamps are the floor: a horizon anchored before it has no
-      // surviving observation and must stay UNKNOWN rather than be measured
-      // against a much later price.
-      const discarded = rows.slice(0, Math.max(0, rows.length - REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
-      const lastDiscarded = discarded.at(-1);
-      if (lastDiscarded !== undefined && Number.isFinite(lastDiscarded.timestamp)) {
-        observationFloorByPool.set(pool, lastDiscarded.timestamp);
-      }
-      byPool.set(pool, rows.slice(-REPORT_SNAPSHOT_MAX_ROWS_PER_POOL));
+      grouped.set(pool, rows);
     }
-    return { byPool, observationFloorByPool };
+    return { index: buildSnapshotIndex(pools, grouped), latestByPool: undefined };
   });
 }
 
@@ -795,10 +820,10 @@ function capitalIntervals(closed: ReadonlyArray<PositionRecord>, nowMs: number):
 
 /** Stored book equity from the last cycle heartbeat (wallet + open marks); fail-open null. */
 function readStoredBookEquityUsd(
-  db: DbApi,
+  ledger: LoadedReportLedger,
   openPositions: ReadonlyArray<PositionRecord>,
 ): Effect.Effect<number | null, never> {
-  return db.getMetadata(CYCLE_HEALTH_METADATA_KEY).pipe(
+  return ledger.metadata(CYCLE_HEALTH_METADATA_KEY).pipe(
     Effect.map((raw) => {
       const health = parseCycleHealth(raw);
       const walletBalanceUsd = health?.walletBalanceUsd;
@@ -1345,6 +1370,7 @@ function nonEmptyKind(kind: string | null | undefined): string | null {
 function readExitLedgerMetadata(
   db: DbApi,
   closed: ReadonlyArray<PositionRecord>,
+  batchedEvents: ReadonlyArray<PositionEventRow> | null,
 ): Effect.Effect<
   {
     readonly byPosition: ReadonlyMap<
@@ -1361,11 +1387,6 @@ function readExitLedgerMetadata(
       LedgerMetadataView & { readonly classification: LedgerClassification }
     >();
     const eventsByPosition = new Map<string, ReadonlyArray<FeeDispositionEvent>>();
-    const batchRead = db.getClosedPositionEvents;
-    const batchedEvents =
-      batchRead === undefined || closed.length === 0
-        ? null
-        : yield* batchRead.call(db).pipe(Effect.catch(() => Effect.succeed(null)));
     const groupedEvents =
       batchedEvents === null
         ? null
@@ -1504,24 +1525,45 @@ function indexedBinStep(index: SnapshotIndex, pool: string): number | null {
   return positiveBinStep(index.byPool.get(pool)?.at(-1)?.binStep);
 }
 
-function readLatestBinStep(db: DbApi, pool: string): Effect.Effect<number | null, never> {
-  const readLatest = db.getLatestLightSnapshot ?? db.getLatestSnapshot;
-  if (readLatest === undefined) return Effect.succeed(null);
-  return readLatest(pool).pipe(
-    Effect.map((snapshot) => positiveBinStep(snapshot?.binStep)),
-    Effect.catch(() => Effect.succeed(null)),
-  );
+function readLatestSnapshots(
+  ledger: LoadedReportLedger,
+  pools: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, PoolSnapshot | null>, never> {
+  if (pools.length === 0) return Effect.succeed(new Map());
+  if (ledger.dbPath !== undefined) {
+    const kernel = readReportLatestSnapshotsKernel(ledger.dbPath, pools, ledger.deps);
+    if (kernel !== null) {
+      const result = new Map<string, PoolSnapshot | null>();
+      for (const pool of pools) result.set(pool, kernel.get(pool) ?? null);
+      return Effect.succeed(result);
+    }
+  }
+  return Effect.gen(function* () {
+    const readLatest = ledger.db.getLatestLightSnapshot ?? ledger.db.getLatestSnapshot;
+    const result = new Map<string, PoolSnapshot | null>();
+    for (const pool of pools) {
+      if (readLatest === undefined) {
+        result.set(pool, null);
+        continue;
+      }
+      const snapshot = yield* readLatest(pool).pipe(Effect.catch(() => Effect.succeed(null)));
+      result.set(pool, snapshot);
+    }
+    return result;
+  });
 }
 
 /**
  * Resolve the latest known bin step for closed-trade pools (bounded to the
  * report snapshot pool cap). Uses the already-indexed snapshot when available,
- * otherwise one latest-light-snapshot read per missing pool (fail-open).
+ * then the kernel's latest snapshot rows, then one latest-light-snapshot read
+ * per missing pool (fail-open).
  */
 function readClosedPoolBinSteps(
-  db: DbApi,
+  ledger: LoadedReportLedger,
   closed: ReadonlyArray<PositionRecord>,
   index: SnapshotIndex,
+  latestByPool: ReadonlyMap<string, PoolSnapshot> | undefined,
 ): Effect.Effect<ReadonlyMap<string, number>, never> {
   return Effect.gen(function* () {
     const binSteps = new Map<string, number>();
@@ -1529,9 +1571,23 @@ function readClosedPoolBinSteps(
       0,
       REPORT_MAX_SNAPSHOT_POOLS,
     );
+    const pending: string[] = [];
     for (const pool of pools) {
-      const binStep = indexedBinStep(index, pool) ?? (yield* readLatestBinStep(db, pool));
-      if (binStep !== null) binSteps.set(pool, binStep);
+      const fromIndex = indexedBinStep(index, pool);
+      if (fromIndex !== null) {
+        binSteps.set(pool, fromIndex);
+        continue;
+      }
+      const fromLatest = positiveBinStep(latestByPool?.get(pool)?.binStep);
+      if (fromLatest !== null) binSteps.set(pool, fromLatest);
+      else pending.push(pool);
+    }
+    if (pending.length > 0) {
+      const latest = yield* readLatestSnapshots(ledger, pending);
+      for (const pool of pending) {
+        const binStep = positiveBinStep(latest.get(pool)?.binStep);
+        if (binStep !== null) binSteps.set(pool, binStep);
+      }
     }
     return binSteps;
   });
@@ -1719,23 +1775,18 @@ function buildStrategyTimeline(
   };
 }
 
-function readReportSyntheticSettlements(
-  input: ReportAnalyticsInput,
-): Effect.Effect<SyntheticSettlementSummary, never> {
-  const wallet = input.walletAddress?.trim() ?? "";
-  if (wallet.length === 0) return Effect.succeed(summarizeSyntheticSettlements([], []));
-  const agentInstanceId = input.agentInstanceId ?? "primary";
+/**
+ * Closed-position ledger read for the report card's calendar view: Blood
+ * `report-ledger` primary, TypeScript DB fallback (same loader as the report).
+ */
+export function readReportClosedPositionsPrimary(
+  db: DbApi,
+  dbPath: string | undefined,
+  deps: ReportLedgerKernelDeps = {},
+): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
   return Effect.gen(function* () {
-    const jobs = yield* input.db
-      .listSettlementJobs(wallet, agentInstanceId)
-      .pipe(Effect.catch(() => Effect.succeed([])));
-    const operations = yield* input.db
-      .listExecutionOperations(wallet, agentInstanceId)
-      .pipe(Effect.catch(() => Effect.succeed([])));
-    const rollbackOperations = operations.filter(
-      (operation) => operation.operationType === "rollback",
-    );
-    return summarizeSyntheticSettlements(jobs, rollbackOperations);
+    const ledger = yield* loadReportLedger({ db, dbPath, ledgerKernelDeps: deps }, "", "primary");
+    return ledger.closedRaw;
   });
 }
 
@@ -1750,8 +1801,11 @@ export function buildReportAnalytics(
       Math.abs(requestedNow) <= 8.64e15
         ? requestedNow
         : Date.now();
-    const allClosed = yield* readClosedPositions(input.db);
-    const ledgerRead = yield* readExitLedgerMetadata(input.db, allClosed);
+    const wallet = input.walletAddress?.trim() ?? "";
+    const agentInstanceId = input.agentInstanceId ?? "primary";
+    const ledger = yield* loadReportLedger(input, wallet, agentInstanceId);
+    const allClosed = sortedClosedPositions(ledger.closedRaw);
+    const ledgerRead = yield* readExitLedgerMetadata(input.db, allClosed, ledger.closedEvents);
     const ledgerMetadataByPosition = ledgerRead.byPosition;
     const classificationOf = (position: PositionRecord): LedgerClassification =>
       ledgerMetadataByPosition.get(position.positionId)?.classification ??
@@ -1768,8 +1822,8 @@ export function buildReportAnalytics(
     const closed = allClosed.filter((position) =>
       isReportPerformanceCohortPosition(position, classificationOf(position)),
     );
-    const open = yield* readOpenPositions(input.db);
-    const storedEquityUsd = yield* readStoredBookEquityUsd(input.db, open);
+    const open = ledger.open;
+    const storedEquityUsd = yield* readStoredBookEquityUsd(ledger, open);
     const windowStartMs = nowMs - REPORT_SNAPSHOT_LOOKBACK_MS;
     const selection = snapshotPoolSelection(closed, open, windowStartMs);
     // Read extra close-price context BEFORE the lookback window: a close just
@@ -1779,13 +1833,19 @@ export function buildReportAnalytics(
     // fabricated markout. Reference eligibility stays restricted to the window
     // (`insideSnapshotWindow`); only the context read widens.
     const snapshotQueryStartMs = windowStartMs - REPORT_CLOSE_PRICE_MAX_GAP_MS;
-    const index = yield* readSnapshots(input.db, selection.pools, snapshotQueryStartMs, nowMs);
+    const snapshotRead = yield* readSnapshots(ledger, selection.pools, snapshotQueryStartMs, nowMs);
+    const index = snapshotRead.index;
     const observations = observationIndex(index);
     const floors = index.observationFloorByPool;
     const entryRows = markoutRowsFor(closed, observations, floors, "entry", windowStartMs);
     const exitRows = markoutRowsFor(closed, observations, floors, "exit", windowStartMs);
     const daily = dailyPnlRows(closed, 30, nowMs);
-    const binStepsByPool = yield* readClosedPoolBinSteps(input.db, closed, index);
+    const binStepsByPool = yield* readClosedPoolBinSteps(
+      ledger,
+      closed,
+      index,
+      snapshotRead.latestByPool,
+    );
     const modeledCostsByPosition = modeledCostsByPositionFrom(closed, ledgerMetadataByPosition);
     const tradeExtras = yield* Effect.tryPromise({
       try: () => summarizeReportTradeExtrasKernelPrimary(closed),
@@ -1843,12 +1903,11 @@ export function buildReportAnalytics(
       performance,
       ticketSizeCohorts,
     });
-    const syntheticSummary = yield* readReportSyntheticSettlements(input);
-    const configHistory = yield* readConfigHistory(input.db);
-    const deployMarkers = yield* readDeployEpochs(input.db);
-    const marketStageRaw = yield* input.db
-      .getMetadata(MARKET_STAGE_HISTORY_METADATA_KEY)
-      .pipe(Effect.catch(() => Effect.succeed(null)));
+    const syntheticSummary = ledger.syntheticSummary;
+    const metadataSource = { getMetadataByPrefix: ledger.metadataByPrefix };
+    const configHistory = yield* readConfigHistory(metadataSource);
+    const deployMarkers = yield* readDeployEpochs(metadataSource);
+    const marketStageRaw = yield* ledger.metadata(MARKET_STAGE_HISTORY_METADATA_KEY);
     const marketStage = readMarketStageStatus(marketStageRaw);
     const meteoraHistory = yield* readMeteoraHistory(
       input.walletAddress,
