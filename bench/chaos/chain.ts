@@ -8,10 +8,12 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { ComputeBudgetInstruction } from "@solana/web3.js";
 import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../../engine/constants.js";
 import { PositionEnterError } from "../../engine/errors.js";
 import type { AdapterApi, SwapQuote } from "../../engine/services.js";
+import { selectedPriorityFeeInstruction } from "../../engine/tx-priority.js";
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- bench chaos fixture adapter, not runtime code.
 import { makeAdapter, makeBinArray, makePool } from "../helpers.js";
 
@@ -48,6 +50,11 @@ interface ChainBroadcast {
   readonly detail?: Readonly<Record<string, string>>;
 }
 
+interface ExitBroadcastDetail {
+  recentBlockhash: string;
+  [key: string]: string;
+}
+
 export interface ChainPendingFees {
   feeX: number;
   feeY: number;
@@ -55,6 +62,38 @@ export interface ChainPendingFees {
   netFeeY: number;
   netFeesUsd: number;
   pendingUsd: number;
+}
+
+/** Deterministic RPC/chain faults injected by the fault-injection drills. */
+interface ChainFaults {
+  /** Pre-broadcast exit failures consumed in order (429 storm, stale blockhash). */
+  readonly exitFailures?: ReadonlyArray<"rpc-429" | "stale-blockhash">;
+  /** Number of initial getAllWalletPositions reads that fail (split-brain outage). */
+  readonly walletPositionReadFailures?: number;
+  /**
+   * Direct close-verification presence probes consumed in order. A string is a
+   * primary-leg RPC error; a boolean is the authoritative chain presence.
+   */
+  readonly presenceProbes?: ReadonlyArray<boolean | "rpc-429" | "rpc-timeout">;
+  /** Simulated priority-fee spike (micro-lamports/CU) during an exit. */
+  readonly priorityFeeMicroLamports?: number;
+}
+
+interface ChainFaultLogEntry {
+  readonly kind:
+    | "rpc-429"
+    | "stale-blockhash"
+    | "wallet-positions-read-failure"
+    | "presence-rpc-429"
+    | "presence-rpc-timeout";
+  readonly operation: "exit" | "getAllWalletPositions" | "getPositionAccountExists";
+  readonly blockhash?: string;
+}
+
+interface ChainFaultUsage {
+  exitFailures: number;
+  walletPositionReadFailures: number;
+  presenceProbes: number;
 }
 
 export interface ChainState {
@@ -67,6 +106,11 @@ export interface ChainState {
   swapReceipts: Record<string, ChainSwapReceipt>;
   broadcasts: ChainBroadcast[];
   counters: { entry: number; exit: number; claim: number; swap: number };
+  activeBinId?: number;
+  currentPrice?: number;
+  faults?: ChainFaults;
+  faultUsage?: ChainFaultUsage;
+  faultLog?: ChainFaultLogEntry[];
 }
 
 export function initialChainState(): ChainState {
@@ -80,6 +124,11 @@ export function initialChainState(): ChainState {
     swapReceipts: {},
     broadcasts: [],
     counters: { entry: 0, exit: 0, claim: 0, swap: 0 },
+    activeBinId: 5000,
+    currentPrice: CHAOS_SOL_PRICE_USD,
+    faults: {},
+    faultUsage: { exitFailures: 0, walletPositionReadFailures: 0, presenceProbes: 0 },
+    faultLog: [],
   };
 }
 
@@ -183,6 +232,47 @@ export function createChaosAdapter(statePath: string): AdapterApi {
     }
     return map;
   };
+  const faultUsage = (): ChainFaultUsage => {
+    if (state.faultUsage === undefined) {
+      state.faultUsage = { exitFailures: 0, walletPositionReadFailures: 0, presenceProbes: 0 };
+    }
+    return state.faultUsage;
+  };
+  const logFault = (entry: ChainFaultLogEntry): void => {
+    if (state.faultLog === undefined) state.faultLog = [];
+    state.faultLog.push(entry);
+  };
+  const takeExitFailure = (): "rpc-429" | "stale-blockhash" | null => {
+    const failures = state.faults?.exitFailures;
+    const used = faultUsage().exitFailures;
+    const nextFailure = failures?.[used];
+    if (nextFailure === undefined) return null;
+    faultUsage().exitFailures += 1;
+    logFault({
+      kind: nextFailure,
+      operation: "exit",
+      ...(nextFailure === "stale-blockhash" ? { blockhash: "stale-blockhash" } : undefined),
+    });
+    persist();
+    return nextFailure;
+  };
+  const clampedExitPriorityFee = (spike: number): Effect.Effect<number, Error> =>
+    Effect.tryPromise({
+      try: () =>
+        selectedPriorityFeeInstruction(200_000, {
+          dynamicMicroLamports: spike,
+          microLamports: 0,
+          exitMicroLamports: 0,
+          maxFeeLamports: 100_000,
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(
+      Effect.map((instruction) =>
+        instruction === undefined
+          ? 0
+          : Number(ComputeBudgetInstruction.decodeSetComputeUnitPrice(instruction).microLamports),
+      ),
+    );
   const overrides: Partial<AdapterApi> = {
     hasWallet: () => true,
     getWalletAddress: () => state.walletAddress,
@@ -201,17 +291,57 @@ export function createChaosAdapter(statePath: string): AdapterApi {
       ),
     getTokenDecimals: (mint) => Effect.succeed(mint === SOL_MINT ? 9 : 6),
     getMintAuthorities: () => Effect.succeed({ mintAuthority: null, freezeAuthority: null }),
-    getPoolState: () => Effect.succeed({ ...pool, activeBinId: 5000, timestamp: Date.now() }),
-    getBinArray: () => Effect.succeed(makeBinArray(5000)),
+    getPoolState: () =>
+      Effect.succeed({
+        ...pool,
+        activeBinId: state.activeBinId ?? 5000,
+        currentPrice: state.currentPrice ?? CHAOS_SOL_PRICE_USD,
+        timestamp: Date.now(),
+      }),
+    getBinArray: () => Effect.succeed(makeBinArray(state.activeBinId ?? 5000)),
     getPositions: (poolAddress) =>
       Effect.succeed(
         state.positions
           .filter((position) => position.poolAddress === poolAddress)
           .map((position) => ({ id: position.positionPubKey })),
       ),
-    getAllWalletPositions: () => Effect.succeed(state.positions.map(clonePosition)),
-    getPositionAccountExists: (pubkey) =>
-      Effect.succeed(state.positions.some((position) => position.positionPubKey === pubkey)),
+    getAllWalletPositions: () => {
+      const failures = state.faults?.walletPositionReadFailures ?? 0;
+      const used = faultUsage().walletPositionReadFailures;
+      if (used < failures) {
+        faultUsage().walletPositionReadFailures += 1;
+        logFault({ kind: "wallet-positions-read-failure", operation: "getAllWalletPositions" });
+        persist();
+        return Effect.fail(new Error("HTTP 429 Too Many Requests"));
+      }
+      return Effect.succeed(state.positions.map(clonePosition));
+    },
+    getPositionAccountExists: (pubkey) => {
+      const probes = state.faults?.presenceProbes;
+      const used = faultUsage().presenceProbes;
+      const nextProbe = probes?.[used];
+      if (nextProbe === undefined) {
+        return Effect.succeed(
+          state.positions.some((position) => position.positionPubKey === pubkey),
+        );
+      }
+      faultUsage().presenceProbes += 1;
+      persist();
+      if (nextProbe === "rpc-429" || nextProbe === "rpc-timeout") {
+        logFault({
+          kind: nextProbe === "rpc-429" ? "presence-rpc-429" : "presence-rpc-timeout",
+          operation: "getPositionAccountExists",
+        });
+        return Effect.fail(
+          new Error(
+            nextProbe === "rpc-429"
+              ? "HTTP 429 Too Many Requests"
+              : "RPC request timeout after 15s",
+          ),
+        );
+      }
+      return Effect.succeed(nextProbe);
+    },
     getPositionValueUsd: (_poolAddress, pubkey) =>
       Effect.succeed(state.positionValuesUsd[pubkey] ?? null),
     enterPosition: (_poolAddress, lowerBinId, upperBinId) =>
@@ -244,13 +374,34 @@ export function createChaosAdapter(statePath: string): AdapterApi {
         ),
       ),
     exitPosition: () =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        const failure = takeExitFailure();
+        if (failure !== null) {
+          return yield* Effect.fail(
+            new Error(
+              failure === "rpc-429"
+                ? "HTTP 429 Too Many Requests"
+                : "Transaction simulation failed: Blockhash not found",
+            ),
+          );
+        }
+        const spike = state.faults?.priorityFeeMicroLamports;
+        const effectivePriorityFee =
+          spike === undefined ? null : yield* clampedExitPriorityFee(spike);
         state.counters.exit += 1;
         const signature = `exit-tx-${state.counters.exit}`;
         state.positions = state.positions.filter(
           (position) => position.positionPubKey !== CHAOS_POSITION_PK,
         );
-        state.broadcasts.push({ kind: "exit", signature });
+        const detail: ExitBroadcastDetail = {
+          recentBlockhash: `fresh-blockhash-${state.counters.exit}`,
+        };
+        if (effectivePriorityFee !== null && spike !== undefined) {
+          detail.priorityFeeMicroLamports = String(effectivePriorityFee);
+          detail.priorityFeeSpikeMicroLamports = String(spike);
+          detail.activeBinId = String(state.activeBinId ?? 5000);
+        }
+        state.broadcasts.push({ kind: "exit", signature, detail });
         persist();
         return {
           txSignature: signature,

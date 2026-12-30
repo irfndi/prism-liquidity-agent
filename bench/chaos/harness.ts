@@ -636,6 +636,38 @@ export function chainWithPendingFees(pendingFeesUsd: number): ChainState {
   return chainWithOpenPosition({ markUsd: CHAOS_ENTRY_SIZE_USD, pendingFeesUsd });
 }
 
+/** Post-exit recorded chain with one prior exit broadcast and no open position. */
+export function chainWithPriorExitBroadcast(): ChainState {
+  const state = initialChainState();
+  state.broadcasts.push({ kind: "exit", signature: "exit-tx-seed" });
+  state.counters.exit = 1;
+  return state;
+}
+
+/** Seed an open ledger row awaiting close verification (chain position absent). */
+export async function seedPendingClosePosition(dbPath: string): Promise<void> {
+  const now = Date.now();
+  await withDb(dbPath, (db) =>
+    Effect.gen(function* () {
+      yield* db.savePosition(
+        chaosPosition({
+          currentValueUsd: 6,
+          outOfRangeSince: now - 120_000,
+          oorCycleCount: 1,
+          cumulativeFeesClaimedUsd: 0,
+          cumulativeRewardsClaimedUsd: 0,
+          cumulativeFeesClaimedSol: 0,
+          cumulativeRewardsClaimedSol: 0,
+          closedAt: null,
+          realizedPnlUsd: null,
+          realizedPnlSol: null,
+        }),
+      );
+      yield* db.markClosePendingVerification(CHAOS_POSITION_PK, now - 30_000);
+    }),
+  );
+}
+
 export interface ChaosArtifactScenario {
   readonly name: string;
   readonly phase: string;

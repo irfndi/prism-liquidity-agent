@@ -40,6 +40,20 @@ Issue #895 adds two pre-v1.0 reliability tools:
 | Mid-partial-settlement chunk | `settlement-chunk` | Partial chunk swap confirmed on chain; parent job `submitted` with signature; remainder job durably queued `pending` | Restart reclaims after the 5-minute claim lease, resolves the submitted chunk via `getSwapStatus`/`getConfirmedSwapOutput` (no resubmit), sells the remainder once, finalizes the group exactly once |
 | Mid-fee-claim | `fee-claim` | Claim tx on chain; `fee_claims` row, position cumulative fees, `lastFeeClaimAt` and CLAIM event durable; destination conversion/compound not yet run | Restart sees pending fees zero and never broadcasts another claim or double-books the cumulative/CLAIM row |
 
+### Deterministic fault-injection drills
+
+The same recorded-chain adapter injects deterministic RPC/chain faults (no
+network) so the recovery paths can be exercised without a real outage. Each
+fault drill asserts zero duplicate broadcast signatures and `audit-pnl` drift
+of zero:
+
+| Drill | Injected fault | Proof |
+| --- | --- | --- |
+| RPC 429 storm + failover mid-EXIT | Two pre-broadcast exit attempts reject with HTTP 429, then the next attempt succeeds | Exactly one exit broadcast; the ledger closes and `audit-pnl` drift is 0 |
+| Stale blockhash reconciliation | The first exit attempt rejects with a stale-blockhash error before any chain mutation | The retry broadcasts once with a fresh envelope; no duplicate signature |
+| Split-brain primary/fallback RPC close verification | Wallet-wide position reads fail and the first direct presence probe errors; the fallback probe reports the account absent | Pending close resolves to absent without a second exit broadcast; drift is 0 |
+| Priority-fee spike during an active-bin drop | Active bin drops out of range while the exit priority fee spikes to 5M micro-lamports/CU | The production `selectedPriorityFeeInstruction` clamp keeps the exit fee within the hard lamport cap; exactly one exit broadcast; drift is 0 |
+
 ### Expected invariants and thresholds
 
 - **Zero double-broadcast:** the recorded chain broadcast log has exactly one
