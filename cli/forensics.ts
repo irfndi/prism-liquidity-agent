@@ -25,6 +25,10 @@ import {
 } from "../engine/rule-attribution.js";
 import { buildHoldBucketReport, type HoldBucketReport } from "../engine/hold-buckets.js";
 import {
+  buildMarketStageAttribution,
+  type MarketStageAttributionReport,
+} from "../engine/market-stage-attribution.js";
+import {
   readSyntheticSettlementSummary,
   type SyntheticSettlementSummary,
 } from "../engine/synthetic-settlements.js";
@@ -63,6 +67,8 @@ interface PositionRow {
   readonly empty_reap: number | null;
   readonly entry_fill_verified: number | null;
   readonly repaired_flag: number | null;
+  /** Market stage stamped on the ENTER event metadata; null on legacy rows. */
+  readonly market_stage: string | null;
 }
 
 export interface ForensicsOptions {
@@ -175,12 +181,18 @@ function loadPositionRows(db: Database, windowMs: number, cutoff: number): reado
           WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
           ORDER BY e.created_at LIMIT 1)`
     : "NULL";
+  const marketStageExpr = hasEvents
+    ? `(SELECT json_extract(e.metadata, '$.marketStage') FROM position_events e
+          WHERE e.position_id = positions.position_id AND e.event = 'ENTER'
+          ORDER BY e.created_at LIMIT 1)`
+    : "NULL";
   const sql = `SELECT position_id, pool_address, timestamp, closed_at,
         realized_pnl_usd, ${solExpr} AS realized_pnl_sol, deposited_usd, token_x_symbol, token_y_symbol, ${modeExpr} AS position_mode,
         ${provenanceExpr} AS provenance_kind,
         ${emptyReapExpr} AS empty_reap,
         ${fillVerifiedExpr} AS entry_fill_verified,
-        ${repairedExpr} AS repaired_flag
+        ${repairedExpr} AS repaired_flag,
+        ${marketStageExpr} AS market_stage
       FROM positions
       WHERE closed_at IS NOT NULL${windowMs > 0 ? " AND closed_at >= ?" : ""}`;
   const statement = db.query(sql);
@@ -317,12 +329,49 @@ export function readHoldBucketReport(
 }
 
 /**
+ * Market-stage PnL/win-rate attribution over closed positions (read-only):
+ * each close is bucketed by the stage recorded on its ENTER event metadata.
+ * Legacy/unstamped closes stay in the honest `unknown` bucket.
+ */
+export function readMarketStageAttributionReport(
+  dbPath: string,
+  options: ForensicsOptions = {},
+): MarketStageAttributionReport {
+  if (!existsSync(dbPath)) {
+    throw new Error(`Database not found: ${dbPath}`);
+  }
+  const now = options.now ?? Date.now();
+  const windowMs =
+    options.all === true ? 0 : Math.max(1, Math.trunc(options.windowDays ?? 30)) * DAY_MS;
+  const cutoff = windowMs > 0 ? now - windowMs : 0;
+
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const positionRows = loadPositionRows(db, windowMs, cutoff);
+    return buildMarketStageAttribution(
+      positionRows.map((row) => ({
+        marketStage: row.market_stage,
+        realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
+        depositedUsd: row.deposited_usd === null ? null : Number(row.deposited_usd),
+        provenanceKind: row.provenance_kind,
+        emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+        entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
+        repaired: row.repaired_flag === 1,
+      })),
+    );
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * The forensics report document: the `--json` payload plus the header fields the text
  * renderer needs (the ledger path and the per-table row limit). The `--json` output stays
  * unchanged and needs no Blood binary.
  */
 export interface ForensicsDocument extends RuleAttributionReport {
   readonly holdBuckets: HoldBucketReport;
+  readonly marketStage: MarketStageAttributionReport;
   readonly syntheticSettlements: SyntheticSettlementSummary;
   readonly dbPath: string;
   readonly top: number;
@@ -331,11 +380,12 @@ export interface ForensicsDocument extends RuleAttributionReport {
 function buildForensicsDocument(
   report: RuleAttributionReport,
   holdBuckets: HoldBucketReport,
+  marketStage: MarketStageAttributionReport,
   syntheticSettlements: SyntheticSettlementSummary,
   dbPath: string,
   top: number,
 ): ForensicsDocument {
-  return { ...report, holdBuckets, syntheticSettlements, dbPath, top };
+  return { ...report, holdBuckets, marketStage, syntheticSettlements, dbPath, top };
 }
 
 /**
@@ -505,18 +555,21 @@ export async function runForensicsReconcile(
 function printForensicsOutputs(
   report: RuleAttributionReport,
   holdBuckets: HoldBucketReport,
+  marketStage: MarketStageAttributionReport,
   syntheticSettlements: SyntheticSettlementSummary,
   dbPath: string,
   top: number,
   json: boolean,
 ): void {
   if (json) {
-    console.log(JSON.stringify({ ...report, holdBuckets, syntheticSettlements }, null, 2));
+    console.log(
+      JSON.stringify({ ...report, holdBuckets, marketStage, syntheticSettlements }, null, 2),
+    );
     return;
   }
   console.log(
     renderForensicsReport(
-      buildForensicsDocument(report, holdBuckets, syntheticSettlements, dbPath, top),
+      buildForensicsDocument(report, holdBuckets, marketStage, syntheticSettlements, dbPath, top),
     ),
   );
 }
@@ -625,10 +678,12 @@ export const forensicsCommand = new Command("forensics")
       };
       const report = readForensicsReport(dbPath, windowOptions);
       const holdBuckets = readHoldBucketReport(dbPath, windowOptions);
+      const marketStage = readMarketStageAttributionReport(dbPath, windowOptions);
       const syntheticSettlements = readSyntheticSettlementSummary(dbPath, windowOptions);
       printForensicsOutputs(
         report,
         holdBuckets,
+        marketStage,
         syntheticSettlements,
         dbPath,
         top,

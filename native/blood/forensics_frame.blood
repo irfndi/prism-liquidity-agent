@@ -102,6 +102,28 @@ pub struct SyntheticSettlements {
 }
 
 @derive(std.Json)
+pub struct MarketStageRow {
+    pub marketStage: str,
+    pub closes: f64,
+    pub pricedCloses: f64,
+    pub wins: f64,
+    pub losses: f64,
+    pub winRate: Option<f64>,
+    pub netPnlUsd: f64,
+    pub avgWinUsd: Option<f64>,
+    pub avgLossUsd: Option<f64>,
+    pub profitFactor: Option<f64>,
+    pub expectancyUsd: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct MarketStageReport {
+    pub rows: Vec<MarketStageRow>,
+    pub quarantinedCloses: f64,
+    pub quarantinedByReason: shared_types.QuarantineCounts,
+}
+
+@derive(std.Json)
 pub struct Report {
     pub windowMs: f64,
     pub enterLookbackMs: f64,
@@ -118,6 +140,7 @@ pub struct Report {
     pub quarantinedCloses: f64,
     pub quarantinedByReason: shared_types.QuarantineCounts,
     pub holdBuckets: HoldBuckets,
+    pub marketStage: MarketStageReport,
     pub syntheticSettlements: SyntheticSettlements,
     pub dbPath: str,
     pub top: u64,
@@ -519,6 +542,42 @@ fn breakdown_line(label: str, b: Breakdown) -> str {
     line
 }
 
+fn market_stage_lines(mut out: str, m: MarketStageReport, top: u64) {
+    push_line(mut out, "MARKET STAGE ATTRIBUTION (closed PnL by stage recorded at entry)")
+    let head = cell_left("STAGE", 10)
+    head.push(cell_right("CLOSES", 8))
+    head.push(cell_right("PRICED", 8))
+    head.push(cell_right("WIN", 8))
+    head.push(cell_right("EXPECT", 11))
+    head.push(cell_right("NET", 12))
+    head.push(cell_right("PF", 8))
+    head.push(cell_right("AVG WIN", 11))
+    head.push(cell_right("AVG LOSS", 11))
+    push_line(mut out, head)
+
+    let limit = top_limit(m.rows.len(), top)
+    for i in 0..limit {
+        let row = m.rows[i]
+        let line = cell_left(row.marketStage, 10)
+        line.push(cell_right(int_text(row.closes), 8))
+        line.push(cell_right(int_text(row.pricedCloses), 8))
+        line.push(cell_right(pct_text(row.winRate), 8))
+        line.push(cell_right(usd_text(row.expectancyUsd), 11))
+        line.push(cell_right(usd_text(.Some(row.netPnlUsd)), 12))
+        line.push(cell_right(ratio_text(row.profitFactor), 8))
+        line.push(cell_right(usd_text(row.avgWinUsd), 11))
+        line.push(cell_right(usd_text(row.avgLossUsd), 11))
+        push_line(mut out, line)
+    }
+
+    let q = "Quarantined non-economic closes excluded above: "
+    q.push(int_text(m.quarantinedCloses))
+    q.push(" (backfill/empty-reap/zero-basis; ledger history kept).")
+    push_line(mut out, q)
+    push_line(mut out, "Stage is stamped on the ENTER event metadata; legacy/unstamped closes stay in unknown.")
+    push_line(mut out, "")
+}
+
 fn synthetic_lines(mut out: str, s: SyntheticSettlements) {
     push_line(mut out, "Synthetic settlement recovery (not booked in realized PnL)")
     push_line(mut out, breakdown_line("rollback", s.rollback))
@@ -558,6 +617,7 @@ pub fn render(r: Report) -> str {
     push_line(mut out, "")
     hold_lines(mut out, r.holdBuckets, r.top)
     push_line(mut out, "")
+    market_stage_lines(mut out, r.marketStage, r.top)
     synthetic_lines(mut out, r.syntheticSettlements)
     let report = ""
     report.push(out[0..out.len() - 1])

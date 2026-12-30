@@ -17,7 +17,7 @@
  */
 
 import * as Schema from "effect/Schema";
-import type { MarketStage, MarketStageKnownFlags } from "./market-stage.js";
+import type { MarketStage, MarketStageKnownFlags, MarketStageResult } from "./market-stage.js";
 
 export const MARKET_STAGE_HISTORY_METADATA_KEY = "market_stage_history";
 export const MARKET_STAGE_SOL_DAILY_METADATA_KEY = "market_stage_sol_daily";
@@ -29,6 +29,8 @@ export const MARKET_STAGE_AUDIT_POOL = "__market-stage__";
 const MARKET_STAGE_HISTORY_LIMIT = 48;
 const MARKET_STAGE_STATUS_HISTORY_LIMIT = 12;
 const MARKET_STAGE_SOL_DAILY_LIMIT = 14;
+export const MARKET_STAGE_SOL_BACKFILL_MIN_DAYS = 7;
+const MARKET_STAGE_WARM_START_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MARKET_STAGE_FEE_DAILY_LIMIT = 30;
 const MARKET_STAGE_FEE_RECENT_LIMIT = 8;
 
@@ -257,6 +259,51 @@ export function upsertSolDailyClose(
 /** Ascending daily closes for the classifier's SOL/USD trend rule. */
 export function solDailySeriesFromRing(points: ReadonlyArray<MarketStageSolDailyPoint>): number[] {
   return points.filter((point) => isFinitePositive(point.close)).map((point) => point.close);
+}
+
+/**
+ * Cold-start SOL daily backfill: when the persisted ring holds fewer than 7
+ * distinct UTC days, fill strictly prior UTC days from already-measured ledger
+ * SOL/USD closes (never synthetic/interpolated). Existing ring entries always
+ * win; future/today days and non-positive closes are ignored.
+ */
+export function backfillSolDailyRing(
+  ring: ReadonlyArray<MarketStageSolDailyPoint>,
+  measured: ReadonlyArray<MarketStageSolDailyPoint>,
+  todayDayKey: string,
+): MarketStageSolDailyPoint[] {
+  const existing = validSolDailyPoints(ring);
+  if (existing.length >= MARKET_STAGE_SOL_BACKFILL_MIN_DAYS) return existing;
+  const todayMs = Date.parse(`${todayDayKey}T00:00:00.000Z`);
+  if (!Number.isFinite(todayMs)) return existing;
+  const earliestDayKey = utcDayKey(
+    todayMs - (MARKET_STAGE_SOL_DAILY_LIMIT - 1) * 24 * 60 * 60 * 1000,
+  );
+  const existingDays = new Set(existing.map((point) => point.day));
+  const additions = validSolDailyPoints(measured).filter(
+    (point) =>
+      point.day >= earliestDayKey && point.day < todayDayKey && !existingDays.has(point.day),
+  );
+  return validSolDailyPoints([...existing, ...additions]);
+}
+
+/**
+ * Carry over the last persisted non-unknown stage when a cold-start cycle has
+ * no fee-altitude or herding inputs yet (scan hydration pending). Returns null
+ * when there is nothing fresh and non-unknown to carry.
+ */
+export function resolveMarketStageWarmStart(
+  history: ReadonlyArray<MarketStageHistoryEntry>,
+  nowMs: number,
+): MarketStageResult | null {
+  const previous = history[0];
+  if (previous === undefined || previous.stage === "unknown") return null;
+  if (!Number.isFinite(previous.at) || nowMs < previous.at) return null;
+  if (nowMs - previous.at > MARKET_STAGE_WARM_START_MAX_AGE_MS) return null;
+  const carriedReason = `stage=${previous.stage}: warm-start carried over persisted stage until scan hydration completes`;
+  const reasons =
+    previous.reasons.length === 0 ? [carriedReason] : [carriedReason, ...previous.reasons.slice(1)];
+  return { stage: previous.stage, known: previous.known, reasons };
 }
 
 /**

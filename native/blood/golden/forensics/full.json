@@ -347,5 +347,42 @@
     }
   },
   "dbPath": "/home/op/.prism/prism.db",
-  "top": 15
+  "top": 15,
+  "marketStage": {
+    "rows": [
+      {
+        "marketStage": "thin",
+        "closes": 6,
+        "pricedCloses": 5,
+        "wins": 3,
+        "losses": 2,
+        "winRate": 0.6,
+        "netPnlUsd": 22.4,
+        "avgWinUsd": 9.8,
+        "avgLossUsd": -3.5,
+        "profitFactor": 4.2,
+        "expectancyUsd": 4.48
+      },
+      {
+        "marketStage": "unknown",
+        "closes": 1,
+        "pricedCloses": 0,
+        "wins": 0,
+        "losses": 0,
+        "winRate": null,
+        "netPnlUsd": 0,
+        "avgWinUsd": null,
+        "avgLossUsd": null,
+        "profitFactor": null,
+        "expectancyUsd": null
+      }
+    ],
+    "quarantinedCloses": 4,
+    "quarantinedByReason": {
+      "tx_history_backfill": 2,
+      "empty_reap": 1,
+      "zero_fill_unverified": 0,
+      "zero_deposit": 1
+    }
+  }
 }

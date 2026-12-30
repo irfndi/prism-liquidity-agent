@@ -91,6 +91,12 @@ zero extra per-pool RPC and zero network reads:
   SOL price (`liveCycleSolPriceUsd` or the paper measured
   `cycleSolPriceUsdForEquity`). Missing/non-positive price leaves the ring
   unchanged; the classifier resolves `known.solTrend: false` until 7 days exist.
+  When fewer than 7 UTC days are present, strictly prior UTC days within the
+  ring's recent 14-day window are backfilled from already-measured ledger closes
+  (`positions.entry_sol_price_usd`, the latest finite positive close per day) —
+  existing ring entries always win, stale closes older than the window are
+  ignored, and values are never synthetic/interpolated (a fresh empty DB stays
+  fail-closed `known.solTrend: false`).
 - **Measured datapi aggregate fee altitude** — TVL-weighted aggregate of the
   scan set's datapi-measured fee APR (`poolFeeAprByAddress` entries with
   `measured === true`, i.e. `statsSource === "datapi"`; modeled gecko/DexScreener
@@ -111,6 +117,22 @@ Each cycle logs/audits `[market-stage] stage=... known.*=... policy=... | reason
 (a sentinel executed `HOLD` row on `__market-stage__`, like `[capital-policy]`)
 and persists a bounded stage history ring (`market_stage_history`, newest-first,
 max 48 rows). Telemetry failures are fail-open and never affect trading.
+
+Cold-start warm start: when a cycle has neither a measured scan-set fee ratio
+nor a herding assessment (post-restart cycle 0 before scan hydration) and the
+classifier would fall to `unknown`, the last persisted non-unknown stage (at
+most 24h old) is carried over in memory with an explicit warm-start reason
+instead of appending/auditing a bogus `unknown` sentinel; the next hydrated
+cycle records normally.
+
+### Forensics attribution
+
+`prism forensics --json` includes `marketStage`: closed-position USD PnL and
+win-rate broken down by the market stage stamped on each ENTER event metadata
+(`rows` per stage with closes, priced closes, wins/losses, win rate, net PnL,
+expectancy, profit factor; `quarantinedCloses`). Legacy/unstamped closes are
+bucketed as `unknown` — never guessed. The human report adds a `MARKET STAGE
+ATTRIBUTION` section rendered by Blood (`native/blood/forensics_frame.blood`).
 
 ### Status / report exposure (additive)
 

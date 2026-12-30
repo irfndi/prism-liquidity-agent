@@ -25,14 +25,17 @@ import {
   MARKET_STAGE_AUDIT_POOL,
   MARKET_STAGE_FEE_ALTITUDE_METADATA_KEY,
   MARKET_STAGE_HISTORY_METADATA_KEY,
+  MARKET_STAGE_SOL_BACKFILL_MIN_DAYS,
   MARKET_STAGE_SOL_DAILY_METADATA_KEY,
   aggregateMeasuredFeeTvlRatio,
   appendMarketStageHistory,
+  backfillSolDailyRing,
   deriveCrashInputFromSolRing,
   observeFeeAltitude,
   parseFeeAltitudeState,
   parseMarketStageHistory,
   parseSolDailyRing,
+  resolveMarketStageWarmStart,
   serializeFeeAltitudeState,
   serializeMarketStageHistory,
   serializeSolDailyRing,
@@ -62,7 +65,7 @@ export interface MarketStageTelemetryRuntime {
     readonly paperTrading: boolean;
     readonly marketStagePolicyEnabled?: boolean | undefined;
   };
-  readonly db: Partial<Pick<DbApi, "getMetadata" | "setMetadata">>;
+  readonly db: Partial<Pick<DbApi, "getMetadata" | "setMetadata" | "getMeasuredSolDailyCloses">>;
   readonly audit: {
     readonly recordDecision: (record: DecisionRecord) => Effect.Effect<void, Error>;
   };
@@ -129,6 +132,50 @@ function formatStageAuditRow(
   return `[market-stage] stage=${result.stage} known.solTrend=${result.known.solTrend} known.feeAltitude=${result.known.feeAltitude} known.herding=${result.known.herding} known.crash=${result.known.crash} policy=${policyFlag} cycle=${cycleId} | ${result.reasons.join(" | ")}`;
 }
 
+function backfillSolRing(
+  rt: MarketStageTelemetryRuntime,
+  solRing: MarketStageSolDailyPoint[],
+  todayDayKey: string,
+): Effect.Effect<MarketStageSolDailyPoint[], never> {
+  if (solRing.length >= MARKET_STAGE_SOL_BACKFILL_MIN_DAYS) return Effect.succeed(solRing);
+  const readMeasured = rt.db.getMeasuredSolDailyCloses;
+  if (readMeasured === undefined) return Effect.succeed(solRing);
+  return readMeasured.call(rt.db).pipe(
+    Effect.map((measured) => backfillSolDailyRing(solRing, measured, todayDayKey)),
+    Effect.catch(() => Effect.succeed(solRing)),
+  );
+}
+
+function applyWarmStart(
+  rt: MarketStageTelemetryRuntime,
+  result: MarketStageResult,
+  currentFeeRatio: number | null,
+  history: ReadonlyArray<MarketStageHistoryEntry>,
+  solRing: MarketStageSolDailyPoint[],
+  cycleId: string,
+  nowMs: number,
+): Effect.Effect<boolean, never> {
+  if (
+    result.stage !== "unknown" ||
+    currentFeeRatio !== null ||
+    rt.cycleHerdingAssessment !== null
+  ) {
+    return Effect.succeed(false);
+  }
+  const warm = resolveMarketStageWarmStart(history, nowMs);
+  if (warm === null) return Effect.succeed(false);
+  rt.marketStageResult = warm;
+  logger.info(
+    `[market-stage] warm-start carried over persisted stage=${warm.stage} until scan hydration completes`,
+    { cycleId, stage: warm.stage },
+  );
+  return writeMetadata(
+    rt.db,
+    MARKET_STAGE_SOL_DAILY_METADATA_KEY,
+    serializeSolDailyRing(solRing),
+  ).pipe(Effect.as(true));
+}
+
 function runTelemetry(
   rt: MarketStageTelemetryRuntime,
   cycleId: string,
@@ -147,11 +194,13 @@ function runTelemetry(
     let solRing: MarketStageSolDailyPoint[] = parseSolDailyRing(solRaw);
     const feeState: MarketStageFeeAltitudeState = parseFeeAltitudeState(feeRaw);
 
+    const todayDayKey = utcDayKey(nowMs);
     const solPrice =
       positiveFinite(rt.liveCycleSolPriceUsd) ?? positiveFinite(rt.cycleSolPriceUsdForEquity);
     if (solPrice !== null) {
-      solRing = upsertSolDailyClose(solRing, utcDayKey(nowMs), solPrice);
+      solRing = upsertSolDailyClose(solRing, todayDayKey, solPrice);
     }
+    solRing = yield* backfillSolRing(rt, solRing, todayDayKey);
     const solSeries = solDailySeriesFromRing(solRing);
     const crash = deriveCrashInputFromSolRing(solRing);
 
@@ -165,6 +214,10 @@ function runTelemetry(
       crash,
     });
     rt.marketStageResult = result;
+
+    if (yield* applyWarmStart(rt, result, currentFeeRatio, history, solRing, cycleId, nowMs)) {
+      return;
+    }
 
     const entry: MarketStageHistoryEntry = {
       at: nowMs,

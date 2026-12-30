@@ -705,10 +705,11 @@ cannot grow a dead dual implementation:
 - `cli/forensics.ts` keeps the read-only report readers (`readForensicsReport`,
   `readHoldBucketReport`) and the unchanged `--json` payload, and builds one forensics
   document (`buildForensicsDocument` — the report plus `holdBuckets`,
-  `syntheticSettlements`, `dbPath` and `top`) as the renderer's whole input.
+  `marketStage`, `syntheticSettlements`, `dbPath` and `top`) as the renderer's whole input.
 - `native/blood/forensics_frame.blood` renders that document: the rule-attribution table,
   the pool table, rejected decisions, attribution/quarantine/realized notes, the hold-bucket
-  rows and totals (USD + SOL), and the synthetic settlement recovery section. Cells clip with
+  rows and totals (USD + SOL), the market-stage attribution rows, and the synthetic
+  settlement recovery section. Cells clip with
   `~` at their column width like the retired TypeScript formatter.
 - Goldens: `native/blood/golden/forensics/frame-<fixture>.txt` (fixtures `full` and
   `empty`), gated by the `forensics` family in `scripts/blood/parity.ts`. They were captured
