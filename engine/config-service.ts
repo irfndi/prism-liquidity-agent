@@ -700,33 +700,6 @@ function assertSolBidResearchPaperOnly(
   );
 }
 
-/** Widened band can never be narrower than the default lower band. */
-function resolveSupportRangeExtendedLowerPct(raw: number, defaultLowerPct: number): number {
-  if (raw >= defaultLowerPct) return raw;
-  recordConfigWarning("SUPPORT_RANGE_EXTENDED_LOWER_PCT", String(raw), String(defaultLowerPct));
-  return defaultLowerPct;
-}
-
-/** Paper-only guard for the opt-in support-range lane (dies outside paper). */
-function assertSupportRangePaperOnly(
-  supportRangeEnabled: boolean,
-  paperTrading: boolean,
-): Effect.Effect<void> {
-  if (!supportRangeEnabled || paperTrading) return Effect.void;
-  return Effect.die(
-    new ConfigError({
-      message:
-        "SUPPORT_RANGE_ENABLED is paper-only and requires PAPER_TRADING=true (or disable the support-range lane)",
-      issues: [
-        {
-          path: "SUPPORT_RANGE_ENABLED",
-          message: "Support-range lane cannot run outside paper trading",
-        },
-      ],
-    }),
-  );
-}
-
 /** Paper-only guard for the Shadow Hedge attribution overlay (dies outside paper). */
 function assertHedgeShadowPaperOnly(
   hedgeShadowEnabled: boolean,
@@ -1001,9 +974,7 @@ const configLoadHelpers: ConfigLoadHelpers = {
   loadWalletPrivateKey,
   requireAgentInstanceId,
   assertSolBidResearchPaperOnly,
-  assertSupportRangePaperOnly,
   assertHedgeShadowPaperOnly,
-  resolveSupportRangeExtendedLowerPct,
   warnOrRejectConfigValue,
   loadSystemOneSettings,
 };

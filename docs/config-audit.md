@@ -41,6 +41,32 @@ plumbing (`db-config.ts`, `config-layers.ts`, `doctor-config.ts`) is excluded:
 a key that only appears in `config show` is a knob that documents itself and
 does nothing.
 
+## Tier 2 research-lane audit (2026-12-31, Wave 5 PR 5)
+
+Classification of every Tier 2 research lane against the server paper/live
+evidence:
+
+| Lane | Driver keys | Classification | Evidence | Action |
+| --- | --- | --- | --- | --- |
+| Bid-ask flip | `BIDASK_FLIP_*` | **RETIRE-CANDIDATE** | Paper-flip cohort returned -80% | **Removed in this PR**; keys moved to `RETIRED_CONFIG_KEYS`, lane module/live/replay wiring/tests deleted |
+| Support-anchored range | `SUPPORT_RANGE_*` | **RETIRE-CANDIDATE** | Support-range cohort kept -94.6% of gross fees after costs | **Removed in this PR**; keys retired, live/paper wiring deleted, Lean parity oracle kept under `scripts/blood/oracle-support-range.ts` |
+| Launch lane | `LAUNCH_*` | **RETIRE-CANDIDATE** | Live launch cohort 27.8% win rate | Deferred: still a Tier 0 + live lane, so removal needs an operator-approved live change (not this PR) |
+| Symmetric two-sided baseline | no dedicated flag | **RETIRE-CANDIDATE** | Symmetric baseline cohort -112.1% fee retention | No flag or module to delete; evidence recorded for the operator's default-strategy decision |
+| SOL deep-bid research | `SOL_BID_RESEARCH_*` | **ACTIVE-TRIAL** | Paper-only launch lane; canary paper soaked 276 sol-bid kernel calls with 0 mismatches/0 fallbacks (PRIS-156); no PnL cohort yet | Keep |
+| Bonus-stage hold | `BONUS_STAGE_*` | **ACTIVE-TRIAL** | Paper-only token-side hold gated on external intraday supertrend/support; default off | Keep |
+| Hedge shadow | `HEDGE_SHADOW_*` | **ACTIVE-TRIAL** | Paper-only money-neutral attribution overlay, no live path | Keep |
+| TA exhaustion and momentum gates | `TA_*`, `ENTRY_MOMENTUM_*`, `WEIGHTED_ENTRY_SCORE_THRESHOLD` | **PROVEN** | Default-on production gates (`TA_GATE_ENABLED=true`, `TA_EXHAUSTION_ENABLED=true`), 0 Blood mismatches on live/canary v0.31.2 | Keep |
+| Market runner rotation | `MARKET_SCAN_ROTATION_*`, `NORMAL_LANE_ROTATION_*`, `RUNNER_*` | **ACTIVE-TRIAL** | Opt-in runner lane; canary paper 138 runner-guards calls / 0 mismatches (PRIS-156); rotation unmodeled in replay | Keep |
+| Holder-cluster / bin-crowding screens | `HOLDER_CLUSTER_*`, `BIN_CROWDING_*` | **ACTIVE-TRIAL** | Opt-in gates, default off; no edge cohort yet | Keep |
+| Per-venue paper lanes | `RAYDIUM_PAPER_*`, `ORCA_PAPER_*`, `DLMM_PRO_PAPER_*` | **ACTIVE-TRIAL** | Paper-only books; canary dlmmProPaper 25 closed/8 wins, classic 47 closed/25 wins at 2026-12-30 20:50Z (PRIS-WATCH) | Keep |
+| System One stress/shadow switches | `SYSTEMONE_*` | **ACTIVE-TRIAL** | Opt-in advisory host, default off, no PnL evidence | Keep |
+
+The machine-readable classification lives in
+`RESEARCH_LANE_AUDITS` (`engine/config/research-registry.ts`); `docs:audit`
+fails if a paper-only Tier 2 flag has no active lane classification. The two
+removed lanes add their 13 keys to `RETIRED_CONFIG_KEYS`, so an old profile
+carrying them gets the retired-key diagnostic and still loads.
+
 ## Counts
 
 | Bucket | Keys | Share |

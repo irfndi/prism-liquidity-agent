@@ -24,12 +24,7 @@ import {
   resolveEntryRangeForExecution,
   type DecisionExecutionResult,
 } from "../execution-helpers.js";
-import {
-  marketStageEventField,
-  persistSupportRangeEntryMetadata,
-  strategyIdOf,
-  supportRangeEventFields,
-} from "../paper-ledger.js";
+import { marketStageEventField, strategyIdOf } from "../paper-ledger.js";
 import {
   forgetUnpersistedPendingEnter,
   pendingEnterMetadataKey,
@@ -972,7 +967,6 @@ function finalizeLiveEnterPosition(
           ...fillVerifiedMetadataField(result.fillVerified),
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),
-          ...supportRangeEventFields(decision),
           entryOverheadUsd: pos.entryOverheadUsd ?? null,
           adapterOverheadUsd,
           prepCostUsd,
@@ -990,7 +984,6 @@ function finalizeLiveEnterPosition(
         createdAt: Date.now(),
       })
       .pipe(Effect.catch(() => Effect.void));
-    yield* persistSupportRangeEntryMetadata(deps.db, decision, pos.positionId, pool.currentPrice);
     if (result.fillVerified === false) {
       yield* warnFillUnverified(deps, decision, pos, result.txSignature);
     }

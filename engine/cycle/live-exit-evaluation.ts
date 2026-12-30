@@ -547,7 +547,6 @@ export function createExitEvaluationHelpers(
     tpTargetLifecycle: LifecycleExit | null,
     ilDominance: IlDominanceSignal | null,
     suppressEconomicExit = false,
-    supportRangeLifecycle: LifecycleExit | null = null,
   ): Effect.Effect<AgentDecision | null, Error> {
     function readTaCloses(): Effect.Effect<readonly number[], Error> {
       // A disabled gate needs no price-history read (TA_EXHAUSTION_ENABLED).
@@ -578,8 +577,6 @@ export function createExitEvaluationHelpers(
         return Effect.succeed(frame.conf1PositionExit(pos, launchLifecycle.reasoning));
       if (tpTargetLifecycle)
         return Effect.succeed(frame.conf1PositionExit(pos, tpTargetLifecycle.reasoning));
-      if (supportRangeLifecycle)
-        return Effect.succeed(frame.conf1PositionExit(pos, supportRangeLifecycle.reasoning));
       const nbEverInRange = (rt.positionRangeStatsCache.get(pos.positionId)?.inRangeMs ?? 0) > 0;
       return failOpenPromise(
         "live-exit.above-range-blood",
@@ -1191,7 +1188,6 @@ export function createExitEvaluationHelpers(
     tpTargetLifecycle: LifecycleExit | null,
     ilDominance: IlDominanceSignal | null,
     bonusStage: BonusStageVerdict | null = null,
-    supportRangeLifecycle: LifecycleExit | null = null,
   ): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
       const forcedReason = bonusStageExitReason(bonusStage);
@@ -1205,7 +1201,6 @@ export function createExitEvaluationHelpers(
         tpTargetLifecycle,
         bonusActive ? null : ilDominance,
         bonusActive,
-        supportRangeLifecycle,
       );
       if (deterministicExit !== null) return deterministicExit;
       if (bonusActive) return null;
@@ -1280,11 +1275,6 @@ export function createExitEvaluationHelpers(
           ilDominance: null,
           faLifecycle: null,
           tpTargetLifecycle: null,
-          // The support-range lifecycle is metadata + age based: the
-          // price-dependent invalidation leg stays disabled without a
-          // fresh price (0 = unavailable), but the timebox must still
-          // fire during a pool-read outage.
-          supportRangeLifecycle: yield* frame.resolveSupportRangeLifecycleExitForPosition(pos, 0),
           bonusStage: null,
         };
       });
@@ -1294,7 +1284,6 @@ export function createExitEvaluationHelpers(
         ilDominance: frame.computeIlDominance(pos),
         faLifecycle: frame.evaluateFallenAngelExit(pos),
         tpTargetLifecycle: yield* frame.evaluateTpTargetExit(pos),
-        supportRangeLifecycle: yield* frame.resolveSupportRangeLifecycleExitForPosition(pos),
         bonusStage: yield* frame.resolveBonusStageForPosition(pos),
       };
     });
@@ -1471,7 +1460,6 @@ export function createExitEvaluationHelpers(
           stateExits.tpTargetLifecycle,
           stateExits.ilDominance,
           stateExits.bonusStage,
-          stateExits.supportRangeLifecycle,
         );
         yield* applyPositionExitDecision(pos, decision);
       }

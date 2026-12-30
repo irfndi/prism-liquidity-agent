@@ -33,9 +33,7 @@ export function loadStrategySection(
     parsePublicKeyList,
     parseCopySignalV2PubkeyList,
     parseCopySignalV2FeedId,
-    assertSupportRangePaperOnly,
     assertHedgeShadowPaperOnly,
-    resolveSupportRangeExtendedLowerPct,
     warnOrRejectConfigValue,
   } = helpers;
   return Effect.gen(function* () {
@@ -126,46 +124,6 @@ export function loadStrategySection(
     // 0 disables (the shipped default keeps the pre-gate behavior); >0 needs
     // MEASURED (datapi) fees and a measured volatility series, else fails open.
     const minFeeToLvrRatio = yield* validatedNumber("MIN_FEE_TO_LVR_RATIO", 0, 0, 20);
-
-    // ─── Opt-in support-anchored asymmetric range (paper-first A/B) ───────────
-    const supportRangeEnabled = yield* validatedBoolean("SUPPORT_RANGE_ENABLED", false);
-    const supportRangeDefaultLowerPct = yield* validatedNumber(
-      "SUPPORT_RANGE_DEFAULT_LOWER_PCT",
-      0.05,
-      0.5,
-      0.95,
-    );
-    const supportRangeExtendedLowerPctRaw = yield* validatedNumber(
-      "SUPPORT_RANGE_EXTENDED_LOWER_PCT",
-      0.05,
-      0.7,
-      0.95,
-    );
-    // Fail-closed band: the widened band can never be narrower than the default.
-    const supportRangeExtendedLowerPct = resolveSupportRangeExtendedLowerPct(
-      supportRangeExtendedLowerPctRaw,
-      supportRangeDefaultLowerPct,
-    );
-    const supportRangeUpperPct = yield* validatedNumber("SUPPORT_RANGE_UPPER_PCT", 0, 0.05, 0.5);
-    const supportRangeAthExtremeProximity = yield* validatedNumber(
-      "SUPPORT_RANGE_ATH_EXTREME_PROXIMITY",
-      0.5,
-      0.95,
-      1,
-    );
-    const supportRangeInvalidationStopPct = yield* validatedNumber(
-      "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
-      0,
-      0.08,
-      0.5,
-    );
-    const supportRangeMaxHoldMs = yield* validatedNumber(
-      "SUPPORT_RANGE_MAX_HOLD_MS",
-      0,
-      0,
-      30 * 24 * 60 * 60 * 1000,
-    );
-    yield* assertSupportRangePaperOnly(supportRangeEnabled, paperTrading);
 
     // ─── Paper-only Shadow Hedge & Net-After-Hedge Attribution ────────────────
     // Money-neutral simulation overlay (shadow attribution only): defaults OFF,
@@ -819,13 +777,6 @@ export function loadStrategySection(
       volatilityAdaptiveRanges,
       minRangeHalfWidthPct,
       minFeeToLvrRatio,
-      supportRangeEnabled,
-      supportRangeDefaultLowerPct,
-      supportRangeExtendedLowerPct,
-      supportRangeUpperPct,
-      supportRangeAthExtremeProximity,
-      supportRangeInvalidationStopPct,
-      supportRangeMaxHoldMs,
       hedgeShadowEnabled,
       hedgeShadowRatio,
       hedgeShadowRebalanceBandPct,

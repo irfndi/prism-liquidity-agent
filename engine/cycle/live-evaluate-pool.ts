@@ -398,7 +398,6 @@ function runEvaluatePool(
       isStableOrSol(frame.pool.tokenY, rt.config.stablecoinMints ?? new Set<string>())
     );
     frame.bonusStageSupportCache = null;
-    frame.supportRangeTaCache = null;
     // Value estimation per position (feeds the trailing stop and the
     // REBALANCE gas gate); OOR counters above are persisted by the same save.
     //

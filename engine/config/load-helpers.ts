@@ -77,15 +77,10 @@ export interface ConfigLoadHelpers {
     solBidResearchEnabled: boolean,
     paperTrading: boolean,
   ) => Configurable<void>;
-  readonly assertSupportRangePaperOnly: (
-    supportRangeEnabled: boolean,
-    paperTrading: boolean,
-  ) => Configurable<void>;
   readonly assertHedgeShadowPaperOnly: (
     hedgeShadowEnabled: boolean,
     paperTrading: boolean,
   ) => Configurable<void>;
-  readonly resolveSupportRangeExtendedLowerPct: (raw: number, defaultLowerPct: number) => number;
   readonly warnOrRejectConfigValue: (
     strict: boolean,
     name: string,

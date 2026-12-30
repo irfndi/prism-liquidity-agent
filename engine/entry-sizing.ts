@@ -20,7 +20,7 @@ import {
 /** Fraction of the wallet balance the conservative entry size may use. */
 export const ENTRY_SIZE_WALLET_FRACTION = 0.5;
 /** Target USD split for two-sided entries: 50% base token X, 50% quote token Y. */
-export const TWO_SIDED_ENTRY_LEG_SPLIT_PCT = 0.5;
+const TWO_SIDED_ENTRY_LEG_SPLIT_PCT = 0.5;
 
 /**
  * 50:50 spot/base (quote/base) allocation target for two-sided entries.
