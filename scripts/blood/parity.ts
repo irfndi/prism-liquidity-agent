@@ -86,6 +86,7 @@ import { strategyGuard } from "./parity-strategy-guard.js";
 import { systemOne } from "./parity-systemone.js";
 import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
+import { capitalPolicy } from "./parity-capital-policy.js";
 import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
@@ -1771,6 +1772,7 @@ const FAMILIES = [
   scoring,
   rangeStats,
   analytics,
+  capitalPolicy,
 ];
 
 function hasBlood(): boolean {
