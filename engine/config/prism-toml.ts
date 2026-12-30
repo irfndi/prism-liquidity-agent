@@ -143,7 +143,7 @@ export function prismProviderWarnings(
 }
 
 /** Parse + validate prism.toml text; any failure yields one key+reason warning. */
-function parsePrismTomlText(text: string): PrismTomlLayer {
+export function parsePrismTomlText(text: string): PrismTomlLayer {
   const result = parseTier0TomlText(text);
   if (!result.ok) return rejectedLayer(result.message);
   return {

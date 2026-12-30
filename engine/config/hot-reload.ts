@@ -128,7 +128,7 @@ type ConfigReloadPlan =
  * plain records (SignalWeights). No functions, dates or class instances.
  */
 type ConfigSnapshotScalar = string | number | boolean | null | undefined;
-type ConfigSnapshotValue =
+export type ConfigSnapshotValue =
   | ConfigSnapshotScalar
   | ReadonlyArray<ConfigSnapshotValue>
   | ReadonlySet<ConfigSnapshotValue>
@@ -145,6 +145,14 @@ function asSnapshot(config: AppConfig): AppConfigSnapshot {
   // no string index signature.
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions
   return config as unknown as AppConfigSnapshot;
+}
+
+/** Read one field value from an AppConfig snapshot for diagnostics. */
+export function configFieldSnapshotValue(
+  config: AppConfig,
+  field: string,
+): ConfigSnapshotValue | undefined {
+  return asSnapshot(config)[field];
 }
 
 function arraysEqual(

@@ -1,30 +1,30 @@
 # Config layers: operator toml, derived policy, research flags
 
-Status: **partially implemented** (audited 2026-12-28) — issue #888 phases
-1–3 landed the Tier 0 schema + strict `prism.toml` loader, presets + setup,
-`config show` provenance, v2→v3 migration, and profile config↔data dir
-pairing (PRs #907, #926, #965, #1033). Tier 1 surface is partial: T1-1 sizing
-and T1-3/T1-5 hold/rebalance identities already shipped through AX-CAP /
-AX-DERIVE / `hold-policy.ts`, T1-4 and T1-10 are in code, and T1-7 landed in
-this follow-up. With no `prism.toml` and no env override the effective
-`AppConfig` stays byte-identical. T1-2's 0.001 derived percentage floor
-landed (Tier 0 `prism.toml` presence activates `MIN_ENTRY_SIZE_PCT = 0.001`
-when unset, explicit overrides win, `config show` reports T1-2 provenance),
-the §10.3 exit-vs-rebalance ordering invariant test landed, the
-`LAUNCH_SCAN_TOP_K` loader range now matches the declared `1..30` cap (§10.2),
-and the §10.1 ladder fallback is unified through the shared T1-7 helper (with
-a load-time warning when an explicit one-slot cap makes the ladder inert).
-PR 5 (Tier 2 research registry) landed: the 534-key registry is
+Status: **implemented** (updated 2026-12-31) — issue #888 phases 1–3 are
+complete. Landed: the Tier 0 schema + strict `prism.toml` loader, presets +
+setup, `config show` provenance, v2→v3 migration, profile config↔data dir
+pairing, the Phase 3 venue-table consolidation + preset promotion, and every
+Tier 1 formula T1-1…T1-11 (`engine/config/derived-policy.ts`, Tier 0-gated,
+explicit pins win, legacy profiles byte-identical with no `prism.toml`).
+Tier 2 research registry landed: the 534-key registry is
 `engine/config/research-registry.ts`, the separate research doc is
 `docs/research/tier2-research-flags.md`, and `bun run docs:audit` enforces
 registry metadata plus removal of Tier 2 rows from the main reference
-(`docs/environment.md` keeps a pointer). T1-6 round-trip-cost thresholds, T1-8
-lane TVL inheritance and T1-9 scan topology landed
-(`engine/config/derived-policy.ts`, Tier 0-gated, explicit pins win). T1-11
-collapses the four overlapping loss-stop thresholds behind the Tier 0
-`risk.max_loss_pct` envelope (`deriveLossStops`, explicit per-knob overrides
-win, legacy profiles byte-identical). PR 7 (pack schema 2) also landed — see
-§11.
+(`docs/environment.md` keeps a pointer). The runtime `paperOnly` startup guard
+(`engine/config/paper-only-guard.ts`) disables any explicitly armed paper-only
+Tier 2 switch on live with a structured warning, and `prism config migrate
+--verify-equivalent` that
+diffs the effective `AppConfig` before/after migration (dry-run prints the diff
+summary; apply refuses on drift unless `--force`). T1-11 collapses the four
+overlapping loss-stop thresholds behind the Tier 0 `risk.max_loss_pct` envelope
+(`deriveLossStops`, explicit per-knob overrides win, legacy profiles
+byte-identical). PR 7 (pack schema 2) also landed — see §11. With no
+`prism.toml` and no env override the effective `AppConfig` stays
+byte-identical. The §10.3 exit-vs-rebalance ordering invariant test landed,
+the `LAUNCH_SCAN_TOP_K` loader range now matches the declared `1..30` cap
+(§10.2), and the §10.1 ladder fallback is unified through the shared T1-7
+helper (with a load-time warning when an explicit one-slot cap makes the
+ladder inert).
 
 PR 7 pack schema 2 landed: `engine/config-pack.ts` builds and verifies both
 schema 1 (flat `profileToml`) and schema 2 (`tier0Toml` nested Tier 0 body,
@@ -1321,23 +1321,24 @@ Each PR is independently revertable. No PR changes gate semantics except
 the explicitly labelled gate-semantics PRs, which are owned by the lane
 owners.
 
-Status as verified against `origin/main` on 2026-12-28: phases 1–3 shipped
-earlier than this table assumed, and several Tier 1 formulas already exist
-under the AX-CAP/AX-DERIVE/hold-policy work. Remaining ladder items are the
-table's "Still open" entries.
+Status as verified against `origin/main` on 2026-12-31: phases 1–3 and every
+Tier 1 formula are shipped (issue #888 closed out; the table below has no
+open rows). Wave 4 PR 3 added the runtime paper-only guard and the migration
+equivalence verifier.
 
 | PR | Scope | Status (2026-12-28) | Files / surfaces | Risk | What could break an existing user |
 | --- | --- | --- | --- | --- | --- |
 | **1. Schema + loader** | Tier 0 schema module, shared limit registry (with §10 range fixes), `prism.toml` parse/validate/expand (no preset content beyond balanced defaults), inject layer before `.env`, warnings, hot-reload layer, provenance label `toml`; profile config+data dir pairing rule in `engine/paths.ts` (§6.7) with no silent data move | **Shipped** (#907, #926) | new schema module; `engine/load-env.ts`; `engine/config/hot-reload.ts`; `engine/config-toml.ts` peer helpers; `engine/paths.ts`; tests | **Low** — no `prism.toml` means byte-identical AppConfig; tests assert that; data-dir pairing only activates for new/unpaired profile dirs and never moves an existing ledger | none for existing users; a hand-written invalid `prism.toml` gets rejected (expected); a legacy unpaired profile only gets a `prism doctor` warning |
 | **2. Presets + setup** | three presets (conservative/balanced/research), preset expansion, `prism setup` writes `prism.toml`, `--preset` flag, merge/backup | **Shipped** (#907, #965, #1033) | `cli/setup.ts`; preset data; profile tests | **Medium** — setup writes a new file that outranks env for mapped keys | re-running setup creates `prism.toml` that wins over an existing env pin for a Tier 0 key; mitigated by merge-only, dry-run on non-interactive, and the `shadowed` warning in `prism config show`/`prism doctor` |
-| **3. Show + doctor + migrate** | `prism config show` provenance (`toml`, `preset`, `derived`, `pack`), derivation inputs, header with preset and `prism.toml` path; `prism config migrate` v2→v3 (non-breaking, dry-run first); canonical Tier 0 serializer | **Shipped** (#907, #1033) | `cli/lib/config-show.ts`, `cli/lib/config-layers.ts`, `cli/lib/config-migrate.ts`, `engine/config/version-status.ts` | **Medium** — show output text changes; JSON is additive | scripts parsing human `config show` text need the new columns; the header keeps the old lines and adds one. Migration untouched unless run |
+| **3. Show + doctor + migrate** | `prism config show` provenance (`toml`, `preset`, `derived`, `pack`), derivation inputs, header with preset and `prism.toml` path; `prism config migrate` v2→v3 (non-breaking, dry-run first); canonical Tier 0 serializer | **Shipped** (#907, #1033) + `--verify-equivalent` equivalence verifier and dry-run diff summary (Wave 4 PR 3) | `cli/lib/config-show.ts`, `cli/lib/config-layers.ts`, `cli/lib/config-migrate.ts`, `engine/config/version-status.ts` | **Medium** — show output text changes; JSON is additive | scripts parsing human `config show` text need the new columns; the header keeps the old lines and adds one. Migration untouched unless run; `--verify-equivalent` refuses on effective key drift (`--force` overrides) |
 | **4a. Derive T1-1/T1-2 (sizing, min ticket)** | compute ticket/min-ticket from equity + Tier 0 when unset; audit row on clamp; keep static fallback | **Shipped** — T1-1 sizing lands via AX-CAP `capital-policy.ts` / `dynamicMaxEntrySizeUsd` and the min-ticket formula via `belowEffectiveMinTicket`; T1-2's derived `MIN_ENTRY_SIZE_PCT = 0.001` default now lands in `engine/config/derived-policy.ts` (`deriveMinEntrySizePct`) and activates only when Tier 0 `prism.toml` presence is active, explicit overrides win and the legacy loader default stays 0; `config show` reports T1-2 provenance | risk/sizing path, pure helper + tests | **High (behaviour)** — changes ticket sizes on profiles that relied on constants | any user who did not pin sizing in `config.toml`/env gets the derived value only when `prism.toml` exists (Tier 0 active); gated behind Tier 0 presence and measured on paper first |
-| **4b. Derive T1-3/T1-5 (maturity, rebalance dwell)** | promote break-even hold to the default maturity/dwell path; shared identity; invariant tests for exit-vs-rebalance ordering (part of §10.3 gate check) | **Shipped** via `engine/hold-policy.ts` + AX-DERIVE `derived-money-audit.ts`; the §10.3 ordering invariant test remains open under PR 6 | `engine/hold-policy.ts`, rebalance/exit paths, tests | **High (behaviour)** — exit timing changes | live boxes with a static `MIN_YIELD_EXIT_AGE_MS` pin keep it (explicit override wins); only unpinned configs derive |
+| **4b. Derive T1-3/T1-5 (maturity, rebalance dwell)** | promote break-even hold to the default maturity/dwell path; shared identity; invariant tests for exit-vs-rebalance ordering (part of §10.3 gate check) | **Shipped** via `engine/hold-policy.ts` + AX-DERIVE `derived-money-audit.ts`; §10.3 ordering invariant test landed (`bench/yield-exit-maturity.test.ts`) | `engine/hold-policy.ts`, rebalance/exit paths, tests | **High (behaviour)** — exit timing changes | live boxes with a static `MIN_YIELD_EXIT_AGE_MS` pin keep it (explicit override wins); only unpinned configs derive |
 | **4c. Derive T1-4/T1-6 (cooldowns, thresholds)** | fee-density cooldown and round-trip-cost thresholds as default formulas; modeled fees still excluded; fallback constants unchanged | **Shipped** — T1-4 fee-density cooldowns (`engine/cooldown.ts`); T1-6 round-trip-cost thresholds in `engine/config/derived-policy.ts` (`deriveRoundTripCostUsd`, `deriveRoundTripThresholds`), applied by `applyRoundTripThresholdDefaults` only while Tier 0 `prism.toml` is active, with explicit pins winning, static floors unchanged, and `config show` T1-6 provenance | cooldown + fee gates, tests | **High (behaviour)** — re-entry and threshold behaviour changes | explicit `config.toml` pins win; derived only when Tier 0 is active and the key is unset; paper calibration before default-on |
 | **4d. Derive T1-7/T1-8/T1-9/T1-10 (topology, TVL floors, pacing)** | per-lane TVL floor inheritance, top-K/page-size, RPC pacing; plus the ladder capacity warning from §10.1 | **Shipped** — T1-7 (`engine/config/derived-policy.ts` + `applyTier1DerivedDefaults`, `config show` derived provenance); §10.1 ladder capacity warning; T1-10 pacing from `RPC_REQUESTS_PER_DAY` (`RPC_MIN_INTERVAL_MS` in `engine/config/sections/core-rpc.ts`); T1-8 per-lane TVL floor inheritance and T1-9 top-K/page-size/cycle-budget derivation in `engine/config/derived-policy.ts`, applied by `applyTier1FloorAndTopologyDefaults` only while Tier 0 `prism.toml` is active, with explicit pins winning and `config show` T1-8/T1-9 provenance | scan-set/market gate/RPC config helpers | **Medium** — scan depth and floor changes | explicit lane keys in `config.toml` win; derived only when Tier 0 is active and the key is unset |
-| **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | **Shipped** — `engine/config/research-registry.ts` (534 keys, owner/expires_on/paper_only/review_cadence/doc anchor), `engine/config/tiers.ts` classification, `docs/research/tier2-research-flags.md`, `scripts/docs-audit.ts` rule (registry metadata + no Tier 2 rows in `docs/environment.md` + no Tier 2 key in the Tier 0 surface), `docs/environment.md` trimmed to a Tier 0/Tier 1 reference plus pointer | docs + registry data + docs-audit check; no runtime change, absent-config AppConfig stays byte-identical | **Low** | users reading docs find the research table one link away; no runtime change |
+| **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | **Shipped** — `engine/config/research-registry.ts` (534 keys, owner/expires_on/paper_only/review_cadence/doc anchor), `engine/config/tiers.ts` classification, `docs/research/tier2-research-flags.md`, `scripts/docs-audit.ts` rule (registry metadata + no Tier 2 rows in `docs/environment.md` + no Tier 2 key in the Tier 0 surface), `docs/environment.md` trimmed to a Tier 0/Tier 1 reference plus pointer; runtime `paperOnly` startup guard disables any explicitly armed paper-only switch on live (`engine/config/paper-only-guard.ts`; Wave 4 PR 3) | docs + registry data + docs-audit check; runtime guard only acts when `PAPER_TRADING=false` and an operator layer explicitly arms a paper-only switch; absent-config AppConfig stays byte-identical | **Low** | live boxes with an exposed paper-only switch enabled through config.toml/.env/DB get it disabled with a structured warning instead of silently running the research lane |
 | **6. Gate-semantics fixes** | ladder slot requirement/fallback unification (§10.1); launch top-k range/cap decision (§10.2); exit-vs-rebalance ordering test (§10.3); swap range declarations already shipped | **Shipped** — §10.1: both gate owners share `effectiveMaxPositionsPerPool` (no literal `?? 2`) and an explicit one-slot cap with `LADDER_ENABLED` warns at config load. §10.2: `LAUNCH_SCAN_TOP_K` loader clamps to the shared `LAUNCH_SCAN_TOP_K_MAX = 30` (same constant the wash-evidence cap and limit registry use). §10.3: ordering invariant test landed (`bench/yield-exit-maturity.test.ts` + `bench/hold-policy.test.ts`). | engine gate files + tests, lane-owner approved | **Medium/High** | each is a tiny behaviour change; ship one commit per contradiction, each reverting cleanly |
 | **7. Pack format (foundation only, after PR 1/3/5)** | extend existing `engine/config-pack.ts` (`ConfigPackV1`, Ed25519, allowlist/paper-only) with schema 2's nested Tier 0 body + Tier 1 override allowlist + measured window/compat range; local import/export using the same validator; `pack` provenance, no network | **Shipped** — `engine/config-pack.ts` keeps schema 1 verification and adds schema 2 (`tier0Toml` validated through `parseTier0TomlText`, `overrides` restricted to `TIER1_ENV_KEYS`, `measuredFrom` ISO window, `prismCompat` semver range), versioned Ed25519 domains (`prism-config-pack-v1:` / `prism-config-pack-v2:`), merged install TOML and local import/export through `buildConfigPack`/`verifyConfigPack`; no network | `engine/config-pack.ts` extension, CLI config pack path, tests | **Low** (unused without a pack file) | none until a user imports a pack; held parent #500, marketplace itself not built |
+| **8. Runtime paperOnly guard + migration equivalence (Wave 4 PR 3)** | close the direct-startup gap for `paperOnly: true` Tier 2 flags and give operators a zero-drift v2→v3 migration check | **Shipped** — `engine/config/paper-only-guard.ts` disables any explicitly armed paper-only Tier 2 activation switch on live with a structured config warning (defaults untouched; paper mode unchanged); `prism config migrate --verify-equivalent` loads the effective `AppConfig` before and after the simulated v3 layout and reports key deltas (dry-run always prints the summary; apply refuses on drift unless `--force`) | `engine/config/paper-only-guard.ts`, `engine/config-service.ts`, `cli/lib/config-migrate.ts`, `cli/config.ts`, tests | **Low** — legacy profiles with no `prism.toml` stay byte-identical; explicit operator overrides still win | a live box with a paper-only switch explicitly armed in config.toml/.env/DB now has that switch disabled (with a warning) instead of running the research lane; migration `--verify-equivalent` can refuse on real Tier 1 derivation drift |
 
 Notes on sequencing: PR 1 is the only prerequisite for packs; PR 4a-4d
 must each be measured on paper and kept behind "no explicit override" so a
@@ -1351,7 +1352,7 @@ cycle windows with derived cycles/provenance) supersedes the raw-bin
 `VOLATILITY_EXIT_STDDEV` default and the cadence-coupled `*_CYCLES` default
 semantics while keeping every explicit legacy override intact.
 
-**Phase 3 venue consolidation + preset promotion (landed separately):** the
+**Phase 3 venue consolidation + preset promotion (shipped):** the
 42 duplicated venue paper-book keys are parsed through one shared registry
 (`engine/config/sections/venue-paper-shared.ts`) and can be set through
 structured `[venues.raydium]`, `[venues.orca]`, `[venues.dlmm_pro]` tables

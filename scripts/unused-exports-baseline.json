@@ -28,7 +28,6 @@
     "engine/config-toml.ts::flattenLegacyConfigYaml",
     "engine/config-toml.ts::loadLegacyConfigYamlValues",
     "engine/config/hot-reload.ts::applyConfigReload",
-    "engine/config/hot-reload.ts::planConfigReload",
     "engine/config/hot-reload.ts::resolveHotReloadEnv",
     "engine/copy-signal-feed.ts::evaluateHealth",
     "engine/copy-signal-feed.ts::publish",
