@@ -6477,3 +6477,84 @@ test "small predicates malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+test "scoring LP classification and weighted score pins" {
+    assert scoring_kernels.lp_win_class(false, 1_000_000_001, 10_000_000_000_000) == 0
+    assert scoring_kernels.lp_win_class(false, 1_000_000_000, 10_000_000_000_000) == 1
+    assert scoring_kernels.lp_win_class(true, 1_000_000_001, 10_000_000_000_000) == 2
+    assert scoring_kernels.lp_win_class(true, 1_000_000_000, 10_000_000_000_000) == 1
+    assert scoring_kernels.lp_weighted_centi(0, 0, 0, 0, 0) == 0
+    assert scoring_kernels.lp_weighted_centi(10_000, 10_000, 10_000, 10_000, 10_000) == 10_000
+    assert scoring_kernels.lp_weighted_centi(8_325, 8_325, 8_325, 8_325, 8_325) == 8_325
+}
+
+test "scoring coverage guard and evidence level pins" {
+    assert scoring_kernels.lp_coverage_complete(12, 2, 1)
+    assert scoring_kernels.lp_coverage_complete(12, 3, 0)
+    assert !scoring_kernels.lp_coverage_complete(11, 4, 0)
+    assert !scoring_kernels.lp_coverage_complete(0, 0, 0)
+    assert scoring_kernels.lp_evidence_level(4, 10, true) == 2
+    assert scoring_kernels.lp_evidence_level(4, 10, false) == 1
+    assert scoring_kernels.lp_evidence_level(2, 4, false) == 1
+    assert scoring_kernels.lp_evidence_level(1, 4, false) == 0
+}
+
+test "scoring profit-source share boundary pins" {
+    assert scoring_kernels.lp_profit_source(true, 60, 20, 20) == 0
+    assert scoring_kernels.lp_profit_source(true, 59, 21, 20) == 3
+    assert scoring_kernels.lp_profit_source(true, 30, 30, 0) == 3
+    assert scoring_kernels.lp_profit_source(false, 100, 0, 0) == 4
+    assert scoring_kernels.lp_profit_source(true, 1, 1, 8) == 2
+}
+
+test "scoring promotion threshold boundary pins" {
+    assert scoring_kernels.promotion_profit_factor_pass(10, 1_100_000_000, 1_000_000_000, 1_100_000, false)
+    assert !scoring_kernels.promotion_profit_factor_pass(10, 1_099_999_999, 1_000_000_000, 1_100_000, false)
+    assert !scoring_kernels.promotion_profit_factor_pass(0, 1_100_000_000, 1_000_000_000, 1_100_000, false)
+    assert scoring_kernels.promotion_profit_factor_pass(10, 1, 0, 1_100_000, true)
+    assert scoring_kernels.promotion_mean_net_pnl_pass(2, false, 1, 0)
+    assert !scoring_kernels.promotion_mean_net_pnl_pass(2, false, 0, 0)
+    assert !scoring_kernels.promotion_mean_net_pnl_pass(2, true, 5, 0)
+    assert scoring_kernels.promotion_max_drawdown_pass(true, 200_000_000_000, 1_000_000_000_000, 200_000)
+    assert !scoring_kernels.promotion_max_drawdown_pass(true, 200_000_000_001, 1_000_000_000_000, 200_000)
+    assert !scoring_kernels.promotion_max_drawdown_pass(false, 0, 1000, 200_000)
+}
+
+test "scoring System One observed label threshold pins" {
+    let drain_true = Vec.new<scoring_kernels.LabelPoint>()
+    drain_true.push(scoring_kernels.LabelPoint {
+        source: 1, tvl_known: true, tvl_nano: 1_000_000_000_000,
+        volume_known: true, volume_nano: 1_000_000_000_000,
+        fees_known: true, fees_nano: 1_000_000_000,
+    })
+    drain_true.push(scoring_kernels.LabelPoint {
+        source: 1, tvl_known: true, tvl_nano: 400_000_000_000,
+        volume_known: true, volume_nano: 1_000_000_000_000,
+        fees_known: true, fees_nano: 1_000_000_000,
+    })
+    assert scoring_kernels.drain_label(drain_true) == 1
+    let wash_true = Vec.new<scoring_kernels.LabelPoint>()
+    wash_true.push(scoring_kernels.LabelPoint {
+        source: 1, tvl_known: true, tvl_nano: 1_000_000_000_000,
+        volume_known: true, volume_nano: 5_000_000_000_000,
+        fees_known: true, fees_nano: 1_000_000_000,
+    })
+    wash_true.push(scoring_kernels.LabelPoint {
+        source: 1, tvl_known: true, tvl_nano: 1_000_000_000_000,
+        volume_known: true, volume_nano: 1_250_000_000_000,
+        fees_known: true, fees_nano: 1_000_000_000,
+    })
+    assert scoring_kernels.wash_label(wash_true) == 1
+    let spike_true = Vec.new<scoring_kernels.LabelPoint>()
+    spike_true.push(scoring_kernels.LabelPoint {
+        source: 1, tvl_known: true, tvl_nano: 73_000_000_000,
+        volume_known: true, volume_nano: 1_000_000_000_000,
+        fees_known: true, fees_nano: 1_000_000_000,
+    })
+    spike_true.push(scoring_kernels.LabelPoint {
+        source: 1, tvl_known: true, tvl_nano: 73_000_000_000,
+        volume_known: true, volume_nano: 1_000_000_000_000,
+        fees_known: true, fees_nano: 250_000_000,
+    })
+    assert scoring_kernels.spike_label(spike_true) == 1
+}

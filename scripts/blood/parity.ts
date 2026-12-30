@@ -59,6 +59,7 @@ import { launchExit } from "./parity-launch-exit.js";
 import { smallPredicates } from "./parity-small-predicates.js";
 import { rebalanceForce } from "./parity-rebalance-force.js";
 import { configUnits } from "./parity-config-units.js";
+import { scoring } from "./parity-scoring.js";
 import { marketStage } from "./parity-market-stage.js";
 import { policyGuards } from "./parity-policy-guards.js";
 import { runnerGuards } from "./parity-runner-guards.js";
@@ -1760,6 +1761,7 @@ const FAMILIES = [
   trailingTp,
   launchExit,
   smallPredicates,
+  scoring,
 ];
 
 function hasBlood(): boolean {
