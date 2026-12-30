@@ -22,7 +22,7 @@ import {
 import {
   evaluateRiskReplay as evaluateRisk,
   type RiskConfig,
-} from "../ops/backtest/replay/risk.js";
+} from "../scripts/blood/oracle-replay-risk.js";
 import { makePosition } from "./helpers.js";
 
 function expectViolation(run: () => void): InvariantViolationError {

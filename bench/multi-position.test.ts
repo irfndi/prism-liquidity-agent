@@ -11,8 +11,8 @@ import {
   evaluateAgentProposalReplay as evaluateAgentProposal,
   evaluateRiskReplay as evaluateRisk,
   type RiskConfig,
-} from "../ops/backtest/replay/risk.js";
-import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../ops/backtest/replay/wallet-reserve.js";
+} from "../scripts/blood/oracle-replay-risk.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../scripts/blood/oracle-replay-wallet-reserve.js";
 import { executePaper, executeLive, reconcilePositions, program } from "../engine/program.js";
 import { computeSummary, toJsonOutput } from "../cli/portfolio.js";
 import { CAPITAL_TIER_SIZING } from "../engine/config/parse.js";

@@ -16,7 +16,7 @@ import {
   replayPortfolioDrawdownExceeded as portfolioDrawdownExceeded,
   replayUsdToLamports as usdToLamports,
   replayWithinAllocationCap as withinAllocationCap,
-} from "../ops/backtest/replay/wallet-reserve.js";
+} from "../scripts/blood/oracle-replay-wallet-reserve.js";
 import { fitEntrySizeToSolBudget } from "../engine/entry-sol-budget.js";
 import {
   GAS_RESERVE_LAMPORTS,

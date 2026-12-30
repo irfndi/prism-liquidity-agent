@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../ops/backtest/replay/wallet-reserve.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../scripts/blood/oracle-replay-wallet-reserve.js";
 import type { Position } from "../engine/types.js";
 
 function makePos(poolAddress: string, depositedUsd: number): Position {

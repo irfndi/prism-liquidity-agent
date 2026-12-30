@@ -42,7 +42,7 @@ import {
   replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation,
   replayPortfolioDrawdownExceeded as portfolioDrawdownExceeded,
   replayWithinAllocationCap as withinAllocationCap,
-} from "../ops/backtest/replay/wallet-reserve.js";
+} from "../scripts/blood/oracle-replay-wallet-reserve.js";
 import {
   buildSystemOneReport,
   type SystemOneReportVerdictRow,

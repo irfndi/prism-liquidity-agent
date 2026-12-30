@@ -9,10 +9,7 @@
  * (`native/blood/fixtures/capital-exit-cases.json`) and the `capital` parity
  * entry pin this copy against Blood.
  */
-import {
-  stopLossFixedLegs,
-  trailingDrawdownFixedLegs,
-} from "../../engine/capital-exit-guards.js";
+import { stopLossFixedLegs, trailingDrawdownFixedLegs } from "../../engine/capital-exit-guards.js";
 
 const BPS_SCALE = 10_000n;
 

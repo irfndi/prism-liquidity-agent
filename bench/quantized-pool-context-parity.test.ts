@@ -8,7 +8,7 @@
  *   - the recorded live decision agrees with the pure `decidePool` verdict
  *     computed from the same edge-quantized context
  */
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

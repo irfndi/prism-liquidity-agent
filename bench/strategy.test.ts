@@ -1,4 +1,4 @@
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { describe, it, expect } from "vitest";
 import {
   DLMMStrategy,
@@ -9,7 +9,7 @@ import {
   type LaneId,
   volumeAuthFeeRateBandFacts,
 } from "../engine/strategy-service.js";
-import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBand } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import type { PoolState, BinArray } from "../engine/types.js";
 import { hasMeasuredVolume } from "../engine/types.js";
 

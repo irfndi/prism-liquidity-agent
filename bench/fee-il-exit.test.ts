@@ -1,6 +1,6 @@
 /**
  * The fee/IL EXIT floor is ONE rule: the Blood `fee-il` kernel family (primary
- * on live paths; frozen `ops/backtest/replay/fee-il.ts` copy for the synchronous
+ * on live paths; frozen `scripts/blood/oracle-replay-fee-il.ts` copy for the synchronous
  * replay core), and every lane that can fire it must agree with it.
  *
  * Background (architecture review, item 1): the floor used to be written three
@@ -358,7 +358,7 @@ describe("fee/IL EXIT — no lane may restate the floor", () => {
     // the Blood `fee-il` kernel with the frozen copy only as the document.
     expect(
       readFileSync(path.join(ROOT, "ops", "backtest", "replay", "decide-pool.ts"), "utf8"),
-    ).toContain("replayFeeIlExitFires(");
+    ).toContain("kernels.feeIlExitFires(");
     expect(
       readFileSync(path.join(ROOT, "engine", "cycle", "live-exit-evaluation.ts"), "utf8"),
     ).toContain("evaluateLiveFeeIlExit(");

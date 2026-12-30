@@ -16,7 +16,7 @@
 import {
   replayStopLossBreached as stopLossBreached,
   replayTrailingDrawdownBreached as trailingDrawdownBreached,
-} from "../../ops/backtest/replay/capital-exit.js";
+} from "../../scripts/blood/oracle-replay-capital-exit.js";
 
 type Mode = "init" | "stop" | "trail";
 

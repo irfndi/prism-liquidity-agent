@@ -28,7 +28,7 @@ import {
   replayEstimateEntrySolLamports,
   replayPortfolioDrawdownExceeded,
   replayWithinAllocationCap,
-} from "../ops/backtest/replay/wallet-reserve.js";
+} from "../scripts/blood/oracle-replay-wallet-reserve.js";
 
 const SHIM = fileURLToPath(new URL("./fixtures/blood-ta-enter-shim.ts", import.meta.url));
 

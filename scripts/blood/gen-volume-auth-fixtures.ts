@@ -14,7 +14,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DLMMStrategy, volumeAuthFeeRateBandFacts } from "../../engine/strategy-service.js";
-import { replayVolumeAuthFeeBand } from "../../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBand } from "./oracle-replay-ops-market-guards.js";
 import type { PoolState } from "../../engine/types.js";
 import { volumeAuthFloorMilli } from "../../engine/volume-auth-floor.js";
 

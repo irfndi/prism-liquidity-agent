@@ -2,7 +2,7 @@
 //
 // Phase 4 batch 11 made wallet-reserve Blood primary; the retired TS compare
 // helpers are imported from the frozen replay oracle
-// (`ops/backtest/replay/wallet-reserve.ts`) and fixtures come from
+// (`scripts/blood/oracle-replay-wallet-reserve.ts`) and fixtures come from
 // `scripts/blood/gen-wallet-reserve-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
@@ -16,7 +16,7 @@ import {
   replaySizeGateVerdict as sizeGateVerdict,
   replayUsdToLamports as usdToLamports,
   replayWithinAllocationCap as withinAllocationCap,
-} from "../../ops/backtest/replay/wallet-reserve.js";
+} from "./oracle-replay-wallet-reserve.js";
 import { microUsdToUsd, usdToMicroUsd } from "../../engine/fixed-usd.js";
 import type { Position } from "../../engine/types.js";
 

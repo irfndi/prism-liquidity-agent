@@ -1,4 +1,4 @@
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { describe, it, expect } from "vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -6,7 +6,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { BinArray, PoolSnapshot, PoolState } from "../engine/types.js";
 import { DLMMStrategy, volumeAuthFeeRateBandFacts } from "../engine/strategy-service.js";
-import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBand } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import type { BacktestResult } from "../engine/types.js";
 
 function run<T, E, R>(effect: Effect.Effect<T, E, R>, layer: Layer.Layer<R, never, never>): T {

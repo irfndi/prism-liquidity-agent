@@ -14,7 +14,7 @@
  * both to agree. These cases are the review's catch test: today the first one
  * returns a nonzero velocity.
  */
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import { detectDepegAndLiquidityDrain } from "../engine/depeg-liquidity-detector.js";
 import { enrichPoolFromDexscreener } from "../engine/dexscreener-service.js";

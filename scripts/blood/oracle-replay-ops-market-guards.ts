@@ -11,10 +11,7 @@
  * Blood.
  */
 import { isUsEquityMarketOpen } from "../../engine/market-hours.js";
-import {
-  trailingRealizedPnlSumUsd,
-  type ClosedRealizedPnlEntry,
-} from "../../engine/pnl-halt.js";
+import { trailingRealizedPnlSumUsd, type ClosedRealizedPnlEntry } from "../../engine/pnl-halt.js";
 import { volumeAuthFeeRateBandFacts } from "../../engine/strategy-service.js";
 import type { PoolState } from "../../engine/types.js";
 

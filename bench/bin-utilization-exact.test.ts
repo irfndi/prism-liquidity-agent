@@ -5,7 +5,7 @@
  * its skip/fail-closed semantics, and the replay capture override keeps its
  * legacy float fallback.
  */
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import {
   DLMMStrategy,

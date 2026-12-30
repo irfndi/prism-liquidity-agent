@@ -6,11 +6,7 @@
  * `wallet-reserve` families) and evaluates the production `evaluateRisk` with
  * those explicit verdicts. No TypeScript comparison math runs here.
  */
-import {
-  evaluateRisk,
-  stopLossGateTarget,
-  type RiskConfig,
-} from "../../../engine/risk-service.js";
+import { evaluateRisk, stopLossGateTarget, type RiskConfig } from "../../../engine/risk-service.js";
 import type { RiskContext, RiskResult } from "../../../engine/services.js";
 import type { AgentDecision } from "../../../engine/types.js";
 import type { ReplayKernels } from "./replay-kernels.js";

@@ -40,7 +40,7 @@ where one exists.
 
 | # | Value | Source | Current precision | Decision(s) that read it | Kernel | Risk |
 |---|---|---|---|---|---|---|
-| F1 | `feeIlRatio` | computed: `fees24hUsd / estimateDailyIlUsd` (`engine/strategy-service.ts:209-213`, `197-206`) | double over IL from `impermanentLossFraction(priceRatio)` (`:49`, `sqrt`), `cyclesPerDay`, concentration multiplier | **EXIT** `feeIlExitFires` (`feeIlRatio < 0.5`, `engine/cycle/fee-il-live-kernels.ts` / frozen `ops/backtest/replay/fee-il.ts`); **ENTER** `[fee-il-gate]` `feeIlRatio < minFeeIlRatio` (`engine/cycle/live-entry-gates.ts`); candidate gate `feeIlRatio > minFeeIlRatio × 1.5` (`engine/strategy-service.ts`) | Lean `fee_exit_fires` (ratio ×100); Blood `fee-il` family primary (`engine/blood-fee-il-kernels.ts`, quantized projection in `engine/fee-il-model.ts`) | **1 — capital-protection EXIT** |
+| F1 | `feeIlRatio` | computed: `fees24hUsd / estimateDailyIlUsd` (`engine/strategy-service.ts:209-213`, `197-206`) | double over IL from `impermanentLossFraction(priceRatio)` (`:49`, `sqrt`), `cyclesPerDay`, concentration multiplier | **EXIT** `feeIlExitFires` (`feeIlRatio < 0.5`, `engine/cycle/fee-il-live-kernels.ts` / frozen `scripts/blood/oracle-replay-fee-il.ts`); **ENTER** `[fee-il-gate]` `feeIlRatio < minFeeIlRatio` (`engine/cycle/live-entry-gates.ts`); candidate gate `feeIlRatio > minFeeIlRatio × 1.5` (`engine/strategy-service.ts`) | Lean `fee_exit_fires` (ratio ×100); Blood `fee-il` family primary (`engine/blood-fee-il-kernels.ts`, quantized projection in `engine/fee-il-model.ts`) | **1 — capital-protection EXIT** |
 | F2 | `lossPct` (position) | computed `(currentValueUsd − depositedUsd) / depositedUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`stopLossBreached`, 1e-12 USD BigInt) | integer USD 1e-12 + bps | **EXIT** stop-loss `(deposited − current) × 10000 > stopBps × deposited` (`engine/risk-service.ts` calls the guard) | Blood `stop_loss_breached` | **2 — capital-protection EXIT** |
 | F3 | equity drawdown | computed `(highestValueUsd − value) / highestValueUsd` for display; the decision is integer-exact in `engine/capital-exit-guards.ts` (`trailingDrawdownBreached`, 1e-12 USD BigInt); `highestValueUsd` persisted `REAL` is quantized once | integer USD 1e-12 + bps | **EXIT** trailing stop `(highest − value) × 10000 > thresholdBps × highest` (`engine/cycle/live-exit-evaluation.ts` and replay `ops/backtest/replay/evaluate-pool.ts` call the guard) | Blood `trailing_drawdown_breached` | **3 — capital-protection EXIT** |
 | F4 | settlement sale shortfall | computed: `(spotUsd − quotedUsd) / spotUsd` from `atomicUsd` (`engine/autonomous/settlement-execution.ts`, was `:112-125`) | double | **money movement**: guard compares `shortfall > SETTLEMENT_MAX_IMPACT_PCT` and chunks the sale (½, ¼, ⅛ probes) | Lean `settlement_shortfall_bps` / `settlement_shortfall_blocks` | **4 — moves actual money** |
@@ -170,7 +170,7 @@ the float path over committed fixtures. Since Phase 4 batch 18 the Blood kernel
 family (`native/blood/fee_il_kernels.blood`, dispatched from
 `engine/blood-fee-il-kernels.ts`) is the PRIMARY live decision; the retired
 TypeScript oracle lives on as the frozen `scripts/blood/oracle-fee-il.ts` (and
-the synchronous offline replay copy `ops/backtest/replay/fee-il.ts`).
+the synchronous offline replay copy `scripts/blood/oracle-replay-fee-il.ts`).
 
 **Model.** The gate only ever needs the comparison `ratio ? threshold` where
 `ratio = fees24h / (tvl × IL(priceRatio) × cyclesPerDay × concentration)`.

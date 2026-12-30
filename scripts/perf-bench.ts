@@ -4,7 +4,7 @@
 // DB file writes, logger emit. No network. DB/log writes go to a tmp dir.
 process.env.PRISM_DATA_DIR = process.env.PRISM_DATA_DIR ?? "/tmp/prism-perf-bench";
 
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "./blood/oracle-replay-ops-market-guards.js";
 import fs from "fs";
 import os from "os";
 import path from "path";

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   evaluateAgentProposalReplay as evaluateAgentProposal,
   evaluateRiskReplay as evaluateRisk,
-} from "../ops/backtest/replay/risk.js";
+} from "../scripts/blood/oracle-replay-risk.js";
 import type { AgentDecision, AgentProposal, Position } from "../engine/types.js";
 import { defaultAppConfig, asOwner } from "./helpers.js";
 

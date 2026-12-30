@@ -7,7 +7,7 @@
  * Split: A = entry_ts below median, B = at/above median (time-split, no peeking).
  * consultSystemOneJudgments with live fetch; dry-run skips network (state build only).
  */
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { consultSystemOneJudgments } from "../engine/systemone-service.js";
 import { computeBinVolatilityStddev, DLMMStrategy } from "../engine/strategy-service.js";

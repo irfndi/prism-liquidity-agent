@@ -3,7 +3,7 @@ import * as fc from "fast-check";
 import {
   evaluateRiskReplay as evaluateRisk,
   type RiskConfig,
-} from "../ops/backtest/replay/risk.js";
+} from "../scripts/blood/oracle-replay-risk.js";
 import type { AgentDecision, ActionType, Position } from "../engine/types.js";
 
 const NUM_RUNS = 200;

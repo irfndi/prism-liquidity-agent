@@ -23,13 +23,12 @@ import type {
 } from "../../engine/contracts/strategy-and-risk.js";
 import type { RiskContext, RiskResult } from "../../engine/services.js";
 import type { AppConfig } from "../../engine/config-service.js";
-import type {
-  AgentDecision,
-  AgentProposal,
-  ProposalValidationResult,
-} from "../../engine/types.js";
+import type { AgentDecision, AgentProposal, ProposalValidationResult } from "../../engine/types.js";
 import { replayStopLossBreached } from "./oracle-replay-capital-exit.js";
-import { replayHaltBlocksEnter, replayPoolCountBlocksEnter } from "./oracle-replay-ops-market-guards.js";
+import {
+  replayHaltBlocksEnter,
+  replayPoolCountBlocksEnter,
+} from "./oracle-replay-ops-market-guards.js";
 import {
   replayAllocationCapUsd,
   replayAllocationHeadroomUsd,

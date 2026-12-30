@@ -2,7 +2,7 @@
 //
 // The live decision predicate was retired from production in the Phase 4
 // `fee-decay` slice when the family became Blood primary; the synchronous
-// offline replay copy lives in `ops/backtest/replay/fee-decay.ts`. The committed
+// offline replay copy lives in `scripts/blood/oracle-replay-fee-decay.ts`. The committed
 // fixture expected columns and `scripts/blood/oracle-fee-decay.ts` are the
 // frozen contract.
 import type { Diff } from "./parity-types.js";

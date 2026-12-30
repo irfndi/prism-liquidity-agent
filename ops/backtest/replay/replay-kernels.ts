@@ -24,10 +24,7 @@ import {
   volumeAuthFeeRateBandFacts,
   type VolumeAuthFeeRateBandVerdict,
 } from "../../../engine/strategy-service.js";
-import {
-  bloodReplayDecideGuards,
-  type ReplayDecideGuards,
-} from "./decide-guards-blood.js";
+import { bloodReplayDecideGuards, type ReplayDecideGuards } from "./decide-guards-blood.js";
 import {
   replayKernelKey,
   type ReplayKernelRequest,
@@ -93,7 +90,11 @@ export interface ReplayKernels {
   readonly guards: ReplayDecideGuards;
   feeIlExitFires(
     model: FeeIlModelFacts,
-    flags: { readonly feesMeasured: boolean; readonly mature: boolean; readonly binUtilizationKnown: boolean },
+    flags: {
+      readonly feesMeasured: boolean;
+      readonly mature: boolean;
+      readonly binUtilizationKnown: boolean;
+    },
   ): boolean;
   feeIlEnterBlocked(
     model: FeeIlModelFacts,
@@ -120,15 +121,9 @@ export interface ReplayKernels {
     openInPool: number,
     maxPerPool: number,
   ): boolean;
-  volumeAuthFeeBandForPool(
-    pool: PoolState,
-    measured?: boolean,
-  ): VolumeAuthFeeRateBandVerdict;
+  volumeAuthFeeBandForPool(pool: PoolState, measured?: boolean): VolumeAuthFeeRateBandVerdict;
   walletReserveDecisions(input: ReplayWalletReserveInput): ReplayWalletReserveDecisions;
-  statsSourceComparable(
-    current: ReplayStatsProvenance,
-    reference: ReplayStatsProvenance,
-  ): boolean;
+  statsSourceComparable(current: ReplayStatsProvenance, reference: ReplayStatsProvenance): boolean;
 }
 
 function kernelRequest<T>(
@@ -255,9 +250,11 @@ interface FeeDecayRowArgs {
   readonly decayBps: number;
 }
 
-function feeDecayRequest(
-  row: FeeDecayRowArgs,
-): ReplayKernelRequest<{ readonly name: string; readonly peakCents: number; readonly fires: boolean }> {
+function feeDecayRequest(row: FeeDecayRowArgs): ReplayKernelRequest<{
+  readonly name: string;
+  readonly peakCents: number;
+  readonly fires: boolean;
+}> {
   const args: JsonValue = {
     cases: [
       {
@@ -322,9 +319,11 @@ interface CapitalRowArgs {
   readonly fallbackTrailing: boolean;
 }
 
-function capitalRequest(
-  row: CapitalRowArgs,
-): ReplayKernelRequest<{ readonly name: string; readonly stop_fires: boolean; readonly trailing_fires: boolean }> {
+function capitalRequest(row: CapitalRowArgs): ReplayKernelRequest<{
+  readonly name: string;
+  readonly stop_fires: boolean;
+  readonly trailing_fires: boolean;
+}> {
   const args: JsonValue = {
     cases: [
       {
@@ -734,7 +733,9 @@ export function bloodReplayKernels(resolver: ReplayKernelResolver): ReplayKernel
           },
         ],
       };
-      return resolver.resolve(kernelRequest("ta-profit-floor", args, taProfitFloorSchema, () => false));
+      return resolver.resolve(
+        kernelRequest("ta-profit-floor", args, taProfitFloorSchema, () => false),
+      );
     },
     haltBlocksEnter(isEnter, halted) {
       const args: JsonValue = {
@@ -775,9 +776,7 @@ export function bloodReplayKernels(resolver: ReplayKernelResolver): ReplayKernel
         kernelRequest("ops-market-guards", args, opsRowSchema, () => []),
       );
       const row = rows.find((entry) => entry.family === "pool_count_blocks_enter");
-      return row !== undefined && row.family === "pool_count_blocks_enter"
-        ? row.blocks
-        : isEnter;
+      return row !== undefined && row.family === "pool_count_blocks_enter" ? row.blocks : isEnter;
     },
     volumeAuthFeeBandForPool(pool, measured = pool.statsSource === "datapi") {
       const facts = volumeAuthFeeRateBandFacts(pool);
@@ -867,7 +866,12 @@ export function bloodReplayKernels(resolver: ReplayKernelResolver): ReplayKernel
         ],
       };
       const rows = resolver.resolve(
-        kernelRequest<WalletReserveOutputRow[]>("wallet-reserve", args, walletReserveRowsSchema, () => []),
+        kernelRequest<WalletReserveOutputRow[]>(
+          "wallet-reserve",
+          args,
+          walletReserveRowsSchema,
+          () => [],
+        ),
       );
       const drawdownRow = rows.find((row) => row.name === "risk-drawdown");
       const sizeRow = rows.find((row) => row.name === "risk-size");
