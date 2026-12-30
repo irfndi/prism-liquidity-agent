@@ -32,6 +32,8 @@ import {
   type QuantizedPositionFacts,
 } from "./quantized-pool-context.js";
 import { microUsdToUsd } from "../fixed-usd.js";
+import { entryDepositModeFromLegs } from "../entry-range-guard.js";
+import { evaluateHotWindowSolBidExit } from "../hot-window-sol-bid.js";
 import type { BinArray, PoolMetrics, PoolState, SignalWeights } from "../types.js";
 
 export const CONFIDENCE_EXIT_CRITICAL_PPM = 1_000_000;
@@ -531,8 +533,57 @@ export function evaluateTrailingStopExit(
 
 export interface HotWindowExitVerdict {
   readonly fires: boolean;
-  readonly tag: "hot-window:halt" | "hot-window:oor" | "hot-window:timebox" | null;
+  readonly tag:
+    | "hot-window:halt"
+    | "hot-window:oor"
+    | "hot-window:runaway"
+    | "hot-window:timebox"
+    | null;
   readonly reasoning: string | null;
+}
+
+/**
+ * Below-market single-sided-SOL bid exit verdict over the quantized facts
+ * (halt ordering handled by the caller). Mirrors the live hot-window lane:
+ * a bid opens above its own range, so the generic out-of-range rule would
+ * close it before price reaches it; the geometric verdict instead holds an
+ * unfilled resting bid above the band (unless a configured runaway reset
+ * fires), stops a blown-through lower edge when `exitOnBelowRange`, and
+ * exits a filled-and-recovered bag above the band.
+ */
+function hotWindowSolBidVerdict(
+  context: QuantizedPoolContext,
+  solBid: NonNullable<NonNullable<QuantizedPoolContext["policy"]["hotWindow"]>["solBid"]>,
+): "oor" | "runaway" | null {
+  const { position, pool } = context;
+  if (position === null) return null;
+  const lowerBinId = position.lowerBinId;
+  const upperBinId = position.upperBinId;
+  const activeBinId = pool.activeBinId;
+  if (lowerBinId === null || upperBinId === null || activeBinId === null) return null;
+  const oorSide =
+    activeBinId > upperBinId ? "above" : activeBinId < lowerBinId ? "below" : undefined;
+  return evaluateHotWindowSolBidExit({
+    activeBinId,
+    lowerBinId,
+    upperBinId,
+    filled: position.solBidFilled || position.cumulativeFeesMicro > 0n,
+    binStep: pool.binStep ?? undefined,
+    entryActiveBinId: position.entryActiveBinId,
+    runawayPct: bpsToFraction(solBid.runawayPctBps) ?? undefined,
+    exitOnBelowRange: solBid.exitOnBelowRange,
+    oorSide,
+  });
+}
+
+/** True when the position legs prove a forced single-sided-Y deposit. */
+function isSingleSidedYPosition(position: QuantizedPositionFacts): boolean {
+  return (
+    entryDepositModeFromLegs(
+      usdOrNull(position.entryAmountXMicro),
+      usdOrNull(position.entryAmountYMicro),
+    ) === "single-sided-y"
+  );
 }
 
 /** Hot-window EXIT overlay over the quantized context (halt > oor > timebox,
@@ -547,9 +598,20 @@ export function evaluateHotWindowExitVerdict(context: QuantizedPoolContext): Hot
   }
   const ageMs = position.ageMs ?? Number.NaN;
   const holdMaxMs = hot.holdMaxMs ?? Number.NaN;
-  let reason: "halt" | "oor" | "timebox";
+  const solBid =
+    hot.solBid !== null && isSingleSidedYPosition(position)
+      ? hotWindowSolBidVerdict(context, hot.solBid)
+      : undefined;
+  let reason: "halt" | "oor" | "runaway" | "timebox";
   if (hot.halted) reason = "halt";
-  else if (position.outOfRange) reason = "oor";
+  else if (solBid !== undefined) {
+    if (solBid === null) {
+      if (!Number.isFinite(ageMs) || ageMs >= holdMaxMs) reason = "timebox";
+      else return { fires: false, tag: null, reasoning: null };
+    } else {
+      reason = solBid;
+    }
+  } else if (position.outOfRange) reason = "oor";
   else if (!Number.isFinite(ageMs) || ageMs >= holdMaxMs) reason = "timebox";
   else return { fires: false, tag: null, reasoning: null };
   const tag = `hot-window:${reason}` as const;

@@ -75,7 +75,11 @@ export interface EntryExecution {
 }
 
 /** W3-FIDELITY entry overhead: shared model by default; legacy flags override. */
-export function resolveEntryExecution(cfg: BacktestConfig, notionalUsd: number): EntryExecution {
+export function resolveEntryExecution(
+  cfg: BacktestConfig,
+  notionalUsd: number,
+  singleSidedDeposit = false,
+): EntryExecution {
   if (entryCostIsLegacy(cfg)) {
     const split = splitLegacyCost(cfg, notionalUsd, cfg.entryCostBps, true);
     return {
@@ -92,6 +96,7 @@ export function resolveEntryExecution(cfg: BacktestConfig, notionalUsd: number):
     priorityFeeUsd: cfg.paperPriorityFeeUsd ?? DEFAULT_PAPER_PRIORITY_FEE_USD,
     rentLockLamports: cfg.paperRentLockLamports ?? DEFAULT_PAPER_RENT_LOCK_LAMPORTS,
     solPriceUsd: cfg.solPriceUsd ?? DEFAULT_SOL_PRICE_USD,
+    swapRequired: !singleSidedDeposit,
   });
   const split: CostSplit = {
     total: model.nonRefundableUsd,
@@ -121,6 +126,7 @@ export interface ExitExecution {
  * harvest + conditional fee conversion; explicit bps/fixed flags keep the
  * legacy sweep override.
  */
+// oxlint-disable-next-line complexity -- exit cost composition with optional held-leg override.
 export function resolveExitExecution(
   cfg: BacktestConfig,
   args: {
@@ -129,6 +135,8 @@ export function resolveExitExecution(
     readonly tickTimestampMs: number;
     readonly entryTimestampMs: number;
     readonly pool: HistoryTick["pool"];
+    /** Actual held non-major leg USD when the caller models the exit shape. */
+    readonly nonMajorLegValueUsd?: number | undefined;
   },
 ): ExitExecution {
   if (exitCostIsLegacy(cfg)) {
@@ -147,11 +155,13 @@ export function resolveExitExecution(
       ? Math.max(0, (args.tickTimestampMs - args.entryTimestampMs) / 86_400_000)
       : 0;
   const pool = args.pool;
-  const nonMajorLegUsd = resolveNonMajorLegValueUsd({
-    positionValueUsd: args.exitNotionalUsd,
-    tokenXSymbol: pool.tokenXSymbol,
-    tokenYSymbol: pool.tokenYSymbol,
-  });
+  const nonMajorLegUsd =
+    args.nonMajorLegValueUsd ??
+    resolveNonMajorLegValueUsd({
+      positionValueUsd: args.exitNotionalUsd,
+      tokenXSymbol: pool.tokenXSymbol,
+      tokenYSymbol: pool.tokenYSymbol,
+    });
   const txCostUsd = cfg.paperTxCostUsd ?? DEFAULT_PAPER_TX_COST_USD;
   const exitModel = modelExitSettlementShortfall({
     positionValueUsd: args.exitNotionalUsd,

@@ -205,6 +205,18 @@ export interface BacktestConfig {
   hotWindowMaxTripsPerDay?: number | undefined;
   hotWindowDailyLossHaltUsd?: number | undefined;
   hotWindowMaxOpen?: number | undefined;
+  /**
+   * Hot-window single-sided SOL below-market bid (opt-in live lane, modeled
+   * in replay): geometry via the StrategyLane `sizeAndRange` dispatch
+   * (`resolveHotWindowSolBidBand`) and the geometric halt > oor/runaway >
+   * timebox exit verdict. Absent/false = the lane's symmetric two-sided
+   * entry, byte-identical to the pre-lane replay.
+   */
+  hotWindowSingleSidedSolEnabled?: boolean | undefined;
+  hotWindowSolBidDepthPct?: number | undefined;
+  hotWindowSolBidTopOffsetPct?: number | undefined;
+  hotWindowSolBidRunawayPct?: number | undefined;
+  hotWindowSolBidExitOnBelowRange?: boolean | undefined;
   /** W3-FIDELITY: execution-reality model knobs (shared with paper trading). */
   paperSwapCostPct?: number | undefined;
   paperTxCostUsd?: number | undefined;

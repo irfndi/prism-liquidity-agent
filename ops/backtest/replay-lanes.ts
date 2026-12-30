@@ -1,11 +1,12 @@
 /**
  * Replay lane-scope guard.
  *
- * The replay driver models the normal lane plus the opt-in hot-window lane
- * only. Loading live AppConfig defaults (B4) must not silently ignore an
- * opt-in lane the operator enabled: detect those flags and surface an
- * actionable refusal (replay) or warning (synthetic) instead of emitting a
- * misleading comparison against a lane the driver never runs.
+ * The replay driver models the normal lane plus the opt-in hot-window lanes
+ * (including the single-sided SOL bid geometry/exit verdict wired through the
+ * `StrategyLane` dispatch). Loading live AppConfig defaults (B4) must not
+ * silently ignore an opt-in lane the operator enabled: detect those flags and
+ * surface an actionable refusal (replay) or warning (synthetic) instead of
+ * emitting a misleading comparison against a lane the driver never runs.
  */
 import type { AppConfig } from "../../engine/config-service.js";
 
@@ -19,33 +20,69 @@ export interface UnmodeledReplayLane {
     | "bonusStageEnabled"
     | "tpRearmEnabled"
     | "marketScanRotationEnabled"
-    | "normalLaneRotationEnabled"
-    | "hotWindowSingleSidedSolEnabled";
+    | "normalLaneRotationEnabled";
   readonly label: string;
+  /** Why the replay driver still cannot evaluate this lane offline. */
+  readonly reason: string;
 }
 
-/** Every live opt-in lane the replay/backtest driver does not model. */
+/** Every live opt-in lane the replay/backtest driver does not model yet. */
 export const UNMODELED_REPLAY_LANES: ReadonlyArray<UnmodeledReplayLane> = [
-  { envVar: "FALLEN_ANGEL_ENABLED", field: "fallenAngelEnabled", label: "fallen-angel" },
-  { envVar: "SUPPORT_RANGE_ENABLED", field: "supportRangeEnabled", label: "support-range" },
-  { envVar: "SOL_BID_RESEARCH_ENABLED", field: "solBidResearchEnabled", label: "sol-bid" },
   {
-    envVar: "HOT_WINDOW_SINGLE_SIDED_SOL_ENABLED",
-    field: "hotWindowSingleSidedSolEnabled",
-    label: "hot-window-sol-bid",
+    envVar: "FALLEN_ANGEL_ENABLED",
+    field: "fallenAngelEnabled",
+    label: "fallen-angel",
+    reason:
+      "needs external discovery signals (GeckoTerminal OHLCV drawdown/volatility + RugCheck report) absent from snapshots, plus the FA entry ladder/invalidation lifecycle",
   },
-  { envVar: "BIDASK_FLIP_ENABLED", field: "bidaskFlipEnabled", label: "bidask-flip" },
-  { envVar: "BONUS_STAGE_ENABLED", field: "bonusStageEnabled", label: "bonus-stage" },
-  { envVar: "TP_REARM_ENABLED", field: "tpRearmEnabled", label: "tp-rearm" },
+  {
+    envVar: "SUPPORT_RANGE_ENABLED",
+    field: "supportRangeEnabled",
+    label: "support-range",
+    reason:
+      "reads external daily/hourly TA support levels and persisted per-position support-range metadata absent from snapshots",
+  },
+  {
+    envVar: "SOL_BID_RESEARCH_ENABLED",
+    field: "solBidResearchEnabled",
+    label: "sol-bid",
+    reason:
+      "paper-only deep-bid research lane needs the paper fill/reprice clock and Jupiter exit evidence in the paper ledger, which snapshots do not carry",
+  },
+  {
+    envVar: "BIDASK_FLIP_ENABLED",
+    field: "bidaskFlipEnabled",
+    label: "bidask-flip",
+    reason:
+      'only acts on bid-ask entry-shape positions (entryDistribution="bidask"); replay models symmetric spot entries only',
+  },
+  {
+    envVar: "BONUS_STAGE_ENABLED",
+    field: "bonusStageEnabled",
+    label: "bonus-stage",
+    reason:
+      "reads external daily/intraday TA support context and persisted bonus-stage metadata absent from snapshots",
+  },
+  {
+    envVar: "TP_REARM_ENABLED",
+    field: "tpRearmEnabled",
+    label: "tp-rearm",
+    reason:
+      "replay models no `[tp-target]` take-profit exit and re-arm needs the persisted cooldown / realized-PnL close rows",
+  },
   {
     envVar: "MARKET_SCAN_ROTATION_ENABLED",
     field: "marketScanRotationEnabled",
     label: "market-scan-rotation",
+    reason:
+      "rotation compares NET APR across held positions portfolio-wide and force-exits the lowest; the replay driver is single-pool and portfolio-free",
   },
   {
     envVar: "NORMAL_LANE_ROTATION_ENABLED",
     field: "normalLaneRotationEnabled",
     label: "normal-lane-rotation",
+    reason:
+      "rotation compares NET APR across held positions portfolio-wide and force-exits the lowest; the replay driver is single-pool and portfolio-free",
   },
 ];
 

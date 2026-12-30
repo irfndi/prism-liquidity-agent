@@ -1182,6 +1182,109 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
   });
 
+  describe("hot-window single-sided SOL bid (StrategyLane replay dispatch)", () => {
+    const SOL_MINT = "So11111111111111111111111111111111111111112";
+    // binStep 100 / depth 10% => feasible below-market band (~10 bins), upper
+    // edge active - 2 bins. Flat TVL $2k keeps the pool inside the hot depth
+    // band and below the normal TVL pre-filter.
+    const solBidTicks = (binAt: (k: number) => number) =>
+      snapshotsToTicks(
+        Array.from({ length: 4 }, (_v, k) => {
+          const binId = binAt(k);
+          const snap = makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            activeBinId: binId,
+            binStep: 100,
+            tvlUsd: 2_000,
+            fees24hUsd: 40,
+            volume24hUsd: 4_000,
+            tokenXMint: "11111111111111111111111111111111",
+            tokenYMint: SOL_MINT,
+            binArray: makeBinArray(binId),
+          });
+          snap.feeTvlRatio1h = 2.0;
+          return snap;
+        }),
+      );
+    const solBidConfig: BacktestConfig = {
+      ...BASE_CONFIG,
+      minHoldTicks: 1,
+      hotWindowEnabled: true,
+      hotWindowHoldMaxMs: 1_800_000,
+      hotWindowSingleSidedSolEnabled: true,
+      hotWindowSolBidDepthPct: 0.1,
+    };
+
+    it("holds an unfilled below-market bid resting above the band instead of oor-exiting", () => {
+      const ticks = solBidTicks((k) => (k < 2 ? 5000 : 5020));
+      const solBid = runBacktestFromTicks(ticks, solBidConfig);
+      expect(solBid.admitted ?? 0).toBeGreaterThan(0);
+      expect(solBid.exitsByReason?.["hot-window:timebox"] ?? 0).toBeGreaterThan(0);
+      expect(solBid.exitsByReason?.["hot-window:oor"] ?? 0).toBe(0);
+      // The symmetric default entry exits on the same OOR read.
+      const symmetric = runBacktestFromTicks(ticks, {
+        ...solBidConfig,
+        hotWindowSingleSidedSolEnabled: false,
+      });
+      expect(symmetric.exitsByReason?.["hot-window:oor"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
+    it("stops a bid blown through its lower edge by default", () => {
+      const ticks = solBidTicks((k) => (k < 2 ? 5000 : 4900));
+      const result = runBacktestFromTicks(ticks, solBidConfig);
+      expect(result.exitsByReason?.["hot-window:oor"] ?? 0).toBeGreaterThan(0);
+      expect(result.exitsByReason?.["hot-window:timebox"] ?? 0).toBe(0);
+    }, 15_000);
+
+    it("exits a filled bid recovered above the band", () => {
+      const ticks = snapshotsToTicks(
+        Array.from({ length: 4 }, (_v, k) => {
+          const binId = k < 2 ? 5000 : k === 2 ? 4995 : 5020;
+          const snap = makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            activeBinId: binId,
+            binStep: 100,
+            tvlUsd: 2_000,
+            fees24hUsd: 40,
+            volume24hUsd: 4_000,
+            tokenXMint: "11111111111111111111111111111111",
+            tokenYMint: SOL_MINT,
+            binArray: makeBinArray(binId),
+          });
+          snap.feeTvlRatio1h = 2.0;
+          return snap;
+        }),
+      );
+      const result = runBacktestFromTicks(ticks, {
+        ...solBidConfig,
+        hotWindowHoldMaxMs: 3_600_000,
+      });
+      expect(result.exitsByReason?.["hot-window:oor"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
+    it("refuses a non-SOL quote leg with the tagged [hot-window-sol-bid] skip", () => {
+      const ticks = snapshotsToTicks(
+        Array.from({ length: 4 }, (_v, k) => {
+          const snap = makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            activeBinId: 5000,
+            binStep: 100,
+            tvlUsd: 2_000,
+            fees24hUsd: 40,
+            volume24hUsd: 4_000,
+            tokenYMint: "11111111111111111111111111111111",
+            binArray: makeBinArray(5000),
+          });
+          snap.feeTvlRatio1h = 2.0;
+          return snap;
+        }),
+      );
+      const result = runBacktestFromTicks(ticks, solBidConfig);
+      expect(result.admitted ?? 0).toBe(0);
+      expect(result.rejectionsByReason?.["[hot-window-sol-bid]"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+  });
+
   describe("evolved-threshold inputs (AX-P replay parity)", () => {
     // Flat 6-tick strip (span <1h keeps the binStep-proxy IL): fees $4/day
     // at TVL $100k → feeIl ≈1.6 — above the evolved candidate floor

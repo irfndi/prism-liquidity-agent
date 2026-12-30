@@ -41,6 +41,28 @@ export function resolveReplayHotWindowConfig(cfg: BacktestConfig): HotWindowConf
   };
 }
 
+/** Replay input for the opt-in hot-window single-sided SOL bid lane. */
+export interface ReplayHotWindowSolBidConfig {
+  readonly enabled: boolean;
+  readonly depthPct?: number | undefined;
+  readonly topOffsetPct?: number | undefined;
+  readonly runawayPct?: number | undefined;
+  readonly exitOnBelowRange?: boolean | undefined;
+}
+
+/** Resolve the SOL bid knobs from replay config (enabled only when set). */
+export function resolveReplayHotWindowSolBidConfig(
+  cfg: BacktestConfig,
+): ReplayHotWindowSolBidConfig {
+  return {
+    enabled: cfg.hotWindowSingleSidedSolEnabled === true,
+    depthPct: cfg.hotWindowSolBidDepthPct,
+    topOffsetPct: cfg.hotWindowSolBidTopOffsetPct,
+    runawayPct: cfg.hotWindowSolBidRunawayPct,
+    exitOnBelowRange: cfg.hotWindowSolBidExitOnBelowRange,
+  };
+}
+
 /**
  * Load evolved thresholds from a replay DB's metadata (AX-P), clamped into
  * the live evolution bands exactly like live loadEvolvedThresholds (a
@@ -140,6 +162,11 @@ export function backtestDefaultsFromAppConfig(app: AppConfig): Partial<BacktestC
     ["paperUseLiveSolPrice", app.paperUseLiveSolPrice],
     ["maxExitImpactPct", app.settlementMaxImpactPct],
     ["solPriceUsd", app.solPriceUsd],
+    ["hotWindowSingleSidedSolEnabled", app.hotWindowSingleSidedSolEnabled],
+    ["hotWindowSolBidDepthPct", app.hotWindowSolBidDepthPct],
+    ["hotWindowSolBidTopOffsetPct", app.hotWindowSolBidTopOffsetPct],
+    ["hotWindowSolBidRunawayPct", app.hotWindowSolBidRunawayPct],
+    ["hotWindowSolBidExitOnBelowRange", app.hotWindowSolBidExitOnBelowRange],
   ]);
 }
 
