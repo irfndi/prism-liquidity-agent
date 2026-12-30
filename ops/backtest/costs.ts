@@ -126,6 +126,7 @@ export interface ExitExecution {
  * harvest + conditional fee conversion; explicit bps/fixed flags keep the
  * legacy sweep override.
  */
+// oxlint-disable-next-line complexity -- exit cost composition with optional held-leg override.
 export function resolveExitExecution(
   cfg: BacktestConfig,
   args: {

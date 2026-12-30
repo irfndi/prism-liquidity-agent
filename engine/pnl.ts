@@ -1034,6 +1034,12 @@ export function clmmPositionValue(args: {
   return { lpValueUsd: components.lpValueUsd, hodlValueUsd: components.hodlValueUsd };
 }
 
+/** Current USD composition of a CLMM position's two legs. */
+export interface ClmmPositionLegsUsd {
+  readonly xLegUsd: number;
+  readonly yLegUsd: number;
+}
+
 /** Current USD composition of a CLMM position's two legs (same model as
  *  `clmmPositionValue`), used by offline replay settlement to bill the
  *  non-major leg the position actually holds. */
@@ -1047,7 +1053,7 @@ export function clmmPositionLegsUsd(args: {
   binStep: number;
   entryAmountXUsd?: number | null | undefined;
   entryAmountYUsd?: number | null | undefined;
-}): { readonly xLegUsd: number; readonly yLegUsd: number } {
+}): ClmmPositionLegsUsd {
   const components = clmmPositionComponents(args);
   return { xLegUsd: components.xLegQuote, yLegUsd: components.yLegQuote };
 }
