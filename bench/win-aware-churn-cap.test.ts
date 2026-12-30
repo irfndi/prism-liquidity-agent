@@ -15,12 +15,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import { resolveEffectiveDailyChurnCap } from "../engine/churn-guard.js";
-import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
+import {
+  clearConfigWarnings,
+  configWarnings,
+  ConfigLive,
+  ConfigService,
+  type AppConfig,
+} from "../engine/config-service.js";
 import { KNOWN_CONFIG_KEYS } from "../engine/config/fields.js";
 import { RESEARCH_FLAG_REGISTRY } from "../engine/config/research-registry.js";
 import { DbLive } from "../engine/db-service.js";
 import { program } from "../engine/program.js";
-import { AuditService, DbService, type AuditApi } from "../engine/services.js";
+import { AuditService, DbService, type AuditApi, type DbApi } from "../engine/services.js";
 import {
   asOwner,
   makeAdapter,
@@ -29,6 +35,7 @@ import {
   makePosition,
   makeTestLayer,
   runProgramCycle,
+  type RecordedMemory,
 } from "./helpers.js";
 
 const POOL = "PoolWinAwareChurn111111111111111111111111111";
@@ -47,6 +54,20 @@ describe("resolveEffectiveDailyChurnCap", () => {
   it("returns the base cap when winCap <= baseCap", () => {
     expect(resolveEffectiveDailyChurnCap({ baseCap: 2, winCap: 2, latestClose: winClose })).toBe(2);
     expect(resolveEffectiveDailyChurnCap({ baseCap: 4, winCap: 1, latestClose: winClose })).toBe(4);
+  });
+
+  it("rejects a non-finite winCap (Infinity / NaN) fail-closed to baseCap", () => {
+    for (const winCap of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      expect(resolveEffectiveDailyChurnCap({ baseCap: 2, winCap, latestClose: winClose })).toBe(2);
+    }
+  });
+
+  it("accepts a missing/undefined latestClose or realizedPnlUsd as fail-closed", () => {
+    expect(resolveEffectiveDailyChurnCap({ baseCap: 2, winCap: 4, latestClose: undefined })).toBe(
+      2,
+    );
+    expect(resolveEffectiveDailyChurnCap({ baseCap: 2, winCap: 4, latestClose: null })).toBe(2);
+    expect(resolveEffectiveDailyChurnCap({ baseCap: 2, winCap: 4, latestClose: {} })).toBe(2);
   });
 
   it("keeps a disabled base cap disabled (never activates a cap via winCap)", () => {
@@ -216,6 +237,80 @@ describe("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY config", () => {
     vi.stubEnv("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY", "-3");
     expect((await loadConfig()).churnWinMaxEntriesPerPoolPerDay).toBe(0);
   });
+
+  it("warns at load when 0 < winCap <= baseCap (inert) and stays at baseCap", async () => {
+    vi.stubEnv("CHURN_MAX_ENTRIES_PER_POOL_PER_DAY", "2");
+    vi.stubEnv("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY", "2");
+    clearConfigWarnings();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const cfg = await loadConfig();
+      expect(cfg.churnMaxEntriesPerPoolPerDay).toBe(2);
+      expect(cfg.churnWinMaxEntriesPerPoolPerDay).toBe(2);
+      const warning = configWarnings.find(
+        (entry) => entry.name === "CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY",
+      );
+      expect(warning).toBeDefined();
+      expect(warning!.applied).toContain("inert");
+      const logged = warnSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+      expect(logged).toContain("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY");
+      expect(logged).toContain("inert");
+      expect(
+        resolveEffectiveDailyChurnCap({
+          baseCap: cfg.churnMaxEntriesPerPoolPerDay,
+          winCap: cfg.churnWinMaxEntriesPerPoolPerDay ?? 0,
+          latestClose: { realizedPnlUsd: 5 },
+        }),
+      ).toBe(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("warns at load when the base cap is disabled (0) but a win ceiling is set", async () => {
+    vi.stubEnv("CHURN_MAX_ENTRIES_PER_POOL_PER_DAY", "0");
+    vi.stubEnv("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY", "4");
+    clearConfigWarnings();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const cfg = await loadConfig();
+      expect(cfg.churnMaxEntriesPerPoolPerDay).toBe(0);
+      expect(cfg.churnWinMaxEntriesPerPoolPerDay).toBe(4);
+      const warning = configWarnings.find(
+        (entry) => entry.name === "CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY",
+      );
+      expect(warning).toBeDefined();
+      expect(warning!.applied).toContain("inert");
+      const logged = warnSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+      expect(logged).toContain("CHURN_MAX_ENTRIES_PER_POOL_PER_DAY <= 0 disables the churn gate");
+      expect(
+        resolveEffectiveDailyChurnCap({
+          baseCap: cfg.churnMaxEntriesPerPoolPerDay,
+          winCap: cfg.churnWinMaxEntriesPerPoolPerDay ?? 0,
+          latestClose: { realizedPnlUsd: 5 },
+        }),
+      ).toBe(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("stays silent when the win ceiling is active (0 < baseCap < winCap)", async () => {
+    vi.stubEnv("CHURN_MAX_ENTRIES_PER_POOL_PER_DAY", "2");
+    vi.stubEnv("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY", "4");
+    clearConfigWarnings();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await loadConfig();
+      expect(
+        configWarnings.some((entry) => entry.name === "CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY"),
+      ).toBe(false);
+      const logged = warnSpy.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+      expect(logged).not.toContain("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY is inert");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
 
 // ─── E2E live gate wiring ────────────────────────────────────────────────────
@@ -224,13 +319,21 @@ type SeedClose = {
   readonly id: string;
   readonly realizedPnlUsd: number | null;
   readonly closedAtOffsetMs: number;
+  /** Seed a paper-exit row (`closedAt: null`, `paperExitedAt` set). */
+  readonly paperExit?: boolean;
+};
+
+type RunOneCycleOptions = {
+  readonly wrapDb?: NonNullable<Parameters<typeof makeTestLayer>[0]["wrapDb"]>;
+  readonly memoryRecorded?: RecordedMemory[];
 };
 
 async function runOneCycle(
   configOverrides: Partial<AppConfig>,
   seedCloses: ReadonlyArray<SeedClose>,
+  options: RunOneCycleOptions = {},
 ) {
-  const layer = makeTestLayer({
+  const layerOptions: Parameters<typeof makeTestLayer>[0] = {
     adapter: makeAdapter({
       [POOL]: makePool({
         address: POOL,
@@ -255,13 +358,31 @@ async function runOneCycle(
       maxPositionsPerPool: 2,
       ...configOverrides,
     },
-  });
+  };
+  if (options.memoryRecorded !== undefined) {
+    layerOptions.memoryRecorded = options.memoryRecorded;
+  }
+  if (options.wrapDb !== undefined) {
+    layerOptions.wrapDb = options.wrapDb;
+  }
+  const layer = makeTestLayer(layerOptions);
   const now = Date.now();
   const test = Effect.gen(function* () {
     const db = yield* DbService;
     for (const row of seedCloses) {
       const closedAt = now + row.closedAtOffsetMs;
-      yield* db.savePosition(closedRow(row.id, row.realizedPnlUsd, closedAt, closedAt - 1_000));
+      const position = row.paperExit
+        ? makePosition({
+            positionId: row.id,
+            poolAddress: POOL,
+            positionPubKey: null,
+            timestamp: closedAt - 1_000,
+            closedAt: null,
+            paperExitedAt: closedAt,
+            realizedPnlUsd: row.realizedPnlUsd,
+          })
+        : closedRow(row.id, row.realizedPnlUsd, closedAt, closedAt - 1_000);
+      yield* db.savePosition(position);
     }
     yield* runProgramCycle(program);
     const audit = yield* AuditService;
@@ -272,6 +393,19 @@ async function runOneCycle(
       Effect.provide(test, layer),
     ),
   );
+}
+
+/** Drop the projected closed-PnL read so the gate takes its getClosedPositions fallback. */
+function withoutProjectedClosedPnl(_base: DbApi): Partial<DbApi> {
+  // makeTestLayer spreads `{ ...base, ...wrapDb(base) }`: an own enumerable
+  // `undefined` value in the override object shadows the base method.
+  const override: Partial<DbApi> = {};
+  Object.defineProperty(override, "getClosedPnlObservations", {
+    value: undefined,
+    enumerable: true,
+    configurable: true,
+  });
+  return override;
 }
 
 function churnRows(decisions: ReadonlyArray<AuditDecisionRow>): AuditDecisionRow[] {
@@ -293,16 +427,226 @@ describe("win-aware churn cap (E2E gate)", () => {
     { id: "win-2", realizedPnlUsd: 2, closedAtOffsetMs: -60_000 },
   ];
 
-  it("default win cap 0 keeps blocking at the base cap (legacy behavior)", async () => {
-    const decisions = await runOneCycle({ churnMaxEntriesPerPoolPerDay: 2 }, twoWinningCloses);
+  it("default win cap 0 keeps the exact legacy log/audit/memory strings at the base cap", async () => {
+    const logs: string[] = [];
+    const infoSpy = vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(" "));
+    });
+    const memory: RecordedMemory[] = [];
+    try {
+      const decisions = await runOneCycle({ churnMaxEntriesPerPoolPerDay: 2 }, twoWinningCloses, {
+        memoryRecorded: memory,
+      });
+      const rows = churnRows(decisions);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.reasoning).toBe("[churn-guard] 2 entries today >= cap 2 — re-entry rationed");
+      expect(rows[0]!.reasoning).not.toContain("(base cap");
+      expect(rows[0]!.riskResult.reason).toBe("[churn-guard] daily cap 2");
+      expect(rows[0]!.riskResult.approved).toBe(false);
+      const skipLine = logs.find((line) => line.includes("[churn-guard] Skipping ENTER"));
+      expect(skipLine).toBeDefined();
+      expect(skipLine).toContain(`${POOL} — 2 entries today >= cap 2`);
+      expect(skipLine).not.toContain("(base cap");
+      const churnMemory = memory.find((entry) =>
+        entry.content.includes("Churn guard blocked ENTER"),
+      );
+      expect(churnMemory?.content).toBe(
+        `Churn guard blocked ENTER on ${POOL}: 2 entries today >= daily cap 2`,
+      );
+      expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+    } finally {
+      infoSpy.mockRestore();
+    }
+  }, 15_000);
+
+  it("default-off performs zero extra closed-position lookups from the churn gate", async () => {
+    let projectedCalls = 0;
+    let closedPositionsCalls = 0;
+    const decisions = await runOneCycle(
+      { churnMaxEntriesPerPoolPerDay: 2, churnWinMaxEntriesPerPoolPerDay: 0 },
+      twoWinningCloses,
+      {
+        wrapDb: (base) => ({
+          getClosedPnlObservations: (query) => {
+            projectedCalls += 1;
+            return base.getClosedPnlObservations === undefined
+              ? Effect.succeed([])
+              : base.getClosedPnlObservations(query);
+          },
+          getClosedPositions: () => {
+            closedPositionsCalls += 1;
+            return base.getClosedPositions();
+          },
+        }),
+      },
+    );
+    expect(projectedCalls).toBe(0);
+    expect(closedPositionsCalls).toBe(0);
+    expect(churnRows(decisions)).toHaveLength(1);
+  }, 15_000);
+
+  it("does not emit the win-bonus allow line when today's count is below the base cap", async () => {
+    const logs: string[] = [];
+    const infoSpy = vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(" "));
+    });
+    try {
+      const decisions = await runOneCycle(
+        { churnMaxEntriesPerPoolPerDay: 4, churnWinMaxEntriesPerPoolPerDay: 6 },
+        [{ id: "win-1", realizedPnlUsd: 3, closedAtOffsetMs: -60_000 }],
+      );
+      expect(churnRows(decisions)).toHaveLength(0);
+      expect(logs.some((line) => line.includes("[churn-guard] Allowing ENTER"))).toBe(false);
+    } finally {
+      infoSpy.mockRestore();
+    }
+  }, 15_000);
+
+  it("closed-PnL observation read failure warns and fails closed to base cap without crashing", async () => {
+    const warnings: string[] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map((arg) => String(arg)).join(" "));
+    });
+    try {
+      const decisions = await runOneCycle(
+        { churnMaxEntriesPerPoolPerDay: 2, churnWinMaxEntriesPerPoolPerDay: 4 },
+        twoWinningCloses,
+        {
+          wrapDb: () => ({
+            getClosedPnlObservations: () => Effect.fail(new Error("closed-pnl read failed")),
+          }),
+        },
+      );
+      const rows = churnRows(decisions);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.reasoning).toBe(
+        "[churn-guard] 2 entries today >= cap 2 (base cap 2, win-bonus not applied) — re-entry rationed",
+      );
+      const warning = warnings.find(
+        (line) =>
+          line.includes("[churn-guard]") && line.includes("closed-PnL observation read failed"),
+      );
+      expect(warning).toBeDefined();
+      expect(warning).toContain(POOL);
+      expect(warning).toContain("base cap 2");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  }, 15_000);
+
+  it("getClosedPositions fallback read failure warns and fails closed to base cap", async () => {
+    const warnings: string[] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map((arg) => String(arg)).join(" "));
+    });
+    try {
+      const decisions = await runOneCycle(
+        { churnMaxEntriesPerPoolPerDay: 2, churnWinMaxEntriesPerPoolPerDay: 4 },
+        twoWinningCloses,
+        {
+          wrapDb: (base) => ({
+            ...withoutProjectedClosedPnl(base),
+            getClosedPositions: () => Effect.fail(new Error("closed positions read failed")),
+          }),
+        },
+      );
+      const rows = churnRows(decisions);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.reasoning).toContain("cap 2 (base cap 2, win-bonus not applied)");
+      const warning = warnings.find(
+        (line) =>
+          line.includes("[churn-guard]") && line.includes("closed-position fallback read failed"),
+      );
+      expect(warning).toBeDefined();
+      expect(warning).toContain(POOL);
+      expect(warning).toContain("base cap 2");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  }, 15_000);
+
+  it("getClosedPositions fallback elevates on a newer winning close", async () => {
+    const decisions = await runOneCycle(
+      { churnMaxEntriesPerPoolPerDay: 2, churnWinMaxEntriesPerPoolPerDay: 4 },
+      [
+        { id: "loss-old", realizedPnlUsd: -1, closedAtOffsetMs: -120_000 },
+        { id: "win-new", realizedPnlUsd: 5, closedAtOffsetMs: -60_000 },
+      ],
+      { wrapDb: withoutProjectedClosedPnl },
+    );
+    expect(churnRows(decisions)).toHaveLength(0);
+  }, 15_000);
+
+  it("getClosedPositions fallback fails closed when the newer close is a loss", async () => {
+    const decisions = await runOneCycle(
+      { churnMaxEntriesPerPoolPerDay: 2, churnWinMaxEntriesPerPoolPerDay: 4 },
+      [
+        { id: "win-old", realizedPnlUsd: 5, closedAtOffsetMs: -120_000 },
+        { id: "loss-new", realizedPnlUsd: -1, closedAtOffsetMs: -60_000 },
+      ],
+      { wrapDb: withoutProjectedClosedPnl },
+    );
     const rows = churnRows(decisions);
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.reasoning).toContain("cap 2");
-    expect(rows[0]!.reasoning).toContain("base cap 2");
-    expect(rows[0]!.reasoning).toContain("win-bonus not applied");
-    expect(rows[0]!.riskResult.approved).toBe(false);
-    expect(decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+    expect(rows[0]!.reasoning).toContain("cap 2 (base cap 2, win-bonus not applied)");
   }, 15_000);
+
+  it("getClosedPositions fallback reads paperExitedAt-only rows (closedAt === null)", async () => {
+    const winPaperExit = await runOneCycle(
+      { churnMaxEntriesPerPoolPerDay: 2, churnWinMaxEntriesPerPoolPerDay: 4 },
+      [
+        { id: "loss-old", realizedPnlUsd: -1, closedAtOffsetMs: -120_000 },
+        {
+          id: "win-paper-new",
+          realizedPnlUsd: 5,
+          closedAtOffsetMs: -60_000,
+          paperExit: true,
+        },
+      ],
+      { wrapDb: withoutProjectedClosedPnl },
+    );
+    expect(churnRows(winPaperExit)).toHaveLength(0);
+
+    const lossPaperExit = await runOneCycle(
+      { churnMaxEntriesPerPoolPerDay: 2, churnWinMaxEntriesPerPoolPerDay: 4 },
+      [
+        { id: "win-old", realizedPnlUsd: 5, closedAtOffsetMs: -120_000 },
+        {
+          id: "loss-paper-new",
+          realizedPnlUsd: -1,
+          closedAtOffsetMs: -60_000,
+          paperExit: true,
+        },
+      ],
+      { wrapDb: withoutProjectedClosedPnl },
+    );
+    const rows = churnRows(lossPaperExit);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.reasoning).toContain("cap 2 (base cap 2, win-bonus not applied)");
+  }, 30_000);
+
+  it("getClosedPositions fallback tie-break: same-ms loss + win fails closed regardless of order", async () => {
+    const orders: ReadonlyArray<ReadonlyArray<SeedClose>> = [
+      [
+        { id: "tie-win", realizedPnlUsd: 5, closedAtOffsetMs: -60_000 },
+        { id: "tie-loss", realizedPnlUsd: -1, closedAtOffsetMs: -60_000 },
+      ],
+      [
+        { id: "tie-loss", realizedPnlUsd: -1, closedAtOffsetMs: -60_000 },
+        { id: "tie-win", realizedPnlUsd: 5, closedAtOffsetMs: -60_000 },
+      ],
+    ];
+    for (const seed of orders) {
+      const decisions = await runOneCycle(
+        { churnMaxEntriesPerPoolPerDay: 2, churnWinMaxEntriesPerPoolPerDay: 4 },
+        seed,
+        { wrapDb: withoutProjectedClosedPnl },
+      );
+      const rows = churnRows(decisions);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.reasoning).toContain("cap 2 (base cap 2, win-bonus not applied)");
+    }
+  }, 30_000);
 
   it("winning latest close elevates the cap to winCap and admits the 3rd entry", async () => {
     const logs: string[] = [];

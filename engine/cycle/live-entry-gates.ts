@@ -4,7 +4,12 @@
  */
 
 import { feesMeasuredOf } from "../fee-known-replay.js";
-import { evaluateChurnGuard, resolveEffectiveDailyChurnCap, utcDayStart } from "../churn-guard.js";
+import {
+  evaluateChurnGuard,
+  resolveEffectiveDailyChurnCap,
+  selectLatestClosedPnl,
+  utcDayStart,
+} from "../churn-guard.js";
 import {
   checkUtcSessionWindow,
   formatUtcClock,
@@ -631,6 +636,40 @@ export function createEntryGateHelpers(
   // when the pool's most recent closed position is a measured win, the cap
   // elevates for that pool; losing/scratch/unpriced/never-closed pools stay
   // strictly at the base cap.
+  function readLatestClosedPnlForWinCap(
+    poolAddress: string,
+    baseCap: number,
+  ): Effect.Effect<{ readonly realizedPnlUsd: number | null } | null, never> {
+    return Effect.gen(function* () {
+      const projected = rt.db.getClosedPnlObservations;
+      if (projected !== undefined) {
+        return yield* projected({
+          poolAddresses: [poolAddress],
+          perPoolLimit: 1,
+        }).pipe(
+          Effect.map((rows) => rows.find((row) => row.poolAddress === poolAddress) ?? null),
+          Effect.catch((error) => {
+            logger.warn(
+              `[churn-guard] closed-PnL observation read failed for ${poolAddress} — staying at base cap ${baseCap}`,
+              { error: error instanceof Error ? error.message : String(error) },
+            );
+            return Effect.succeed(null);
+          }),
+        );
+      }
+      return yield* rt.db.getClosedPositions().pipe(
+        Effect.map((rows) => selectLatestClosedPnl(rows, poolAddress)),
+        Effect.catch((error) => {
+          logger.warn(
+            `[churn-guard] closed-position fallback read failed for ${poolAddress} — staying at base cap ${baseCap}`,
+            { error: error instanceof Error ? error.message : String(error) },
+          );
+          return Effect.succeed(null);
+        }),
+      );
+    });
+  }
+
   function checkEnterChurnGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
     const baseCap = rt.config.churnMaxEntriesPerPoolPerDay;
@@ -650,37 +689,9 @@ export function createEntryGateHelpers(
       // Win-aware ceiling: only when opted in (winCap > baseCap) read the
       // pool's newest closed row (open rows are excluded by both reads).
       // Missing/unreadable history fails closed to the strict base cap.
-      let latestClose: { readonly realizedPnlUsd: number | null } | null = null;
-      if (winCap > baseCap) {
-        const projected = rt.db.getClosedPnlObservations;
-        if (projected !== undefined) {
-          latestClose = yield* projected({
-            poolAddresses: [frame.poolAddress],
-            perPoolLimit: 1,
-          }).pipe(
-            Effect.map((rows) => rows.find((row) => row.poolAddress === frame.poolAddress) ?? null),
-            Effect.catch(() => Effect.succeed(null)),
-          );
-        } else {
-          latestClose = yield* rt.db.getClosedPositions().pipe(
-            Effect.map((rows) => {
-              let newest: { readonly realizedPnlUsd: number | null } | null = null;
-              let newestClosedAt = -Infinity;
-              for (const row of rows) {
-                if (row.poolAddress !== frame.poolAddress) continue;
-                const closedAt = row.closedAt ?? row.paperExitedAt;
-                if (closedAt === null || closedAt === undefined) continue;
-                if (closedAt > newestClosedAt) {
-                  newestClosedAt = closedAt;
-                  newest = { realizedPnlUsd: row.realizedPnlUsd };
-                }
-              }
-              return newest;
-            }),
-            Effect.catch(() => Effect.succeed(null)),
-          );
-        }
-      }
+      const latestClose =
+        winCap > baseCap ? yield* readLatestClosedPnlForWinCap(frame.poolAddress, baseCap) : null;
+      const winCapEnabled = winCap > baseCap;
       const effectiveCap = resolveEffectiveDailyChurnCap({ baseCap, winCap, latestClose });
       const winBonusApplied = effectiveCap > baseCap;
       // Count BOTH closed rows and currently-open tracked positions on
@@ -700,9 +711,13 @@ export function createEntryGateHelpers(
         maxEntriesPerPoolPerDay: effectiveCap,
         nowMs: Date.now(),
       });
-      const capDetail = `cap ${effectiveCap} (base cap ${baseCap}, win-bonus ${winBonusApplied ? "applied" : "not applied"})`;
+      // Default-off (winCap <= baseCap) keeps the legacy log/audit text
+      // byte-identical; the win-aware suffix appears only when opted in.
+      const capDetail = winCapEnabled
+        ? `cap ${effectiveCap} (base cap ${baseCap}, win-bonus ${winBonusApplied ? "applied" : "not applied"})`
+        : `cap ${baseCap}`;
       if (!churnVerdict.blocked) {
-        if (winBonusApplied) {
+        if (winBonusApplied && churnVerdict.todayCount >= baseCap) {
           logger.info(
             `[churn-guard] Allowing ENTER ${frame.poolAddress} — ${churnVerdict.todayCount} entries today < ${capDetail}`,
           );

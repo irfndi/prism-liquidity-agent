@@ -61,12 +61,18 @@ export function evaluateChurnGuard(params: {
   return { blocked: todayCount >= params.maxEntriesPerPoolPerDay, todayCount };
 }
 
+/** True when a close's realized PnL is a measured finite win (> 0). */
+function isWinningClosePnl(pnl: number | null | undefined): boolean {
+  return pnl !== null && pnl !== undefined && Number.isFinite(pnl) && pnl > 0;
+}
+
 /** Resolve the daily churn cap for one pool, optionally elevating it for a
  *  proven recent winner (CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY).
  *
  *  Fail-closed by construction:
- *   - base cap ≤ 0 (gate disabled) or win cap ≤ base cap (including the
- *     default 0 = off) returns the base cap unchanged;
+ *   - base cap ≤ 0 (gate disabled), a non-finite win cap (NaN/Infinity), or
+ *     win cap ≤ base cap (including the default 0 = off) returns the base cap
+ *     unchanged;
  *   - the win cap applies ONLY when the pool's most recent closed position
  *     (already selected newest-first; open rows excluded by the caller) has a
  *     measured finite realized PnL strictly > 0. A missing close, NULL/
@@ -75,13 +81,57 @@ export function evaluateChurnGuard(params: {
 export function resolveEffectiveDailyChurnCap(params: {
   readonly baseCap: number;
   readonly winCap: number;
-  readonly latestClose: { readonly realizedPnlUsd: number | null } | null;
+  readonly latestClose: { readonly realizedPnlUsd?: number | null } | null | undefined;
 }): number {
   if (params.baseCap <= 0) return params.baseCap;
-  if (!(params.winCap > params.baseCap)) return params.baseCap;
-  const pnl = params.latestClose?.realizedPnlUsd;
-  if (pnl !== null && pnl !== undefined && Number.isFinite(pnl) && pnl > 0) {
+  if (!Number.isFinite(params.winCap) || params.winCap <= params.baseCap) {
+    return params.baseCap;
+  }
+  if (isWinningClosePnl(params.latestClose?.realizedPnlUsd)) {
     return params.winCap;
   }
   return params.baseCap;
+}
+
+/** Minimal closed-row shape needed by the full-ledger fallback selector. */
+export interface LatestClosedPnlCandidate {
+  readonly poolAddress: string;
+  readonly closedAt?: number | null;
+  readonly paperExitedAt?: number | null;
+  readonly realizedPnlUsd: number | null;
+}
+
+function closedTimestamp(row: LatestClosedPnlCandidate): number | null {
+  const raw = row.closedAt ?? row.paperExitedAt;
+  if (raw === null || raw === undefined) return null;
+  return Number.isFinite(raw) ? raw : null;
+}
+
+/** Select the newest closed row for one pool from the full-ledger fallback
+ *  read. Guards non-finite timestamps and fails closed on an exact same-ms
+ *  tie: a same-ms non-win dominates a same-ms win so a loss/unpriced close
+ *  can never be masked by a win, regardless of row order. */
+export function selectLatestClosedPnl(
+  rows: ReadonlyArray<LatestClosedPnlCandidate>,
+  poolAddress: string,
+): { readonly realizedPnlUsd: number | null } | null {
+  let newest: { readonly realizedPnlUsd: number | null } | null = null;
+  let newestClosedAt = -Infinity;
+  for (const row of rows) {
+    if (row.poolAddress !== poolAddress) continue;
+    const closedAt = closedTimestamp(row);
+    if (closedAt === null) continue;
+    if (closedAt > newestClosedAt) {
+      newestClosedAt = closedAt;
+      newest = { realizedPnlUsd: row.realizedPnlUsd };
+    } else if (
+      closedAt === newestClosedAt &&
+      newest !== null &&
+      isWinningClosePnl(newest.realizedPnlUsd) &&
+      !isWinningClosePnl(row.realizedPnlUsd)
+    ) {
+      newest = { realizedPnlUsd: row.realizedPnlUsd };
+    }
+  }
+  return newest;
 }

@@ -15,9 +15,28 @@ import { LAUNCH_SCAN_TOP_K_MAX } from "../limits.js";
 import { resolveLossStops } from "../derived-policy.js";
 import { cycleKnobDefinition, resolveCycleKnobResolutionEffect } from "../cycle-units.js";
 import { createLogger } from "../../logger.js";
+import { recordConfigWarning } from "../warnings.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
 
 const logger = createLogger("ConfigService");
+
+function warnIfChurnWinCeilingInert(baseCap: number, winCap: number): void {
+  if (winCap <= 0) return;
+  if (baseCap > 0 && winCap > baseCap) return;
+  const reason =
+    baseCap <= 0
+      ? "CHURN_MAX_ENTRIES_PER_POOL_PER_DAY <= 0 disables the churn gate"
+      : "CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY <= CHURN_MAX_ENTRIES_PER_POOL_PER_DAY";
+  recordConfigWarning(
+    "CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY",
+    String(winCap),
+    `inert (${reason}; win ceiling stays at base cap ${baseCap})`,
+  );
+  logger.warn(
+    `CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY is inert: ${reason} — the win ceiling stays at the base cap`,
+    { churnWinMaxEntriesPerPoolPerDay: winCap, churnMaxEntriesPerPoolPerDay: baseCap },
+  );
+}
 
 export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs: number) {
   const { validatedNumber, validatedBoolean, configKeyProvided, validatedEnum } = helpers;
@@ -361,6 +380,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const churnWinMaxEntriesPerPoolPerDay = Math.floor(
       yield* validatedNumber("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY", 0, 0, 20),
     );
+    warnIfChurnWinCeilingInert(churnMaxEntriesPerPoolPerDay, churnWinMaxEntriesPerPoolPerDay);
     const holdBiasEnabled = yield* validatedBoolean("HOLD_BIAS_ENABLED", false);
     // Normal-lane fast 1h-fee decay EXIT (#575): opt-in, paper-first. Peak is
     // tracked in memory per position from the first post-entry datapi print;
