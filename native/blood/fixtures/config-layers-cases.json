@@ -1,0 +1,882 @@
+{
+  "cases": [
+    {
+      "name": "profiles-default",
+      "config_toml": "# prism-config-version: 2\n# default — the one bundled Prism profile: a conservative paper-trading\n# baseline. Every value below matches the code default in\n# engine/config-service.ts; the profile exists so a fresh install has an\n# explicit, inspectable starting point.\n#\n# Apply via: prism config profile profiles/default.toml\n# Secrets (RPC/WALLET/API keys) stay in .env — never put them in a profile.\n#\n# To run your own strategy, write a TOML profile with ENV-style keys and\n# keep it OUTSIDE this repository (for example ~/my-prism-profiles/mine.toml),\n# then install it with: prism config profile <path-to-your-profile.toml>\n# Unknown keys are refused with a nearest-match suggestion.\nPAPER_TRADING = true\nSCAN_INTERVAL_MS = 600000\nMARKET_SCAN_ENABLED = false\nMIN_POOL_TVL_USD = 50000\nMAX_OPEN_POSITIONS = 3\nMAX_PER_POOL_ALLOCATION_PCT = 0.4\nMAX_ENTRY_SIZE_USD = 10000\nMAX_ENTRY_SIZE_PCT = 0.05\nENTRY_STRATEGY_TYPE = \"spot\"\nIL_PROTECTION_ENABLED = true\nMIN_FEE_IL_RATIO = 1.2\nVOLUME_AUTH_THRESHOLD = 0.7\nCONFIDENCE_THRESHOLD = 0.65\nENABLE_POOL_DISCOVERY = false\nAUTO_COMPOUND_FEES = false\n",
+      "dotenv": "PAPER_TRADING=true\nSCAN_INTERVAL_MS=600000\n",
+      "env": [],
+      "expected": {
+        "name": "profiles-default",
+        "toml": {
+          "AUTO_COMPOUND_FEES": "false",
+          "CONFIDENCE_THRESHOLD": "0.65",
+          "ENABLE_POOL_DISCOVERY": "false",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "IL_PROTECTION_ENABLED": "true",
+          "MARKET_SCAN_ENABLED": "false",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_ENTRY_SIZE_USD": "10000",
+          "MAX_OPEN_POSITIONS": "3",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.4",
+          "MIN_FEE_IL_RATIO": "1.2",
+          "MIN_POOL_TVL_USD": "50000",
+          "PAPER_TRADING": "true",
+          "SCAN_INTERVAL_MS": "600000",
+          "VOLUME_AUTH_THRESHOLD": "0.7"
+        },
+        "admitted": {
+          "AUTO_COMPOUND_FEES": "false",
+          "CONFIDENCE_THRESHOLD": "0.65",
+          "ENABLE_POOL_DISCOVERY": "false",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "IL_PROTECTION_ENABLED": "true",
+          "MARKET_SCAN_ENABLED": "false",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_ENTRY_SIZE_USD": "10000",
+          "MAX_OPEN_POSITIONS": "3",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.4",
+          "MIN_FEE_IL_RATIO": "1.2",
+          "MIN_POOL_TVL_USD": "50000",
+          "PAPER_TRADING": "true",
+          "SCAN_INTERVAL_MS": "600000",
+          "VOLUME_AUTH_THRESHOLD": "0.7"
+        },
+        "dotenv": {
+          "PAPER_TRADING": "true",
+          "SCAN_INTERVAL_MS": "600000"
+        },
+        "effective": {
+          "AUTO_COMPOUND_FEES": "false",
+          "CONFIDENCE_THRESHOLD": "0.65",
+          "ENABLE_POOL_DISCOVERY": "false",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "IL_PROTECTION_ENABLED": "true",
+          "MARKET_SCAN_ENABLED": "false",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_ENTRY_SIZE_USD": "10000",
+          "MAX_OPEN_POSITIONS": "3",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.4",
+          "MIN_FEE_IL_RATIO": "1.2",
+          "MIN_POOL_TVL_USD": "50000",
+          "PAPER_TRADING": "true",
+          "SCAN_INTERVAL_MS": "600000",
+          "VOLUME_AUTH_THRESHOLD": "0.7"
+        },
+        "sources": {
+          "AUTO_COMPOUND_FEES": "config.toml",
+          "CONFIDENCE_THRESHOLD": "config.toml",
+          "ENABLE_POOL_DISCOVERY": "config.toml",
+          "ENTRY_STRATEGY_TYPE": "config.toml",
+          "IL_PROTECTION_ENABLED": "config.toml",
+          "MARKET_SCAN_ENABLED": "config.toml",
+          "MAX_ENTRY_SIZE_PCT": "config.toml",
+          "MAX_ENTRY_SIZE_USD": "config.toml",
+          "MAX_OPEN_POSITIONS": "config.toml",
+          "MAX_PER_POOL_ALLOCATION_PCT": "config.toml",
+          "MIN_FEE_IL_RATIO": "config.toml",
+          "MIN_POOL_TVL_USD": "config.toml",
+          "PAPER_TRADING": ".env",
+          "SCAN_INTERVAL_MS": ".env",
+          "VOLUME_AUTH_THRESHOLD": "config.toml"
+        },
+        "shadowed": {
+          "PAPER_TRADING": [
+            "config.toml"
+          ],
+          "SCAN_INTERVAL_MS": [
+            "config.toml"
+          ]
+        },
+        "warnings": [],
+        "toml_parse_error": false
+      }
+    },
+    {
+      "name": "profiles-balanced",
+      "config_toml": "# prism-config-version: 2\n# balanced — the starting point for a new profile: market scan on, paper\n# trading, half the per-position size of the engine default, up to five\n# positions, and every speculative lane OFF. Mirrors the `balanced` preset in\n# docs/config-layers.md §8 in the ENV-style key form `prism config profile`\n# accepts today.\n#\n# Apply via: prism config profile balanced  (or: prism setup --preset balanced)\n# Secrets (RPC/WALLET/API keys) stay in .env — never put them in a profile.\nPAPER_TRADING = true\nMARKET_SCAN_ENABLED = true\nMAX_ENTRY_SIZE_PCT = 0.05\nMAX_OPEN_POSITIONS = 5\nMAX_PER_POOL_ALLOCATION_PCT = 0.25\nMAX_DAILY_DRAWDOWN_PCT = 8\nMAX_LOSS_PCT = 0.15\nSTOP_LOSS_PCT = 0.15\nMIN_POOL_TVL_USD = 50000\nCAPITAL_POLICY_ENABLED = true\nCAPITAL_PER_POSITION_PCT = 0.05\nCAPITAL_DEPLOYED_PCT = 0.25\nREBALANCE_DIRECTION = \"up\"\nPOSITION_RISK_POLL_MS = 30000\nMARKET_SCAN_MIN_TVL_USD = 50000\nMIN_ENTRY_SIZE_USD = 10\nLADDER_ENABLED = false\nMAX_POSITIONS_PER_POOL = 1\nMARKET_SCAN_RUNNER_ENABLED = false\nLAUNCH_EXECUTION_ENABLED = false\nLAUNCH_SCAN_ENABLED = false\nHOT_WINDOW_ENABLED = false\nFALLEN_ANGEL_ENABLED = false\nPOOL_PNL_KILL_SWITCH_ENABLED = true\nMAX_CONSECUTIVE_EXECUTION_FAILURES = 3\nDEXSCREENER_ENABLED = true\nGECKO_TERMINAL_ENABLED = true\n",
+      "dotenv": "# production-shaped operator .env (synthetic values only, never real secrets)\nHELIUS_API_KEY=fake-helius-key-0001\nSOLANA_RPC_URL=https://mainnet.helius-rpc.com/?api-key=fake-helius-key-0001\nSOLANA_RPC_FALLBACK_URL=https://solana-rpc.publicnode.com\nWALLET_PRIVATE_KEY=fake-wallet-private-key-not-real\nTELEGRAM_BOT_TOKEN=fake-telegram-token:notreal\nALERT_WEBHOOK_URL=https://hooks.example.test/services/fake-webhook-id\nRPC_MIN_INTERVAL_MS=250\nAUTO_COMPOUND_FEES=false\n",
+      "env": [
+        {
+          "key": "SCAN_INTERVAL_MS",
+          "value": "300000"
+        },
+        {
+          "key": "MAX_OPEN_POSITIONS",
+          "value": "6"
+        }
+      ],
+      "expected": {
+        "name": "profiles-balanced",
+        "toml": {
+          "CAPITAL_DEPLOYED_PCT": "0.25",
+          "CAPITAL_PER_POSITION_PCT": "0.05",
+          "CAPITAL_POLICY_ENABLED": "true",
+          "DEXSCREENER_ENABLED": "true",
+          "FALLEN_ANGEL_ENABLED": "false",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HOT_WINDOW_ENABLED": "false",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "LAUNCH_SCAN_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_TVL_USD": "50000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_DAILY_DRAWDOWN_PCT": "8",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "5",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MAX_POSITIONS_PER_POOL": "1",
+          "MIN_ENTRY_SIZE_USD": "10",
+          "MIN_POOL_TVL_USD": "50000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "POSITION_RISK_POLL_MS": "30000",
+          "REBALANCE_DIRECTION": "up",
+          "STOP_LOSS_PCT": "0.15"
+        },
+        "admitted": {
+          "CAPITAL_DEPLOYED_PCT": "0.25",
+          "CAPITAL_PER_POSITION_PCT": "0.05",
+          "CAPITAL_POLICY_ENABLED": "true",
+          "DEXSCREENER_ENABLED": "true",
+          "FALLEN_ANGEL_ENABLED": "false",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HOT_WINDOW_ENABLED": "false",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "LAUNCH_SCAN_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_TVL_USD": "50000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_DAILY_DRAWDOWN_PCT": "8",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "5",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MAX_POSITIONS_PER_POOL": "1",
+          "MIN_ENTRY_SIZE_USD": "10",
+          "MIN_POOL_TVL_USD": "50000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "POSITION_RISK_POLL_MS": "30000",
+          "REBALANCE_DIRECTION": "up",
+          "STOP_LOSS_PCT": "0.15"
+        },
+        "dotenv": {
+          "ALERT_WEBHOOK_URL": "https://hooks.example.test/services/fake-webhook-id",
+          "AUTO_COMPOUND_FEES": "false",
+          "HELIUS_API_KEY": "fake-helius-key-0001",
+          "RPC_MIN_INTERVAL_MS": "250",
+          "SOLANA_RPC_FALLBACK_URL": "https://solana-rpc.publicnode.com",
+          "SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=fake-helius-key-0001",
+          "TELEGRAM_BOT_TOKEN": "fake-telegram-token:notreal",
+          "WALLET_PRIVATE_KEY": "fake-wallet-private-key-not-real"
+        },
+        "effective": {
+          "ALERT_WEBHOOK_URL": "***",
+          "AUTO_COMPOUND_FEES": "false",
+          "CAPITAL_DEPLOYED_PCT": "0.25",
+          "CAPITAL_PER_POSITION_PCT": "0.05",
+          "CAPITAL_POLICY_ENABLED": "true",
+          "DEXSCREENER_ENABLED": "true",
+          "FALLEN_ANGEL_ENABLED": "false",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HELIUS_API_KEY": "***",
+          "HOT_WINDOW_ENABLED": "false",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "LAUNCH_SCAN_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_TVL_USD": "50000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_DAILY_DRAWDOWN_PCT": "8",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "6",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MAX_POSITIONS_PER_POOL": "1",
+          "MIN_ENTRY_SIZE_USD": "10",
+          "MIN_POOL_TVL_USD": "50000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "POSITION_RISK_POLL_MS": "30000",
+          "REBALANCE_DIRECTION": "up",
+          "RPC_MIN_INTERVAL_MS": "250",
+          "SCAN_INTERVAL_MS": "300000",
+          "SOLANA_RPC_FALLBACK_URL": "https://solana-rpc.publicnode.com",
+          "SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=***",
+          "STOP_LOSS_PCT": "0.15",
+          "TELEGRAM_BOT_TOKEN": "***",
+          "WALLET_PRIVATE_KEY": "***"
+        },
+        "sources": {
+          "ALERT_WEBHOOK_URL": ".env",
+          "AUTO_COMPOUND_FEES": ".env",
+          "CAPITAL_DEPLOYED_PCT": "config.toml",
+          "CAPITAL_PER_POSITION_PCT": "config.toml",
+          "CAPITAL_POLICY_ENABLED": "config.toml",
+          "DEXSCREENER_ENABLED": "config.toml",
+          "FALLEN_ANGEL_ENABLED": "config.toml",
+          "GECKO_TERMINAL_ENABLED": "config.toml",
+          "HELIUS_API_KEY": ".env",
+          "HOT_WINDOW_ENABLED": "config.toml",
+          "LADDER_ENABLED": "config.toml",
+          "LAUNCH_EXECUTION_ENABLED": "config.toml",
+          "LAUNCH_SCAN_ENABLED": "config.toml",
+          "MARKET_SCAN_ENABLED": "config.toml",
+          "MARKET_SCAN_MIN_TVL_USD": "config.toml",
+          "MARKET_SCAN_RUNNER_ENABLED": "config.toml",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "config.toml",
+          "MAX_DAILY_DRAWDOWN_PCT": "config.toml",
+          "MAX_ENTRY_SIZE_PCT": "config.toml",
+          "MAX_LOSS_PCT": "config.toml",
+          "MAX_OPEN_POSITIONS": "env",
+          "MAX_PER_POOL_ALLOCATION_PCT": "config.toml",
+          "MAX_POSITIONS_PER_POOL": "config.toml",
+          "MIN_ENTRY_SIZE_USD": "config.toml",
+          "MIN_POOL_TVL_USD": "config.toml",
+          "PAPER_TRADING": "config.toml",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "config.toml",
+          "POSITION_RISK_POLL_MS": "config.toml",
+          "REBALANCE_DIRECTION": "config.toml",
+          "RPC_MIN_INTERVAL_MS": ".env",
+          "SCAN_INTERVAL_MS": "env",
+          "SOLANA_RPC_FALLBACK_URL": ".env",
+          "SOLANA_RPC_URL": ".env",
+          "STOP_LOSS_PCT": "config.toml",
+          "TELEGRAM_BOT_TOKEN": ".env",
+          "WALLET_PRIVATE_KEY": ".env"
+        },
+        "shadowed": {
+          "MAX_OPEN_POSITIONS": [
+            "config.toml"
+          ]
+        },
+        "warnings": [],
+        "toml_parse_error": false
+      }
+    },
+    {
+      "name": "profiles-conservative",
+      "config_toml": "# prism-config-version: 2\n# conservative — the smallest-risk starting point: market scan on, paper\n# trading, a quarter of equity per position at most, only pools with at least\n# $100k TVL, and every speculative lane OFF. Mirrors the `conservative` preset\n# in docs/config-layers.md §8 in the ENV-style key form `prism config profile`\n# accepts today.\n#\n# Apply via: prism config profile conservative  (or: prism setup --preset conservative)\n# Secrets (RPC/WALLET/API keys) stay in .env — never put them in a profile.\nPAPER_TRADING = true\nMARKET_SCAN_ENABLED = true\nMAX_ENTRY_SIZE_PCT = 0.025\nMAX_OPEN_POSITIONS = 3\nMAX_PER_POOL_ALLOCATION_PCT = 0.25\nMAX_DAILY_DRAWDOWN_PCT = 5\nMAX_LOSS_PCT = 0.15\nSTOP_LOSS_PCT = 0.15\nMIN_POOL_TVL_USD = 100000\nCAPITAL_POLICY_ENABLED = true\nCAPITAL_PER_POSITION_PCT = 0.025\nCAPITAL_DEPLOYED_PCT = 0.25\nREBALANCE_DIRECTION = \"up\"\nPOSITION_RISK_POLL_MS = 30000\nMARKET_SCAN_MIN_TVL_USD = 100000\nMIN_ENTRY_SIZE_USD = 10\nLADDER_ENABLED = false\nMAX_POSITIONS_PER_POOL = 1\nMARKET_SCAN_RUNNER_ENABLED = false\nLAUNCH_EXECUTION_ENABLED = false\nLAUNCH_SCAN_ENABLED = false\nHOT_WINDOW_ENABLED = false\nFALLEN_ANGEL_ENABLED = false\nPOOL_PNL_KILL_SWITCH_ENABLED = true\nMAX_CONSECUTIVE_EXECUTION_FAILURES = 3\nDEXSCREENER_ENABLED = true\nGECKO_TERMINAL_ENABLED = true\n",
+      "dotenv": "# production-shaped operator .env (synthetic values only, never real secrets)\nHELIUS_API_KEY=fake-helius-key-0001\nSOLANA_RPC_URL=https://mainnet.helius-rpc.com/?api-key=fake-helius-key-0001\nSOLANA_RPC_FALLBACK_URL=https://solana-rpc.publicnode.com\nWALLET_PRIVATE_KEY=fake-wallet-private-key-not-real\nTELEGRAM_BOT_TOKEN=fake-telegram-token:notreal\nALERT_WEBHOOK_URL=https://hooks.example.test/services/fake-webhook-id\nRPC_MIN_INTERVAL_MS=250\n",
+      "env": [
+        {
+          "key": "MIN_POOL_TVL_USD",
+          "value": "150000"
+        }
+      ],
+      "expected": {
+        "name": "profiles-conservative",
+        "toml": {
+          "CAPITAL_DEPLOYED_PCT": "0.25",
+          "CAPITAL_PER_POSITION_PCT": "0.025",
+          "CAPITAL_POLICY_ENABLED": "true",
+          "DEXSCREENER_ENABLED": "true",
+          "FALLEN_ANGEL_ENABLED": "false",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HOT_WINDOW_ENABLED": "false",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "LAUNCH_SCAN_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_TVL_USD": "100000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_DAILY_DRAWDOWN_PCT": "5",
+          "MAX_ENTRY_SIZE_PCT": "0.025",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "3",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MAX_POSITIONS_PER_POOL": "1",
+          "MIN_ENTRY_SIZE_USD": "10",
+          "MIN_POOL_TVL_USD": "100000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "POSITION_RISK_POLL_MS": "30000",
+          "REBALANCE_DIRECTION": "up",
+          "STOP_LOSS_PCT": "0.15"
+        },
+        "admitted": {
+          "CAPITAL_DEPLOYED_PCT": "0.25",
+          "CAPITAL_PER_POSITION_PCT": "0.025",
+          "CAPITAL_POLICY_ENABLED": "true",
+          "DEXSCREENER_ENABLED": "true",
+          "FALLEN_ANGEL_ENABLED": "false",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HOT_WINDOW_ENABLED": "false",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "LAUNCH_SCAN_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_TVL_USD": "100000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_DAILY_DRAWDOWN_PCT": "5",
+          "MAX_ENTRY_SIZE_PCT": "0.025",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "3",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MAX_POSITIONS_PER_POOL": "1",
+          "MIN_ENTRY_SIZE_USD": "10",
+          "MIN_POOL_TVL_USD": "100000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "POSITION_RISK_POLL_MS": "30000",
+          "REBALANCE_DIRECTION": "up",
+          "STOP_LOSS_PCT": "0.15"
+        },
+        "dotenv": {
+          "ALERT_WEBHOOK_URL": "https://hooks.example.test/services/fake-webhook-id",
+          "HELIUS_API_KEY": "fake-helius-key-0001",
+          "RPC_MIN_INTERVAL_MS": "250",
+          "SOLANA_RPC_FALLBACK_URL": "https://solana-rpc.publicnode.com",
+          "SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=fake-helius-key-0001",
+          "TELEGRAM_BOT_TOKEN": "fake-telegram-token:notreal",
+          "WALLET_PRIVATE_KEY": "fake-wallet-private-key-not-real"
+        },
+        "effective": {
+          "ALERT_WEBHOOK_URL": "***",
+          "CAPITAL_DEPLOYED_PCT": "0.25",
+          "CAPITAL_PER_POSITION_PCT": "0.025",
+          "CAPITAL_POLICY_ENABLED": "true",
+          "DEXSCREENER_ENABLED": "true",
+          "FALLEN_ANGEL_ENABLED": "false",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HELIUS_API_KEY": "***",
+          "HOT_WINDOW_ENABLED": "false",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "LAUNCH_SCAN_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_TVL_USD": "100000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_DAILY_DRAWDOWN_PCT": "5",
+          "MAX_ENTRY_SIZE_PCT": "0.025",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "3",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MAX_POSITIONS_PER_POOL": "1",
+          "MIN_ENTRY_SIZE_USD": "10",
+          "MIN_POOL_TVL_USD": "150000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "POSITION_RISK_POLL_MS": "30000",
+          "REBALANCE_DIRECTION": "up",
+          "RPC_MIN_INTERVAL_MS": "250",
+          "SOLANA_RPC_FALLBACK_URL": "https://solana-rpc.publicnode.com",
+          "SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=***",
+          "STOP_LOSS_PCT": "0.15",
+          "TELEGRAM_BOT_TOKEN": "***",
+          "WALLET_PRIVATE_KEY": "***"
+        },
+        "sources": {
+          "ALERT_WEBHOOK_URL": ".env",
+          "CAPITAL_DEPLOYED_PCT": "config.toml",
+          "CAPITAL_PER_POSITION_PCT": "config.toml",
+          "CAPITAL_POLICY_ENABLED": "config.toml",
+          "DEXSCREENER_ENABLED": "config.toml",
+          "FALLEN_ANGEL_ENABLED": "config.toml",
+          "GECKO_TERMINAL_ENABLED": "config.toml",
+          "HELIUS_API_KEY": ".env",
+          "HOT_WINDOW_ENABLED": "config.toml",
+          "LADDER_ENABLED": "config.toml",
+          "LAUNCH_EXECUTION_ENABLED": "config.toml",
+          "LAUNCH_SCAN_ENABLED": "config.toml",
+          "MARKET_SCAN_ENABLED": "config.toml",
+          "MARKET_SCAN_MIN_TVL_USD": "config.toml",
+          "MARKET_SCAN_RUNNER_ENABLED": "config.toml",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "config.toml",
+          "MAX_DAILY_DRAWDOWN_PCT": "config.toml",
+          "MAX_ENTRY_SIZE_PCT": "config.toml",
+          "MAX_LOSS_PCT": "config.toml",
+          "MAX_OPEN_POSITIONS": "config.toml",
+          "MAX_PER_POOL_ALLOCATION_PCT": "config.toml",
+          "MAX_POSITIONS_PER_POOL": "config.toml",
+          "MIN_ENTRY_SIZE_USD": "config.toml",
+          "MIN_POOL_TVL_USD": "env",
+          "PAPER_TRADING": "config.toml",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "config.toml",
+          "POSITION_RISK_POLL_MS": "config.toml",
+          "REBALANCE_DIRECTION": "config.toml",
+          "RPC_MIN_INTERVAL_MS": ".env",
+          "SOLANA_RPC_FALLBACK_URL": ".env",
+          "SOLANA_RPC_URL": ".env",
+          "STOP_LOSS_PCT": "config.toml",
+          "TELEGRAM_BOT_TOKEN": ".env",
+          "WALLET_PRIVATE_KEY": ".env"
+        },
+        "shadowed": {
+          "MIN_POOL_TVL_USD": [
+            "config.toml"
+          ]
+        },
+        "warnings": [],
+        "toml_parse_error": false
+      }
+    },
+    {
+      "name": "production-shaped",
+      "config_toml": "# config.toml — nested tables are organizational; every leaf is an ENV key\nschema_version = 2\n\n[scan]\nSCAN_INTERVAL_MS = 600000\nPAPER_TRADING = true\n\n[risk]\nMIN_POOL_TVL_USD = 75000\nMAX_OPEN_POSITIONS = 4\nMAX_ENTRY_SIZE_PCT = 0.05\nMAX_PER_POOL_ALLOCATION_PCT = 0.25\nSTOP_LOSS_PCT = 0.15\nMAX_LOSS_PCT = 0.15\nREBALANCE_DIRECTION = \"up\"\n\n[strategy]\nENTRY_STRATEGY_TYPE = \"spot\"\nCONFIDENCE_THRESHOLD = 0.7\nVOLUME_AUTH_THRESHOLD = 0.75\nIL_PROTECTION_ENABLED = true\nMIN_FEE_IL_RATIO = 1.2\nWATCHLIST_POOLS = [\"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v\", \"Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB\"]\n\n[market_scan]\nMARKET_SCAN_ENABLED = true\nMARKET_SCAN_MIN_TVL_USD = 50000\nMARKET_SCAN_MIN_FEE_APR = 100.0\nMARKET_SCAN_UNIVERSE_SORT = \"tvl\"\nMARKET_SCAN_UNIVERSE_PAGES = 3\n\n[lanes]\nLADDER_ENABLED = false\nMARKET_SCAN_RUNNER_ENABLED = false\nLAUNCH_EXECUTION_ENABLED = false\nHOT_WINDOW_ENABLED = false\n\n[kill_switches]\nPOOL_PNL_KILL_SWITCH_ENABLED = true\nMAX_CONSECUTIVE_EXECUTION_FAILURES = 3\n\n[data]\nDEXSCREENER_ENABLED = true\nGECKO_TERMINAL_ENABLED = true\n\n[venues.raydium]\nRAYDIUM_PAPER_ENABLED = false\nRAYDIUM_PAPER_PORTFOLIO_USD = 1000\n\n[alerts]\nALERT_COOLDOWN_MS = 300000\n",
+      "dotenv": "# production-shaped operator .env (synthetic values only, never real secrets)\nHELIUS_API_KEY=fake-helius-key-0001\nSOLANA_RPC_URL=https://mainnet.helius-rpc.com/?api-key=fake-helius-key-0001\nSOLANA_RPC_FALLBACK_URL=https://solana-rpc.publicnode.com\nWALLET_PRIVATE_KEY=fake-wallet-private-key-not-real\nTELEGRAM_BOT_TOKEN=fake-telegram-token:notreal\nALERT_WEBHOOK_URL=https://hooks.example.test/services/fake-webhook-id\nRPC_MIN_INTERVAL_MS=250\n",
+      "env": [
+        {
+          "key": "PAPER_TRADING",
+          "value": "true"
+        },
+        {
+          "key": "SCAN_INTERVAL_MS",
+          "value": "300000"
+        },
+        {
+          "key": "MARKET_SCAN_MIN_FEE_APR",
+          "value": "120"
+        },
+        {
+          "key": "HELIUS_API_KEY",
+          "value": "fake-helius-key-process-env"
+        }
+      ],
+      "expected": {
+        "name": "production-shaped",
+        "toml": {
+          "ALERT_COOLDOWN_MS": "300000",
+          "CONFIDENCE_THRESHOLD": "0.7",
+          "DEXSCREENER_ENABLED": "true",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HOT_WINDOW_ENABLED": "false",
+          "IL_PROTECTION_ENABLED": "true",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_FEE_APR": "100",
+          "MARKET_SCAN_MIN_TVL_USD": "50000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MARKET_SCAN_UNIVERSE_PAGES": "3",
+          "MARKET_SCAN_UNIVERSE_SORT": "tvl",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "4",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MIN_FEE_IL_RATIO": "1.2",
+          "MIN_POOL_TVL_USD": "75000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "RAYDIUM_PAPER_ENABLED": "false",
+          "RAYDIUM_PAPER_PORTFOLIO_USD": "1000",
+          "REBALANCE_DIRECTION": "up",
+          "SCAN_INTERVAL_MS": "600000",
+          "STOP_LOSS_PCT": "0.15",
+          "VOLUME_AUTH_THRESHOLD": "0.75",
+          "WATCHLIST_POOLS": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v,Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+        },
+        "admitted": {
+          "ALERT_COOLDOWN_MS": "300000",
+          "CONFIDENCE_THRESHOLD": "0.7",
+          "DEXSCREENER_ENABLED": "true",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HOT_WINDOW_ENABLED": "false",
+          "IL_PROTECTION_ENABLED": "true",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_FEE_APR": "100",
+          "MARKET_SCAN_MIN_TVL_USD": "50000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MARKET_SCAN_UNIVERSE_PAGES": "3",
+          "MARKET_SCAN_UNIVERSE_SORT": "tvl",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "4",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MIN_FEE_IL_RATIO": "1.2",
+          "MIN_POOL_TVL_USD": "75000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "RAYDIUM_PAPER_ENABLED": "false",
+          "RAYDIUM_PAPER_PORTFOLIO_USD": "1000",
+          "REBALANCE_DIRECTION": "up",
+          "SCAN_INTERVAL_MS": "600000",
+          "STOP_LOSS_PCT": "0.15",
+          "VOLUME_AUTH_THRESHOLD": "0.75",
+          "WATCHLIST_POOLS": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v,Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+        },
+        "dotenv": {
+          "ALERT_WEBHOOK_URL": "https://hooks.example.test/services/fake-webhook-id",
+          "HELIUS_API_KEY": "fake-helius-key-0001",
+          "RPC_MIN_INTERVAL_MS": "250",
+          "SOLANA_RPC_FALLBACK_URL": "https://solana-rpc.publicnode.com",
+          "SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=fake-helius-key-0001",
+          "TELEGRAM_BOT_TOKEN": "fake-telegram-token:notreal",
+          "WALLET_PRIVATE_KEY": "fake-wallet-private-key-not-real"
+        },
+        "effective": {
+          "ALERT_COOLDOWN_MS": "300000",
+          "ALERT_WEBHOOK_URL": "***",
+          "CONFIDENCE_THRESHOLD": "0.7",
+          "DEXSCREENER_ENABLED": "true",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "GECKO_TERMINAL_ENABLED": "true",
+          "HELIUS_API_KEY": "***",
+          "HOT_WINDOW_ENABLED": "false",
+          "IL_PROTECTION_ENABLED": "true",
+          "LADDER_ENABLED": "false",
+          "LAUNCH_EXECUTION_ENABLED": "false",
+          "MARKET_SCAN_ENABLED": "true",
+          "MARKET_SCAN_MIN_FEE_APR": "120",
+          "MARKET_SCAN_MIN_TVL_USD": "50000",
+          "MARKET_SCAN_RUNNER_ENABLED": "false",
+          "MARKET_SCAN_UNIVERSE_PAGES": "3",
+          "MARKET_SCAN_UNIVERSE_SORT": "tvl",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "3",
+          "MAX_ENTRY_SIZE_PCT": "0.05",
+          "MAX_LOSS_PCT": "0.15",
+          "MAX_OPEN_POSITIONS": "4",
+          "MAX_PER_POOL_ALLOCATION_PCT": "0.25",
+          "MIN_FEE_IL_RATIO": "1.2",
+          "MIN_POOL_TVL_USD": "75000",
+          "PAPER_TRADING": "true",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "true",
+          "RAYDIUM_PAPER_ENABLED": "false",
+          "RAYDIUM_PAPER_PORTFOLIO_USD": "1000",
+          "REBALANCE_DIRECTION": "up",
+          "RPC_MIN_INTERVAL_MS": "250",
+          "SCAN_INTERVAL_MS": "300000",
+          "SOLANA_RPC_FALLBACK_URL": "https://solana-rpc.publicnode.com",
+          "SOLANA_RPC_URL": "https://mainnet.helius-rpc.com/?api-key=***",
+          "STOP_LOSS_PCT": "0.15",
+          "TELEGRAM_BOT_TOKEN": "***",
+          "VOLUME_AUTH_THRESHOLD": "0.75",
+          "WALLET_PRIVATE_KEY": "***",
+          "WATCHLIST_POOLS": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v,Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
+        },
+        "sources": {
+          "ALERT_COOLDOWN_MS": "config.toml",
+          "ALERT_WEBHOOK_URL": ".env",
+          "CONFIDENCE_THRESHOLD": "config.toml",
+          "DEXSCREENER_ENABLED": "config.toml",
+          "ENTRY_STRATEGY_TYPE": "config.toml",
+          "GECKO_TERMINAL_ENABLED": "config.toml",
+          "HELIUS_API_KEY": "env",
+          "HOT_WINDOW_ENABLED": "config.toml",
+          "IL_PROTECTION_ENABLED": "config.toml",
+          "LADDER_ENABLED": "config.toml",
+          "LAUNCH_EXECUTION_ENABLED": "config.toml",
+          "MARKET_SCAN_ENABLED": "config.toml",
+          "MARKET_SCAN_MIN_FEE_APR": "env",
+          "MARKET_SCAN_MIN_TVL_USD": "config.toml",
+          "MARKET_SCAN_RUNNER_ENABLED": "config.toml",
+          "MARKET_SCAN_UNIVERSE_PAGES": "config.toml",
+          "MARKET_SCAN_UNIVERSE_SORT": "config.toml",
+          "MAX_CONSECUTIVE_EXECUTION_FAILURES": "config.toml",
+          "MAX_ENTRY_SIZE_PCT": "config.toml",
+          "MAX_LOSS_PCT": "config.toml",
+          "MAX_OPEN_POSITIONS": "config.toml",
+          "MAX_PER_POOL_ALLOCATION_PCT": "config.toml",
+          "MIN_FEE_IL_RATIO": "config.toml",
+          "MIN_POOL_TVL_USD": "config.toml",
+          "PAPER_TRADING": "env",
+          "POOL_PNL_KILL_SWITCH_ENABLED": "config.toml",
+          "RAYDIUM_PAPER_ENABLED": "config.toml",
+          "RAYDIUM_PAPER_PORTFOLIO_USD": "config.toml",
+          "REBALANCE_DIRECTION": "config.toml",
+          "RPC_MIN_INTERVAL_MS": ".env",
+          "SCAN_INTERVAL_MS": "env",
+          "SOLANA_RPC_FALLBACK_URL": ".env",
+          "SOLANA_RPC_URL": ".env",
+          "STOP_LOSS_PCT": "config.toml",
+          "TELEGRAM_BOT_TOKEN": ".env",
+          "VOLUME_AUTH_THRESHOLD": "config.toml",
+          "WALLET_PRIVATE_KEY": ".env",
+          "WATCHLIST_POOLS": "config.toml"
+        },
+        "shadowed": {
+          "HELIUS_API_KEY": [
+            ".env"
+          ],
+          "MARKET_SCAN_MIN_FEE_APR": [
+            "config.toml"
+          ],
+          "PAPER_TRADING": [
+            "config.toml"
+          ],
+          "SCAN_INTERVAL_MS": [
+            "config.toml"
+          ]
+        },
+        "warnings": [
+          "config.toml key \"schema_version\" is not an ENV-style key — skipped"
+        ],
+        "toml_parse_error": false
+      }
+    },
+    {
+      "name": "edge-types",
+      "config_toml": "# scalar + container type coverage from the flatten rules\n[scan]\nSCAN_INTERVAL_MS = 600000\nWHOLES = 2.0\nNEG_FLOAT = -1.5\nPAPER_TRADING = true\nENTRY_STRATEGY_TYPE = \"spot\"\nBIG_INT = 9007199254740991\nWATCHLIST_POOLS = [\"PoolA\", \"PoolB\"]\nEMPTY_LIST = []\n\n[unsupported]\nNUMERIC_LIST = [1, 2]\nMIXED_LIST = [\"a\", 1]\nCREATED_AT = 2024-01-01T00:00:00Z\n\n[deep.a.b.c.d.e.f.g.h.i]\nTOO_DEEP = 1\n\n[dup]\nSCAN_INTERVAL_MS = 5\n\n[lowercase]\nbad = 1\n\n[nested.inline]\nINLINE_KEY = \"ok\"\n",
+      "dotenv": null,
+      "env": [],
+      "expected": {
+        "name": "edge-types",
+        "toml": {
+          "BIG_INT": "9007199254740991",
+          "EMPTY_LIST": "",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "INLINE_KEY": "ok",
+          "NEG_FLOAT": "-1.5",
+          "PAPER_TRADING": "true",
+          "SCAN_INTERVAL_MS": "5",
+          "WATCHLIST_POOLS": "PoolA,PoolB",
+          "WHOLES": "2"
+        },
+        "admitted": {
+          "BIG_INT": "9007199254740991",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "NEG_FLOAT": "-1.5",
+          "PAPER_TRADING": "true",
+          "SCAN_INTERVAL_MS": "5",
+          "WATCHLIST_POOLS": "PoolA,PoolB",
+          "WHOLES": "2"
+        },
+        "dotenv": {},
+        "effective": {
+          "BIG_INT": "9007199254740991",
+          "ENTRY_STRATEGY_TYPE": "spot",
+          "NEG_FLOAT": "-1.5",
+          "PAPER_TRADING": "true",
+          "SCAN_INTERVAL_MS": "5",
+          "WATCHLIST_POOLS": "PoolA,PoolB",
+          "WHOLES": "2"
+        },
+        "sources": {
+          "BIG_INT": "config.toml",
+          "ENTRY_STRATEGY_TYPE": "config.toml",
+          "NEG_FLOAT": "config.toml",
+          "PAPER_TRADING": "config.toml",
+          "SCAN_INTERVAL_MS": "config.toml",
+          "WATCHLIST_POOLS": "config.toml",
+          "WHOLES": "config.toml"
+        },
+        "shadowed": {},
+        "warnings": [
+          "INLINE_KEY is env-only (.env/process env) — ignored in config.toml",
+          "config.toml key \"bad\" is not an ENV-style key — skipped",
+          "config.toml key CREATED_AT: unsupported value — skipped",
+          "config.toml key MIXED_LIST: unsupported array value (only string arrays allowed) — skipped",
+          "config.toml key NUMERIC_LIST: unsupported array value (only string arrays allowed) — skipped",
+          "config.toml key SCAN_INTERVAL_MS duplicated — last value wins",
+          "config.toml nesting too deep — subtree skipped"
+        ],
+        "toml_parse_error": false
+      }
+    },
+    {
+      "name": "edge-admission",
+      "config_toml": "# admission + secret-refusal rules\nRISK_NOTE = \"https://user:fake-pass@rpc.example.test/path\"\nSOLANA_RPC_URL = \"https://rpc.example.test\"\nHELIUS_API_KEY = \"fake-key-in-toml\"\nTELEGRAM_BOT_TOKEN = \"fake-token-in-toml\"\nWALLET_PRIVATE_KEY = \"fake-wallet-key-in-toml\"\nMAX_POSITIONS_PER_TOKEN = 10\nSTABLECOIN_MINTS = \"\"\nHEDGE_SHADOW_ALLOWLIST_MINTS = \"\"\nMAX_ENTRY_SIZE_PCT = \"\"\n",
+      "dotenv": null,
+      "env": [],
+      "expected": {
+        "name": "edge-admission",
+        "toml": {
+          "HEDGE_SHADOW_ALLOWLIST_MINTS": "",
+          "HELIUS_API_KEY": "fake-key-in-toml",
+          "MAX_ENTRY_SIZE_PCT": "",
+          "MAX_POSITIONS_PER_TOKEN": "10",
+          "RISK_NOTE": "https://user:fake-pass@rpc.example.test/path",
+          "SOLANA_RPC_URL": "https://rpc.example.test",
+          "STABLECOIN_MINTS": "",
+          "TELEGRAM_BOT_TOKEN": "fake-token-in-toml",
+          "WALLET_PRIVATE_KEY": "fake-wallet-key-in-toml"
+        },
+        "admitted": {
+          "HEDGE_SHADOW_ALLOWLIST_MINTS": "",
+          "MAX_POSITIONS_PER_TOKEN": "10",
+          "STABLECOIN_MINTS": ""
+        },
+        "dotenv": {},
+        "effective": {
+          "HEDGE_SHADOW_ALLOWLIST_MINTS": "",
+          "MAX_POSITIONS_PER_TOKEN": "10",
+          "STABLECOIN_MINTS": ""
+        },
+        "sources": {
+          "HEDGE_SHADOW_ALLOWLIST_MINTS": "config.toml",
+          "MAX_POSITIONS_PER_TOKEN": "config.toml",
+          "STABLECOIN_MINTS": "config.toml"
+        },
+        "shadowed": {},
+        "warnings": [
+          "HELIUS_API_KEY is env-only (.env/process env) — ignored in config.toml",
+          "RISK_NOTE contains a secret-looking value — keep secrets in .env/process env; ignored in config.toml",
+          "SOLANA_RPC_URL is env-only (.env/process env) — ignored in config.toml",
+          "TELEGRAM_BOT_TOKEN is env-only (.env/process env) — ignored in config.toml",
+          "WALLET_PRIVATE_KEY is env-only (.env/process env) — ignored in config.toml"
+        ],
+        "toml_parse_error": false
+      }
+    },
+    {
+      "name": "edge-dotenv",
+      "config_toml": "[strategy]\nCONFIDENCE_THRESHOLD = 0.65\n",
+      "dotenv": "# .env parser coverage\nPLAIN=value\nSPACED = value with spaces\nQUOTED=\"value with spaces\"\nSINGLE='literal\\n\\t\" # keep'\nDQ_ESCAPES=\"a\\nb\\rc\\td\\\"e\\\\f\"\nMULTI=\"first\nsecond\"\nEMPTY=\nINLINE=value # note\nexport EXPORTED=from-export\nDUPLICATE=first\nDUPLICATE=second\nURL_WITHOUT_HASH=https://rpc.example.test/path\n",
+      "env": [
+        {
+          "key": "DUPLICATE",
+          "value": "env-wins"
+        },
+        {
+          "key": "EMPTY",
+          "value": "filled-from-env"
+        }
+      ],
+      "expected": {
+        "name": "edge-dotenv",
+        "toml": {
+          "CONFIDENCE_THRESHOLD": "0.65"
+        },
+        "admitted": {
+          "CONFIDENCE_THRESHOLD": "0.65"
+        },
+        "dotenv": {
+          "DQ_ESCAPES": "a\nb\rc\\td\\\"e\\\\f",
+          "DUPLICATE": "second",
+          "EMPTY": "",
+          "EXPORTED": "from-export",
+          "INLINE": "value",
+          "MULTI": "first\nsecond",
+          "PLAIN": "value",
+          "QUOTED": "value with spaces",
+          "SINGLE": "literal\\n\\t\" # keep",
+          "SPACED": "value with spaces",
+          "URL_WITHOUT_HASH": "https://rpc.example.test/path"
+        },
+        "effective": {
+          "CONFIDENCE_THRESHOLD": "0.65",
+          "DQ_ESCAPES": "a\nb\rc\\td\\\"e\\\\f",
+          "DUPLICATE": "env-wins",
+          "EMPTY": "filled-from-env",
+          "EXPORTED": "from-export",
+          "INLINE": "value",
+          "MULTI": "first\nsecond",
+          "PLAIN": "value",
+          "QUOTED": "value with spaces",
+          "SINGLE": "literal\\n\\t\" # keep",
+          "SPACED": "value with spaces",
+          "URL_WITHOUT_HASH": "https://rpc.example.test/path"
+        },
+        "sources": {
+          "CONFIDENCE_THRESHOLD": "config.toml",
+          "DQ_ESCAPES": ".env",
+          "DUPLICATE": "env",
+          "EMPTY": "env",
+          "EXPORTED": ".env",
+          "INLINE": ".env",
+          "MULTI": ".env",
+          "PLAIN": ".env",
+          "QUOTED": ".env",
+          "SINGLE": ".env",
+          "SPACED": ".env",
+          "URL_WITHOUT_HASH": ".env"
+        },
+        "shadowed": {
+          "DUPLICATE": [
+            ".env"
+          ]
+        },
+        "warnings": [],
+        "toml_parse_error": false
+      }
+    },
+    {
+      "name": "precedence-empty",
+      "config_toml": "[precedence]\nVALUE_EMPTY_ENV = \"toml-wins\"\nSTABLECOIN_MINTS = \"MintA,MintB\"\n[other]\nONLY_TOML = \"yes\"\n",
+      "dotenv": "VALUE_EMPTY_ENV=\"dotenv-shadows-toml\"\nSTABLECOIN_MINTS=\"\"\nDOTENV_EMPTY=\n",
+      "env": [
+        {
+          "key": "STABLECOIN_MINTS",
+          "value": ""
+        },
+        {
+          "key": "DOTENV_EMPTY",
+          "value": ""
+        },
+        {
+          "key": "ONLY_TOML",
+          "value": ""
+        }
+      ],
+      "expected": {
+        "name": "precedence-empty",
+        "toml": {
+          "ONLY_TOML": "yes",
+          "STABLECOIN_MINTS": "MintA,MintB",
+          "VALUE_EMPTY_ENV": "toml-wins"
+        },
+        "admitted": {
+          "ONLY_TOML": "yes",
+          "STABLECOIN_MINTS": "MintA,MintB",
+          "VALUE_EMPTY_ENV": "toml-wins"
+        },
+        "dotenv": {
+          "DOTENV_EMPTY": "",
+          "STABLECOIN_MINTS": "",
+          "VALUE_EMPTY_ENV": "dotenv-shadows-toml"
+        },
+        "effective": {
+          "ONLY_TOML": "yes",
+          "STABLECOIN_MINTS": "",
+          "VALUE_EMPTY_ENV": "dotenv-shadows-toml"
+        },
+        "sources": {
+          "ONLY_TOML": "config.toml",
+          "STABLECOIN_MINTS": "env",
+          "VALUE_EMPTY_ENV": ".env"
+        },
+        "shadowed": {
+          "STABLECOIN_MINTS": [
+            ".env",
+            "config.toml"
+          ],
+          "VALUE_EMPTY_ENV": [
+            "config.toml"
+          ]
+        },
+        "warnings": [],
+        "toml_parse_error": false
+      }
+    },
+    {
+      "name": "parse-error",
+      "config_toml": "[scan\nSCAN_INTERVAL_MS = 600000\n",
+      "dotenv": "SCAN_INTERVAL_MS=600000\n",
+      "env": [],
+      "expected": {
+        "name": "parse-error",
+        "toml": {},
+        "admitted": {},
+        "dotenv": {
+          "SCAN_INTERVAL_MS": "600000"
+        },
+        "effective": {
+          "SCAN_INTERVAL_MS": "600000"
+        },
+        "sources": {
+          "SCAN_INTERVAL_MS": ".env"
+        },
+        "shadowed": {},
+        "warnings": [
+          "config.toml parse failed"
+        ],
+        "toml_parse_error": true
+      }
+    }
+  ]
+}

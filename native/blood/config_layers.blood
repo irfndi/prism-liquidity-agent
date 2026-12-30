@@ -1,0 +1,1241 @@
+// Config-loader layer-normalization prototype (`config-layers` family).
+//
+// Reads the same inputs as the TS loader's layer pipeline (`config.toml` text,
+// `.env` text, process-env pairs) and emits the normalized layer document as
+// JSON: flattened TOML leaves, admitted leaves, parsed dotenv, effective env
+// with per-key source provenance, and the TS loader's warnings. No caller
+// switch: this is an opt-in parity prototype, offline and opt-in only.
+//
+// The TS oracle is `scripts/blood/oracle-config-layers.ts` (real
+// `engine/config-toml.ts` functions); the fixture is
+// `native/blood/fixtures/config-layers-cases.json`.
+namespace config_layers
+
+@derive(std.Json)
+pub struct EnvPair {
+    pub key: str,
+    pub value: str,
+}
+
+@derive(std.Json)
+pub struct CaseInput {
+    pub name: str,
+    pub config_toml: Option<str>,
+    pub dotenv: Option<str>,
+    pub env: Vec<EnvPair>,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<CaseInput>,
+}
+
+struct Kv {
+    key: str,
+    value: str,
+}
+
+struct TomlLayer {
+    toml: Vec<Kv>,
+    admitted: Vec<Kv>,
+    warnings: Vec<str>,
+    parse_error: bool,
+}
+
+const MAX_TOML_DEPTH: u64 = 8
+
+fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+fn is_upper(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+fn is_alpha(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+fn is_env_key(key: str) -> bool {
+    let n = key.len()
+    if n == 0 {
+        return false
+    }
+    if !is_upper(key.byte(0)) {
+        return false
+    }
+    for i in 1..n {
+        let b = key.byte(i)
+        if !(is_upper(b) || is_digit(b) || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+fn kv_index(entries: Vec<Kv>, key: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn kv_has(entries: Vec<Kv>, key: str) -> bool {
+    kv_index(entries, key) is .Some(_)
+}
+
+fn kv_get(entries: Vec<Kv>, key: str) -> Option<str> {
+    match kv_index(entries, key) {
+        .Some(i) => .Some(entries[i].value.clone()),
+        .None => .None,
+    }
+}
+
+fn kv_set(mut entries: Vec<Kv>, key: str, value: str) {
+    match kv_index(entries, key) {
+        .Some(i) => {
+            entries[i].value = value.clone()
+        }
+        .None => entries.push(Kv { key: key.clone(), value: value.clone() }),
+    }
+}
+
+fn kv_contains_key(keys: Vec<str>, key: str) -> bool {
+    for i in 0..keys.len() {
+        if keys[i] == key {
+            return true
+        }
+    }
+    false
+}
+
+fn js_float_string(v: f64) -> str {
+    let s = "$v"
+    if s.ends_with(".0") {
+        return s[0..s.len() - 2].clone()
+    }
+    let n = s.len()
+    for i in 0..n {
+        if s.byte(i) == 'e' && i + 1 < n {
+            let b = s.byte(i + 1)
+            if b != '+' && b != '-' {
+                let out = s[0..i + 1].clone()
+                out.push("+")
+                out.push(s[i + 1..n].clone())
+                return out
+            }
+        }
+    }
+    s
+}
+
+fn note_duplicate(mut layer: TomlLayer, key: str) {
+    layer.warnings.push("config.toml key ${key} duplicated — last value wins")
+}
+
+fn emit_leaf(key: str, value: toml.Value, mut layer: TomlLayer) {
+    if !is_env_key(key) {
+        layer.warnings.push("config.toml key \"${key}\" is not an ENV-style key — skipped")
+        return
+    }
+    match value {
+        .Array { items } => {
+            let joined = ""
+            let all_strings = true
+            let first = true
+            for i in 0..items.len() {
+                match items[i] {
+                    .Str { v } => {
+                        if !first {
+                            joined.push(",")
+                        }
+                        first = false
+                        joined.push(v)
+                    }
+                    _ => {
+                        all_strings = false
+                    }
+                }
+            }
+            if !all_strings {
+                layer
+                    .warnings
+                    .push("config.toml key ${key}: unsupported array value (only string arrays allowed) — skipped")
+                return
+            }
+            if kv_has(layer.toml, key) {
+                note_duplicate(mut layer, key)
+            }
+            kv_set(mut layer.toml, key, joined)
+        }
+        .Str { v } => {
+            if kv_has(layer.toml, key) {
+                note_duplicate(mut layer, key)
+            }
+            kv_set(mut layer.toml, key, v)
+        }
+        .Int { v } => {
+            if kv_has(layer.toml, key) {
+                note_duplicate(mut layer, key)
+            }
+            kv_set(mut layer.toml, key, "$v")
+        }
+        .Float { v } => {
+            if !std.f64.is_finite(v) {
+                layer.warnings.push("config.toml key ${key}: unsupported value — skipped")
+                return
+            }
+            if kv_has(layer.toml, key) {
+                note_duplicate(mut layer, key)
+            }
+            kv_set(mut layer.toml, key, js_float_string(v))
+        }
+        .Bool { v } => {
+            if kv_has(layer.toml, key) {
+                note_duplicate(mut layer, key)
+            }
+            kv_set(mut layer.toml, key, if v { "true" } else { "false" })
+        }
+        _ => {
+            layer.warnings.push("config.toml key ${key}: unsupported value — skipped")
+        }
+    }
+}
+
+fn flatten_node(node: toml.Value, depth: u64, mut layer: TomlLayer) {
+    if depth > MAX_TOML_DEPTH {
+        layer.warnings.push("config.toml nesting too deep — subtree skipped")
+        return
+    }
+    match node {
+        .Table { entries } => {
+            for i in 0..entries.len() {
+                let key = entries[i].key
+                match entries[i].value {
+                    .Table { .. } => flatten_node(entries[i].value, depth + 1, mut layer),
+                    _ => emit_leaf(key, entries[i].value, mut layer),
+                }
+            }
+        }
+        _ => layer.warnings.push("config.toml root is not a mapping — ignored"),
+    }
+}
+
+fn ascii_upper(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32u8)
+        } else if b < 128u8 {
+            out.push_byte(b)
+        } else {
+            out.push(s[i..i + 1].clone())
+        }
+    }
+    out
+}
+
+fn is_secret_key_name(key: str) -> bool {
+    let up = ascii_upper(key)
+    if up == "MAX_POSITIONS_PER_TOKEN" {
+        return false
+    }
+    if up == "COPY_SIGNALS_V2_PUBKEYS" || up == "COPY_SIGNALS_V2_FEED_ID" {
+        return true
+    }
+    if up == "SOLANA_SEND_TX_RPC_URL"
+        || up == "ALERT_DISCORD_WEBHOOK_URL"
+        || up == "ALERT_SLACK_WEBHOOK_URL"
+        || up == "ALERT_WEBHOOK_URL"
+    {
+        return true
+    }
+    let suffixes: [str; 6] = ["API", "KEY", "SECRET", "TOKEN", "PRIVATE", "PASSWORD"]
+    for i in 0..6 {
+        let suffix = suffixes[i]
+        if up == suffix {
+            return true
+        }
+        let need = "_${suffix}"
+        if up.ends_with(need) {
+            return true
+        }
+    }
+    false
+}
+
+fn is_url_key_name(key: str) -> bool {
+    let up = ascii_upper(key)
+    up.ends_with("_URL") || up.ends_with("_URLS")
+}
+
+fn is_env_only_key(key: str) -> bool {
+    if is_secret_key_name(key) || is_url_key_name(key) {
+        return true
+    }
+    let up = ascii_upper(key)
+    up == "CLOUDFLARE_ACCOUNT_ID"
+        || up == "OPENCODE_ORG_ID"
+        || up == "PRISM_CONFIG_DIR"
+        || up == "PRISM_CREDENTIALS_FILE"
+        || up == "PRISM_DATA_DIR"
+        || up == "PRISM_VEC0_PATH"
+        || up == "TELEGRAM_CHAT_ID"
+}
+
+fn is_intentional_empty_key(key: str) -> bool {
+    let up = ascii_upper(key)
+    up == "STABLECOIN_MINTS"
+        || up == "HEDGE_SHADOW_ALLOWLIST_MINTS"
+        || up == "WALLET_PRIVATE_KEY"
+}
+
+fn is_secret_param_name(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low == "api-key"
+        || low == "api_key"
+        || low == "apikey"
+        || low == "dkey"
+        || low == "token"
+        || low == "access-token"
+        || low == "access_token"
+        || low == "refresh-token"
+        || low == "refresh_token"
+        || low == "secret"
+        || low == "password"
+        || low == "passwd"
+        || low == "key"
+        || low == "auth"
+}
+
+fn is_boundary(b: u8) -> bool {
+    b == '?' || b == '&' || b == '#' || b == ';'
+}
+
+fn query_has_secret(s: str) -> bool {
+    let n = s.len()
+    for i in 0..n {
+        if s.byte(i) == '=' {
+            let start = i
+            while start > 0 {
+                let b = s.byte(start - 1)
+                if is_boundary(b) || is_space(b) {
+                    break
+                }
+                start -= 1
+            }
+            if start < i && (start == 0 || is_boundary(s.byte(start - 1))) {
+                let name = s[start..i].clone()
+                if is_secret_param_name(name) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_needle_then_slash(s: str, needle: str) -> bool {
+    let n = s.len()
+    let m = needle.len()
+    if m == 0 || n < m {
+        return false
+    }
+    for i in 0..(n - m + 1) {
+        if std.text.matches_at(s, i, needle) {
+            let j = i + m
+            while j < n && (s.byte(j) == ' ' || s.byte(j) == '\t') {
+                j += 1
+            }
+            if j < n && s.byte(j) == '/' {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn has_api_key_slash_ci(s: str) -> bool {
+    let low = std.text.ascii_lower_str(s)
+    if has_needle_then_slash(low, "api-key") || has_needle_then_slash(low, "api_key") {
+        return true
+    }
+    has_needle_then_slash(low, "apikey")
+}
+
+fn has_userinfo_ci(s: str) -> bool {
+    let n = s.len()
+    for i in 0..n {
+        if std.text.matches_at(s, i, "://") {
+            let scheme_start = i
+            while scheme_start > 0 {
+                let b = s.byte(scheme_start - 1)
+                if !(is_alpha(b) || is_digit(b) || b == '+' || b == '.' || b == '-') {
+                    break
+                }
+                scheme_start -= 1
+            }
+            let has_letter = false
+            while scheme_start < i {
+                if is_alpha(s.byte(scheme_start)) {
+                    has_letter = true
+                    break
+                }
+                scheme_start += 1
+            }
+            if !has_letter {
+                continue
+            }
+            let auth_start = i + 3
+            let j = auth_start
+            while j < n {
+                let b = s.byte(j)
+                if b == '/' || b == '?' || b == '#' || is_space(b) {
+                    break
+                }
+                if b == '@' {
+                    return true
+                }
+                j += 1
+            }
+        }
+    }
+    false
+}
+
+fn is_known_credential_host(host: str) -> bool {
+    let low = std.text.ascii_lower_str(host)
+    let suffixes: [str; 6] = [
+        "alchemy.com",
+        "quiknode.pro",
+        "rpcpool.com",
+        "chainstack.com",
+        "helius-rpc.com",
+        "drpc.org",
+    ]
+    for i in 0..6 {
+        let suffix = suffixes[i]
+        if low == suffix || low.ends_with(".${suffix}") {
+            return true
+        }
+    }
+    false
+}
+
+fn is_alchemy_host(host: str) -> bool {
+    let low = std.text.ascii_lower_str(host)
+    low == "alchemy.com" || low.ends_with(".alchemy.com")
+}
+
+fn is_hex_byte(b: u8) -> bool {
+    is_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+fn looks_like_secret_path_token(segment: str, allow_uuid_paths: bool) -> bool {
+    let n = segment.len()
+    if n < 16 {
+        return false
+    }
+    let all_hex = true
+    for i in 0..n {
+        if !is_hex_byte(segment.byte(i)) {
+            all_hex = false
+            break
+        }
+    }
+    if all_hex {
+        return true
+    }
+    // UUID shape 8-4-4-4-12
+    if n == 36
+        && segment.byte(8) == '-'
+        && segment.byte(13) == '-'
+        && segment.byte(18) == '-'
+        && segment.byte(23) == '-'
+    {
+        return !allow_uuid_paths
+    }
+    if n >= 20 {
+        let has_digit = false
+        let has_alpha = false
+        for i in 0..n {
+            let b = segment.byte(i)
+            if is_digit(b) {
+                has_digit = true
+            } else if is_alpha(b) {
+                has_alpha = true
+            } else if b != '_' && b != '-' {
+                return false
+            }
+        }
+        return has_digit && has_alpha
+    }
+    false
+}
+
+struct UrlParts {
+    host: str,
+    path: str,
+    query: str,
+    hash: str,
+    userinfo: bool,
+}
+
+fn parse_url_parts(raw: str) -> Option<UrlParts> {
+    let n = raw.len()
+    let sep: Option<u64> = .None
+    for i in 0..n {
+        if std.text.matches_at(raw, i, "://") {
+            let scheme_start = i
+            while scheme_start > 0 {
+                let b = raw.byte(scheme_start - 1)
+                if !(is_alpha(b) || is_digit(b) || b == '+' || b == '.' || b == '-') {
+                    break
+                }
+                scheme_start -= 1
+            }
+            let scheme = std.text.ascii_lower_str(raw[scheme_start..i].clone())
+            if scheme != "http" && scheme != "https" {
+                return .None
+            }
+            sep = .Some(i)
+            break
+        }
+    }
+    let Some(at) = sep else {
+        return .None
+    }
+    let auth_start = at + 3
+    let auth_end = auth_start
+    while auth_end < n {
+        let b = raw.byte(auth_end)
+        if b == '/' || b == '?' || b == '#' {
+            break
+        }
+        auth_end += 1
+    }
+    let authority = raw[auth_start..auth_end].clone()
+    let userinfo = false
+    let host = authority.clone()
+    for i in 0..authority.len() {
+        if authority.byte(i) == '@' {
+            userinfo = true
+            host = authority[i + 1..authority.len()].clone()
+            break
+        }
+    }
+    let path_end = auth_end
+    while path_end < n {
+        let b = raw.byte(path_end)
+        if b == '?' || b == '#' {
+            break
+        }
+        path_end += 1
+    }
+    let path = raw[auth_end..path_end].clone()
+    let query = ""
+    let hash = ""
+    let j = path_end
+    if j < n && raw.byte(j) == '?' {
+        let q_start = j + 1
+        let q_end = q_start
+        while q_end < n && raw.byte(q_end) != '#' {
+            q_end += 1
+        }
+        query = raw[q_start..q_end].clone()
+        j = q_end
+    }
+    if j < n && raw.byte(j) == '#' {
+        hash = raw[j + 1..n].clone()
+    }
+    .Some(UrlParts { host, path, query, hash, userinfo })
+}
+
+fn path_has_credential_evidence(host: str, path: str) -> bool {
+    if path == "" || path == "/" {
+        return false
+    }
+    let segments = path.split("/")
+    let markers: [str; 6] = ["api-key", "api_key", "apikey", "dkey", "token", "secret"]
+    // marker segment followed by a non-empty segment
+    for i in 0..segments.len() {
+        let low = std.text.ascii_lower_str(segments[i])
+        let is_marker = low == "key"
+        for k in 0..6 {
+            if low == markers[k] {
+                is_marker = true
+                break
+            }
+        }
+        if is_marker && i + 1 < segments.len() && segments[i + 1] != "" {
+            return true
+        }
+    }
+    if is_alchemy_host(host) {
+        for i in 2..segments.len() {
+            if std.text.ascii_lower_str(segments[i - 1]) == "v2" && segments[i] != "" {
+                return true
+            }
+        }
+    }
+    if is_known_credential_host(host) {
+        for i in 0..segments.len() {
+            if looks_like_secret_path_token(segments[i], false) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn url_has_secret_parts(raw: str) -> bool {
+    match parse_url_parts(raw) {
+        .Some(parts) => {
+            if parts.userinfo {
+                return true
+            }
+            if query_has_secret(parts.query) || query_has_secret(parts.hash) {
+                return true
+            }
+            path_has_credential_evidence(parts.host, parts.path)
+        }
+        .None => has_userinfo_ci(raw) || query_has_secret(raw) || has_api_key_slash_ci(raw),
+    }
+}
+
+fn splits_into_url_tokens(value: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let n = value.len()
+    let start = 0
+    for i in 0..n {
+        let b = value.byte(i)
+        if is_space(b) || b == ',' {
+            if i > start {
+                tokens.push(value[start..i].clone())
+            }
+            start = i + 1
+        }
+    }
+    if start < n {
+        tokens.push(value[start..n].clone())
+    }
+    tokens
+}
+
+fn config_value_contains_secret(value: str) -> bool {
+    if query_has_secret(value) {
+        return true
+    }
+    if has_api_key_slash_ci(value) {
+        return true
+    }
+    if has_userinfo_ci(value) {
+        return true
+    }
+    if value.contains("://") {
+        let tokens = splits_into_url_tokens(value)
+        for i in 0..tokens.len() {
+            if tokens[i].contains("://") && url_has_secret_parts(tokens[i]) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn admit_toml_values(mut layer: TomlLayer) {
+    let admitted: Vec<Kv> = []
+    for i in 0..layer.toml.len() {
+        let entry = layer.toml[i].clone()
+        if is_env_only_key(entry.key) {
+            layer
+                .warnings
+                .push("${entry.key} is env-only (.env/process env) — ignored in config.toml")
+            continue
+        }
+        if config_value_contains_secret(entry.value) {
+            layer
+                .warnings
+                .push("${entry.key} contains a secret-looking value — keep secrets in .env/process env; ignored in config.toml")
+            continue
+        }
+        if entry.value == "" && !is_intentional_empty_key(entry.key) {
+            continue
+        }
+        admitted.push(entry)
+    }
+    layer.admitted = admitted
+}
+
+fn parse_toml_layer(text: str) -> TomlLayer {
+    let layer = TomlLayer { toml: [], admitted: [], warnings: [], parse_error: false }
+    let parsed_opt: Option<toml.Value> = try { .Some(toml.parse(text)?) } catch { toml.Error { .. } => .None }
+    match parsed_opt {
+        .Some(value) => {
+            flatten_node(value, 0, mut layer)
+            admit_toml_values(mut layer)
+        }
+        .None => {
+            layer.parse_error = true
+            layer.warnings.push("config.toml parse failed")
+        }
+    }
+    layer
+}
+
+fn strip_dotenv_comments(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let n = text.len()
+    let i = 0
+    let quote: u8 = 0u8
+    let escaped = false
+    while i < n {
+        let b = text.byte(i)
+        if quote == 0u8 {
+            if b == '#' {
+                while i < n && text.byte(i) != '\n' {
+                    i += 1
+                }
+                continue
+            }
+            if b == '\'' || b == '"' {
+                quote = b
+            }
+            out.push_byte(b)
+            i += 1
+        } else if quote == '"' {
+            if escaped {
+                escaped = false
+                out.push_byte(b)
+                i += 1
+                continue
+            }
+            if b == '\\' {
+                escaped = true
+                out.push_byte(b)
+                i += 1
+                continue
+            }
+            if b == '"' {
+                quote = 0u8
+            }
+            out.push_byte(b)
+            i += 1
+        } else {
+            if b == '\'' {
+                quote = 0u8
+            }
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    try {
+        out.to_str()?
+    } catch { std.Malformed { .. } => text.clone() }
+}
+
+fn strip_quotes(v: str) -> str {
+    let n = v.len()
+    if n >= 2 {
+        let first = v.byte(0)
+        let last = v.byte(n - 1)
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return v[1..n - 1].clone()
+        }
+    }
+    v.clone()
+}
+
+fn parse_dotenv_lenient(text: str) -> Vec<Kv> {
+    let out: Vec<Kv> = []
+    for line in text.split("\n") {
+        let trimmed = line.trim()
+        if trimmed == "" || trimmed.starts_with("#") {
+            continue
+        }
+        let body = if trimmed.starts_with("export ") {
+            trimmed[7..trimmed.len()].clone().trim()
+        } else if trimmed.starts_with("export\t") {
+            trimmed[7..trimmed.len()].clone().trim()
+        } else {
+            trimmed.clone()
+        }
+        let eq: Option<u64> = .None
+        for i in 0..body.len() {
+            if body.byte(i) == '=' {
+                eq = .Some(i)
+                break
+            }
+        }
+        let Some(at) = eq else {
+            continue
+        }
+        let key = body[0..at].clone().trim()
+        if key == "" || !dotenv_valid_key(key) {
+            continue
+        }
+        let raw = body[at + 1..body.len()].clone().trim()
+        kv_set(mut out, key, strip_quotes(raw))
+    }
+    out
+}
+
+fn dotenv_valid_key(key: str) -> bool {
+    let n = key.len()
+    if n == 0 {
+        return false
+    }
+    let b0 = key.byte(0)
+    if !(is_alpha(b0) || b0 == '_') {
+        return false
+    }
+    for i in 1..n {
+        let b = key.byte(i)
+        if !(is_alpha(b) || is_digit(b) || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+// Bun's `util.parseEnv` (the TS loader's parser) unescapes only `\n` and `\r`
+// inside double quotes and keeps every other backslash sequence literal, while
+// Blood's `config.dotenv` unescapes the full set. Double every other escaped
+// pair so Blood's parser preserves them verbatim.
+fn emulate_bun_dotenv_escapes(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let n = text.len()
+    let i = 0
+    let quote: u8 = 0u8
+    while i < n {
+        let b = text.byte(i)
+        if quote == 0u8 {
+            if b == '\'' || b == '"' {
+                quote = b
+            }
+            out.push_byte(b)
+            i += 1
+        } else if quote == '"' {
+            if b == '\\' && i + 1 < n {
+                let next = text.byte(i + 1)
+                if next == 'n' || next == 'r' {
+                    out.push_byte(b)
+                    out.push_byte(next)
+                    i += 2
+                    continue
+                }
+                if next == '"' || next == '\\' {
+                    out.push_byte('\\')
+                    out.push_byte('\\')
+                    out.push_byte(b)
+                } else {
+                    out.push_byte('\\')
+                    out.push_byte('\\')
+                }
+                out.push_byte(next)
+                i += 2
+                continue
+            }
+            if b == '"' {
+                quote = 0u8
+            }
+            out.push_byte(b)
+            i += 1
+        } else {
+            if b == '\'' {
+                quote = 0u8
+            }
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    try {
+        out.to_str()?
+    } catch { std.Malformed { .. } => text.clone() }
+}
+
+fn parse_dotenv_layer(text: str) -> Vec<Kv> {
+    let no_comments = strip_dotenv_comments(text)
+    let cleaned = emulate_bun_dotenv_escapes(no_comments)
+    let entries_opt: Option<Vec<config.dotenv.Entry>> = try { .Some(config.dotenv.parse(cleaned, ".env")?) } catch { config.Error { .. } => .None }
+    let out: Vec<Kv> = []
+    match entries_opt {
+        .Some(entries) => {
+            for i in 0..entries.len() {
+                kv_set(mut out, entries[i].key, entries[i].value)
+            }
+        }
+        .None => {
+            let lenient = parse_dotenv_lenient(cleaned)
+            for i in 0..lenient.len() {
+                kv_set(mut out, lenient[i].key, lenient[i].value)
+            }
+        }
+    }
+    out
+}
+
+fn mask_userinfo_text(text: str) -> str {
+    let out = ""
+    let n = text.len()
+    let copied = 0
+    let search = 0
+    while search < n {
+        let sep: Option<u64> = .None
+        for i in search..n {
+            if std.text.matches_at(text, i, "://") {
+                sep = .Some(i)
+                break
+            }
+        }
+        let Some(at) = sep else {
+            break
+        }
+        let scheme_start = at
+        while scheme_start > 0 {
+            let b = text.byte(scheme_start - 1)
+            if !(is_alpha(b) || is_digit(b) || b == '+' || b == '.' || b == '-') {
+                break
+            }
+            scheme_start -= 1
+        }
+        let has_letter = false
+        while scheme_start < at {
+            if is_alpha(text.byte(scheme_start)) {
+                has_letter = true
+                break
+            }
+            scheme_start += 1
+        }
+        if !has_letter {
+            search = at + 3
+            continue
+        }
+        let auth_start = at + 3
+        let auth_end = auth_start
+        while auth_end < n {
+            let b = text.byte(auth_end)
+            if b == '/' || b == '?' || b == '#' || is_space(b) {
+                break
+            }
+            auth_end += 1
+        }
+        let at_index: Option<u64> = .None
+        let idx = auth_end
+        while idx > auth_start {
+            idx -= 1
+            if text.byte(idx) == '@' {
+                at_index = .Some(idx)
+                break
+            }
+        }
+        search = auth_end
+        match at_index {
+            .Some(k) if k > auth_start => {
+                out.push(text[copied..auth_start].clone())
+                out.push("***@")
+                copied = k + 1
+            }
+            _ => {}
+        }
+    }
+    if copied == 0 {
+        return text.clone()
+    }
+    out.push(text[copied..n].clone())
+    out
+}
+
+fn mask_query_values_text(text: str) -> str {
+    let out = ""
+    let n = text.len()
+    let i = 0
+    let copied = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == '=' {
+            let start = i
+            while start > 0 {
+                let prev = text.byte(start - 1)
+                if is_boundary(prev) || is_space(prev) {
+                    break
+                }
+                start -= 1
+            }
+            let at_boundary = start == 0 || is_boundary(text.byte(start - 1))
+            if at_boundary && start < i {
+                let name = text[start..i].clone()
+                if is_secret_param_name(name) {
+                    out.push(text[copied..i + 1].clone())
+                    out.push("***")
+                    let j = i + 1
+                    while j < n {
+                        let c = text.byte(j)
+                        if c == '&' || c == '#' || is_space(c) {
+                            break
+                        }
+                        j += 1
+                    }
+                    copied = j
+                    i = j
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    if copied == 0 {
+        return text.clone()
+    }
+    out.push(text[copied..n].clone())
+    out
+}
+
+fn mask_api_key_path_text(text: str) -> str {
+    let low = std.text.ascii_lower_str(text)
+    let n = text.len()
+    let needles: [str; 3] = ["api-key", "api_key", "apikey"]
+    let out = ""
+    let i = 0
+    while i < n {
+        let matched = 0
+        let after = i
+        for k in 0..3 {
+            let needle = needles[k]
+            if std.text.matches_at(low, i, needle) {
+                let j = i + needle.len()
+                while j < n && (text.byte(j) == ' ' || text.byte(j) == '\t') {
+                    j += 1
+                }
+                if j < n && text.byte(j) == '/' && j + 1 < n {
+                    matched = 1u64
+                    after = j + 1
+                    break
+                }
+            }
+        }
+        if matched == 1u64 {
+            let end = after
+            while end < n {
+                let c = text.byte(end)
+                if c == '/' || c == '?' || c == '#' || c == '"' || c == '\'' || c == '<' || c == '>' || is_space(c) {
+                    break
+                }
+                end += 1
+            }
+            out.push(text[i..after].clone())
+            out.push("***")
+            i = end
+        } else {
+            out.push(text[i..i + 1].clone())
+            i += 1
+        }
+    }
+    out
+}
+
+fn redact_config_value(key: str, value: str) -> str {
+    if is_secret_key_name(key) {
+        return "***"
+    }
+    if !value.contains("=") && !value.contains("://") {
+        return value.clone()
+    }
+    let a = mask_userinfo_text(value)
+    let b = mask_query_values_text(a)
+    mask_api_key_path_text(b)
+}
+
+fn is_set_value(key: str, value: str) -> bool {
+    value != "" || is_intentional_empty_key(key)
+}
+
+fn emit_json_map(mut out: std.bytes.Bytes, entries: Vec<Kv>) {
+    let sorted = entries.clone()
+    sorted.sort_by_key(|e: Kv| -> str { e.key.clone() })
+    out.push_str("{")
+    for i in 0..sorted.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str(std.json.encode(sorted[i].key))
+        out.push_str(":")
+        out.push_str(std.json.encode(sorted[i].value))
+    }
+    out.push_str("}")
+}
+
+fn emit_json_str_list(mut out: std.bytes.Bytes, values: Vec<str>) {
+    let sorted = values.clone()
+    sorted.sort_by_key(|s: str| -> str { s.clone() })
+    out.push_str("[")
+    for i in 0..sorted.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str(std.json.encode(sorted[i]))
+    }
+    out.push_str("]")
+}
+
+fn emit_json_string_list_map(mut out: std.bytes.Bytes, entries: Vec<ShadowedEntry>) {
+    let sorted = entries.clone()
+    sorted.sort_by_key(|e: ShadowedEntry| -> str { e.key.clone() })
+    out.push_str("{")
+    for i in 0..sorted.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str(std.json.encode(sorted[i].key))
+        out.push_str(":")
+        emit_json_str_list(mut out, sorted[i].labels)
+    }
+    out.push_str("}")
+}
+
+struct ShadowedEntry {
+    key: str,
+    labels: Vec<str>,
+}
+
+fn emit_case(c: CaseInput, mut out: std.bytes.Bytes) {
+    let warnings: Vec<str> = []
+    let toml_entries: Vec<Kv> = []
+    let admitted_entries: Vec<Kv> = []
+    let parse_error = false
+    match c.config_toml {
+        .Some(text) => {
+            let layer = parse_toml_layer(text)
+            parse_error = layer.parse_error
+            for i in 0..layer.warnings.len() {
+                warnings.push(layer.warnings[i].clone())
+            }
+            for i in 0..layer.toml.len() {
+                kv_set(mut toml_entries, layer.toml[i].key, layer.toml[i].value)
+            }
+            for i in 0..layer.admitted.len() {
+                kv_set(mut admitted_entries, layer.admitted[i].key, layer.admitted[i].value)
+            }
+        }
+        .None => {}
+    }
+    let dotenv: Vec<Kv> = match c.dotenv {
+        .Some(text) => parse_dotenv_layer(text),
+        .None => [],
+    }
+    let env: Vec<Kv> = []
+    for i in 0..c.env.len() {
+        kv_set(mut env, c.env[i].key, c.env[i].value)
+    }
+
+    let keys: Vec<str> = []
+    for i in 0..env.len() {
+        if !kv_contains_key(keys, env[i].key) {
+            keys.push(env[i].key.clone())
+        }
+    }
+    for i in 0..dotenv.len() {
+        if !kv_contains_key(keys, dotenv[i].key) {
+            keys.push(dotenv[i].key.clone())
+        }
+    }
+    for i in 0..admitted_entries.len() {
+        if !kv_contains_key(keys, admitted_entries[i].key) {
+            keys.push(admitted_entries[i].key.clone())
+        }
+    }
+    keys.sort_by_key(|s: str| -> str { s.clone() })
+
+    let effective: Vec<Kv> = []
+    let sources: Vec<Kv> = []
+    let shadowed: Vec<ShadowedEntry> = []
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        let present_values: Vec<str> = []
+        let present_labels: Vec<str> = []
+        match kv_get(env, key) {
+            .Some(v) => {
+                if is_set_value(key, v) {
+                    present_values.push(v)
+                    present_labels.push("env")
+                }
+            }
+            .None => {}
+        }
+        match kv_get(dotenv, key) {
+            .Some(v) => {
+                if is_set_value(key, v) {
+                    present_values.push(v)
+                    present_labels.push(".env")
+                }
+            }
+            .None => {}
+        }
+        match kv_get(admitted_entries, key) {
+            .Some(v) => {
+                if is_set_value(key, v) {
+                    present_values.push(v)
+                    present_labels.push("config.toml")
+                }
+            }
+            .None => {}
+        }
+        if present_values.len() == 0 {
+            continue
+        }
+        kv_set(mut effective, key, redact_config_value(key, present_values[0]))
+        kv_set(mut sources, key, present_labels[0])
+        if present_labels.len() > 1 {
+            let rest: Vec<str> = []
+            for j in 1..present_labels.len() {
+                rest.push(present_labels[j].clone())
+            }
+            shadowed.push(ShadowedEntry { key, labels: rest })
+        }
+    }
+
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"toml\":")
+    emit_json_map(mut out, toml_entries)
+    out.push_str(",\"admitted\":")
+    emit_json_map(mut out, admitted_entries)
+    out.push_str(",\"dotenv\":")
+    emit_json_map(mut out, dotenv)
+    out.push_str(",\"effective\":")
+    emit_json_map(mut out, effective)
+    out.push_str(",\"sources\":")
+    emit_json_map(mut out, sources)
+    out.push_str(",\"shadowed\":")
+    emit_json_string_list_map(mut out, shadowed)
+    out.push_str(",\"warnings\":")
+    emit_json_str_list(mut out, warnings)
+    out.push_str(",\"toml_parse_error\":")
+    out.push_str(if parse_error { "true" } else { "false" })
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try { std.json.decode<CaseFile>(text)? } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"cases\":[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_case(file.cases[i], mut out)
+    }
+    out.push_str("]}")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

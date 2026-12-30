@@ -5,5 +5,5 @@ Package {
     name: "prism-blood-kernels"
     src: "."
     entry: "prism_kernels.main"
-    deps: [Dep { name: "uint", source: .Blood }]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "toml", source: .Blood }, Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }]
 }
