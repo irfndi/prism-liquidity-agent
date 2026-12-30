@@ -118,26 +118,40 @@ export interface DammV2GateRejectionCount {
   readonly count: number;
 }
 
-export interface DammV2PaperPosition {
+interface DammV2PaperPositionCommon {
   readonly positionId: string;
   readonly poolAddress: string;
-  readonly status: "open" | "closed";
   readonly openedAtMs: number;
   readonly lastMarkedAtMs: number;
-  readonly closedAtMs: number | null;
-  readonly exitReason: DammV2ExitReason | null;
   readonly entryPriceUsd: number;
   readonly entryFeeAprPct: number;
   readonly lowerPriceUsd: number | null;
   readonly upperPriceUsd: number | null;
   readonly depositedUsd: number;
   readonly entryCostUsd: number;
-  readonly exitCostUsd: number | null;
   readonly currentValueUsd: number;
   readonly accruedFeesUsd: number;
-  readonly realizedPnlUsd: number | null;
-  readonly unrealizedPnlUsd: number | null;
 }
+
+export interface DammV2OpenPaperPosition extends DammV2PaperPositionCommon {
+  readonly status: "open";
+  readonly closedAtMs: null;
+  readonly exitReason: null;
+  readonly exitCostUsd: 0;
+  readonly realizedPnlUsd: null;
+  readonly unrealizedPnlUsd: number;
+}
+
+export interface DammV2ClosedPaperPosition extends DammV2PaperPositionCommon {
+  readonly status: "closed";
+  readonly closedAtMs: number;
+  readonly exitReason: DammV2ExitReason;
+  readonly exitCostUsd: number;
+  readonly realizedPnlUsd: number;
+  readonly unrealizedPnlUsd: null;
+}
+
+export type DammV2PaperPosition = DammV2OpenPaperPosition | DammV2ClosedPaperPosition;
 
 interface DammV2PaperReplayResult {
   readonly config: DammV2PaperConfig;
@@ -157,8 +171,15 @@ export interface DammV2PromotionThresholds {
   readonly maxUnpricedSkipped: number;
 }
 
+export type DammV2PromotionCriterionName =
+  | "closedCount"
+  | "netPnlUsd"
+  | "profitFactor"
+  | "maxDrawdownPct"
+  | "unpricedSkipped";
+
 export interface DammV2PromotionCriterion {
-  readonly name: string;
+  readonly name: DammV2PromotionCriterionName;
   readonly pass: boolean;
   readonly actual: string;
   readonly required: string;
@@ -168,19 +189,36 @@ export interface DammV2PromotionReadiness {
   readonly ready: boolean;
   readonly thresholds: DammV2PromotionThresholds;
   readonly criteria: ReadonlyArray<DammV2PromotionCriterion>;
-  readonly unmetCriteria: ReadonlyArray<string>;
+  readonly unmetCriteria: ReadonlyArray<DammV2PromotionCriterionName>;
 }
+
+export type DammV2ProfitFactor =
+  | { readonly kind: "none" }
+  | { readonly kind: "unbounded" }
+  | { readonly kind: "ratio"; readonly value: number };
 
 export interface DammV2PaperCohortReport {
   readonly venue: "meteora-damm-v2";
+  readonly config: DammV2PaperConfig;
+  readonly warnings: ReadonlyArray<string>;
   readonly closedCount: number;
   readonly openCount: number;
   readonly wins: number;
   readonly losses: number;
   readonly flatCount: number;
   readonly winRatePct: number | null;
+  /** Finite closed-trade profit factor when `profitFactorState.kind === "ratio"`, else null. */
   readonly profitFactor: number | null;
+  /** True exactly when `profitFactorState.kind === "unbounded"`. */
   readonly profitFactorUnbounded: boolean;
+  /**
+   * Explicit profit-factor state for closed trades: `"none"` when no trades
+   * closed, `"unbounded"` when gross wins are positive with zero gross losses,
+   * and `"ratio"` with a finite `value` otherwise (including 0 when there are
+   * no wins). Invariant: `profitFactor === null` iff
+   * `profitFactorState.kind !== "ratio"`.
+   */
+  readonly profitFactorState: DammV2ProfitFactor;
   readonly netPnlUsd: number;
   readonly grossFeesUsd: number;
   readonly totalCostsUsd: number;
@@ -204,6 +242,8 @@ export interface DammV2PaperCohortInput {
   readonly pools: ReadonlyArray<DammV2PoolSeries>;
   readonly config?: Partial<DammV2PaperConfig> | undefined;
   readonly promotion?: Partial<DammV2PromotionThresholds> | undefined;
+  /** Static evaluator caveats carried verbatim into the report (e.g. recorder look-ahead bias). */
+  readonly warnings?: ReadonlyArray<string> | undefined;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -523,7 +563,7 @@ function resolvePromotionThresholds(
  * 0.5. This is NOT the LP USD mark — it compares the LP value against holding
  * the entry basket. Returns null for non-finite or non-positive ratios.
  */
-export function constantProductIlRatio(priceRatio: number): number | null {
+function constantProductIlRatio(priceRatio: number): number | null {
   if (!finitePositive(priceRatio)) return null;
   const ratio = (2 * Math.sqrt(priceRatio)) / (1 + priceRatio) - 1;
   return Number.isFinite(ratio) ? ratio : null;
@@ -534,6 +574,9 @@ export function constantProductIlRatio(priceRatio: number): number | null {
  * `priceRatio = currentPrice / entryPrice`:
  * `(2 * sqrt(r) / (1 + r) - 1) * 100`. At r = 2 (2x up) or r = 0.5 (0.5x
  * down) this is `-5.71909584179365`. Returns null for invalid ratios.
+ *
+ * This is the IL-vs-HODL diagnostic only — never the LP USD mark. Use
+ * `computeDammV2LpValueUsd` for the unhedged USD mark-to-market of a position.
  */
 export function constantProductIlVsHodlPct(priceRatio: number): number | null {
   const ratio = constantProductIlRatio(priceRatio);
@@ -575,8 +618,10 @@ function isValidConcentratedBound(
  * product liquidity value in quote currency. As `[Pa, Pb] -> [0, ∞]` this
  * converges monotonically to the full-range unhedged mark
  * `depositedUsd * sqrt(currentPrice / entryPrice)`. Invalid inputs return null.
+ * Module-private: callers use `computeDammV2LpValueUsd` so full-range null
+ * bounds are never confused with invalid inputs.
  */
-export function concentratedLpValueUsd(params: DammV2LpValueParams): number | null {
+function concentratedLpValueUsd(params: DammV2LpValueParams): number | null {
   const { depositedUsd, entryPriceUsd, currentPriceUsd, lowerPriceUsd, upperPriceUsd } = params;
   if (!finitePositive(depositedUsd) || !finitePositive(currentPriceUsd)) return null;
   if (!isValidConcentratedBound(entryPriceUsd, lowerPriceUsd, upperPriceUsd)) return null;
@@ -589,14 +634,17 @@ export function concentratedLpValueUsd(params: DammV2LpValueParams): number | nu
 }
 
 /**
- * Simulated unhedged USD mark-to-market of a DAMM v2 paper LP position. A null
- * bounded range is the full-range constant-product model
- * (`depositedUsd * sqrt(currentPrice / entryPrice)`, the exact USD value of a
- * 50/50 USD-quoted pool); a bounded range uses the exact concentrated-liquidity
- * value curve normalized at entry (`depositedUsd * V(P) / V(P0)`). Both share
- * the same unhedged USD basis and converge as the range widens. IL-vs-HODL is
- * a separate diagnostic (`constantProductIlVsHodlPct`), never the USD mark.
- * Invalid inputs return null (never a fabricated mark).
+ * The single public LP USD valuation boundary for DAMM v2 paper positions.
+ *
+ * A null bounded range (`lowerPriceUsd === null && upperPriceUsd === null`) is
+ * the full-range constant-product model (`depositedUsd * sqrt(currentPrice /
+ * entryPrice)`, the exact USD value of a 50/50 USD-quoted pool); a bounded
+ * range uses the exact concentrated-liquidity value curve normalized at entry
+ * (`depositedUsd * V(P) / V(P0)`). Both share the same unhedged USD basis and
+ * converge as the range widens. IL-vs-HODL is a separate diagnostic
+ * (`constantProductIlVsHodlPct`), never the USD mark. Invalid inputs return
+ * null (never a fabricated mark); valid full-range inputs always return a
+ * finite USD value.
  */
 export function computeDammV2LpValueUsd(params: DammV2LpValueParams): number | null {
   if (
@@ -902,7 +950,7 @@ interface OpenPositionState {
 interface ReplayState {
   readonly config: DammV2PaperConfig;
   readonly openByPool: Map<string, OpenPositionState>;
-  readonly closed: DammV2PaperPosition[];
+  readonly closed: DammV2ClosedPaperPosition[];
   readonly gateCounts: Map<DammV2GateRejectionReason, number>;
   closedNetPnlUsd: number;
   unpricedSkipped: number;
@@ -967,9 +1015,11 @@ function incrementGate(state: ReplayState, reason: DammV2GateRejectionReason): v
   state.gateCounts.set(reason, (state.gateCounts.get(reason) ?? 0) + 1);
 }
 
-function sumOpenDeposited(state: ReplayState): number {
+function sumOpenCommittedUsd(state: ReplayState): number {
   let total = 0;
-  for (const position of state.openByPool.values()) total += position.depositedUsd;
+  for (const position of state.openByPool.values()) {
+    total += position.depositedUsd + position.entryCostUsd;
+  }
   return total;
 }
 
@@ -979,8 +1029,8 @@ function entryCostFor(config: DammV2PaperConfig): number {
 
 function exceedsCapacity(state: ReplayState): boolean {
   if (state.openByPool.size >= state.config.maxOpenPositions) return true;
-  const deployedUsd = sumOpenDeposited(state);
-  const availableCashUsd = state.config.portfolioUsd + state.closedNetPnlUsd - deployedUsd;
+  const committedUsd = sumOpenCommittedUsd(state);
+  const availableCashUsd = state.config.portfolioUsd + state.closedNetPnlUsd - committedUsd;
   return availableCashUsd < state.config.entrySizeUsd + entryCostFor(state.config);
 }
 
@@ -1026,7 +1076,7 @@ function closePosition(
   closedAtMs: number,
   decision: DammV2PaperExitDecision,
 ): void {
-  const row: DammV2PaperPosition = {
+  const row: DammV2ClosedPaperPosition = {
     positionId: position.positionId,
     poolAddress: position.poolAddress,
     status: "closed",
@@ -1151,7 +1201,7 @@ function processEvent(state: ReplayState, event: ReplayEvent): void {
   admitCandidate(state, event, sanitized);
 }
 
-function openPositionRow(position: OpenPositionState): DammV2PaperPosition {
+function openPositionRow(position: OpenPositionState): DammV2OpenPaperPosition {
   const unrealizedPnlUsd =
     position.currentValueUsd +
     position.accruedFeesUsd -
@@ -1171,7 +1221,7 @@ function openPositionRow(position: OpenPositionState): DammV2PaperPosition {
     upperPriceUsd: position.upperPriceUsd,
     depositedUsd: position.depositedUsd,
     entryCostUsd: position.entryCostUsd,
-    exitCostUsd: null,
+    exitCostUsd: 0,
     currentValueUsd: position.currentValueUsd,
     accruedFeesUsd: position.accruedFeesUsd,
     realizedPnlUsd: null,
@@ -1241,18 +1291,20 @@ interface ClosedMetrics {
   readonly netPnlUsd: number;
   readonly profitFactor: number | null;
   readonly profitFactorUnbounded: boolean;
+  readonly profitFactorState: DammV2ProfitFactor;
   readonly grossFeesUsd: number;
   readonly totalCostsUsd: number;
   readonly feeRetentionPct: number | null;
 }
 
-function closedPnlOf(position: DammV2PaperPosition): number {
-  return position.realizedPnlUsd ?? 0;
+function closedPnlOf(position: DammV2ClosedPaperPosition): number {
+  return position.realizedPnlUsd;
 }
 
 interface ProfitFactorSummary {
   readonly profitFactor: number | null;
   readonly profitFactorUnbounded: boolean;
+  readonly profitFactorState: DammV2ProfitFactor;
 }
 
 function profitFactorOf(
@@ -1260,19 +1312,36 @@ function profitFactorOf(
   grossWinsUsd: number,
   grossLossesUsd: number,
 ): ProfitFactorSummary {
-  const profitFactorUnbounded = closedCount > 0 && grossLossesUsd === 0 && grossWinsUsd > 0;
-  const profitFactor =
-    closedCount === 0
-      ? null
-      : grossLossesUsd > 0
-        ? grossWinsUsd / grossLossesUsd
-        : profitFactorUnbounded
-          ? null
-          : 0;
-  return { profitFactor, profitFactorUnbounded };
+  if (closedCount === 0) {
+    return {
+      profitFactor: null,
+      profitFactorUnbounded: false,
+      profitFactorState: { kind: "none" },
+    };
+  }
+  if (grossLossesUsd > 0) {
+    const value = grossWinsUsd / grossLossesUsd;
+    return {
+      profitFactor: value,
+      profitFactorUnbounded: false,
+      profitFactorState: { kind: "ratio", value },
+    };
+  }
+  if (grossWinsUsd > 0) {
+    return {
+      profitFactor: null,
+      profitFactorUnbounded: true,
+      profitFactorState: { kind: "unbounded" },
+    };
+  }
+  return {
+    profitFactor: 0,
+    profitFactorUnbounded: false,
+    profitFactorState: { kind: "ratio", value: 0 },
+  };
 }
 
-function closedMetricsOf(closed: ReadonlyArray<DammV2PaperPosition>): ClosedMetrics {
+function closedMetricsOf(closed: ReadonlyArray<DammV2ClosedPaperPosition>): ClosedMetrics {
   let wins = 0;
   let losses = 0;
   let flatCount = 0;
@@ -1294,9 +1363,9 @@ function closedMetricsOf(closed: ReadonlyArray<DammV2PaperPosition>): ClosedMetr
       flatCount += 1;
     }
     grossFeesUsd += position.accruedFeesUsd;
-    totalCostsUsd += position.entryCostUsd + (position.exitCostUsd ?? 0);
+    totalCostsUsd += position.entryCostUsd + position.exitCostUsd;
   }
-  const { profitFactor, profitFactorUnbounded } = profitFactorOf(
+  const { profitFactor, profitFactorUnbounded, profitFactorState } = profitFactorOf(
     closed.length,
     grossWinsUsd,
     grossLossesUsd,
@@ -1312,6 +1381,7 @@ function closedMetricsOf(closed: ReadonlyArray<DammV2PaperPosition>): ClosedMetr
     netPnlUsd,
     profitFactor,
     profitFactorUnbounded,
+    profitFactorState,
     grossFeesUsd,
     totalCostsUsd,
     feeRetentionPct,
@@ -1324,14 +1394,13 @@ interface DrawdownSummary {
 }
 
 function drawdownOf(
-  closed: ReadonlyArray<DammV2PaperPosition>,
+  closed: ReadonlyArray<DammV2ClosedPaperPosition>,
   portfolioUsd: number,
 ): DrawdownSummary {
   if (closed.length === 0) return { maxDrawdownUsd: null, maxDrawdownPct: null };
   const chronological = [...closed].sort(
     (left, right) =>
-      (left.closedAtMs ?? 0) - (right.closedAtMs ?? 0) ||
-      compareStrings(left.positionId, right.positionId),
+      left.closedAtMs - right.closedAtMs || compareStrings(left.positionId, right.positionId),
   );
   let cumulativeRealizedPnlUsd = 0;
   let peakEquity = portfolioUsd;
@@ -1355,31 +1424,29 @@ function formatFixed(value: number, digits = 2): string {
 }
 
 function profitFactorPass(
-  metrics: Pick<DammV2PaperCohortReport, "profitFactor" | "profitFactorUnbounded">,
+  metrics: Pick<DammV2PaperCohortReport, "profitFactorState">,
   thresholds: DammV2PromotionThresholds,
   closedCount: number,
 ): boolean {
   if (closedCount === 0) return false;
-  if (metrics.profitFactorUnbounded) return true;
-  return metrics.profitFactor !== null && metrics.profitFactor > thresholds.minProfitFactor;
+  if (metrics.profitFactorState.kind === "unbounded") return true;
+  return (
+    metrics.profitFactorState.kind === "ratio" &&
+    metrics.profitFactorState.value > thresholds.minProfitFactor
+  );
 }
 
-function profitFactorActual(
-  metrics: Pick<DammV2PaperCohortReport, "profitFactor" | "profitFactorUnbounded">,
-): string {
-  if (metrics.profitFactorUnbounded) return "unbounded";
-  return metrics.profitFactor === null ? "unknown" : formatFixed(metrics.profitFactor, 4);
+function profitFactorActual(metrics: Pick<DammV2PaperCohortReport, "profitFactorState">): string {
+  if (metrics.profitFactorState.kind === "unbounded") return "unbounded";
+  return metrics.profitFactorState.kind === "ratio"
+    ? formatFixed(metrics.profitFactorState.value, 4)
+    : "unknown";
 }
 
 function buildPromotionReadiness(
   report: Pick<
     DammV2PaperCohortReport,
-    | "closedCount"
-    | "netPnlUsd"
-    | "profitFactor"
-    | "profitFactorUnbounded"
-    | "maxDrawdownPct"
-    | "unpricedSkipped"
+    "closedCount" | "netPnlUsd" | "profitFactorState" | "maxDrawdownPct" | "unpricedSkipped"
   >,
   thresholds: DammV2PromotionThresholds,
 ): DammV2PromotionReadiness {
@@ -1417,10 +1484,7 @@ function buildPromotionReadiness(
   ];
   const unmetCriteria = criteria
     .filter((criterion) => !criterion.pass)
-    .map(
-      (criterion) =>
-        `${criterion.name}: actual ${criterion.actual}; required ${criterion.required}`,
-    );
+    .map((criterion) => criterion.name);
   return {
     ready: unmetCriteria.length === 0,
     thresholds,
@@ -1436,7 +1500,7 @@ interface OpenMetrics {
   readonly unrealizedPnlUsd: number;
 }
 
-function openMetricsOf(open: ReadonlyArray<DammV2PaperPosition>): OpenMetrics {
+function openMetricsOf(open: ReadonlyArray<DammV2OpenPaperPosition>): OpenMetrics {
   let depositedUsd = 0;
   let valueUsd = 0;
   let feesUsd = 0;
@@ -1445,7 +1509,7 @@ function openMetricsOf(open: ReadonlyArray<DammV2PaperPosition>): OpenMetrics {
     depositedUsd += position.depositedUsd;
     valueUsd += position.currentValueUsd;
     feesUsd += position.accruedFeesUsd;
-    unrealizedPnlUsd += position.unrealizedPnlUsd ?? 0;
+    unrealizedPnlUsd += position.unrealizedPnlUsd;
   }
   return { depositedUsd, valueUsd, feesUsd, unrealizedPnlUsd };
 }
@@ -1457,8 +1521,12 @@ function openMetricsOf(open: ReadonlyArray<DammV2PaperPosition>): OpenMetrics {
  */
 export function evaluateDammV2PaperCohort(input: DammV2PaperCohortInput): DammV2PaperCohortReport {
   const replay = replayDammV2PaperSeries(input.pools, input.config);
-  const closed = replay.positions.filter((position) => position.status === "closed");
-  const open = replay.positions.filter((position) => position.status === "open");
+  const closed = replay.positions.filter(
+    (position): position is DammV2ClosedPaperPosition => position.status === "closed",
+  );
+  const open = replay.positions.filter(
+    (position): position is DammV2OpenPaperPosition => position.status === "open",
+  );
   const metrics = closedMetricsOf(closed);
   const drawdown = drawdownOf(closed, replay.config.portfolioUsd);
   const openMetrics = openMetricsOf(open);
@@ -1466,6 +1534,8 @@ export function evaluateDammV2PaperCohort(input: DammV2PaperCohortInput): DammV2
   const winRatePct = closed.length > 0 ? (metrics.wins / closed.length) * 100 : null;
   const base = {
     venue: "meteora-damm-v2" as const,
+    config: replay.config,
+    warnings: [...(input.warnings ?? [])],
     closedCount: closed.length,
     openCount: open.length,
     wins: metrics.wins,
@@ -1474,6 +1544,7 @@ export function evaluateDammV2PaperCohort(input: DammV2PaperCohortInput): DammV2
     winRatePct,
     profitFactor: metrics.profitFactor,
     profitFactorUnbounded: metrics.profitFactorUnbounded,
+    profitFactorState: metrics.profitFactorState,
     netPnlUsd: metrics.netPnlUsd,
     grossFeesUsd: metrics.grossFeesUsd,
     totalCostsUsd: metrics.totalCostsUsd,
@@ -1520,6 +1591,10 @@ export function renderDammV2CohortReport(report: DammV2PaperCohortReport): strin
     `openDepositedUsd=${formatFixed(report.openDepositedUsd, 4)} openValueUsd=${formatFixed(report.openValueUsd, 4)} openFeesUsd=${formatFixed(report.openFeesUsd, 4)} openUnrealizedPnlUsd=${formatFixed(report.openUnrealizedPnlUsd, 4)}`,
     `promotionReadiness=${report.promotionReadiness.ready ? "READY" : "NOT READY"}`,
     ...report.promotionReadiness.criteria.map(renderCriterion),
+    "warnings:",
+    ...(report.warnings.length === 0
+      ? ["  (none)"]
+      : report.warnings.map((warning) => `  - ${warning}`)),
     "gateRejections:",
     ...(report.gateRejections.length === 0
       ? ["  (none)"]

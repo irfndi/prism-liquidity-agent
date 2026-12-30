@@ -40,6 +40,8 @@ import {
 
 const HOUR_SEC = 3_600;
 const ROLLING_WINDOW_SEC = 24 * HOUR_SEC;
+const RECORDER_LOOKAHEAD_WARNING =
+  "recorder DB tvlUsd applies the static latest pools.dex_liquidity_usd to every historical bar (look-ahead bias); volume24hUsd is the trailing 24h sum of recorded bar volume.";
 
 const SnapshotSchema = Schema.Struct({
   tsSec: Schema.Number,
@@ -276,16 +278,13 @@ function main(): void {
     args.dbPath !== null
       ? loadFromDatabase(args.dbPath)
       : loadFromSnapshotsFile(args.snapshotsPath ?? "");
-  const report = evaluateDammV2PaperCohort({ pools });
+  const warnings = args.dbPath !== null ? [RECORDER_LOOKAHEAD_WARNING] : [];
+  const report = evaluateDammV2PaperCohort({ pools, warnings });
   if (args.jsonOutput) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
-  const note =
-    args.dbPath !== null
-      ? "\nnote: recorder DB tvlUsd applies the static latest pools.dex_liquidity_usd to every historical bar (look-ahead bias); volume24hUsd is the trailing 24h sum of recorded bar volume."
-      : "";
-  console.log(`${renderDammV2CohortReport(report)}${note}`);
+  console.log(renderDammV2CohortReport(report));
 }
 
 if (import.meta.main) {
