@@ -44,7 +44,10 @@ jobs:
         run: bun run scripts/worker-usage-alert.ts --github-output
 
       - name: Open worker usage alert issue
-        if: steps.usage.outputs.breach == 'true'
+        # The measurement step exits 2 on a breach, so the default success()
+        # guard would skip this step exactly when the alert is needed; the
+        # breach output still gates query/config errors (no output written).
+        if: ${{ !cancelled() && steps.usage.outputs.breach == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ALERT_DAY: ${{ steps.usage.outputs.day }}

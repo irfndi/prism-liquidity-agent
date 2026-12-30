@@ -258,7 +258,7 @@ async function main(): Promise<void> {
     );
   }
   if (report.breach) {
-    console.log(
+    console.error(
       `::warning::${report.scriptName} served ${report.requests} requests on ${report.day} (threshold ${report.threshold})`,
     );
   }

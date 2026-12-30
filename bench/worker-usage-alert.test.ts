@@ -79,8 +79,8 @@ describe("worker-usage-alert script", () => {
         { ...baseEnv, WORKER_USAGE_GRAPHQL_URL: stub.url, GITHUB_OUTPUT: undefined },
       );
       expect(result.exitCode).toBe(2);
-      // SAFETY: with --json the script prints the UsageReport object as the first stdout line.
-      const report = JSON.parse(result.stdout.split("\n")[0] ?? "") as {
+      // SAFETY: with --json stdout is exactly one UsageReport JSON document.
+      const report = JSON.parse(result.stdout) as {
         scriptName: string;
         day: string;
         requests: number;
@@ -94,6 +94,7 @@ describe("worker-usage-alert script", () => {
         threshold: 20_000,
         breach: true,
       });
+      expect(result.stderr).toContain("::warning::");
       expect(stub.requests).toHaveLength(1);
       expect(stub.requests[0]?.query).toContain("workersInvocationsAdaptive");
       expect(stub.requests[0]?.variables).toMatchObject({
@@ -139,7 +140,7 @@ describe("worker-usage-alert script", () => {
         WORKER_USAGE_GRAPHQL_URL: stub.url,
       });
       expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout.split("\n")[0] ?? "")).toMatchObject({
+      expect(JSON.parse(result.stdout)).toMatchObject({
         requests: 2_500,
         threshold: 2_500,
         breach: true,
@@ -185,4 +186,22 @@ describe("worker-usage-alert script", () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("invalid --day");
   }, 30_000);
+});
+
+describe("worker-usage-alert workflow", () => {
+  const workflowUrl = new URL("../.github/workflows/worker-usage-alert.yml", import.meta.url);
+
+  it("runs daily and on demand with issue permission", async () => {
+    const workflow = await Bun.file(workflowUrl).text();
+    expect(workflow).toMatch(
+      /^on:\n {2}schedule:\n {4}- cron: "\d+ \d+ \* \* \*"\n {2}workflow_dispatch: \{\}\n/m,
+    );
+    expect(workflow).toContain("issues: write");
+    expect(workflow).toContain("bun run scripts/worker-usage-alert.ts --github-output");
+  });
+
+  it("opens the alert issue even though a breach exits the measurement step non-zero", async () => {
+    const workflow = await Bun.file(workflowUrl).text();
+    expect(workflow).toContain("if: ${{ !cancelled() && steps.usage.outputs.breach == 'true' }}");
+  });
 });
