@@ -192,6 +192,86 @@ export function deriveLaneMinTvlUsd(
   return Math.max(0, tier0MinPoolTvlUsd, laneSpecificAbsoluteMinimum);
 }
 
+/** Provenance rule id for T1-11 (loss-stop envelope derivation). */
+export const LOSS_ENVELOPE_RULE = "T1-11";
+
+/** Provenance formula string for T1-11. */
+export const LOSS_ENVELOPE_FORMULA =
+  "stop_loss = max_loss_pct; trailing_stop = max_loss_pct * 2/3; max_position_loss = min(1, max_loss_pct * 7/3); rug_exit_loss = min(1, max_loss_pct * 10/3)";
+
+/** The four loss-stop percentages derived from one operator envelope. */
+export interface LossStopDerivation {
+  readonly stopLossPct: number;
+  readonly trailingStopPct: number;
+  readonly maxPositionLossPct: number;
+  readonly rugExitLossPct: number;
+}
+
+const LOSS_STOP_PRECISION = 1e6;
+
+function clampLossPct(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+function roundLossPct(value: number): number {
+  return Math.round(value * LOSS_STOP_PRECISION) / LOSS_STOP_PRECISION;
+}
+
+/**
+ * T1-11: derive the four overlapping loss-stop thresholds from the one
+ * operator envelope `risk.max_loss_pct` (`docs/config-layers.md` §3).
+ *
+ * The ratios are fixed so the legacy defaults (stop 0.15, trailing 0.10,
+ * max-position-loss 0.35, rug 0.50) come back exactly at the envelope default
+ * `0.15`, and the ordering `trailing <= stop <= max_position_loss <= rug` holds
+ * for every envelope value. Explicit per-knob overrides always win upstream.
+ */
+export function deriveLossStops(maxLossPct: number): LossStopDerivation {
+  const envelope = clampLossPct(maxLossPct);
+  const third = envelope / 3;
+  return {
+    stopLossPct: roundLossPct(envelope),
+    trailingStopPct: roundLossPct(third * 2),
+    maxPositionLossPct: clampLossPct(roundLossPct(third * 7)),
+    rugExitLossPct: clampLossPct(roundLossPct(third * 10)),
+  };
+}
+
+/** The raw loader values and the operator envelope for T1-11 resolution. */
+export interface LossStopSelectionInput {
+  readonly envelopePct: number | null;
+  readonly raw: LossStopDerivation;
+  readonly explicit: {
+    readonly stopLossPct: boolean;
+    readonly trailingStopPct: boolean;
+    readonly maxPositionLossPct: boolean;
+    readonly rugExitLossPct: boolean;
+  };
+}
+
+/**
+ * Resolve the effective loss stops: no envelope keeps every loaded raw value
+ * (legacy configs are untouched); an envelope derives each knob whose legacy
+ * key was not explicitly pinned.
+ */
+export function resolveLossStops(input: LossStopSelectionInput): LossStopDerivation {
+  if (input.envelopePct === null) return input.raw;
+  const derived = deriveLossStops(input.envelopePct);
+  return {
+    stopLossPct: input.explicit.stopLossPct ? input.raw.stopLossPct : derived.stopLossPct,
+    trailingStopPct: input.explicit.trailingStopPct
+      ? input.raw.trailingStopPct
+      : derived.trailingStopPct,
+    maxPositionLossPct: input.explicit.maxPositionLossPct
+      ? input.raw.maxPositionLossPct
+      : derived.maxPositionLossPct,
+    rugExitLossPct: input.explicit.rugExitLossPct
+      ? input.raw.rugExitLossPct
+      : derived.rugExitLossPct,
+  };
+}
+
 /** Provenance rule id for T1-9 (scan topology derived from the cap). */
 export const SCAN_TOPOLOGY_RULE = "T1-9";
 

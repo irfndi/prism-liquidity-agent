@@ -335,10 +335,13 @@ export function medianMeasured(samples: readonly number[]): number | null {
  *   confirmed prep swaps, times the transactions a cycle still has to submit.
  *   RENT IS EXCLUDED from this sample by construction: a prep receipt measures a
  *   swap, not a position rent lock, so the reserve cannot silently grow into a
- *   rent buffer and starve deployable SOL.
+ *   rent buffer and starve deployable SOL. The configured literal is strictly a
+ *   FALLBACK here: once a measured fee exists it sets the reserve (a measured
+ *   105k lamports/tx reserve is the true spend, not the old 20M static guess).
  *
- * Both fail closed to the static floor with a reason when there is no sample or
- * the measurement is degenerate.
+ * Both fail closed to the static fallback with a reason when there is no sample
+ * or the measurement is degenerate (the entry reserve additionally keeps the
+ * static value as a floor).
  */
 export interface DerivedSolReserves {
   readonly minEntry: DerivedNumber;
@@ -396,8 +399,9 @@ export function deriveSolReserves(input: {
           const detail =
             `median measured tx fee ${perTx} lamports/tx x ` +
             `${GAS_RESERVE_TRANSACTION_COUNT} txs (rent excluded by sample)`;
-          if (measured > staticGas) return { value: measured, binding: "derived" as const, detail };
-          return { value: staticGas, binding: "static-floor" as const, detail };
+          // The static gas reserve is a fallback, not a floor: a measured
+          // reserve lower than 20M lamports is the real per-tx spend.
+          return { value: Math.max(1, measured), binding: "derived" as const, detail };
         })();
 
   return { minEntry, gasReserve };

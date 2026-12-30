@@ -12,6 +12,7 @@ import {
 } from "../../market-stage-policy.js";
 import { normalizeMarketScanPageSize, parsePctList } from "../parse.js";
 import { LAUNCH_SCAN_TOP_K_MAX } from "../limits.js";
+import { resolveLossStops } from "../derived-policy.js";
 import { cycleKnobDefinition, resolveCycleKnobResolutionEffect } from "../cycle-units.js";
 import { createLogger } from "../../logger.js";
 import type { ConfigLoadHelpers, MarketScanBandInputs } from "../load-helpers.js";
@@ -21,6 +22,11 @@ const logger = createLogger("ConfigService");
 export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs: number) {
   const { validatedNumber, validatedBoolean, configKeyProvided, validatedEnum } = helpers;
   return Effect.gen(function* () {
+    // Loss-stop envelope (T1-11): one operator `MAX_LOSS_PCT` derives all four
+    // overlapping stops unless a legacy key was pinned explicitly. Unset →
+    // null → every knob keeps its legacy default / explicit override.
+    const maxLossPctExplicit = yield* configKeyProvided("MAX_LOSS_PCT");
+    const maxLossPct = yield* validatedNumber("MAX_LOSS_PCT", 0.05, 0.15, 1);
     // ─── Fallen-angel mode (Wave 19) ───────────────────────────────────────────
     const fallenAngelEnabled = yield* validatedBoolean("FALLEN_ANGEL_ENABLED", false);
     const fallenAngelMinTvlUsd = yield* validatedNumber("FALLEN_ANGEL_MIN_TVL_USD", 0, 50_000);
@@ -82,8 +88,10 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const fallenAngelMaxPositions = yield* validatedNumber("FALLEN_ANGEL_MAX_POSITIONS", 1, 2);
 
     // New feature configs
-    const stopLossPct = yield* validatedNumber("STOP_LOSS_PCT", 0, 0.15);
-    const trailingStopPct = yield* validatedNumber("TRAILING_STOP_PCT", 0, 0.1);
+    const stopLossExplicit = yield* configKeyProvided("STOP_LOSS_PCT");
+    const stopLossPctRaw = yield* validatedNumber("STOP_LOSS_PCT", 0, 0.15);
+    const trailingStopExplicit = yield* configKeyProvided("TRAILING_STOP_PCT");
+    const trailingStopPctRaw = yield* validatedNumber("TRAILING_STOP_PCT", 0, 0.1);
     // Wall-clock confirmation/grace windows (ms) with derived effective cycles;
     // explicit legacy *_CYCLES keys override verbatim and canonical *_MS keys
     // outrank default-derived durations.
@@ -407,7 +415,8 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     // Rug detection: a position closed at a catastrophic realized loss marks a
     // rug/drained token — block re-entry into its non-stable legs (the base
     // leg is never blocked) for a longer window than the failure breaker.
-    const rugExitLossPct = yield* validatedNumber("RUG_EXIT_LOSS_PCT", 0.05, 0.5, 1);
+    const rugExitLossExplicit = yield* configKeyProvided("RUG_EXIT_LOSS_PCT");
+    const rugExitLossPctRaw = yield* validatedNumber("RUG_EXIT_LOSS_PCT", 0.05, 0.5, 1);
     const rugTokenBlockMs = yield* validatedNumber(
       "RUG_TOKEN_BLOCK_MS",
       3_600_000,
@@ -450,7 +459,24 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       100,
     );
     // Left-tail hard stop: mark PnL ≤ -(deposited × pct) → EXIT. Default 35%.
-    const maxPositionLossPct = yield* validatedNumber("MAX_POSITION_LOSS_PCT", 0, 0.35, 1);
+    const maxPositionLossExplicit = yield* configKeyProvided("MAX_POSITION_LOSS_PCT");
+    const maxPositionLossPctRaw = yield* validatedNumber("MAX_POSITION_LOSS_PCT", 0, 0.35, 1);
+    const lossStops = resolveLossStops({
+      envelopePct: maxLossPctExplicit ? maxLossPct : null,
+      raw: {
+        stopLossPct: stopLossPctRaw,
+        trailingStopPct: trailingStopPctRaw,
+        maxPositionLossPct: maxPositionLossPctRaw,
+        rugExitLossPct: rugExitLossPctRaw,
+      },
+      explicit: {
+        stopLossPct: stopLossExplicit,
+        trailingStopPct: trailingStopExplicit,
+        maxPositionLossPct: maxPositionLossExplicit,
+        rugExitLossPct: rugExitLossExplicit,
+      },
+    });
+    const { stopLossPct, trailingStopPct, rugExitLossPct, maxPositionLossPct } = lossStops;
     // Opt-in dedicated loss floor for SINGLE-SIDED entries (e.g. a wide
     // single-sided SOL bid): widens only those positions' mark-to-market
     // stop, never the symmetric two-sided cap. 0 inherits MAX_POSITION_LOSS_PCT.

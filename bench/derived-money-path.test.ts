@@ -241,7 +241,7 @@ describe("deriveRebalanceIntervalMs — the dwell is the break-even hold", () =>
   });
 });
 
-describe("deriveSolReserves — the reserves follow measured cost, floored at the audited static value", () => {
+describe("deriveSolReserves — the reserves follow measured cost; the static entry floor and the static gas fallback", () => {
   const staticFloors = {
     configuredMinEntryLamports: 180_000_000,
     configuredGasReserveLamports: 20_000_000,
@@ -283,6 +283,18 @@ describe("deriveSolReserves — the reserves follow measured cost, floored at th
     });
     expect(fromFeeSample.gasReserve.binding).toBe("derived");
     expect(fromFeeSample.gasReserve.value).toBe(5_000_000 * GAS_RESERVE_TRANSACTION_COUNT);
+  });
+
+  it("uses a measured prep fee below the static gas reserve (the static value is strictly a fallback, not a floor)", () => {
+    const reserves = deriveSolReserves({
+      entryOverheadLamportsSamples: [],
+      prepTxFeeLamportsSamples: [105_000],
+      ...staticFloors,
+    });
+    expect(reserves.gasReserve.binding).toBe("derived");
+    expect(reserves.gasReserve.value).toBe(105_000 * GAS_RESERVE_TRANSACTION_COUNT);
+    expect(reserves.gasReserve.value).toBeLessThan(staticFloors.configuredGasReserveLamports);
+    expect(reserves.gasReserve.detail).toContain("median measured tx fee 105000 lamports/tx");
   });
 
   it("takes the samples as LAMPORTS, so a SOL price move cannot rewrite the measured native cost", () => {

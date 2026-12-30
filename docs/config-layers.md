@@ -20,8 +20,11 @@ PR 5 (Tier 2 research registry) landed: the 534-key registry is
 registry metadata plus removal of Tier 2 rows from the main reference
 (`docs/environment.md` keeps a pointer). T1-6 round-trip-cost thresholds, T1-8
 lane TVL inheritance and T1-9 scan topology landed
-(`engine/config/derived-policy.ts`, Tier 0-gated, explicit pins win). Still
-open: PR 7 (pack schema 2) — see §11.
+(`engine/config/derived-policy.ts`, Tier 0-gated, explicit pins win). T1-11
+collapses the four overlapping loss-stop thresholds behind the Tier 0
+`risk.max_loss_pct` envelope (`deriveLossStops`, explicit per-knob overrides
+win, legacy profiles byte-identical). PR 7 (pack schema 2) also landed — see
+§11.
 
 PR 7 pack schema 2 landed: `engine/config-pack.ts` builds and verifies both
 schema 1 (flat `profileToml`) and schema 2 (`tier0Toml` nested Tier 0 body,
@@ -89,7 +92,8 @@ move). Nothing in Tier 0 is derivable from measurements.
 | `risk.max_open_positions` | `MAX_OPEN_POSITIONS` | how many simultaneous positions the operator is comfortable understanding | `3` | default `3` |
 | `risk.max_pool_exposure_pct` | `MAX_PER_POOL_ALLOCATION_PCT` | concentration cap per pool; the operator's diversification choice | `0.4` | default `0.4` (40% of equity per pool) |
 | `risk.max_daily_drawdown_pct` | `MAX_DAILY_DRAWDOWN_PCT` | daily loss the operator will accept before the engine halts (percent points, `5` = 5%) | `5` | default `5` |
-| `risk.stop_loss_pct` | `STOP_LOSS_PCT` | per-position loss at which the operator wants out; capital protection cannot be guessed | `0.15` | default `0.15` |
+| `risk.max_loss_pct` | `MAX_LOSS_PCT` | the one loss envelope: the worst per-position loss the operator will accept; derives the four stop thresholds (T1-11) unless a legacy key is pinned explicitly | `0.15` | `0.15` (derived stops equal the legacy defaults) |
+| `risk.stop_loss_pct` | `STOP_LOSS_PCT` | legacy explicit override for the soft stop only; use `risk.max_loss_pct` unless pinning this one knob | `0.15` | default `0.15` |
 | `risk.min_pool_tvl_usd` | `MIN_POOL_TVL_USD` | smallest pool the operator is willing to trust with liquidity; a safety floor | `50000` | default `50000` |
 | `risk.capital_policy_enabled` | `CAPITAL_POLICY_ENABLED` | promote derived dynamic sizing (equity × measured overhead) instead of stale static sizing | `true` (Tier 0 preset value) | `true`; legacy env default stays `false` |
 | `risk.capital_per_position_pct` | `CAPITAL_PER_POSITION_PCT` | fraction of equity per position used by the derived capital policy (paired with `max_position_size_pct` in each preset) | follows the preset's `max_position_size_pct` | preset value; legacy env default `0` |
@@ -205,7 +209,7 @@ max_position_size_pct = 0.05
 max_open_positions = 3
 max_pool_exposure_pct = 0.4
 max_daily_drawdown_pct = 5
-stop_loss_pct = 0.15
+max_loss_pct = 0.15
 min_pool_tvl_usd = 50000
 capital_policy_enabled = true
 capital_per_position_pct = 0.05
@@ -489,6 +493,39 @@ The 52 keys governed by these rules are listed in §5.2.
 - **Reads**: `RPC_REQUESTS_PER_DAY`, provider selector.
 - **Fallback**: the loader's current pacing default.
 
+### T1-11 — One loss-stop envelope with derived stops
+
+- **Governs**: `STOP_LOSS_PCT`, `TRAILING_STOP_PCT`, `MAX_POSITION_LOSS_PCT`,
+  `RUG_EXIT_LOSS_PCT` (all four are explicit-override-able legacy keys).
+- **Formula** (all values rounded to 6 decimals and clamped to `[0, 1]`):
+
+  ```
+  stop_loss         = max_loss_pct
+  trailing_stop     = max_loss_pct × 2/3
+  max_position_loss = min(1, max_loss_pct × 7/3)
+  rug_exit_loss     = min(1, max_loss_pct × 10/3)
+  ```
+
+  At the default envelope `0.15` these are exactly the legacy defaults
+  (`0.15`, `0.10`, `0.35`, `0.50`), so a profile with no `MAX_LOSS_PCT`
+  keeps its previous effective `AppConfig` byte-for-byte.
+- **Precedence** (highest wins, per key):
+  1. an explicit `STOP_LOSS_PCT` / `TRAILING_STOP_PCT` /
+     `MAX_POSITION_LOSS_PCT` / `RUG_EXIT_LOSS_PCT` in any layer (env, `.env`,
+     `config.toml`, `prism.toml` legacy key, DB sidecar override);
+  2. the envelope `MAX_LOSS_PCT` (`risk.max_loss_pct` in `prism.toml`) when
+     set;
+  3. the existing loader defaults (`0.15` / `0.10` / `0.35` / `0.50`).
+  An explicit override of one knob never disables the other three derived
+  values, and an unset envelope never derives anything.
+- **Reads**: `MAX_LOSS_PCT` only (no measurement).
+- **Fallback**: missing/unset `MAX_LOSS_PCT` → static per-knob defaults.
+- **Implemented** (`engine/config/derived-policy.ts`, `deriveLossStops`;
+  applied in the market-scan loader before DB overrides; `prism config show`
+  reports `T1-11` derived provenance for each unpinned stop when the envelope
+  layer is present). The volatility EXIT threshold remains the separate
+  `VOLATILITY_EXIT_PRICE_BPS` (T1/Phase 2) knob.
+
 ## 4. Tier 2 — research flags (hidden, paper-only by default)
 
 Tier 2 is every knob that expresses an **experiment** rather than an
@@ -553,7 +590,7 @@ the GoPlus cache TTL are Tier 2; `LADDER_ENABLED`/`MAX_POSITIONS_PER_POOL`/
 ### 5.1 Tier 0 keys (23)
 
 `MAX_ENTRY_SIZE_PCT`, `MAX_OPEN_POSITIONS`, `MAX_PER_POOL_ALLOCATION_PCT`,
-`MAX_DAILY_DRAWDOWN_PCT`, `STOP_LOSS_PCT`, `MIN_POOL_TVL_USD`,
+`MAX_DAILY_DRAWDOWN_PCT`, `MAX_LOSS_PCT`, `STOP_LOSS_PCT`, `MIN_POOL_TVL_USD`,
 `CAPITAL_POLICY_ENABLED`, `CAPITAL_PER_POSITION_PCT`, `CAPITAL_DEPLOYED_PCT`,
 `REBALANCE_DIRECTION`, `POSITION_RISK_POLL_MS`,
 `PAPER_TRADING`, `MIN_ENTRY_SIZE_USD`, `MARKET_SCAN_ENABLED`,
@@ -563,7 +600,7 @@ the GoPlus cache TTL are Tier 2; `LADDER_ENABLED`/`MAX_POSITIONS_PER_POOL`/
 `MAX_CONSECUTIVE_EXECUTION_FAILURES`, `DEXSCREENER_ENABLED`,
 `GECKO_TERMINAL_ENABLED`.
 
-### 5.2 Tier 1 keys governed by the formulas (49)
+### 5.2 Tier 1 keys governed by the formulas (52)
 
 - **Sizing (9)**: `MAX_ENTRY_SIZE_USD`, `MIN_ENTRY_SIZE_PCT`,
   `ENTRY_SIZE_FLOOR_USD`, `CAPITAL_OVERHEAD_MULTIPLE`,
@@ -585,6 +622,8 @@ the GoPlus cache TTL are Tier 2; `LADDER_ENABLED`/`MAX_POSITIONS_PER_POOL`/
   `FEE_DEATH_RATIO_FLOOR`, `MIN_REBALANCE_NET_BENEFIT_PCT`,
   `EXPECTED_PROFIT_MIN_NET_USD`, `HARVEST_MIN_NET_USD`,
   `MIN_COMPOUND_FEES_USD`, `GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD`.
+- **Loss stops (3, plus Tier 0 `STOP_LOSS_PCT`)**: `TRAILING_STOP_PCT`,
+  `MAX_POSITION_LOSS_PCT`, `RUG_EXIT_LOSS_PCT` (T1-11).
 - **Topology and pacing (9)**: `MARKET_SCAN_TOP_K`,
   `MARKET_SCAN_UNIVERSE_PAGE_SIZE`, `MARKET_SCAN_MIN_TVL_USD`,
   `LAUNCH_SCAN_MIN_TVL_USD`, `FALLEN_ANGEL_MIN_TVL_USD`,
@@ -643,7 +682,10 @@ prism.toml  >  process env  >  .env  >  config.toml  >  DB sidecar  >  Tier 1 de
   is recorded as shadowed and reported by `prism config show` and `prism
   doctor`, matching today's `shadowed` diagnostic.
 - **Tier 1 derived** is below every explicit layer: no derived formula may
-  override an operator value (toml, env, `.env`, `config.toml`, or DB).
+  override an operator value (toml, env, `.env`, `config.toml`, or DB). For
+  the loss stops (T1-11) this means an explicit stop key wins over the
+  `risk.max_loss_pct` envelope for that one knob, while the unpinned stops
+  still derive from the envelope.
 - **Existing v2 users** (no `prism.toml`): the precedence chain above
   reduces to the current `env > .env > config.toml > DB > defaults`, so
   nothing they have changes until they create a `prism.toml`.
@@ -933,7 +975,7 @@ max_position_size_pct = 0.01
 max_open_positions = 5
 max_pool_exposure_pct = 0.2
 max_daily_drawdown_pct = 5
-stop_loss_pct = 0.15
+max_loss_pct = 0.15
 min_pool_tvl_usd = 50000
 capital_policy_enabled = true
 capital_per_position_pct = 0.01

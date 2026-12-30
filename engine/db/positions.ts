@@ -695,10 +695,17 @@ export function createPositionStore(db: Database): PositionStore {
         }
         const eventRows = queryAll<{ metadata: string | null; sol_price: number | null }>(
           db,
+          // Only ENTER rows whose receipts carry a fee field can yield a sample:
+          // the newest rows usually have `prepReceipts: []` (no prep swap ran),
+          // and without this predicate they filled the whole LIMIT window and
+          // starved the older measured samples (live kept falling back to the
+          // static gas reserve). `feeUsd` is the serialized receipt field (matched
+          // without quotes so double-encoded legacy metadata blobs still match).
           `SELECT e.metadata AS metadata, p.entry_sol_price_usd AS sol_price
                FROM position_events e
                LEFT JOIN positions p ON p.position_id = e.position_id
                WHERE e.event = 'ENTER' AND e.metadata IS NOT NULL
+                 AND e.metadata LIKE '%feeUsd%'
                ORDER BY e.created_at DESC
                LIMIT ?`,
           limit,

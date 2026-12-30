@@ -69,6 +69,10 @@ import {
   SCAN_TOPOLOGY_FORMULA,
   SCAN_TOPOLOGY_RULE,
   deriveLaneMinTvlUsd,
+  deriveLossStops,
+  LOSS_ENVELOPE_FORMULA,
+  LOSS_ENVELOPE_RULE,
+  type LossStopDerivation,
   deriveMarketScanTopK,
   derivePositionSizeEstimateUsd,
   deriveRoundTripThresholds,
@@ -642,6 +646,52 @@ function derivedScanTopologyFor(key: string, layers: ConfigLayerMaps): DerivedCy
   };
 }
 
+const LOSS_STOP_KEYS: ReadonlySet<string> = new Set([
+  "STOP_LOSS_PCT",
+  "TRAILING_STOP_PCT",
+  "MAX_POSITION_LOSS_PCT",
+  "RUG_EXIT_LOSS_PCT",
+]);
+
+function derivedLossStopValue(key: string, derived: LossStopDerivation): number | null {
+  switch (key) {
+    case "STOP_LOSS_PCT":
+      return derived.stopLossPct;
+    case "TRAILING_STOP_PCT":
+      return derived.trailingStopPct;
+    case "MAX_POSITION_LOSS_PCT":
+      return derived.maxPositionLossPct;
+    case "RUG_EXIT_LOSS_PCT":
+      return derived.rugExitLossPct;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Tier 1 T1-11: the four loss-stop keys derive from the operator envelope
+ * `MAX_LOSS_PCT` when Tier 0 sets it and no layer pinned the key itself.
+ * Explicit values return null so their source is reported.
+ */
+function derivedLossStopsFor(key: string, layers: ConfigLayerMaps): DerivedCycleValue | null {
+  if (!LOSS_STOP_KEYS.has(key)) return null;
+  if (normalizedLayerValue(key, resolveConfigKeySource(key, layers).value) !== null) return null;
+  const maxLossPct = rawLayerNumber(resolveConfigKeySource("MAX_LOSS_PCT", layers).value);
+  if (maxLossPct === null) return null;
+  const derived = deriveLossStops(maxLossPct);
+  const value = derivedLossStopValue(key, derived);
+  if (value === null) return null;
+  return {
+    display: String(value),
+    derivation: {
+      rule: LOSS_ENVELOPE_RULE,
+      formula: LOSS_ENVELOPE_FORMULA,
+      inputs: { maxLossPct, derivedValue: value },
+      fallback: false,
+    },
+  };
+}
+
 async function derivedValueFor(
   key: string,
   layers: ConfigLayerMaps,
@@ -650,6 +700,7 @@ async function derivedValueFor(
     (await derivedCycleFor(key, layers)) ??
     derivedLadderSlotsFor(key, layers) ??
     derivedMinTicketPctFor(key, layers) ??
+    derivedLossStopsFor(key, layers) ??
     derivedRoundTripThresholdFor(key, layers) ??
     derivedLaneTvlFloorFor(key, layers) ??
     derivedScanTopologyFor(key, layers)
@@ -814,6 +865,10 @@ export async function buildShowRows(
   // T1-2 min-ticket percentage floor is derived when Tier 0 is active.
   if ((built.prismToml?.size ?? 0) > 0 || (built.preset?.size ?? 0) > 0) {
     universe.add("MIN_ENTRY_SIZE_PCT");
+  }
+  // T1-11 loss stops derive from the operator envelope MAX_LOSS_PCT.
+  if (rawLayerNumber(resolveConfigKeySource("MAX_LOSS_PCT", layers).value) !== null) {
+    for (const key of LOSS_STOP_KEYS) universe.add(key);
   }
   const keys = [...universe].sort();
   const rows: ShowRow[] = [];
