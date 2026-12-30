@@ -11,6 +11,7 @@
     "ops/fetch-history.ts",
     "ops/damm-recorder.ts",
     "engine/rwa-registry.ts",
+    "ops/damm-v2-eval.ts",
     "tools/oxlint/anti-slop/index.ts",
     "tools/oxlint/anti-slop/effect/index.ts"
   ],
