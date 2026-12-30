@@ -97,12 +97,15 @@ CONSTANTS
   ChunkDriftBug,                \* defect: chunk/remainder conservation broken
   ClaimRaceBug,                 \* defect: rival claimants both submit (#615)
   PauseLatchBug,                \* defect: re-read drops unpersisted pause (#598)
+  BlockhashExpiryRaceBug,       \* defect: clear/rebroadcast without proven expiry (#1254)
+  BlockhashExpiryLane,          \* enable only the expiry-recovery lane (dedicated config)
   MaxSettled,                   \* bounded direct-leg composition log
   MaxFinalizations,             \* bounded sibling-wait log
   MaxActualizations,            \* bounded actualization log
   MaxChunks,                    \* bounded dyadic chunk log
   MaxClaims,                    \* bounded claim-lease log
   MaxPauseSteps,                \* bounded pause-latch log
+  MaxExpirySteps,               \* bounded blockhash-expiry recovery log
   MaxAmount                     \* max atomic sale amount in chunk lane (small)
 
 DepositC == 1988
@@ -124,9 +127,11 @@ VARIABLES
                       \*    overheadKnown, withdrawnPresent, fromUsd, toUsd>>
   chunks,           \* <<amount, divisor, chunk, remainder>>
   claims,           \* <<worker, otherHeld, acquired, submitted>> claim-lease log
-  pauseSteps        \* <<armedInMemory, persisted, entriesBlocked>> pause log
+  pauseSteps,       \* <<armedInMemory, persisted, entriesBlocked>> pause log
+  expirySteps       \* <<hasLvb, heightPast, statusAbsent, rpcError, expired,
+                    \*    confirmed, cleared, rebroadcast>> expiry-recovery log
 
-vars == <<settled, finalizations, actualized, chunks, claims, pauseSteps>>
+vars == <<settled, finalizations, actualized, chunks, claims, pauseSteps, expirySteps>>
 
 \* Direct-leg sources: v39 present priced/unpriced, or absent with v35
 \* priced/unpriced (the legacy fallback).
@@ -183,13 +188,14 @@ Init ==
   /\ chunks = <<>>
   /\ claims = <<>>
   /\ pauseSteps = <<>>
+  /\ expirySteps = <<>>
 
 \* Direct-leg composition lane: one candidate close settles.
 SettleGroup ==
   /\ Len(settled) < MaxSettled
   /\ \E src \in DirectSources, j1 \in JobKinds, j2 \in JobKinds:
        settled' = Append(settled, <<src, j1, j2, BookComposition(src, j1, j2)>>)
-  /\ UNCHANGED <<finalizations, actualized, chunks, claims, pauseSteps>>
+  /\ UNCHANGED <<finalizations, actualized, chunks, claims, pauseSteps, expirySteps>>
 
 \* Sibling-wait / confirmed-jobs lane: a group finalizes. Both the
 \* sibling state and whether every job in the group confirmed are inputs;
@@ -201,7 +207,7 @@ FinalizeGroup ==
        /\ (jobsConfirmed \/ FinalizeWithUnconfirmedJobs)
        /\ (~sib \/ FinalizeWithUnconfirmedSibling)
        /\ finalizations' = Append(finalizations, <<sib, jobsConfirmed, booked>>)
-  /\ UNCHANGED <<settled, actualized, chunks, claims, pauseSteps>>
+  /\ UNCHANGED <<settled, actualized, chunks, claims, pauseSteps, expirySteps>>
 
 \* Actualization audit epsilon in cents ($0.05): the plan gate requires
 \* |actual - booked| > epsilon and flags residuals below -epsilon.
@@ -248,7 +254,7 @@ Actualize ==
                 <<w, pf, rw, dep, booked, act, storedRes, hasPlan, negFlag,
                   figuresPresent, overheadKnown, withdrawnPresent,
                   fromUsd, toUsd>>)
-  /\ UNCHANGED <<settled, finalizations, chunks, claims, pauseSteps>>
+  /\ UNCHANGED <<settled, finalizations, chunks, claims, pauseSteps, expirySteps>>
 
 \* Dyadic chunk lane: a probe divisor in {2,4,8} splits the sale amount.
 ChunkSale ==
@@ -258,7 +264,7 @@ ChunkSale ==
            chunk == IF ChunkDriftBug THEN base + 1 ELSE base
            rem == amount - base
        IN chunks' = Append(chunks, <<amount, divisor, chunk, rem>>)
-  /\ UNCHANGED <<settled, finalizations, actualized, claims, pauseSteps>>
+  /\ UNCHANGED <<settled, finalizations, actualized, claims, pauseSteps, expirySteps>>
 
 \* Claim-lease lane (#615): fixed build acquires (and submits) only when no
 \* rival holds an unexpired lease; the defective build submits regardless.
@@ -267,7 +273,7 @@ ClaimStep ==
   /\ \E w \in {"w1", "w2"}, otherHeld \in BOOLEAN:
        LET acquired == ~otherHeld \/ ClaimRaceBug
        IN claims' = Append(claims, <<w, otherHeld, acquired, acquired>>)
-  /\ UNCHANGED <<settled, finalizations, actualized, chunks, pauseSteps>>
+  /\ UNCHANGED <<settled, finalizations, actualized, chunks, pauseSteps, expirySteps>>
 
 \* Pause-latch lane (#598): fixed build keeps the armed latch blocking
 \* regardless of persist outcome; the defective re-read overwrite drops it.
@@ -276,9 +282,28 @@ PauseStep ==
   /\ \E armed \in BOOLEAN, persisted \in BOOLEAN:
        LET blocked == IF PauseLatchBug THEN (armed /\ persisted) ELSE armed
        IN pauseSteps' = Append(pauseSteps, <<armed, persisted, blocked>>)
-  /\ UNCHANGED <<settled, finalizations, actualized, chunks, claims>>
+  /\ UNCHANGED <<settled, finalizations, actualized, chunks, claims, expirySteps>>
 
-Next == SettleGroup \/ FinalizeGroup \/ Actualize \/ ChunkSale \/ ClaimStep \/ PauseStep \/ UNCHANGED vars
+\* Blockhash-expiry recovery lane (#1254): a submitted job whose signature
+\* reads `not_found` may clear its broadcast evidence and re-quote ONLY when
+\* the finalized block height is past the persisted lastValidBlockHeight AND
+\* the re-checked status is still absent AND no RPC error occurred AND the
+\* job is unexpired. cleared/rebroadcast model the dead-signature clear and
+\* the next-cycle fresh broadcast. BlockhashExpiryRaceBug drops the proof.
+ExpiryRecovery ==
+  /\ Len(expirySteps) < MaxExpirySteps
+  /\ \E hasLvb \in BOOLEAN, heightPast \in BOOLEAN, statusAbsent \in BOOLEAN,
+        rpcError \in BOOLEAN, expired \in BOOLEAN:
+       LET confirmed == hasLvb /\ ~rpcError /\ heightPast /\ statusAbsent /\ ~expired
+           cleared == IF BlockhashExpiryRaceBug THEN ~expired ELSE confirmed
+           rebroadcast == cleared
+       IN expirySteps' = Append(expirySteps,
+            <<hasLvb, heightPast, statusAbsent, rpcError, expired,
+              confirmed, cleared, rebroadcast>>)
+  /\ UNCHANGED <<settled, finalizations, actualized, chunks, claims, pauseSteps>>
+
+Next == SettleGroup \/ FinalizeGroup \/ Actualize \/ ChunkSale \/ ClaimStep \/ PauseStep
+     \/ (BlockhashExpiryLane /\ ExpiryRecovery) \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
 
@@ -289,6 +314,7 @@ TypeInvariant ==
   /\ Len(chunks) <= MaxChunks
   /\ Len(claims) <= MaxClaims
   /\ Len(pauseSteps) <= MaxPauseSteps
+  /\ Len(expirySteps) <= MaxExpirySteps
   /\ \A i \in DOMAIN settled: settled[i][4] \in Int
   /\ \A i \in DOMAIN finalizations:
        /\ finalizations[i][1] \in BOOLEAN
@@ -314,6 +340,15 @@ TypeInvariant ==
        /\ pauseSteps[i][1] \in BOOLEAN
        /\ pauseSteps[i][2] \in BOOLEAN
        /\ pauseSteps[i][3] \in BOOLEAN
+  /\ \A i \in DOMAIN expirySteps:
+       /\ expirySteps[i][1] \in BOOLEAN
+       /\ expirySteps[i][2] \in BOOLEAN
+       /\ expirySteps[i][3] \in BOOLEAN
+       /\ expirySteps[i][4] \in BOOLEAN
+       /\ expirySteps[i][5] \in BOOLEAN
+       /\ expirySteps[i][6] \in BOOLEAN
+       /\ expirySteps[i][7] \in BOOLEAN
+       /\ expirySteps[i][8] \in BOOLEAN
 
 \* Direct-leg composition matches the v39/v35 + both-legs-or-NULL algebra:
 \* fully priced groups book the component sum (direct leg once), and a
@@ -398,5 +433,17 @@ NoSubmitWithoutClaim ==
 UnpersistedPauseStaysArmed ==
   \A i \in DOMAIN pauseSteps:
     (pauseSteps[i][1] /\ ~pauseSteps[i][2]) => pauseSteps[i][3]
+
+\* Zero double-broadcast while the blockhash is unconfirmed (#1254): a
+\* not_found submitted job is cleared to retryable (and re-broadcast) ONLY
+\* when the proof holds — persisted lastValidBlockHeight present, no RPC
+\* error, finalized height past it, status re-check still not_found, and the
+\* job unexpired.
+NoUnprovenExpiryRecovery ==
+  \A i \in DOMAIN expirySteps:
+    LET e == expirySteps[i]
+        proven == e[1] /\ e[2] /\ e[3] /\ ~e[4] /\ ~e[5]
+    IN /\ (e[7] => proven)
+       /\ (e[8] => proven)
 
 ====

@@ -335,6 +335,8 @@ run_must_fail Settlement.tla SettlementOverheadCoverBuggy.cfg "buggy settlement 
 run_must_fail Settlement.tla SettlementActualizationDriftBuggy.cfg "buggy settlement actualization residual drift" ActualizationResidualIdentity
 run_must_fail Settlement.tla SettlementActualizationGateBuggy.cfg "buggy settlement actualization gate drop" ActualizationGateRespected
 run_must_fail Settlement.tla SettlementNegativeResidualBuggy.cfg "buggy settlement negative-residual flag suppress" NegativeResidualFlagged
+run_must_pass Settlement.tla SettlementExpiryFixed.cfg "SettlementExpiryFixed (blockhash expiry recovery only after finalized height + status proof)"
+run_must_fail Settlement.tla SettlementExpiryRaceBuggy.cfg "buggy settlement blockhash-expiry race (re-broadcast while unconfirmed)" NoUnprovenExpiryRecovery
 
 # SettlementPrefixProbe: the dyadic sale-impact prefix walk (½, ¼, ⅛) is bounded
 # to three extra quotes and never strands a quotable remainder (the dust floor

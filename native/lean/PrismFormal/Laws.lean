@@ -3412,33 +3412,51 @@ theorem stats_source_comparable_unknown_false :
   simp
 
 theorem settlement_retry_expired_terminal :
-    ∀ (prepared_no_sig transient : Bool),
-      settlement_retry_state prepared_no_sig transient true = 0 := by
-  intro p t
-  cases p <;> cases t <;> rfl
+    ∀ (prepared_no_sig transient blockhash_expired_confirmed : Bool),
+      settlement_retry_state prepared_no_sig transient true blockhash_expired_confirmed = 0 := by
+  intro p t c
+  cases p <;> cases t <;> cases c <;> rfl
 
 theorem settlement_retry_deterministic_terminal :
-    ∀ (prepared_no_sig expired : Bool),
-      settlement_retry_state prepared_no_sig false expired =
-        (if expired then 0 else if prepared_no_sig then 2 else 0) := by
-  intro p e
-  cases p <;> cases e <;> rfl
+    ∀ (prepared_no_sig expired blockhash_expired_confirmed : Bool),
+      settlement_retry_state prepared_no_sig false expired blockhash_expired_confirmed =
+        (if expired then 0 else if prepared_no_sig then 2
+         else if blockhash_expired_confirmed then 3 else 0) := by
+  intro p e c
+  cases p <;> cases e <;> cases c <;> rfl
 
 theorem settlement_retry_transient_retryable :
-    settlement_retry_state false true false = 1 := by
+    settlement_retry_state false true false false = 1 := by
   rfl
 
 theorem settlement_retry_prepared_no_sig_not_retryable :
-    ∀ (transient expired : Bool),
-      settlement_retry_state true transient expired ≠ 1 := by
-  intro t e
-  cases t <;> cases e <;> decide
+    ∀ (transient expired blockhash_expired_confirmed : Bool),
+      settlement_retry_state true transient expired blockhash_expired_confirmed ≠ 1 := by
+  intro t e c
+  cases t <;> cases e <;> cases c <;> decide
 
 theorem settlement_retry_nonprepared_transient_terminal_boundary :
-    ∀ (prepared_no_sig : Bool),
-      settlement_retry_state prepared_no_sig true true = 0 := by
-  intro p
-  cases p <;> rfl
+    ∀ (prepared_no_sig blockhash_expired_confirmed : Bool),
+      settlement_retry_state prepared_no_sig true true blockhash_expired_confirmed = 0 := by
+  intro p c
+  cases p <;> cases c <;> rfl
+
+/-- The confirmed-expiry recovery label (3) fires ONLY on the unexpired,
+non-prepared branch with proof — never while the blockhash is unconfirmed.
+This is the zero-double-broadcast guard: no retryable state is reachable
+without either a transient error or confirmed blockhash expiry. -/
+theorem settlement_retry_expiry_recovery_iff :
+    ∀ (prepared_no_sig transient expired : Bool),
+      settlement_retry_state prepared_no_sig transient expired true = 3 ↔
+        prepared_no_sig = false ∧ expired = false := by
+  intro p t e
+  cases p <;> cases t <;> cases e <;> decide
+
+theorem settlement_retry_unconfirmed_never_recovers :
+    ∀ (prepared_no_sig transient expired : Bool),
+      settlement_retry_state prepared_no_sig transient expired false ≠ 3 := by
+  intro p t e
+  cases p <;> cases t <;> cases e <;> decide
 
 /-- Anchoring laws for the parity probes (B1): the measured ids are exactly
 1 (datapi) and 2 (geckoterminal); 0 (unmeasured/unknown/heuristic) and any
@@ -3462,19 +3480,21 @@ theorem stats_source_comparable_same_measured :
 unexpired, non-prepared-no-signature branch — every other input terminalizes
 (0) or stays prepared (2). Outcome is always one of the three labels. -/
 theorem settlement_retry_retryable_iff :
-    ∀ (prepared_no_sig transient expired : Bool),
-      settlement_retry_state prepared_no_sig transient expired = 1 ↔
-        prepared_no_sig = false ∧ transient = true ∧ expired = false := by
-  intro p t e
-  cases p <;> cases t <;> cases e <;> decide
+    ∀ (prepared_no_sig transient expired blockhash_expired_confirmed : Bool),
+      settlement_retry_state prepared_no_sig transient expired blockhash_expired_confirmed = 1 ↔
+        prepared_no_sig = false ∧ transient = true ∧ expired = false ∧
+          blockhash_expired_confirmed = false := by
+  intro p t e c
+  cases p <;> cases t <;> cases e <;> cases c <;> decide
 
 theorem settlement_retry_state_range :
-    ∀ (prepared_no_sig transient expired : Bool),
-      settlement_retry_state prepared_no_sig transient expired = 0 ∨
-        settlement_retry_state prepared_no_sig transient expired = 1 ∨
-          settlement_retry_state prepared_no_sig transient expired = 2 := by
-  intro p t e
-  cases p <;> cases t <;> cases e <;> decide
+    ∀ (prepared_no_sig transient expired blockhash_expired_confirmed : Bool),
+      settlement_retry_state prepared_no_sig transient expired blockhash_expired_confirmed = 0 ∨
+        settlement_retry_state prepared_no_sig transient expired blockhash_expired_confirmed = 1 ∨
+          settlement_retry_state prepared_no_sig transient expired blockhash_expired_confirmed = 2 ∨
+            settlement_retry_state prepared_no_sig transient expired blockhash_expired_confirmed = 3 := by
+  intro p t e c
+  cases p <;> cases t <;> cases e <;> cases c <;> decide
 
 /-! ## DLMM Pro paper-only scheduled-fee lane -/
 

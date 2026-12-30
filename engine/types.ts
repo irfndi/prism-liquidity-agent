@@ -122,6 +122,12 @@ export interface SettlementJobRecord {
   readonly attempts: number;
   readonly nextRetryAt: number | null;
   readonly txSignature: string | null;
+  /**
+   * Last valid block height of the broadcast transaction's blockhash
+   * (Jupiter reported at prepare time). Persisted so a `not_found` signature
+   * can be proven dead once the finalized block height passes it.
+   */
+  readonly lastValidBlockHeight?: number | null | undefined;
   readonly confirmedOutputAtomic: string | null;
   readonly outputUsd: number | null;
   readonly executionCostUsd: number | null;

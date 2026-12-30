@@ -338,6 +338,13 @@ export interface AdapterSwapsApi {
 
   readonly getSwapStatus?: (signature: string) => Effect.Effect<SwapStatus, Error>;
 
+  /**
+   * Finalized block height from RPC. Used with a persisted
+   * `lastValidBlockHeight` and a still-`not_found` signature to prove a
+   * broadcast blockhash can no longer land before clearing it to re-quote.
+   */
+  readonly getFinalizedBlockHeight?: () => Effect.Effect<number, Error>;
+
   readonly getConfirmedSwapOutput?: (
     signature: string,
   ) => Effect.Effect<{ outputAtomic: bigint; feeAtomic: bigint } | null, Error>;

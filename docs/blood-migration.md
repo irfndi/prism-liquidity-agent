@@ -36,7 +36,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 46 kernel families (46 Blood primary, 0 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 354 named Blood tests, 17,373 fixture rows.
+**Current measured totals:** 46 kernel families (46 Blood primary, 0 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 354 named Blood tests, 17,381 fixture rows.
 
 **Blood-primary kernel families (46, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,

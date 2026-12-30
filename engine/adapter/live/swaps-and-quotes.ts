@@ -98,6 +98,7 @@ export type SwapsRuntime = Pick<
   | "simulateSwap"
   | "submitSwap"
   | "getSwapStatus"
+  | "getFinalizedBlockHeight"
   | "quoteSwapUSDCForToken"
   | "getConfirmedSwapOutput"
   | "getConfirmedSwapFee"
@@ -1349,6 +1350,10 @@ export function createSwaps(
     });
   }
 
+  function getFinalizedBlockHeight(): Effect.Effect<number, Error> {
+    return rpcCall((conn) => conn.getBlockHeight("finalized"));
+  }
+
   function fetchConfirmedTransaction(signature: string) {
     return rpcCall((conn) =>
       conn.getTransaction(signature, {
@@ -1544,6 +1549,7 @@ export function createSwaps(
     simulateSwap,
     submitSwap,
     getSwapStatus,
+    getFinalizedBlockHeight,
     getConfirmedSwapTokenOutput,
     quoteSwapToken,
 

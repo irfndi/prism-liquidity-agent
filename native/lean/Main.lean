@@ -1717,12 +1717,15 @@ private def runKernel : String → List String → Option String
       let reference ← parseNat b
       return toString (stats_source_comparable current reference)
   -- Settlement retry state machine (`retryableJob`): 0 = terminal,
-  -- 1 = retryable, 2 = prepared-no-signature (never re-quoted).
-  | "settlement_retry_state", [a, b, c] => do
+  -- 1 = retryable, 2 = prepared-no-signature (never re-quoted),
+  -- 3 = retryable after proven blockhash expiry (dead signature cleared).
+  | "settlement_retry_state", [a, b, c, d] => do
       let preparedNoSig ← parseBool a
       let transient ← parseBool b
       let expired ← parseBool c
-      return toString (settlement_retry_state preparedNoSig transient expired)
+      let blockhashExpiredConfirmed ← parseBool d
+      return toString
+        (settlement_retry_state preparedNoSig transient expired blockhashExpiredConfirmed)
   | "systemone_cohort_floor", [a] => do
       let minSamples ← parseNat a
       return toString (systemone_cohort_floor minSamples)

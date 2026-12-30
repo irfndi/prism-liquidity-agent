@@ -232,6 +232,15 @@ function settlementClaimFields(row: DbRow) {
   };
 }
 
+interface LastValidBlockHeightFields {
+  readonly lastValidBlockHeight?: number;
+}
+
+function lastValidBlockHeightField(row: DbRow): LastValidBlockHeightFields {
+  if (row.last_valid_block_height == null) return {};
+  return { lastValidBlockHeight: Number(row.last_valid_block_height) };
+}
+
 function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): SettlementJobRecord {
   return {
     id: String(row.id),
@@ -247,6 +256,7 @@ function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): Se
     nextRetryAt: row.next_retry_at === null ? null : Number(row.next_retry_at),
     // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
     txSignature: row.tx_signature === null ? null : String(row.tx_signature as unknown),
+    ...lastValidBlockHeightField(row),
     confirmedOutputAtomic:
       // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
       row.confirmed_output_atomic == null ? null : String(row.confirmed_output_atomic as unknown),
@@ -448,10 +458,11 @@ export function createSettlementStore(
             `INSERT INTO settlement_jobs (
                 id, wallet_address, agent_instance_id, position_id, pool_address,
                 token_mint, amount_atomic, destination_asset, status, attempts,
-                next_retry_at, tx_signature, confirmed_output_atomic, output_usd,
+                next_retry_at, tx_signature, last_valid_block_height,
+                confirmed_output_atomic, output_usd,
                 execution_cost_usd, finalized_at, realized_pnl_usd,
                 chunk_remainder_atomic, expires_at, error, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
                 wallet_address = excluded.wallet_address,
                 agent_instance_id = excluded.agent_instance_id,
@@ -464,6 +475,7 @@ export function createSettlementStore(
                 attempts = excluded.attempts,
                 next_retry_at = excluded.next_retry_at,
                 tx_signature = excluded.tx_signature,
+                last_valid_block_height = excluded.last_valid_block_height,
                 confirmed_output_atomic = excluded.confirmed_output_atomic,
                 output_usd = excluded.output_usd,
                 execution_cost_usd = excluded.execution_cost_usd,
@@ -493,6 +505,18 @@ export function createSettlementStore(
                     settlement_jobs.status = 'prepared'
                     AND excluded.status IN ('retryable', 'terminal')
                   )
+                  -- Proven blockhash expiry (finalized height past the
+                  -- persisted lastValidBlockHeight and signature still
+                  -- not_found) clears the dead broadcast evidence: a
+                  -- retryable row with no signature that explicitly drops a
+                  -- persisted last_valid_block_height is the only allowed
+                  -- clear path.
+                  OR (
+                    excluded.status = 'retryable'
+                    AND excluded.tx_signature IS NULL
+                    AND excluded.last_valid_block_height IS NULL
+                    AND settlement_jobs.last_valid_block_height IS NOT NULL
+                  )
                 )`,
             job.id,
             job.walletAddress,
@@ -506,6 +530,7 @@ export function createSettlementStore(
             job.attempts,
             job.nextRetryAt,
             job.txSignature,
+            job.lastValidBlockHeight ?? null,
             job.confirmedOutputAtomic ?? null,
             job.outputUsd ?? null,
             job.executionCostUsd ?? null,
@@ -529,10 +554,11 @@ export function createSettlementStore(
             `INSERT OR IGNORE INTO settlement_jobs (
                 id, wallet_address, agent_instance_id, position_id, pool_address,
                 token_mint, amount_atomic, destination_asset, status, attempts,
-                next_retry_at, tx_signature, confirmed_output_atomic, output_usd,
+                next_retry_at, tx_signature, last_valid_block_height,
+                confirmed_output_atomic, output_usd,
                 execution_cost_usd, finalized_at, realized_pnl_usd,
                 chunk_remainder_atomic, expires_at, error, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             job.id,
             job.walletAddress,
             job.agentInstanceId,
@@ -545,6 +571,7 @@ export function createSettlementStore(
             job.attempts,
             job.nextRetryAt,
             job.txSignature,
+            job.lastValidBlockHeight ?? null,
             job.confirmedOutputAtomic ?? null,
             job.outputUsd ?? null,
             job.executionCostUsd ?? null,

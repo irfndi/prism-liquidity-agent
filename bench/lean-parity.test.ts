@@ -9083,10 +9083,18 @@ describeIf("lean parity stats-source + settlement-retry + alloc-headroom anchors
           const label = JSON.stringify({ ...realization, transient, expired });
           expect(
             runLeanNat(
-              `K.settlement_retry_state(${anchorBool(realization.preparedNoSig)}, ${anchorBool(transient)}, ${anchorBool(expired)})`,
+              `K.settlement_retry_state(${anchorBool(realization.preparedNoSig)}, ${anchorBool(transient)}, ${anchorBool(expired)}, False{})`,
             ),
             label,
           ).toBe(BigInt(statusCode(result.status)));
+          // Confirmed blockhash expiry selects the dead-signature recovery
+          // label (3) only on the unexpired, non-prepared branch.
+          expect(
+            runLeanNat(
+              `K.settlement_retry_state(${anchorBool(realization.preparedNoSig)}, ${anchorBool(transient)}, ${anchorBool(expired)}, True{})`,
+            ),
+            `${label} confirmed`,
+          ).toBe(BigInt(expired ? 0 : realization.preparedNoSig ? 2 : 3));
         }
       }
     }

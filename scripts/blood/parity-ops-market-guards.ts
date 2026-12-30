@@ -128,6 +128,7 @@ const retryStateCase = z.object({
   prepared_no_sig: z.boolean(),
   transient: z.boolean(),
   expired: z.boolean(),
+  blockhash_expired_confirmed: z.boolean(),
   expected_state: u,
 });
 
@@ -432,7 +433,12 @@ function retryStateExpect(c: RetryStateCase): number {
     updatedAt: 0,
   };
   const preparedNoSig = c.job_status === "prepared" && !c.has_signature;
-  const state = replaySettlementRetryState(preparedNoSig, c.transient, c.expired);
+  const state = replaySettlementRetryState(
+    preparedNoSig,
+    c.transient,
+    c.expired,
+    c.blockhash_expired_confirmed,
+  );
   if (now >= job.expiresAt && state !== 0) {
     throw new Error(`retry state expired drift at ${c.name}`);
   }

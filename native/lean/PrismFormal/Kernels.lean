@@ -1936,20 +1936,23 @@ def stats_source_comparable (current reference : Nat) : Bool :=
 /-! ## Settlement retry state machine (`retryableJob` in autonomous-runtime)
 
 Labels: 0 = terminal, 1 = retryable (same signature reconciled next cycle),
-2 = prepared (ambiguous no-signature reconciliation, never re-quoted).
-`prepared_no_sig` marks a prepared job without a broadcast signature;
-`transient` is `isTransientSettlementError`; `expired` is the max-pending
-window. Deterministic failures and every expired job terminalize; a prepared
-no-signature job never becomes retryable. -/
+2 = prepared (ambiguous no-signature reconciliation, never re-quoted),
+3 = retryable after a PROVEN blockhash expiry (finalized height past
+lastValidBlockHeight and signature re-check still not_found — the dead
+signature is cleared and the job re-quotes; never fires while unconfirmed or
+expired). `prepared_no_sig` marks a prepared job without a broadcast
+signature; `transient` is `isTransientSettlementError`; `expired` is the
+max-pending window. Deterministic failures and every expired job terminalize;
+a prepared no-signature job never becomes retryable. -/
 
 def settlement_retry_state
-    (prepared_no_sig transient expired : Bool) : Nat :=
-  match prepared_no_sig, transient, expired with
-  | true, _, true => 0
-  | true, _, false => 2
-  | false, _, true => 0
-  | false, true, false => 1
-  | false, false, false => 0
+    (prepared_no_sig transient expired blockhash_expired_confirmed : Bool) : Nat :=
+  match prepared_no_sig, transient, expired, blockhash_expired_confirmed with
+  | _, _, true, _ => 0
+  | true, _, false, _ => 2
+  | false, _, false, true => 3
+  | false, true, false, false => 1
+  | false, false, false, false => 0
 
 /-! ## DLMM Pro paper-only scheduled-fee lane
 
