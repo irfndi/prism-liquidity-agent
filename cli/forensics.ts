@@ -43,6 +43,18 @@ import {
   type ForensicsLedgerKernelDeps,
   type ForensicsPositionDbRow,
 } from "../engine/blood-forensics-ledger-kernel.js";
+import {
+  readStrategyScorecardLedgerRowsKernel,
+  type StrategyScorecardLedgerKernelDeps,
+  type StrategyScorecardPositionDbRow,
+} from "../engine/blood-strategy-scorecard-ledger-kernel.js";
+import {
+  buildStrategyScorecardCohort,
+  STRATEGY_SCORECARD_NOTE,
+  type StrategyScorecardCohortReport,
+  type StrategyScorecardPosition,
+  type StrategyScorecardReport,
+} from "../engine/strategy-scorecard.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -173,27 +185,27 @@ function loadPositionRows(db: Database, windowMs: number, cutoff: number): reado
            LEFT JOIN position_events e2
              ON e2.position_id = e.position_id AND e2.event = 'ENTER'
           WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
-          ORDER BY e.created_at LIMIT 1)`
+          ORDER BY e.created_at, e.rowid LIMIT 1)`
     : "NULL";
   const emptyReapExpr = hasEvents
     ? `(SELECT json_extract(e.metadata, '$.emptyReap') FROM position_events e
           WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
-          ORDER BY e.created_at LIMIT 1)`
+          ORDER BY e.created_at, e.rowid LIMIT 1)`
     : "NULL";
   const fillVerifiedExpr = hasEvents
     ? `(SELECT json_extract(e.metadata, '$.fillVerified') FROM position_events e
           WHERE e.position_id = positions.position_id AND e.event = 'ENTER'
-          ORDER BY e.created_at LIMIT 1)`
+          ORDER BY e.created_at, e.rowid LIMIT 1)`
     : "NULL";
   const repairedExpr = hasEvents
     ? `(SELECT json_extract(e.metadata, '$.chainLedgerRepaired') FROM position_events e
           WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
-          ORDER BY e.created_at LIMIT 1)`
+          ORDER BY e.created_at, e.rowid LIMIT 1)`
     : "NULL";
   const marketStageExpr = hasEvents
     ? `(SELECT json_extract(e.metadata, '$.marketStage') FROM position_events e
           WHERE e.position_id = positions.position_id AND e.event = 'ENTER'
-          ORDER BY e.created_at LIMIT 1)`
+          ORDER BY e.created_at, e.rowid LIMIT 1)`
     : "NULL";
   const sql = `SELECT position_id, pool_address, timestamp, closed_at,
         realized_pnl_usd, ${solExpr} AS realized_pnl_sol, deposited_usd, token_x_symbol, token_y_symbol, ${modeExpr} AS position_mode,
@@ -464,6 +476,291 @@ export function readMarketStageAttributionReport(
   );
 }
 
+interface ScorecardRawRow {
+  readonly position_id: string | null;
+  readonly pool_address: string | null;
+  readonly timestamp: number | null;
+  readonly closed_at: number | null;
+  readonly realized_pnl_usd: number | null;
+  readonly deposited_usd: number | null;
+  readonly entry_overhead_usd: number | null;
+  readonly cumulative_fees_claimed_usd: number | null;
+  readonly token_x_symbol: string | null;
+  readonly token_y_symbol: string | null;
+  readonly position_mode: string | null;
+  readonly market_stage: string | null;
+  readonly provenance_kind: string | null;
+  readonly empty_reap: number | null;
+  readonly entry_fill_verified: number | null;
+  readonly repaired_flag: number | null;
+  readonly compound_events: number | null;
+  readonly sol_conversion_events: number | null;
+  readonly quote_conversion_events: number | null;
+  readonly periodic_claim_events: number | null;
+  readonly exit_sweep_events: number | null;
+}
+
+function scorecardColumnExpr(
+  db: Database,
+  table: string,
+  column: string,
+  expression: string,
+): string {
+  return hasColumn(db, table, column) ? expression : "NULL";
+}
+
+function scorecardEventExpr(hasEvents: boolean, expression: string, fallback = "NULL"): string {
+  return hasEvents ? expression : fallback;
+}
+
+function buildScorecardPositionsSql(db: Database): string {
+  const hasEvents = tableExists(db, "position_events");
+  const overheadExpr = scorecardColumnExpr(
+    db,
+    "positions",
+    "entry_overhead_usd",
+    "p.entry_overhead_usd",
+  );
+  const feesExpr = scorecardColumnExpr(
+    db,
+    "positions",
+    "cumulative_fees_claimed_usd",
+    "p.cumulative_fees_claimed_usd",
+  );
+  const modeExpr = scorecardColumnExpr(db, "positions", "position_mode", "p.position_mode");
+  const hasPaperExited = hasColumn(db, "positions", "paper_exited_at");
+  const closedAtExpr = hasPaperExited ? "COALESCE(p.closed_at, p.paper_exited_at)" : "p.closed_at";
+  const closedWhere = hasPaperExited
+    ? "(p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL)"
+    : "p.closed_at IS NOT NULL";
+  const marketStageExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT json_extract(e.metadata, '$.marketStage') FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+          ORDER BY e.created_at, e.rowid LIMIT 1)`,
+  );
+  const provenanceExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT COALESCE(json_extract(e.metadata, '$.kind'), json_extract(e2.metadata, '$.kind'))
+           FROM position_events e
+           LEFT JOIN position_events e2
+             ON e2.position_id = e.position_id AND e2.event = 'ENTER'
+          WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+          ORDER BY e.created_at, e.rowid LIMIT 1)`,
+  );
+  const emptyReapExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT json_extract(e.metadata, '$.emptyReap') FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+          ORDER BY e.created_at, e.rowid LIMIT 1)`,
+  );
+  const fillVerifiedExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT json_extract(e.metadata, '$.fillVerified') FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+          ORDER BY e.created_at, e.rowid LIMIT 1)`,
+  );
+  const repairedExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT json_extract(e.metadata, '$.chainLedgerRepaired') FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+          ORDER BY e.created_at, e.rowid LIMIT 1)`,
+  );
+  const compoundExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT COUNT(*) FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'COMPOUND')`,
+    "0",
+  );
+  const solConvExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT COUNT(*) FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+            AND json_extract(e.metadata, '$.kind') = 'fee_accumulation'
+            AND COALESCE(json_extract(e.metadata, '$.destination'), '') <> 'accumulate-quote')`,
+    "0",
+  );
+  const quoteConvExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT COUNT(*) FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+            AND json_extract(e.metadata, '$.kind') = 'fee_accumulation'
+            AND json_extract(e.metadata, '$.destination') = 'accumulate-quote')`,
+    "0",
+  );
+  const periodicClaimExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT COUNT(*) FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+            AND (json_extract(e.metadata, '$.kind') IS NULL OR json_extract(e.metadata, '$.kind') = 'periodic_claim'))`,
+    "0",
+  );
+  const exitSweepExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT COUNT(*) FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+            AND json_extract(e.metadata, '$.kind') = 'exit_sweep')`,
+    "0",
+  );
+  return `SELECT
+        p.position_id AS position_id,
+        p.pool_address AS pool_address,
+        p.timestamp AS timestamp,
+        ${closedAtExpr} AS closed_at,
+        p.realized_pnl_usd AS realized_pnl_usd,
+        p.deposited_usd AS deposited_usd,
+        ${overheadExpr} AS entry_overhead_usd,
+        ${feesExpr} AS cumulative_fees_claimed_usd,
+        p.token_x_symbol AS token_x_symbol,
+        p.token_y_symbol AS token_y_symbol,
+        ${modeExpr} AS position_mode,
+        ${marketStageExpr} AS market_stage,
+        ${provenanceExpr} AS provenance_kind,
+        ${emptyReapExpr} AS empty_reap,
+        ${fillVerifiedExpr} AS entry_fill_verified,
+        ${repairedExpr} AS repaired_flag,
+        ${compoundExpr} AS compound_events,
+        ${solConvExpr} AS sol_conversion_events,
+        ${quoteConvExpr} AS quote_conversion_events,
+        ${periodicClaimExpr} AS periodic_claim_events,
+        ${exitSweepExpr} AS exit_sweep_events
+      FROM positions p
+      WHERE ${closedWhere}
+      ORDER BY p.rowid ASC`;
+}
+
+function loadScorecardPositionRows(db: Database): StrategyScorecardPositionDbRow[] {
+  const sql = buildScorecardPositionsSql(db);
+  // SAFETY: the SELECT list is fixed and matches ScorecardRawRow field-for-field.
+  const rows = db.query(sql).all() as ScorecardRawRow[];
+  return rows.map((row) => ({
+    position_id: row.position_id ?? "",
+    pool_address: row.pool_address,
+    timestamp: row.timestamp,
+    closed_at: row.closed_at,
+    realized_pnl_usd: row.realized_pnl_usd,
+    deposited_usd: row.deposited_usd,
+    entry_overhead_usd: row.entry_overhead_usd,
+    cumulative_fees_claimed_usd: row.cumulative_fees_claimed_usd,
+    token_x_symbol: row.token_x_symbol,
+    token_y_symbol: row.token_y_symbol,
+    position_mode: row.position_mode,
+    market_stage: row.market_stage,
+    provenance_kind: row.provenance_kind,
+    empty_reap: row.empty_reap,
+    entry_fill_verified: row.entry_fill_verified,
+    repaired_flag: row.repaired_flag,
+    compound_events: row.compound_events ?? 0,
+    sol_conversion_events: row.sol_conversion_events ?? 0,
+    quote_conversion_events: row.quote_conversion_events ?? 0,
+    periodic_claim_events: row.periodic_claim_events ?? 0,
+    exit_sweep_events: row.exit_sweep_events ?? 0,
+  }));
+}
+
+function readStrategyScorecardLedgerTs(dbPath: string): readonly StrategyScorecardPositionDbRow[] {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return loadScorecardPositionRows(db);
+  } finally {
+    db.close();
+  }
+}
+
+function readStrategyScorecardLedger(
+  dbPath: string,
+  deps: StrategyScorecardLedgerKernelDeps,
+): readonly StrategyScorecardPositionDbRow[] {
+  const kernelRows = readStrategyScorecardLedgerRowsKernel(dbPath, deps);
+  if (kernelRows !== null) return kernelRows.positions;
+  return readStrategyScorecardLedgerTs(dbPath);
+}
+
+function toScorecardPosition(row: StrategyScorecardPositionDbRow): StrategyScorecardPosition {
+  return {
+    marketStage: row.market_stage,
+    realizedPnlUsd: row.realized_pnl_usd,
+    depositedUsd: row.deposited_usd,
+    entryOverheadUsd: row.entry_overhead_usd,
+    cumulativeFeesClaimedUsd: row.cumulative_fees_claimed_usd,
+    feeEvents: {
+      compoundEvents: row.compound_events,
+      solConversionEvents: row.sol_conversion_events,
+      quoteConversionEvents: row.quote_conversion_events,
+      periodicClaimEvents: row.periodic_claim_events,
+      exitSweepEvents: row.exit_sweep_events,
+    },
+    provenanceKind: row.provenance_kind,
+    emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+    entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
+    repaired: row.repaired_flag === 1,
+  };
+}
+
+export interface StrategyScorecardOptions extends ForensicsOptions {
+  /** Paper/shadow ledger path; when absent the report carries only live. */
+  readonly paperDbPath?: string | null | undefined;
+}
+
+function readScorecardCohort(
+  cohort: "live" | "paper",
+  dbPath: string,
+  windowMs: number,
+  cutoff: number,
+  deps: StrategyScorecardLedgerKernelDeps,
+): StrategyScorecardCohortReport {
+  if (!existsSync(dbPath)) {
+    throw new Error(`Database not found: ${dbPath}`);
+  }
+  const rows = readStrategyScorecardLedger(dbPath, deps).filter(
+    (row) => windowMs <= 0 || (row.closed_at !== null && row.closed_at >= cutoff),
+  );
+  return buildStrategyScorecardCohort(cohort, rows.map(toScorecardPosition));
+}
+
+/**
+ * Read-only strategy scorecard: closed live and (when a paper DB is given)
+ * paper cohorts sliced by entry market stage, ticket/overhead bucket and the
+ * fee-realization arm observed in position_events. Evidence only.
+ */
+export function readStrategyScorecardReport(
+  dbPath: string,
+  options: StrategyScorecardOptions = {},
+  deps: StrategyScorecardLedgerKernelDeps = {},
+): StrategyScorecardReport {
+  const { now, windowMs, cutoff } = resolveForensicsWindow(options);
+  const paperDbPath = options.paperDbPath ?? null;
+  const live = readScorecardCohort("live", dbPath, windowMs, cutoff, deps);
+  const paper =
+    paperDbPath === null ? null : readScorecardCohort("paper", paperDbPath, windowMs, cutoff, deps);
+  return {
+    generatedAt: now,
+    windowMs,
+    live,
+    paper,
+    liveDbPath: dbPath,
+    paperDbPath,
+    note: STRATEGY_SCORECARD_NOTE,
+  };
+}
+
+/**
+ * The strategy scorecard text report, rendered in Blood
+ * (`native/blood/strategy_scorecard_frame.blood`).
+ */
+function renderStrategyScorecardReport(
+  document: StrategyScorecardReport,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return requireBloodFrame(
+    "prism forensics --strategy-scorecard",
+    "strategy-scorecard",
+    JSON.stringify(document),
+    "Run `prism forensics --strategy-scorecard --json` to emit the JSON document without the renderer.",
+    env,
+  );
+}
+
 /**
  * The forensics report document: the `--json` payload plus the header fields the text
  * renderer needs (the ledger path and the per-table row limit). The `--json` output stays
@@ -530,6 +827,8 @@ interface ForensicsCommandOptions {
   readonly wallet?: string;
   /** `--paper-drift [paperDbPath]`: a path, or `true` when the flag is bare. */
   readonly paperDrift?: string | true;
+  /** `--strategy-scorecard [paperDbPath]`: a path, or `true` when the flag is bare. */
+  readonly strategyScorecard?: string | true;
   /** v0.26.0-compatible alias: `--paper-drift --paper-db <path>`. */
   readonly paperDb?: string;
   readonly liveDb?: string;
@@ -716,6 +1015,48 @@ function resolvePaperDriftPath(opts: ForensicsCommandOptions): string {
   return resolved;
 }
 
+interface ResolvedScorecardPaths {
+  readonly liveDbPath: string;
+  readonly paperDbPath: string | null;
+}
+
+function resolveScorecardPaths(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+): ResolvedScorecardPaths {
+  const inline = suppliedPaperPath(opts.strategyScorecard);
+  const alias = suppliedPaperPath(opts.paperDb);
+  if (inline !== undefined && alias !== undefined && inline !== alias) {
+    throw new Error(
+      `Conflicting paper DB paths: --strategy-scorecard ${inline} and --paper-db ${alias}; pass only one path.`,
+    );
+  }
+  const liveDbPath = opts.liveDb !== undefined && opts.liveDb.length > 0 ? opts.liveDb : dbPath;
+  return { liveDbPath, paperDbPath: inline ?? alias ?? null };
+}
+
+function runStrategyScorecardCommand(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+  parsedWindow: number,
+): void {
+  if (opts.reconcile === true) {
+    throw new Error("--strategy-scorecard cannot be combined with --reconcile");
+  }
+  if (opts.paperDrift !== undefined) {
+    throw new Error("--strategy-scorecard cannot be combined with --paper-drift");
+  }
+  const { liveDbPath, paperDbPath } = resolveScorecardPaths(opts, dbPath);
+  const report = readStrategyScorecardReport(liveDbPath, {
+    all: opts.all === true,
+    ...(Number.isFinite(parsedWindow) ? { windowDays: parsedWindow } : undefined),
+    paperDbPath,
+  });
+  console.log(
+    opts.json === true ? JSON.stringify(report, null, 2) : renderStrategyScorecardReport(report),
+  );
+}
+
 async function runPaperDriftCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
@@ -752,6 +1093,10 @@ export const forensicsCommand = new Command("forensics")
   .option("--out <path>", "Also write the reconciliation artifact to a file")
   .option("--wallet <pubkey>", "Wallet to reconcile (defaults to the configured wallet)")
   .option(
+    "--strategy-scorecard [paperDbPath]",
+    "Read-only closed-cohort scorecard by market stage, ticket/overhead bucket and fee-realization arm",
+  )
+  .option(
     "--paper-drift [paperDbPath]",
     "Compare a paper/shadow profile DB (file or data directory) against a live profile DB",
   )
@@ -764,6 +1109,10 @@ export const forensicsCommand = new Command("forensics")
     const parsedTop = Number(opts.top);
     const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
     try {
+      if (opts.strategyScorecard !== undefined) {
+        runStrategyScorecardCommand(opts, dbPath, parsedWindow);
+        return;
+      }
       if (opts.paperDrift !== undefined || opts.paperDb !== undefined) {
         await runPaperDriftCommand(opts, dbPath, parsedWindow, top);
         return;
