@@ -1,0 +1,82 @@
+name: Worker Usage Alert
+
+# Daily prism-api request-volume check against the Workers Free quota (#1251:
+# the Dec 18-20 spike ran 33,734 requests in one day with no alert).
+#
+# Reads Cloudflare Workers analytics for the previous UTC day
+# (`scripts/worker-usage-alert.ts`) and opens one deduplicated issue when the
+# total reaches the threshold. The analytics query needs a Cloudflare API token
+# with Account Analytics: Read; WORKER_USAGE_CF_TOKEN overrides the deploy
+# token when that one lacks the scope.
+on:
+  schedule:
+    - cron: "13 5 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  BUN_VERSION: 1.5.0
+
+jobs:
+  prism-api-daily-requests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: main
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Measure prism-api requests for the previous UTC day
+        id: usage
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.WORKER_USAGE_CF_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_USAGE_ALERT_THRESHOLD: ${{ vars.WORKER_USAGE_ALERT_THRESHOLD || '20000' }}
+        run: bun run scripts/worker-usage-alert.ts --github-output
+
+      - name: Open worker usage alert issue
+        if: steps.usage.outputs.breach == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALERT_DAY: ${{ steps.usage.outputs.day }}
+          ALERT_REQUESTS: ${{ steps.usage.outputs.requests }}
+          ALERT_THRESHOLD: ${{ steps.usage.outputs.threshold }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh label create worker-usage-alert \
+            --color "D93F0B" \
+            --description "Daily prism-api request-volume alert" \
+            --force >/dev/null 2>&1 || true
+          open=$(gh issue list --state open --label worker-usage-alert \
+            --json number --jq 'length')
+          if [ "$open" -gt 0 ]; then
+            echo "An open worker-usage-alert issue already exists; not opening another."
+            exit 0
+          fi
+          body=$(printf '%s\n' \
+            "The daily usage check measured **${ALERT_REQUESTS}** requests for \`prism-api\` on ${ALERT_DAY} UTC." \
+            "" \
+            "- Alert threshold: ${ALERT_THRESHOLD} requests/day (Workers Free quota: 100,000/day)" \
+            "- Run: ${RUN_URL}" \
+            "" \
+            "Find the caller before the quota is reached:" \
+            "" \
+            "- Cloudflare dashboard → Workers & Pages → prism-api → Logs (request path, user-agent, country)" \
+            "- Cloudflare dashboard → Workers & Pages → prism-api → Metrics (request and outcome series)" \
+            "- Related: #1251 (Dec 18-20 spike), #1259 (edge per-IP 429 rate limit + hot-GET cache)" \
+            "" \
+            "Acceptance: no day above the threshold without an explanation in this issue.")
+          gh issue create \
+            --label worker-usage-alert \
+            --title "prism-api request volume alert: ${ALERT_REQUESTS} requests on ${ALERT_DAY}" \
+            --body "$body"

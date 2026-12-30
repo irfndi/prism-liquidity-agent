@@ -359,6 +359,24 @@ R2 bucket (`TELEMETRY_ARCHIVE` binding) under `telemetry/errors/`. Retries
 with the same report ID are idempotent and do not increment the occurrence
 count.
 
+### Worker usage alert
+
+`.github/workflows/worker-usage-alert.yml` runs daily (05:13 UTC) and queries
+Cloudflare Workers analytics for the previous UTC day's `prism-api` request
+total (`scripts/worker-usage-alert.ts`). When the total reaches 20,000/day
+(`vars.WORKER_USAGE_ALERT_THRESHOLD` overrides it) it opens one deduplicated
+`worker-usage-alert` issue naming the day, the count, the run link, and the
+dashboard views for finding the caller. The check is read-only except for that
+issue; a green run means the day stayed under the threshold.
+
+The analytics query needs a Cloudflare API token with **Account Analytics:
+Read**. Set it as the `WORKER_USAGE_CF_TOKEN` repository secret when the
+deploy token (`CLOUDFLARE_API_TOKEN`) lacks that scope; the workflow falls
+back to `CLOUDFLARE_API_TOKEN` otherwise. Run it by hand with
+`bun run scripts/worker-usage-alert.ts --day YYYY-MM-DD --threshold N`
+(`--json` for machine output); it exits 2 on a breach, 1 on a query/config
+error.
+
 ## Data export (before any legacy table retirement)
 
 `scripts/cf-export.sh [OUT_DIR]` exports D1 (`prism-db.sql`), R2 backups and
