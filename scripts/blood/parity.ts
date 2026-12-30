@@ -1901,12 +1901,7 @@ for (const family of selectedFrames)
 if (companionCardSelected) {
   ok = report("companion-card golden frames", companionCardFrameDiffs(bin)) && ok;
 }
-const  {
-    selected: scorecardSel,
-    label: "strategy-scorecard-ledger parity",
-    run: () => strategyScorecardLedgerParityDiffs(bin, ledgerFixture),
-  },
- ledgerFixture = join(ROOT, LEDGER_FIXTURE_REL);
+const ledgerFixture = join(ROOT, LEDGER_FIXTURE_REL);
 const ledgerChecks: ReadonlyArray<{
   readonly selected: boolean;
   readonly label: string;
@@ -1958,6 +1953,11 @@ const ledgerChecks: ReadonlyArray<{
         0,
         9999999999999,
       ),
+  },
+  {
+    selected: scorecardSel,
+    label: "strategy-scorecard-ledger parity",
+    run: () => strategyScorecardLedgerParityDiffs(bin, ledgerFixture),
   },
   {
     selected: jupiterV2EvidenceSelected,
