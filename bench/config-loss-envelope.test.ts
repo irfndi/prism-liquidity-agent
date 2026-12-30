@@ -160,6 +160,46 @@ describe("loss-stop loader precedence", () => {
     expect(trailing.provenance?.derived?.inputs.maxLossPct).toBe(0.24);
   });
 
+  it("resolves a real parsed prism.toml envelope to the same value the engine runs", async () => {
+    const parsed = parseTier0TomlText(
+      `schema_version = 1\npreset = "balanced"\n[risk]\nmax_loss_pct = 0.24\n`,
+    );
+    if (!parsed.ok) throw new Error(parsed.message);
+    const rows = await buildShowRows(
+      {
+        dotEnv: new Map(),
+        toml: new Map(),
+        db: new Map(),
+        prismToml: parsed.values,
+        preset: parsed.presetValues,
+        presetName: parsed.preset,
+      },
+      undefined,
+      true,
+    );
+    expect(rowFor(rows, "STOP_LOSS_PCT").source).toBe("derived");
+    expect(rowFor(rows, "STOP_LOSS_PCT").display).toBe("0.24");
+    expect(rowFor(rows, "RUG_EXIT_LOSS_PCT").display).toBe("0.8");
+
+    // A lower-layer explicit stop is not shadowed by the discarded preset default.
+    const explicitRows = await buildShowRows(
+      {
+        dotEnv: new Map([["STOP_LOSS_PCT", "0.12"]]),
+        toml: new Map(),
+        db: new Map(),
+        prismToml: parsed.values,
+        preset: parsed.presetValues,
+        presetName: parsed.preset,
+      },
+      undefined,
+      true,
+    );
+    const stop = rowFor(explicitRows, "STOP_LOSS_PCT");
+    expect(stop.source).toBe(".env");
+    expect(stop.display).toBe("0.12");
+    expect(stop.shadowed).not.toContain(".env");
+  });
+
   it("reports an explicit per-knob layer value as that source, never derived", async () => {
     const rows = await showRows({
       prismToml: new Map([["MAX_LOSS_PCT", "0.24"]]),

@@ -707,14 +707,18 @@ function parseTier0Document(
     );
   }
 
-  const presetValues = expandTier0Preset(presetName);
-  const values = new Map<string, string>(presetValues);
+  const presetBase = expandTier0Preset(presetName);
   // T1-11: when the operator picks the loss envelope, the preset's default
   // `stop_loss_pct` must not pin the soft stop back to 0.15 — the envelope
-  // derives it (unless the file explicitly pins risk.stop_loss_pct).
-  if (explicit.has("MAX_LOSS_PCT") && !explicit.has("STOP_LOSS_PCT")) {
-    values.delete("STOP_LOSS_PCT");
-  }
+  // derives it (unless the file explicitly pins risk.stop_loss_pct). Drop it
+  // from the preset layer too (not just the effective values), so `config
+  // show` resolves the same value the engine runs and does not report a
+  // lower-layer stop as shadowed by the discarded preset default.
+  const dropPresetStop = explicit.has("MAX_LOSS_PCT") && !explicit.has("STOP_LOSS_PCT");
+  const presetValues = dropPresetStop
+    ? new Map([...presetBase].filter(([envKey]) => envKey !== "STOP_LOSS_PCT"))
+    : presetBase;
+  const values = new Map<string, string>(presetValues);
   for (const [envKey, value] of explicit) values.set(envKey, value);
   const provider = explicitProvider ?? presetProviderFor(presetName);
 

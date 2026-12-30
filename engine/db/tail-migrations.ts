@@ -122,3 +122,28 @@ export const venueChainIdentityMigration = {
     }
   },
 } as const;
+
+/**
+ * Receipt-bearing ENTER events for the measured prep-fee sample. The gas
+ * reserve reader filters ENTER rows by a metadata evidence predicate; without
+ * a partial index matching that predicate SQLite walks the whole append-only
+ * event history when fee-bearing rows are rare. Index only the rows that can
+ * yield a sample.
+ */
+export const positionEventsEnterFeeIndexMigration = {
+  version: 65,
+  name: "position_events_enter_fee_index",
+  up: (db: Database) => {
+    if (
+      !hasTable(db, "position_events") ||
+      !hasColumn(db, "position_events", "created_at") ||
+      !hasColumn(db, "position_events", "event") ||
+      !hasColumn(db, "position_events", "metadata")
+    ) {
+      return;
+    }
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_position_events_enter_fee_time
+               ON position_events(created_at DESC)
+               WHERE event = 'ENTER' AND metadata LIKE '%feeUsd%'`);
+  },
+} as const;

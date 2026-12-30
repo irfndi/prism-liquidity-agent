@@ -19,7 +19,10 @@ import {
 import { feeClaimsTxSignatureIndexMigration } from "./db/tail-migrations.js";
 import { positionEventsExitUniqueMigration } from "./db/tail-migrations.js";
 import { positionsEntryMcapMigration } from "./db/tail-migrations.js";
-import { venueChainIdentityMigration } from "./db/tail-migrations.js";
+import {
+  positionEventsEnterFeeIndexMigration,
+  venueChainIdentityMigration,
+} from "./db/tail-migrations.js";
 import { settlementJobsLastValidBlockHeightMigration } from "./db/tail-migrations.js";
 import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
 import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
@@ -1930,4 +1933,5 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   positionsEntryMcapMigration,
   venueChainIdentityMigration,
   settlementJobsLastValidBlockHeightMigration,
+  positionEventsEnterFeeIndexMigration,
 ];
