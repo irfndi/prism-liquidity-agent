@@ -1,0 +1,677 @@
+/** Launch/runner ENTER lane: drift + cap gates, sizing, allocation and ENTER dispatch. */
+
+import { SOL_MINT } from "../constants.js";
+import { taggedExitReason } from "../exit-reason.js";
+import { rangeActiveShare, runnerNetAprPct } from "../fee-capture.js";
+import { applyMintAuthorityRunnerCap, launchEntrySizeUsd } from "../launch-position.js";
+import {
+  DEFAULT_ROTATION_APR_MULT,
+  DEFAULT_RUNNER_MIN_DRIFT_BINS,
+  lowestAprHeldPosition,
+  resolveRotationRunnerSizeUsd,
+  shouldRotate,
+} from "../market-runner.js";
+import { resolveFrameValuedBins } from "./active-band-depth.js";
+import { evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
+import { entryPercentageCeilingUsdKernel } from "../blood-entry-kernels.js";
+import {
+  evaluatePerPoolAllocationKernel,
+  WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
+} from "../blood-policy-kernels.js";
+import { failOpenPromise } from "../promise-seam.js";
+import { isKnownFallingKnife } from "../scan-set.js";
+import { SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT } from "../sol-bid-research.js";
+import { entryConfidenceForMetrics } from "../strategy-service.js";
+import { logger } from "./cycle-support.js";
+import { resolveRunnerBandGeometry } from "./entry-geometry.js";
+import {
+  incumbentNetAprByPositionId,
+  resolveLegRiskReason,
+  resolveRotationAprMult,
+  resolveRotationCosts,
+  tokenRiskScreeningEnabled,
+} from "./program-policy.js";
+import * as Effect from "effect/Effect";
+import type { LivePoolFrame } from "./live-pool-types.js";
+import type { LiveProgramRuntime } from "./live-program-types.js";
+import {
+  capLaunchSizeToActiveDepth,
+  capitalTicketCeilingUsd,
+  consultTokenRisksFailOpen,
+  runnerRotationSizeAllowed,
+  type EnterLaneContext,
+} from "./live-entry-lane-context.js";
+
+export function runLaunchLaneStage(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  lane: EnterLaneContext,
+  enterGateRejected: boolean,
+): Effect.Effect<boolean, never> {
+  // ── Launch ENTER (Launch Mode v2) ─────────────────────────────
+  // Moved intact from the ENTER slot; motivates in code comments below.
+  // Rotation (market-runner lane only): the portfolio is full and a much
+  // hotter runner is available — exit the LOWEST-APR held position so the
+  // freed slot admits the runner next cycle. Fire-and-forget: the ENTER
+  // is still consumed this cycle.
+  function maybeRotateForRunnerLaunch(portfolioFull: boolean): Effect.Effect<void, never> {
+    if (!portfolioFull) return Effect.void;
+    return Effect.gen(function* () {
+      if (
+        portfolioFull &&
+        rt.config.marketScanRotationEnabled === true &&
+        frame.isMarketRunner(frame.poolAddress)
+      ) {
+        const rotationCosts = resolveRotationCosts(
+          rt.config.feeCaptureHarvestCostUsd,
+          rt.config.feeCaptureConversionCostPct,
+          rt.config.minYieldExitAgeMs,
+        );
+        const runnerPoolExposureUsd = Array.from(rt.trackedPositions.values())
+          .filter((p) => p.poolAddress === frame.poolAddress)
+          .reduce((sum, p) => sum + p.currentValueUsd, 0);
+        const rawRunnerSizeUsd = resolveRotationRunnerSizeUsd({
+          walletBalanceUsd: frame.walletBalanceUsd,
+          poolTvlUsd: frame.pool.tvlUsd,
+          maxSizeUsd: yield* failOpenPromise(
+            "cycle.launch-lane-cap-blood",
+            () => rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
+            () => rt.config.launchPositionMaxSizeUsd ?? 100,
+          ),
+          portfolioValueUsd: frame.portfolioValueUsd,
+          poolExposureUsd: runnerPoolExposureUsd,
+          maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
+          walletFraction: rt.config.entrySizeWalletFraction,
+          tvlFraction: rt.config.entrySizeTvlFraction,
+        });
+        const runnerSizeUsd =
+          lane.depthCapUsd === null
+            ? rawRunnerSizeUsd
+            : Math.min(rawRunnerSizeUsd, lane.depthCapUsd);
+        if (!(yield* runnerRotationSizeAllowed(rt, frame, runnerSizeUsd))) return;
+        const harvestCostUsd = rotationCosts.harvestCostUsd;
+        const conversionCostPct = rotationCosts.conversionCostPct;
+
+        // Select the incumbent by the same NET fee APR used in the
+        // superiority comparison. Gross pool APR can pick the wrong
+        // position when fixed harvest costs make a small position's
+        // net return worse than a larger position with a higher headline
+        // APR. Only Data-API-measured incumbent APRs are eligible.
+        const incumbentNetAprs = incumbentNetAprByPositionId(
+          rt.trackedPositions.values(),
+          frame.poolAddress,
+          rt.poolFeeAprByAddress,
+          harvestCostUsd,
+          conversionCostPct,
+          (incumbent) => {
+            const realized = rt.resolvePositionRealizedTimeInRangePct(incumbent.positionId);
+            if (realized !== null) return realized;
+            const series = rt.binHistory.get(incumbent.poolAddress) ?? [];
+            const halfWidth = Math.max(
+              1,
+              Math.floor((incumbent.upperBinId - incumbent.lowerBinId) / 2),
+            );
+            return rt.resolveEmpiricalTimeInRangePct(series, halfWidth);
+          },
+        );
+        const worst = lowestAprHeldPosition(
+          Array.from(rt.trackedPositions.values(), (p) => ({
+            positionId: p.positionId,
+            poolAddress: p.poolAddress,
+            openedAt: p.timestamp,
+          })),
+          rt.poolFeeAprByAddress,
+          frame.poolAddress, // never rotate out of the candidate runner
+          // Economic-exit maturity gate: a minutes-old entry is
+          // never a rotation target (same MIN_YIELD_EXIT_AGE_MS
+          // class as the yield-regression exit).
+          {
+            minAgeMs: rotationCosts.minAgeMs,
+            nowMs: Date.now(),
+            selectionScoreByPositionId: incumbentNetAprs,
+          },
+        );
+        if (worst) {
+          // G3 net-fee comparison: candidate and incumbent both use
+          // pool TVL, conversion cost and harvest cost. The candidate
+          // share is the measured active-bin share when valued bins are
+          // available (capped concentration ≤ 5× otherwise) instead of
+          // the flat size/TVL slice that ignored active-bin depth.
+          const rotationBand = resolveRunnerBandGeometry(
+            rt.config,
+            frame.pool.binStep,
+            frame.bloodEntryKernels,
+          );
+          // Infeasible approved band (paper SOL deep-bid research): the
+          // challenger entry will be rejected as un-fundable as approved,
+          // so never rotate a real incumbent out for it — and never
+          // estimate its time-in-range from the normal half-width.
+          if (!rotationBand.ok) return;
+          const runnerTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
+            frame.recentBins,
+            rotationBand.halfWidthBins,
+          );
+          const valuedBins = yield* resolveFrameValuedBins(rt, frame);
+          const runnerShareEstimate = rangeActiveShare({
+            positionSizeUsd: runnerSizeUsd,
+            poolTvlUsd: frame.pool.tvlUsd,
+            binStep: frame.pool.binStep,
+            activeBinId: frame.pool.activeBinId,
+            lowerBinId: frame.pool.activeBinId - rotationBand.halfWidthBins,
+            upperBinId: frame.pool.activeBinId + rotationBand.halfWidthBins,
+            valuedBins,
+          });
+          const runnerNetApr = runnerNetAprPct({
+            grossAprPct: frame.poolFeeAprPct,
+            poolTvlUsd: frame.pool.tvlUsd,
+            shareEstimate: runnerShareEstimate,
+            harvestCostUsd,
+            conversionCostPct,
+            positionSizeUsd: runnerSizeUsd,
+            timeInRangePct: runnerTimeInRangePct,
+          });
+          const incumbentNetApr = worst.feeAprPct;
+          const rotationAprMult = resolveRotationAprMult(
+            frame.runnerAprOutlier,
+            rt.config.marketScanRotationAprMult,
+          );
+          if (
+            shouldRotate(
+              runnerNetApr,
+              {
+                positionId: worst.positionId,
+                poolAddress: worst.poolAddress,
+                feeAprPct: incumbentNetApr,
+                tvlUsd: worst.tvlUsd,
+              },
+              rotationAprMult,
+            )
+          ) {
+            frame.rawDecisions.push({
+              action: "EXIT",
+              poolAddress: worst.poolAddress,
+              positionId: worst.positionId,
+              confidence: 1,
+              reasoning: taggedExitReason(
+                "rotation",
+                `runner net ${runnerNetApr.toFixed(0)}% APR >= ${(rotationAprMult ?? DEFAULT_ROTATION_APR_MULT).toFixed(0)}x held net ${incumbentNetApr.toFixed(0)}%`,
+              ),
+            });
+            // G2 rotation arm (TTL): the EXIT executes only while
+            // the arm is fresh and the runner still qualifies —
+            // cancel-and-preserve when the challenger evaporates.
+            yield* rt.db
+              .setMetadata(
+                `rotarm:${worst.poolAddress}`,
+                JSON.stringify({
+                  runner: frame.poolAddress,
+                  at: Date.now(),
+                  apr: frame.poolFeeAprPct,
+                  timeInRangePct: runnerTimeInRangePct,
+                }),
+              )
+              .pipe(Effect.catch(() => Effect.void));
+          }
+        }
+      }
+    });
+  }
+
+  // Launch gates: drift floor + cap (with rotation) for the drift-exempt lane.
+  function checkLaunchGates(
+    isLaunchPool: boolean,
+    openLaunchPositions: number,
+    launchMaxOpenPositions: number,
+  ): Effect.Effect<boolean, never> {
+    if (!isLaunchPool) return Effect.succeed(false);
+    return Effect.gen(function* () {
+      const totalOpenPositions = rt.trackedPositions.size;
+      const portfolioFull = totalOpenPositions >= rt.effectiveMaxOpenPositions();
+      // [launch-drift-gate] a launch/runner candidate that is itself
+      // a sustained decliner is rejected with an explicit audit row —
+      // the same drift floor the normal lane enforces, applied to the
+      // drift-exempt launch lane. A young pool can absolutely already
+      // be bleeding for hours (the 2026-08 5A15QU field incident: a
+      // 24h-old pool at −20 bins tripped the daily drawdown pause),
+      // and the launch timebox is not a momentum filter. Unknown
+      // drift (cold start, <2 bin snapshots) fails OPEN — a young
+      // pool with no history cannot prove a decline — EXCEPT the AX-X
+      // falling-knife case: unknown drift but a known ~24h snapshot
+      // drop beyond the floor on a non-major pool still rejects.
+      function checkLaunchDriftGate(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          // AX-X falling knife (same narrow rule as the runner gate):
+          // unknown bin drift + known ~24h drop beyond the floor on a
+          // non-major pool rejects even though drift alone fails open.
+          const knownKnife = isKnownFallingKnife({
+            driftKnown: frame.recentBins.length >= 2,
+            changePct: frame.known24hPriceChangePct,
+            hasNonMajorLeg: frame.poolHasNonMajorLeg,
+          });
+          const driftBreached =
+            frame.netDriftBins <
+            (rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
+          if (!(rt.config.launchScanEnabled === true && (driftBreached || knownKnife))) {
+            return false;
+          }
+          const knifeReason =
+            frame.known24hPriceChangePct !== null
+              ? `known 24h change ${(frame.known24hPriceChangePct * 100).toFixed(1)}%`
+              : "unknown";
+          logger.info(
+            `[launch-drift-gate] Rejecting launch ENTER ${frame.poolAddress} — net drift ${frame.netDriftBins} bins (floor ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}), ${knifeReason}`,
+          );
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `[launch-drift-gate] launch net drift ${frame.netDriftBins} bins below ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS} — sustained decliner, not a dip${knownKnife ? `; drift unknown but ${knifeReason} on a non-major pool (falling knife)` : ""}`,
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: `[launch-drift-gate] drift ${frame.netDriftBins} < ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}`,
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+
+      if (yield* checkLaunchDriftGate()) return true;
+      if (openLaunchPositions >= launchMaxOpenPositions || portfolioFull) {
+        // Two triggers share this branch: the launch cap being full,
+        // or the portfolio-wide cap being full. The audit row below
+        // names WHICH one fired — a bare "0 launch positions >= 2"
+        // line when the real trigger was portfolio-full sent the
+        // 2026-08-21 forensics down the wrong path.
+        const launchCapFull = openLaunchPositions >= launchMaxOpenPositions;
+        // Rotation (market-runner lane only): the portfolio is full
+        // and a much hotter runner is available — exit the LOWEST-
+        // APR held position so the freed slot admits the runner next
+        // cycle. This is the "hold high-yield INSTEAD of flat
+        // majors" mechanism: rotating existing exposure, never
+        // adding. The exit is deterministic (confidence 1) and the
+        // ENTER is still consumed this cycle (no exit-and-reenter in
+        // one pass).
+        yield* maybeRotateForRunnerLaunch(portfolioFull);
+        // Launch cap full: reject the ENTER for this pool — it must
+        // NOT fall through to the normal lane, which would size it
+        // with the uncapped normal entry sizing.
+        const launchBlockReason = launchCapFull
+          ? `${openLaunchPositions} launch positions >= cap ${launchMaxOpenPositions}`
+          : `portfolio full ${totalOpenPositions}/${rt.effectiveMaxOpenPositions()}`;
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: `[launch-cap] ${launchBlockReason} — no launch slot`,
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: `[launch-cap] ${launchBlockReason}`,
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // Launch dispatch: sizing + allocation + net-gate + token-risk + ENTER push.
+  function recordSolBidResearchEntryReject(
+    reason: string,
+  ): Effect.Effect<{ readonly rejected: true; readonly tag: string }, never> {
+    return Effect.gen(function* () {
+      logger.info(reason, { pool: frame.poolAddress });
+      yield* rt.audit
+        .recordDecision({
+          timestamp: Date.now(),
+          cycleId: frame.cycleId,
+          poolAddress: frame.poolAddress,
+          action: "ENTER",
+          confidence: 0,
+          reasoning: reason,
+          metrics: frame.metrics,
+          riskResult: { approved: false, reason },
+          executed: false,
+          paperTrading: rt.config.paperTrading,
+        })
+        .pipe(Effect.catch(() => Effect.void));
+      return { rejected: true, tag: "" } as const;
+    });
+  }
+
+  function resolveSolBidResearchEntryGate(): Effect.Effect<
+    { readonly rejected: boolean; readonly tag: string },
+    never
+  > {
+    if (!frame.solBidResearch) return Effect.succeed({ rejected: false, tag: "" });
+    if (frame.pool.tokenY !== SOL_MINT) {
+      return recordSolBidResearchEntryReject(
+        `[sol-bid-research] ENTER skipped — quote leg ${frame.pool.tokenYSymbol} (${frame.pool.tokenY}) is not SOL; the deep-bid lane is SOL-quoted only`,
+      );
+    }
+    const band = resolveRunnerBandGeometry(rt.config, frame.pool.binStep, frame.bloodEntryKernels);
+    if (!band.ok) {
+      return recordSolBidResearchEntryReject(`[sol-bid-research] ENTER skipped — ${band.reason}`);
+    }
+    const researchBand = band.researchBand;
+    if (researchBand === null) return Effect.succeed({ rejected: false, tag: "" });
+    const depthPct = (
+      (rt.config.solBidResearchDepthPct ?? SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT) * 100
+    ).toFixed(0);
+    const feasibility = researchBand.onchainFeasible ? "" : " live-infeasible>70";
+    return Effect.succeed({
+      rejected: false,
+      tag: ` [sol-bid-research depth=${depthPct}% width=${researchBand.binCount} bins${feasibility}]`,
+    });
+  }
+
+  function dispatchLaunchEnter(): Effect.Effect<boolean, never> {
+    return Effect.gen(function* () {
+      const solBidGate = yield* resolveSolBidResearchEntryGate();
+      if (solBidGate.rejected) return true;
+      const solBidReasonTag = solBidGate.tag;
+      const rawLaunchSizeUsd = launchEntrySizeUsd({
+        walletUsd: frame.walletBalanceUsd,
+        poolTvlUsd: frame.pool.tvlUsd,
+        maxSizeUsd: yield* failOpenPromise(
+          "cycle.launch-lane-cap-blood",
+          () => rt.launchPositionMaxSizeUsdFor(frame.portfolioValueUsd),
+          () => rt.config.launchPositionMaxSizeUsd ?? 100,
+        ),
+        walletFraction: rt.config.entrySizeWalletFraction,
+        tvlFraction: rt.config.entrySizeTvlFraction,
+      });
+      const launchDepth = capLaunchSizeToActiveDepth({
+        rawSizeUsd: rawLaunchSizeUsd,
+        depthCapUsd: lane.depthCapUsd,
+      });
+      const depthCappedLaunchSizeUsd = launchDepth.sizeUsd;
+      const activeDepthTag = launchDepth.tag;
+      // [mint-authority-cap] AX-R: a runner entry exempted past the
+      // renounce gate (live mint authority on a non-trusted leg) is
+      // size-capped; a zero cap rejects rather than clamping to a
+      // zero-size entry. Non-exempt pools are untouched. Null = the
+      // rejection was audited and the slot is consumed.
+      function checkMintAuthorityCap(
+        rawSizeUsd: number,
+      ): Effect.Effect<{ sizeUsd: number; tag: string } | null, never> {
+        return Effect.gen(function* () {
+          const capUsd = yield* failOpenPromise(
+            "cycle.runner-lane-cap-blood",
+            () => rt.runnerMaxSizeUsdFor(frame.portfolioValueUsd),
+            () => rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25,
+          );
+          const mintCap = applyMintAuthorityRunnerCap(
+            rawSizeUsd,
+            frame.mintAuthorityRunnerExempt,
+            capUsd,
+          );
+          if (mintCap.rejected) {
+            logger.info(
+              `[mint-authority-cap] Rejecting mint-authority-exempt runner ENTER ${frame.poolAddress} — cap is ${capUsd} (0 disables the exemption)`,
+            );
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
+                poolAddress: frame.poolAddress,
+                action: "ENTER",
+                confidence: 0,
+                reasoning:
+                  "[mint-authority-cap] Mint-authority-exempt runner entry rejected — MARKET_SCAN_MINT_AUTHORITY_RUNNER_MAX_SIZE_USD is 0",
+                metrics: frame.metrics,
+                riskResult: {
+                  approved: false,
+                  reason: "[mint-authority-cap] cap 0 disables the mint-authority runner exemption",
+                },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            return null;
+          }
+          if (mintCap.clamped) {
+            logger.info(
+              `[mint-authority-cap] Clamping mint-authority-exempt runner entry ${frame.poolAddress} $${rawSizeUsd.toFixed(0)} -> $${mintCap.sizeUsd.toFixed(0)}`,
+            );
+          }
+          return {
+            sizeUsd: mintCap.sizeUsd,
+            tag: mintCap.clamped ? " [mint-authority-cap]" : "",
+          };
+        });
+      }
+
+      const mintCapResult = yield* checkMintAuthorityCap(depthCappedLaunchSizeUsd);
+      if (mintCapResult === null) return true;
+      const launchSizeUsd = mintCapResult.sizeUsd;
+      if (launchSizeUsd <= 0) {
+        // Degenerate sizing (zero TVL or wallet) — no entry.
+        // Consume the slot so the normal lane cannot substitute
+        // its own sizing for a launch-gated pool.
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: 0,
+            reasoning: "[launch-size] Launch entry size rounds to zero",
+            metrics: frame.metrics,
+            riskResult: {
+              approved: false,
+              reason: "[launch-size] Launch entry size rounds to zero",
+            },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        return true;
+      } else {
+        const launchAllocationInput = {
+          proposedDepositUsd: launchSizeUsd,
+          portfolioValueUsd: frame.portfolioValueUsd,
+          openPositions: frame.openPositions,
+          maxPerPoolAllocationPct: rt.config.maxPerPoolAllocationPct,
+          maxOpenPositions: rt.effectiveMaxOpenPositions(),
+          poolAddress: frame.poolAddress,
+          maxPositionsPerPool: rt.config.maxPositionsPerPool,
+        };
+        const launchAllocation = yield* failOpenPromise(
+          "live-entry.launch-allocation-blood",
+          () =>
+            evaluatePerPoolAllocationKernel(launchAllocationInput, {
+              pool: frame.poolAddress,
+            }),
+          () => WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
+        );
+        if (!launchAllocation.approved) {
+          logger.info(
+            `[launch-alloc-gate] Skipping launch ENTER ${frame.poolAddress} — ${launchAllocation.reason}`,
+          );
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `[launch-alloc-gate] ${launchAllocation.reason}`,
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: `[launch-alloc-gate] ${launchAllocation.reason}`,
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        } else {
+          // [entry-net-gate] ENTER-side feasibility for the
+          // runner/hot lane: a candidate must clear its net-daily
+          // yield floor AFTER churn/IL/swap cost BEFORE entering —
+          // otherwise we spend an entry+exit round-trip to discover
+          // the pool doesn't pay for its own churn (the deep-but-slow
+          // pool thrash). This is the mirror of the [net-bleed] EXIT
+          // guard: measured fees only (runner pools are datapi-only
+          // via `statsSource === "datapi"`); fails open does not
+          // block when the fees are unmeasured or the runner lane is
+          // off, so legacy/non-runner entries are unaffected.
+          // Evaluate the net-yield floor against the FINAL launch size:
+          // allocation headroom plus the global MAX_ENTRY_SIZE_PCT cap
+          // applied in the shared execution tail. Fixed harvest costs
+          // make a percentage-scaled-down entry less economical than
+          // the pre-cap proposal, so gating on the uncapped size could
+          // admit a negative-net-yield entry.
+          // AX-CAP: the derived ticket belongs in that FINAL size too. It
+          // is applied HERE, before the net gate, because the shared tail
+          // clamp runs after this point — gating on a size the clamp would
+          // then shrink would approve an entry at a ticket that never gets
+          // funded, and net yield per dollar falls with size (the harvest
+          // cost is fixed). Clamping first keeps the floor evaluated
+          // against the size that is actually deployed.
+          const launchCeilingPct = rt.percentageEntryCeilingPctFor(frame.portfolioValueUsd);
+          const launchSizeCappedUsd = yield* failOpenPromise(
+            "launch.percentage-ceiling-blood",
+            () =>
+              entryPercentageCeilingUsdKernel(
+                launchAllocation.adjustedDepositUsd,
+                frame.portfolioValueUsd,
+                launchCeilingPct,
+              ),
+            () => launchAllocation.adjustedDepositUsd,
+          );
+          const finalLaunchSizeUsd = Math.min(
+            launchSizeCappedUsd,
+            capitalTicketCeilingUsd(rt, frame.portfolioValueUsd),
+          );
+          if ((yield* evaluateLaunchEntryNetGate(rt, frame, finalLaunchSizeUsd)).blocked) {
+            return true;
+          }
+
+          // [token-risk] launch ENTER gate — the same advisory overlay
+          // as the normal lane: blocks when either leg carries a hard
+          // risk signal; unknown/disabled/failed signals never block.
+          function checkLaunchTokenRisk(): Effect.Effect<boolean, never> {
+            return Effect.gen(function* () {
+              if (!tokenRiskScreeningEnabled(rt.config)) return false;
+              const launchRisk = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
+              const launchRiskReasons = [
+                resolveLegRiskReason(launchRisk, frame.pool.tokenX, frame.pool.tokenXSymbol),
+                resolveLegRiskReason(launchRisk, frame.pool.tokenY, frame.pool.tokenYSymbol),
+              ].filter((reason): reason is string => reason !== null);
+              if (launchRiskReasons.length === 0) return false;
+              yield* rt.audit
+                .recordDecision({
+                  timestamp: Date.now(),
+                  cycleId: frame.cycleId,
+                  poolAddress: frame.poolAddress,
+                  action: "ENTER",
+                  confidence: 0,
+                  reasoning: `[token-risk] ${launchRiskReasons.join("; ")} — launch ENTER blocked`,
+                  metrics: frame.metrics,
+                  riskResult: {
+                    approved: false,
+                    reason: `[token-risk] ${launchRiskReasons.join("; ")}`,
+                  },
+                  executed: false,
+                  paperTrading: rt.config.paperTrading,
+                })
+                .pipe(Effect.catch(() => Effect.void));
+              return true;
+            });
+          }
+
+          if (yield* checkLaunchTokenRisk()) return true;
+          const launchEntryStrategySpec = frame.solBidResearch
+            ? "spot"
+            : yield* failOpenPromise(
+                "cycle.launch-entry-strategy-blood",
+                () =>
+                  rt.resolveEntryStrategySpec(
+                    rt.config.launchEntryStrategyType ?? rt.config.entryStrategyType,
+                    frame.volatilityStddev,
+                    rt.config.volatilityExitStddev,
+                    frame.netDriftBins,
+                    undefined,
+                    undefined,
+                    frame.pool.binStep,
+                    rt.config.volatilityExitPriceBps,
+                    rt.config.volatilityExitStddev,
+                  ),
+                () => "spot" as const,
+              );
+          frame.rawDecisions.push({
+            action: "ENTER",
+            poolAddress: frame.poolAddress,
+            // Static formula (confBoost 0 — launch keeps no momentum
+            // vote), but provenance-aware: launch pools are datapi in
+            // practice, yet a modeled ratio must never vote here.
+            confidence: entryConfidenceForMetrics(frame.metrics, { confBoost: 0 }),
+            reasoning: `Launch: launch-gated hot pool — time-boxed entry, $${finalLaunchSizeUsd.toFixed(0)}${mintCapResult.tag}${activeDepthTag}${solBidReasonTag}`,
+            positionSizeUsd: finalLaunchSizeUsd,
+            positionMode: "launch",
+            // Lane-local deposit shape (LAUNCH_ENTRY_STRATEGY_TYPE,
+            // defaulting to the global ENTRY_STRATEGY_TYPE): the
+            // execution tail honors per-decision specs, so launch
+            // runners can run a different curve than the normal lane
+            // in the same process. Research lane forces flat spot.
+            entryStrategySpec: launchEntryStrategySpec,
+          });
+          // Consume the ENTER slot: the launch branch pushed the
+          // decision, so the normal ENTER below must not duplicate.
+          return true;
+        }
+      }
+    });
+  }
+
+  function evaluateLaunchEnter(
+    enterGateRejected: boolean,
+    isLaunchPool: boolean,
+    openLaunchPositions: number,
+    launchMaxOpenPositions: number,
+  ): Effect.Effect<boolean, never> {
+    if (enterGateRejected) return Effect.succeed(true);
+    return Effect.gen(function* () {
+      const gatesRejected = yield* checkLaunchGates(
+        isLaunchPool,
+        openLaunchPositions,
+        launchMaxOpenPositions,
+      );
+      if (gatesRejected) return true;
+      if (!isLaunchPool) return false;
+      return yield* dispatchLaunchEnter();
+    });
+  }
+
+  const openLaunchPositions = Array.from(rt.trackedPositions.values()).filter(
+    (p) => p.positionMode === "launch",
+  ).length;
+  const launchMaxOpenPositions = rt.config.launchMaxOpenPositions ?? 3;
+  const isLaunchPool =
+    (rt.config.launchScanEnabled === true &&
+      rt.config.launchExecutionEnabled === true &&
+      rt.launchScanPools.has(frame.poolAddress)) ||
+    frame.isMarketRunner(frame.poolAddress);
+  return evaluateLaunchEnter(
+    enterGateRejected,
+    isLaunchPool,
+    openLaunchPositions,
+    launchMaxOpenPositions,
+  );
+}
