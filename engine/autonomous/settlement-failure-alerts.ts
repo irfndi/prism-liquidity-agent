@@ -35,13 +35,20 @@ export function settlementFailureAlerts(
     });
   }
   for (const skipped of skippedActualizations) {
+    const coveragePct =
+      skipped.nonDirectWithdrawnUsd > 0
+        ? Number(((skipped.groupGrossSaleUsd / skipped.nonDirectWithdrawnUsd) * 100).toFixed(1))
+        : 0;
+    const reason = "confirmed group sales cover less than 50% of the withdrawn non-direct leg";
     alerts.push({
-      type: "settlement_failed",
-      severity: "critical",
-      message: `Settlement actualization skipped for position ${skipped.positionId}: group sales cover too little of the withdrawn leg`,
+      type: "settlement_actualization_skipped",
+      severity: "info",
+      message: `Settlement actualization skipped for position ${skipped.positionId}: sales cover ${coveragePct}% of the withdrawn leg — ${reason}; booked realized PnL kept`,
       positionId: skipped.positionId,
       data: {
         positionId: skipped.positionId,
+        coveragePct,
+        reason,
         nonDirectWithdrawnUsd: skipped.nonDirectWithdrawnUsd,
         groupGrossSaleUsd: skipped.groupGrossSaleUsd,
         bookedUsd: skipped.bookedUsd,
