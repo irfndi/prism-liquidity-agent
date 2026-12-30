@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   findAddedVersionCollisions,
+  migrationVersionsAddedOutsideMoves,
   parseAddedMigrationVersions,
   parseCurrentMigrationVersions,
   parseMaxSupportedDbMigrationVersion,
@@ -55,6 +56,28 @@ describe("migration version collisions", () => {
     ].join("\n");
     expect(parseAddedMigrationVersions(diff)).toEqual([58, 59]);
   });
+
+  it("exempts moved migrations but not an unrelated migration reusing the same version", () => {
+    const moved = [
+      "--- a/engine/db.ts",
+      "+++ b/engine/db/migrations/v001.ts",
+      "-    version: 5,",
+      '-    name: "pool_cooldowns",',
+      "+    version: 5,",
+      '+    name: "pool_cooldowns",',
+    ].join("\n");
+    expect(migrationVersionsAddedOutsideMoves(moved)).toEqual([]);
+
+    const collision = [
+      "--- a/engine/db/migrations/main.ts",
+      "+++ b/engine/db/migrations/branch.ts",
+      "-    version: 65,",
+      '-    name: "main_migration",',
+      "+    version: 65,",
+      '+    name: "branch_migration",',
+    ].join("\n");
+    expect(migrationVersionsAddedOutsideMoves(collision)).toEqual([65]);
+  });
 });
 
 describe("live repository migrations", () => {
@@ -87,6 +110,33 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
       writeFileSync(
         join(root, "engine", "db", "first.ts"),
         `export const firstMigration = { version: 1, name: "first", up: firstUp };\n`,
+      );
+      expect(parseCurrentMigrationVersions(root)).toEqual([1, 2, 3]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("parses an imported migration array spread in declaration order", () => {
+    const root = mkdtempSync(join(tmpdir(), "prism-mig-spread-"));
+    try {
+      mkdirSync(join(root, "engine", "db", "migrations"), { recursive: true });
+      writeFileSync(
+        join(root, "engine", "db.ts"),
+        `import { earlyMigrations } from "./db/migrations/early.js";
+const MIGRATIONS: ReadonlyArray<Migration> = [
+  ...earlyMigrations,
+  { version: 3, name: "inline_last", up: lastUp },
+];
+`,
+      );
+      writeFileSync(
+        join(root, "engine", "db", "migrations", "early.ts"),
+        `export const earlyMigrations: ReadonlyArray<Migration> = [
+  { version: 1, name: "first", up: firstUp },
+  { version: 2, name: "second", up: secondUp },
+];
+`,
       );
       expect(parseCurrentMigrationVersions(root)).toEqual([1, 2, 3]);
     } finally {
