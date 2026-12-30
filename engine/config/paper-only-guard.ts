@@ -23,13 +23,13 @@ interface PaperOnlyArmedSwitch {
 function booleanSwitch(
   key: string,
   field:
-    | "bidaskFlipEnabled"
     | "binCrowdingEnabled"
     | "bonusStageEnabled"
     | "dlmmProPaperEnabled"
     | "hedgeShadowEnabled"
     | "holderClusterScreeningEnabled"
     | "marketScanRotationEnabled"
+    | "marketStagePostureEnabled"
     | "normalLaneRotationEnabled"
     | "orcaPaperEnabled"
     | "raydiumPaperEnabled"
@@ -39,10 +39,10 @@ function booleanSwitch(
     | "runnerRelistAboveEnabled"
     | "runnerSellLadderEnabled"
     | "solBidResearchEnabled"
-    | "supportRangeEnabled"
     | "systemOneEnabled"
     | "systemOneStressHalveEnabled"
     | "taExhaustionEnabled"
+    | "waveRidingExitEnabled"
     | "taGateEnabled"
     | "taLimitProxyEnabled",
 ): PaperOnlyArmedSwitch {
@@ -55,13 +55,13 @@ function booleanSwitch(
 
 /** Every paper-only Tier 2 key that is an activation switch (boolean). */
 const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
-  booleanSwitch("BIDASK_FLIP_ENABLED", "bidaskFlipEnabled"),
   booleanSwitch("BIN_CROWDING_ENABLED", "binCrowdingEnabled"),
   booleanSwitch("BONUS_STAGE_ENABLED", "bonusStageEnabled"),
   booleanSwitch("DLMM_PRO_PAPER_ENABLED", "dlmmProPaperEnabled"),
   booleanSwitch("HEDGE_SHADOW_ENABLED", "hedgeShadowEnabled"),
   booleanSwitch("HOLDER_CLUSTER_SCREENING_ENABLED", "holderClusterScreeningEnabled"),
   booleanSwitch("MARKET_SCAN_ROTATION_ENABLED", "marketScanRotationEnabled"),
+  booleanSwitch("MARKET_STAGE_POSTURE_ENABLED", "marketStagePostureEnabled"),
   booleanSwitch("NORMAL_LANE_ROTATION_ENABLED", "normalLaneRotationEnabled"),
   booleanSwitch("ORCA_PAPER_ENABLED", "orcaPaperEnabled"),
   booleanSwitch("RAYDIUM_PAPER_ENABLED", "raydiumPaperEnabled"),
@@ -71,12 +71,12 @@ const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
   booleanSwitch("RUNNER_RELIST_ABOVE_ENABLED", "runnerRelistAboveEnabled"),
   booleanSwitch("RUNNER_SELL_LADDER_ENABLED", "runnerSellLadderEnabled"),
   booleanSwitch("SOL_BID_RESEARCH_ENABLED", "solBidResearchEnabled"),
-  booleanSwitch("SUPPORT_RANGE_ENABLED", "supportRangeEnabled"),
   booleanSwitch("SYSTEMONE_ENABLED", "systemOneEnabled"),
   booleanSwitch("SYSTEMONE_STRESS_HALVE_ENABLED", "systemOneStressHalveEnabled"),
   booleanSwitch("TA_EXHAUSTION_ENABLED", "taExhaustionEnabled"),
   booleanSwitch("TA_GATE_ENABLED", "taGateEnabled"),
   booleanSwitch("TA_LIMIT_PROXY_ENABLED", "taLimitProxyEnabled"),
+  booleanSwitch("WAVE_RIDING_EXIT_ENABLED", "waveRidingExitEnabled"),
 ];
 
 export interface PaperOnlyGuardResult {

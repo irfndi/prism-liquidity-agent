@@ -679,6 +679,20 @@ const RESEARCH_LANE_AUDITS: readonly ResearchLaneAudit[] = [
       "Paper-only, money-neutral attribution overlay with no live execution path; no failure cohort in the audit evidence.",
   },
   {
+    lane: "Market-stage posture A/B",
+    patterns: [/^MARKET_STAGE_POSTURE_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-first posture layer over the existing market-stage verdicts (crash enter-halt, thin tighten, growth full + win-churn eligible); no live/paper PnL cohort yet.",
+  },
+  {
+    lane: "Wave-riding exit",
+    patterns: [/^WAVE_RIDING_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-first wave-riding exit state machine (ratcheting profit floor, measured fee/volume exhaustion, max hold); no live/paper PnL cohort yet.",
+  },
+  {
     lane: "TA exhaustion and momentum gates",
     patterns: [/^TA_/, /^ENTRY_MOMENTUM_/, /^WEIGHTED_ENTRY_SCORE_THRESHOLD$/],
     classification: "PROVEN",
