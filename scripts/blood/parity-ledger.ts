@@ -28,6 +28,17 @@ import {
   readForensicsLedgerDoc,
   type ForensicsLedgerDoc,
 } from "./oracle-forensics-ledger.js";
+import {
+  canonicalReportLedgerDocument,
+  canonicalReportSnapshotsDocument,
+  readReportLatestSnapshotsDoc,
+  readReportLedgerDoc,
+  readReportSnapshotsDoc,
+  reportLedgerDocSchema,
+  reportSnapshotsDocSchema,
+  type ReportLedgerDoc,
+  type ReportSnapshotsDoc,
+} from "./oracle-report-ledger.js";
 
 export const LEDGER_FIXTURE_REL = "bench/fixtures/ledger-parity-fixture.sqlite";
 
@@ -132,4 +143,80 @@ export function forensicsLedgerParityDiffs(bin: string, dbPath: string): Diff[] 
   });
   const docText = readFileSync(out, "utf8");
   return forensicsLedgerDiffs(docText, readForensicsLedgerDoc(dbPath));
+}
+
+/** Compare a Blood report-ledger document against the TS oracle document. */
+export function reportLedgerDiffs(docText: string, want: ReportLedgerDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = reportLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the report-ledger schema: ${parsed.error.message}`];
+  }
+  const got = canonicalReportLedgerDocument(parsed.data);
+  const expected = canonicalReportLedgerDocument(want);
+  return got === expected ? [] : [`report-ledger document differs: blood ${got.slice(0, 400)}`];
+}
+
+/** Compare a Blood report-snapshots document against the TS oracle document. */
+export function reportSnapshotsDiffs(docText: string, want: ReportSnapshotsDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = reportSnapshotsDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the report-snapshots schema: ${parsed.error.message}`];
+  }
+  const got = canonicalReportSnapshotsDocument(parsed.data);
+  const expected = canonicalReportSnapshotsDocument(want);
+  return got === expected ? [] : [`report-snapshots document differs: blood ${got.slice(0, 400)}`];
+}
+
+function runReportLedgerBinary(
+  bin: string,
+  dbPath: string,
+  extraArgs: ReadonlyArray<string>,
+): string {
+  const dir = mkdtempSync(join(tmpdir(), "blood-report-ledger-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["report-ledger", dbPath, out, ...extraArgs], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  return readFileSync(out, "utf8");
+}
+
+/** Run the Blood report-ledger subcommand over a database and diff it against the TS oracle. */
+export function reportLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const docText = runReportLedgerBinary(bin, dbPath, ["wallet-1", "agent-1"]);
+  return reportLedgerDiffs(docText, readReportLedgerDoc(dbPath, "wallet-1", "agent-1"));
+}
+
+/** Run the Blood report-ledger snapshot modes and diff them against the TS oracle. */
+export function reportSnapshotsParityDiffs(
+  bin: string,
+  dbPath: string,
+  pools: ReadonlyArray<string>,
+  startMs: number,
+  endMs: number,
+): Diff[] {
+  const windowText = runReportLedgerBinary(bin, dbPath, [
+    "snapshots",
+    String(startMs),
+    String(endMs),
+    ...pools,
+  ]);
+  const latestText = runReportLedgerBinary(bin, dbPath, ["latest", ...pools]);
+  return [
+    ...reportSnapshotsDiffs(windowText, readReportSnapshotsDoc(dbPath, pools, startMs, endMs)),
+    ...reportSnapshotsDiffs(latestText, readReportLatestSnapshotsDoc(dbPath, pools)),
+  ];
 }
