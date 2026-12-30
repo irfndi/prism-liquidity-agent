@@ -5,6 +5,7 @@
 
 import { feesMeasuredOf } from "../fee-known-replay.js";
 import { classifyOorSideKernel } from "../blood-entry-subkernels.js";
+import { advancePositionRangeStatsPrimary } from "../blood-range-stats-kernels.js";
 import { evaluateStatsSourceComparableKernel } from "../blood-provenance-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { setBoundedMap } from "../bounded-collections.js";
@@ -226,10 +227,11 @@ export function createPoolValuationHelpers(
           .pipe(Effect.catch(() => Effect.succeed(null)));
         previousRangeStats = parsePositionRangeStats(raw) ?? undefined;
       }
-      const nextRangeStats = advancePositionRangeStats(previousRangeStats ?? null, {
-        nowMs,
-        inRange,
-      });
+      const nextRangeStats = yield* failOpenPromise(
+        "valuation.advance-range-stats",
+        () => advancePositionRangeStatsPrimary(previousRangeStats ?? null, { nowMs, inRange }),
+        () => advancePositionRangeStats(previousRangeStats ?? null, { nowMs, inRange }),
+      );
       rt.positionRangeStatsCache.set(pos.positionId, nextRangeStats);
       yield* persistMetadataIfSupported(
         rt.db,

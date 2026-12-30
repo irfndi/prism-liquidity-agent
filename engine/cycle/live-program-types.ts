@@ -214,7 +214,7 @@ export interface LiveProgramRuntime {
     activeBinSeries: ReadonlyArray<number>,
     halfWidthBins: number,
   ) => number;
-  resolvePositionRealizedTimeInRangePct: (positionId: string) => number | null;
+  resolvePositionRealizedTimeInRangePct: (positionId: string) => Promise<number | null>;
   entryFailureBackoff: Map<string, EntryFailureBackoff>;
   /** In-process falling-knife trip memory for `[falling-knife-gate]` hysteresis. */
   fallingKnifeHysteresis: FallingKnifeHysteresisTracker;

@@ -107,6 +107,16 @@ import {
   LP_SCORE_WEIGHTS,
 } from "./lp-score-curves.js";
 import { buildLpScoreLevers } from "./lp-score-levers.js";
+import {
+  lpDiagnosticDecisionsKernel,
+  lpWeightedCentiKernel,
+  quantizeUsdToNano,
+  quantizeUsdToPico,
+  type ScoringKernelDeps,
+} from "./blood-scoring-kernels.js";
+import { createLogger } from "./logger.js";
+
+const logger = createLogger("lp-score");
 
 export type {
   LpScoreActiveScope,
@@ -600,7 +610,10 @@ interface RowTotals {
   readonly worstPnl: number;
 }
 
-function summarizeRows(rows: ReadonlyArray<ScoredRow>): RowTotals {
+function summarizeRows(
+  rows: ReadonlyArray<ScoredRow>,
+  winClasses?: ReadonlyArray<0 | 1 | 2>,
+): RowTotals {
   let netPnl = 0;
   let grossProfit = 0;
   let grossLoss = 0;
@@ -610,16 +623,22 @@ function summarizeRows(rows: ReadonlyArray<ScoredRow>): RowTotals {
   let wins = 0;
   let neutrals = 0;
   let worstPnl = 0;
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     netPnl += row.pnl;
     if (row.pnl > 0) grossProfit += row.pnl;
     else if (row.pnl < 0) grossLoss += Math.abs(row.pnl);
     totalDeposits += row.deposits;
     fees += row.fees;
     rewards += row.rewards;
-    const neutralBand = Math.abs(row.deposits) * LP_SCORE_NEUTRAL_PNL_FRACTION;
-    if (row.pnl > neutralBand) wins += 1;
-    else if (Math.abs(row.pnl) <= neutralBand) neutrals += 1;
+    if (winClasses !== undefined) {
+      const winClass = winClasses[index];
+      if (winClass === 0) wins += 1;
+      else if (winClass === 1) neutrals += 1;
+    } else {
+      const neutralBand = Math.abs(row.deposits) * LP_SCORE_NEUTRAL_PNL_FRACTION;
+      if (row.pnl > neutralBand) wins += 1;
+      else if (Math.abs(row.pnl) <= neutralBand) neutrals += 1;
+    }
     if (row.pnl < worstPnl) worstPnl = row.pnl;
   }
   return {
@@ -657,13 +676,22 @@ function consistencyScore(winRateFraction: number, rows: ReadonlyArray<ScoredRow
   return LP_SCORE_CURVES.consistency(raw);
 }
 
+function activeWeeksOf(rows: ReadonlyArray<ScoredRow>): number {
+  return new Set(rows.map((row) => utcWeekStartMs(row.closeMs))).size;
+}
+
+function evidenceLevelName(level: 0 | 1 | 2): LpScoreEvidence["level"] {
+  return level === 2 ? "full" : level === 1 ? "developing" : "limited";
+}
+
 function evidenceForRows(
   rows: ReadonlyArray<ScoredRow>,
   coverage: LpScoreCoverage,
   currency: LpScoreCurrency,
   netPnl: number,
+  evidenceLevel?: 0 | 1 | 2,
 ): LpScoreEvidence {
-  const activeWeeks = new Set(rows.map((row) => utcWeekStartMs(row.closeMs))).size;
+  const activeWeeks = activeWeeksOf(rows);
   // Honest sample-aware factor: breadth (weeks), sample size, and cohort
   // completeness must ALL be full before factor reaches 1. A tiny sample
   // spread over many weeks therefore stays limited/developing instead of
@@ -679,7 +707,13 @@ function evidenceForRows(
       : 0;
   const factor = Math.min(weekFactor, sampleFactor, coverageFactor);
   const level: LpScoreEvidence["level"] =
-    factor >= 1 ? "full" : activeWeeks >= 2 && rows.length >= 4 ? "developing" : "limited";
+    evidenceLevel !== undefined
+      ? evidenceLevelName(evidenceLevel)
+      : factor >= 1
+        ? "full"
+        : activeWeeks >= 2 && rows.length >= 4
+          ? "developing"
+          : "limited";
   const qualifyingProfitThreshold = LP_SCORE_QUALIFYING_PROFIT[currency];
   return {
     activeWeeks,
@@ -767,6 +801,7 @@ interface MetricsInput {
   readonly feeShareOfProfit: number | null;
   readonly worstLossPctOfCapital: number | null;
   readonly maxDrawdownPctOfCapital: number | null;
+  readonly profitSource?: LpScoreProfitSource | undefined;
 }
 
 function buildMetrics(input: MetricsInput): LpScoreMetrics {
@@ -786,12 +821,14 @@ function buildMetrics(input: MetricsInput): LpScoreMetrics {
     liquidityPnl: input.liquidityPnl,
     retainedFeePct: percentOrNullValue(input.retainedFeePct),
     feeShareOfProfit: percentOrNullValue(input.feeShareOfProfit),
-    profitSource: profitSourceOf({
-      netPnl: input.totals.netPnl,
-      fees: input.totals.fees,
-      rewards: input.totals.rewards,
-      liquidityPnl: input.liquidityPnl,
-    }),
+    profitSource:
+      input.profitSource ??
+      profitSourceOf({
+        netPnl: input.totals.netPnl,
+        fees: input.totals.fees,
+        rewards: input.totals.rewards,
+        liquidityPnl: input.liquidityPnl,
+      }),
     worstLossPctOfCapital: input.worstLossPctOfCapital,
     maxDrawdownPctOfCapital: input.maxDrawdownPctOfCapital,
   };
@@ -821,6 +858,7 @@ function initialScore(
   totals: RowTotals,
   rows: ReadonlyArray<ScoredRow>,
   capitalAtWork: number,
+  weightedCenti?: number,
 ): InitialScoreResult {
   const liquidityPnl = totals.netPnl - totals.fees - totals.rewards;
   const winRateFraction = (totals.wins + 0.5 * totals.neutrals) / rows.length;
@@ -860,7 +898,7 @@ function initialScore(
   };
   return {
     dimensions,
-    score: weightedScore(dimensions),
+    score: weightedCenti !== undefined ? round2(weightedCenti / 100) : weightedScore(dimensions),
     raw: {
       capitalAtWorkUsd: capitalAtWork > 0 ? capitalAtWork : null,
       capitalEfficiencyReturnPct,
@@ -891,20 +929,45 @@ function statusForEvidence(
  * [fromMs, toMs] closed-at window. Pure: no IO, no clock reads. Invalid rows
  * are counted in coverage and excluded, never coerced to zero.
  */
-function computeLpScore(input: LpScoreInput): LpScoreResult {
+interface LpScoreKernelDecisions {
+  readonly winClasses: ReadonlyArray<0 | 1 | 2>;
+  readonly coverageComplete: boolean;
+  readonly evidenceLevel: 0 | 1 | 2;
+  readonly profitSource: LpScoreProfitSource;
+  readonly weightedCenti: number;
+}
+
+function computeLpScore(input: LpScoreInput, decisions?: LpScoreKernelDecisions): LpScoreResult {
   const fromMs = finiteOrNull(input.fromMs);
   const toMs = finiteOrNull(input.toMs);
   const currency = input.currency;
   const scope: LpScoreScope =
     input.includeOpenPositions === true ? "closed-plus-open-diagnostic" : "closed-only";
-  const { rows, coverage } = selectScoredRows(input);
-  if (rows.length === 0) return insufficientResult(currency, scope, fromMs, toMs, coverage);
+  const { rows, coverage: rawCoverage } = selectScoredRows(input);
+  if (rows.length === 0) return insufficientResult(currency, scope, fromMs, toMs, rawCoverage);
+  const coverage =
+    decisions === undefined
+      ? rawCoverage
+      : { ...rawCoverage, coverageComplete: decisions.coverageComplete };
 
-  const totals = summarizeRows(rows);
+  const totals = summarizeRows(rows, decisions?.winClasses);
   const capitalAtWork = capitalAtWorkUsd(rows, fromMs, toMs);
-  const { dimensions, score, raw } = initialScore(currency, totals, rows, capitalAtWork);
-  const evidence = evidenceForRows(rows, coverage, currency, totals.netPnl);
+  const { dimensions, score, raw } = initialScore(
+    currency,
+    totals,
+    rows,
+    capitalAtWork,
+    decisions?.weightedCenti,
+  );
+  const evidence = evidenceForRows(
+    rows,
+    coverage,
+    currency,
+    totals.netPnl,
+    decisions?.evidenceLevel,
+  );
   const metrics = buildMetrics({
+    profitSource: decisions?.profitSource,
     totals,
     liquidityPnl: raw.liquidityPnl,
     capitalAtWorkUsd: raw.capitalAtWorkUsd,
@@ -931,6 +994,103 @@ function computeLpScore(input: LpScoreInput): LpScoreResult {
     coverage,
     evidence,
   };
+}
+
+const LP_PROFIT_SOURCE_NAMES: readonly LpScoreProfitSource[] = [
+  "fees",
+  "rewards",
+  "liquidity",
+  "mixed",
+  "no_profit",
+];
+
+function dimensionCenti(value: number | null): number {
+  if (value === null) return 0;
+  if (!Number.isFinite(value)) throw new Error("[scoring] LP dimension is not finite");
+  const scaled = Math.round(value * 100);
+  if (!Number.isSafeInteger(scaled) || scaled < 0) {
+    throw new Error(`[scoring] LP dimension ${value} is off the centi grid`);
+  }
+  return scaled;
+}
+
+/**
+ * Blood-primary LP score computation: the diagnostic decisions (win/neutral/
+ * loss, coverage guard + evidence level, profit source and weighted score) come
+ * from the `scoring` kernel family; the float curves and report sums stay
+ * here. Throws on kernel failure or an off-grid input so the caller falls back
+ * to the retained TypeScript oracle.
+ */
+async function computeLpScorePrimary(
+  input: LpScoreInput,
+  deps: ScoringKernelDeps,
+): Promise<LpScoreResult> {
+  const fromMs = finiteOrNull(input.fromMs);
+  const toMs = finiteOrNull(input.toMs);
+  const currency = input.currency;
+  const scope: LpScoreScope =
+    input.includeOpenPositions === true ? "closed-plus-open-diagnostic" : "closed-only";
+  const { rows, coverage } = selectScoredRows(input);
+  if (rows.length === 0) return insufficientResult(currency, scope, fromMs, toMs, coverage);
+
+  let netPnl = 0;
+  let fees = 0;
+  let rewards = 0;
+  for (const row of rows) {
+    netPnl += row.pnl;
+    fees += row.fees;
+    rewards += row.rewards;
+  }
+  const liquidityPnl = netPnl - fees - rewards;
+  const decisionSet = await lpDiagnosticDecisionsKernel(
+    {
+      winClass: rows.map((row) => ({
+        pnlNegative: row.pnl < 0,
+        pnlPico: quantizeUsdToPico(row.pnl),
+        depositsPico: quantizeUsdToPico(row.deposits),
+      })),
+      coverage: {
+        scored: rows.length,
+        incomplete: coverage.excludedIncomplete,
+        rentUnaccounted: coverage.excludedRentUnaccounted,
+        activeWeeks: activeWeeksOf(rows),
+      },
+      profitSource: {
+        netPositive: netPnl > 0,
+        feesNano: quantizeUsdToNano(Math.max(fees, 0)),
+        rewardsNano: quantizeUsdToNano(Math.max(rewards, 0)),
+        liquidityNano: quantizeUsdToNano(Math.max(liquidityPnl, 0)),
+      },
+    },
+    deps,
+  );
+  if (decisionSet.coverage === undefined || decisionSet.profitSource === undefined) {
+    throw new Error("[scoring] Blood scoring kernel omitted an LP diagnostic decision");
+  }
+  const profitSource = LP_PROFIT_SOURCE_NAMES[decisionSet.profitSource];
+  if (profitSource === undefined) {
+    throw new Error(`[scoring] unknown profit-source code ${decisionSet.profitSource}`);
+  }
+  const totals = summarizeRows(rows, decisionSet.winClass);
+  const capitalAtWork = capitalAtWorkUsd(rows, fromMs, toMs);
+  const { dimensions } = initialScore(currency, totals, rows, capitalAtWork);
+  const weightedCenti = await lpWeightedCentiKernel(
+    {
+      profitCenti: dimensionCenti(dimensions.profitEarned),
+      capitalCenti: dimensionCenti(dimensions.capitalEfficiency),
+      feeCenti: dimensionCenti(dimensions.feeEfficiency),
+      consistencyCenti: dimensionCenti(dimensions.consistency),
+      lossCenti: dimensionCenti(dimensions.lossControl),
+    },
+    deps,
+  );
+  return computeLpScore(input, {
+    winClasses: decisionSet.winClass,
+    coverageComplete: decisionSet.coverage.complete,
+    evidenceLevel: decisionSet.coverage.level,
+    profitSource,
+    weightedCenti,
+  });
 }
 
 export interface LpScoreWindow {
@@ -1187,4 +1347,70 @@ export function buildReportLpScore(
     policyCoverage: policyCoverageBlock(),
     calibration: calibrationBlock(),
   };
+}
+
+/**
+ * Blood-primary `buildReportLpScore`: every LP-score window dispatches its
+ * integer decisions through the `scoring` kernel family. Kernel failure or an
+ * off-grid input falls back to the retained synchronous TypeScript oracle.
+ */
+export async function buildReportLpScorePrimary(
+  positions: ReadonlyArray<PositionRecord | LpScorePosition>,
+  nowMs: number,
+  openPositions: ReadonlyArray<PositionRecord | LpScorePosition> = [],
+  options: ReportLpScoreOptions = {},
+  deps: ScoringKernelDeps = {},
+): Promise<ReportLpScoreBlock> {
+  try {
+    const now = sanitizeNowMs(nowMs);
+    const { fromMs, toMs } = utcMonthToDateWindow(now);
+    const includeOpenPositions = options.includeOpenPositions === true;
+    const score = (currency: LpScoreCurrency, windowFromMs: number) =>
+      computeLpScorePrimary(
+        {
+          positions,
+          openPositions,
+          currency,
+          fromMs: windowFromMs,
+          toMs: now,
+          includeOpenPositions,
+        },
+        deps,
+      );
+    const sol = await score("sol", fromMs);
+    const usd = await score("usd", fromMs);
+    const trailing = async (
+      days: number,
+      label: ReportLpScoreWindowLabel,
+    ): Promise<ReportLpScoreWindowBlock> => {
+      const windowFromMs = now - days * DAY_MS;
+      const windowSol = await score("sol", windowFromMs);
+      const windowUsd = await score("usd", windowFromMs);
+      return { label, fromMs: windowFromMs, toMs: now, sol: windowSol, usd: windowUsd };
+    };
+    return {
+      modelVersion: LP_SCORE_MODEL_VERSION,
+      official: false,
+      note: LP_SCORE_NOTE,
+      period: { fromMs, toMs, label: "month-to-date-utc" },
+      sol,
+      usd,
+      levers: {
+        usd: buildLpScoreLevers(usd),
+        sol: buildLpScoreLevers(sol),
+      },
+      windows: {
+        trailing7d: await trailing(7, "trailing-7d"),
+        trailing30d: await trailing(30, "trailing-30d"),
+      },
+      activeScope: activeScopeFor(openPositions, includeOpenPositions),
+      policyCoverage: policyCoverageBlock(),
+      calibration: calibrationBlock(),
+    };
+  } catch (error) {
+    logger.debug(
+      `[scoring] LP score primary kernel unavailable; using the TypeScript oracle (${error instanceof Error ? error.message : String(error)})`,
+    );
+    return buildReportLpScore(positions, nowMs, openPositions, options);
+  }
 }

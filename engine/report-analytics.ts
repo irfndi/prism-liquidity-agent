@@ -40,6 +40,7 @@ import {
 import { HARNESS_ENVELOPE_SCHEMA_VERSION } from "./harness-contracts.js";
 import {
   buildReportLpScore,
+  buildReportLpScorePrimary,
   type ReportLpScoreBlock,
   type ReportLpScoreOptions,
 } from "./lp-score.js";
@@ -1790,6 +1791,14 @@ export function buildReportAnalytics(
       try: () => summarizeReportTradeExtrasKernelPrimary(closed),
       catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
     }).pipe(Effect.orDie);
+    const lpScorePositions = allClosed.map((position) => ({
+      ...position,
+      provenanceKind: ledgerMetadataByPosition.get(position.positionId)?.provenanceKind ?? null,
+      emptyReap: ledgerMetadataByPosition.get(position.positionId)?.emptyReap ?? null,
+      entryFillVerified:
+        ledgerMetadataByPosition.get(position.positionId)?.entryFillVerified ?? null,
+      repaired: ledgerMetadataByPosition.get(position.positionId)?.repaired ?? false,
+    }));
     const performance = computePerformanceSummary(
       closed,
       binStepsByPool,
@@ -1878,18 +1887,10 @@ export function buildReportAnalytics(
       // count is real (they never score — closed-only by design). Pass the
       // unfiltered ledger so coverage still counts rent-unaccounted/unknown-
       // deposit exclusions.
-      lpScore: buildReportLpScore(
-        allClosed.map((position) => ({
-          ...position,
-          provenanceKind: ledgerMetadataByPosition.get(position.positionId)?.provenanceKind ?? null,
-          emptyReap: ledgerMetadataByPosition.get(position.positionId)?.emptyReap ?? null,
-          entryFillVerified:
-            ledgerMetadataByPosition.get(position.positionId)?.entryFillVerified ?? null,
-          repaired: ledgerMetadataByPosition.get(position.positionId)?.repaired ?? false,
-        })),
-        nowMs,
-        open,
-        input.lpScoreOptions,
+      lpScore: yield* failOpenPromise(
+        "report-analytics:lp-score",
+        () => buildReportLpScorePrimary(lpScorePositions, nowMs, open, input.lpScoreOptions),
+        () => buildReportLpScore(lpScorePositions, nowMs, open, input.lpScoreOptions),
       ),
       strategyTimeline: buildStrategyTimeline(
         configHistory,

@@ -278,7 +278,11 @@ export function createRebalanceEvaluationHelpers(
       // Genuine realized observation only — never fall back to empirical pool
       // time-in-range for [net-bleed]. An unfilled bid never observed in range
       // (null or <= 0) is not bleeding.
-      const timeInRangePct = rt.resolvePositionRealizedTimeInRangePct(pos.positionId);
+      const timeInRangePct = yield* failOpenPromise(
+        "cycle.realized-time-in-range",
+        () => rt.resolvePositionRealizedTimeInRangePct(pos.positionId),
+        () => null,
+      );
       if (timeInRangePct === null || !(timeInRangePct > 0)) {
         return { bleed: false, reason: "" };
       }

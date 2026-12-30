@@ -65,6 +65,8 @@ import {
   holdBucketBatch,
   winStreakKernel,
 } from "./blood-analytics-kernels.js";
+import { advancePositionRangeStatsPrimary } from "./blood-range-stats-kernels.js";
+import { evaluatePromotionReadinessPrimary } from "./promotion-readiness.js";
 import { evaluateTaEnterBlocked } from "./cycle/blood-ta-enter-guard.js";
 import { isMaxPositionAgeBreached } from "./max-position-age.js";
 import {
@@ -128,6 +130,8 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "launch-exit",
   "decide-guards",
   "analytics",
+  "scoring",
+  "range-stats",
 ] as const;
 
 type ProbedBloodKernelFamily = (typeof PROBED_BLOOD_KERNEL_FAMILIES)[number];
@@ -774,6 +778,43 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       streaks.maxWinStreak === 2 &&
       streaks.currentWinStreak === 2
     );
+  },
+  scoring: async (deps) => {
+    const report = await evaluatePromotionReadinessPrimary(
+      {
+        sourceReadable: true,
+        sourceReason: null,
+        binaryVersion: "0.23.2",
+        maxSupportedSchemaVersion: 1,
+        schema: {
+          schemaVersion: 1,
+          userVersion: 1,
+          integrityOk: true,
+          requiredTablesPresent: true,
+          missingTables: [],
+        },
+        positions: [],
+        auditCounts: { ok: 0, drift: 0, unpriced: 0, rentUnaccounted: 0 },
+      },
+      {
+        minLiveDays: 90,
+        minPricedCloses: 100,
+        minProfitFactor: 1.1,
+        maxDrawdownPct: 20,
+        minMeanNetPnlUsd: 0,
+      },
+      1_800_000_000_000,
+      { worker: deps.worker, env: deps.env },
+    );
+    return report.ready === false && report.code !== "invalid_thresholds";
+  },
+  "range-stats": async (deps) => {
+    const next = await advancePositionRangeStatsPrimary(
+      { inRangeMs: 0, trackedRangeMs: 0, lastObservedAtMs: 0 },
+      { nowMs: 60_000, inRange: true },
+      { worker: deps.worker, env: deps.env },
+    );
+    return next.inRangeMs === 60_000 && next.trackedRangeMs === 60_000;
   },
   "launch-exit": async (deps) => {
     const now = 1_800_000_000_000;
