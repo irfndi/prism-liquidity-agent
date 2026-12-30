@@ -42,8 +42,10 @@ function isValidTimestamp(value: number): boolean {
   return Number.isFinite(value) && Math.abs(value) <= MAX_DATE_MS;
 }
 
-function normalizeGeneratedAtMs(value: number | undefined): number {
-  return value !== undefined && isValidTimestamp(value) ? value : Date.now();
+function resolveGeneratedAtMs(value: number | undefined): number {
+  if (value === undefined) return Date.now();
+  if (!isValidTimestamp(value)) throw new RangeError("Invalid generatedAtMs timestamp");
+  return value;
 }
 
 function scrubText(text: string): string {
@@ -206,9 +208,9 @@ export interface EpochAttributionReport {
 }
 
 export interface EpochAttributionPositionRow {
-  readonly positionId: string;
-  readonly poolAddress: string;
-  readonly closedAtMs: number | null;
+  readonly positionId: string | null;
+  readonly poolAddress: string | null;
+  readonly closedAtMs: number;
   readonly realizedPnlUsd: number | null;
   readonly cumulativeFeesClaimedUsd: number;
 }
@@ -252,8 +254,8 @@ export class EpochAttributionReadError extends Error {
 }
 
 interface ClosedPositionRow {
-  readonly positionId: string;
-  readonly poolAddress: string;
+  readonly positionId: string | null;
+  readonly poolAddress: string | null;
   readonly closedAtMs: number;
   readonly realizedPnlUsd: number | null;
   readonly feesUsd: number;
@@ -292,21 +294,23 @@ function finiteNumberOrZero(value: number | null | undefined): number {
   return value !== null && value !== undefined && Number.isFinite(value) ? value : 0;
 }
 
+function validateRowClosedAtMs(row: EpochAttributionPositionRow): EpochAttributionPositionRow {
+  if (!isValidTimestamp(row.closedAtMs)) {
+    throw new RangeError("Invalid closedAtMs timestamp");
+  }
+  return row;
+}
+
 function toClosedPositions(
   positions: ReadonlyArray<EpochAttributionPositionRow>,
 ): ClosedPositionRow[] {
-  const closed: ClosedPositionRow[] = [];
-  for (const position of positions) {
-    if (position.closedAtMs === null || !Number.isFinite(position.closedAtMs)) continue;
-    closed.push({
-      positionId: position.positionId,
-      poolAddress: position.poolAddress,
-      closedAtMs: position.closedAtMs,
-      realizedPnlUsd: finiteNumberOrNull(position.realizedPnlUsd),
-      feesUsd: finiteNumberOrZero(position.cumulativeFeesClaimedUsd),
-    });
-  }
-  return closed;
+  return positions.map((position) => ({
+    positionId: position.positionId,
+    poolAddress: position.poolAddress,
+    closedAtMs: position.closedAtMs,
+    realizedPnlUsd: finiteNumberOrNull(position.realizedPnlUsd),
+    feesUsd: finiteNumberOrZero(position.cumulativeFeesClaimedUsd),
+  }));
 }
 
 interface ExitTagCandidate {
@@ -379,32 +383,52 @@ function poolAccumulatorFor(acc: EpochAccumulator, poolAddress: string): PoolAcc
   return created;
 }
 
-function accumulateClosedPosition(
-  acc: EpochAccumulator,
-  position: ClosedPositionRow,
+function resolvePositionTag(
+  positionId: string | null,
   tagIndex: ReadonlyMap<string, string>,
+): string {
+  if (positionId === null || positionId.length === 0) return "unknown";
+  return tagIndex.get(positionId) ?? "unknown";
+}
+
+function accumulatePricedMetrics(
+  acc: EpochAccumulator,
+  tagAcc: TagAccumulator,
+  poolAcc: PoolAccumulator | null,
+  pnl: number,
+  feesUsd: number,
 ): void {
-  acc.closedCount += 1;
-  const tag = tagIndex.get(position.positionId) ?? "unknown";
-  const tagAcc = tagAccumulatorFor(acc, tag);
-  tagAcc.count += 1;
-  const poolAcc = poolAccumulatorFor(acc, position.poolAddress);
-  poolAcc.totalCloses += 1;
-  const pnl = position.realizedPnlUsd;
-  if (pnl === null) return;
   acc.pricedCount += 1;
   acc.netPnlUsd = (acc.netPnlUsd ?? 0) + pnl;
-  acc.grossFeesUsd = (acc.grossFeesUsd ?? 0) + position.feesUsd;
+  acc.grossFeesUsd = (acc.grossFeesUsd ?? 0) + feesUsd;
   if (pnl > 0) {
     acc.wins += 1;
     tagAcc.wins += 1;
   }
   tagAcc.pricedCount += 1;
   tagAcc.netPnlUsd = (tagAcc.netPnlUsd ?? 0) + pnl;
-  tagAcc.feesUsd = (tagAcc.feesUsd ?? 0) + position.feesUsd;
-  poolAcc.netPnlUsd += pnl;
-  poolAcc.grossFeesUsd += position.feesUsd;
-  if (pnl < 0) poolAcc.losingCloses += 1;
+  tagAcc.feesUsd = (tagAcc.feesUsd ?? 0) + feesUsd;
+  if (poolAcc !== null) {
+    poolAcc.netPnlUsd += pnl;
+    poolAcc.grossFeesUsd += feesUsd;
+    if (pnl < 0) poolAcc.losingCloses += 1;
+  }
+}
+
+function accumulateClosedPosition(
+  acc: EpochAccumulator,
+  position: ClosedPositionRow,
+  tagIndex: ReadonlyMap<string, string>,
+): void {
+  acc.closedCount += 1;
+  const tagAcc = tagAccumulatorFor(acc, resolvePositionTag(position.positionId, tagIndex));
+  tagAcc.count += 1;
+  const poolAddress = position.poolAddress?.trim() ?? "";
+  const poolAcc = poolAddress.length > 0 ? poolAccumulatorFor(acc, poolAddress) : null;
+  if (poolAcc !== null) poolAcc.totalCloses += 1;
+  const pnl = position.realizedPnlUsd;
+  if (pnl === null) return;
+  accumulatePricedMetrics(acc, tagAcc, poolAcc, pnl, position.feesUsd);
 }
 
 function exitTagBreakdownOf(acc: EpochAccumulator): ExitTagBreakdownEntry[] {
@@ -699,13 +723,18 @@ function readAttributionPositions(db: Database): EpochAttributionPositionRow[] {
       ORDER BY ${orderBy}`;
   // SAFETY: the SELECT list is fixed and matches PositionSqlRow field-for-field (or NULL literals).
   const rows = db.query(sql).all() as PositionSqlRow[];
-  return rows.map((row) => ({
-    positionId: row.position_id ?? "",
-    poolAddress: row.pool_address ?? "",
-    closedAtMs: finiteNumberOrNull(row.closed_at),
-    realizedPnlUsd: finiteNumberOrNull(row.realized_pnl_usd),
-    cumulativeFeesClaimedUsd: finiteNumberOrZero(row.cumulative_fees_claimed_usd),
-  }));
+  const positions: EpochAttributionPositionRow[] = [];
+  for (const row of rows) {
+    if (row.closed_at === null || !Number.isFinite(row.closed_at)) continue;
+    positions.push({
+      positionId: row.position_id,
+      poolAddress: row.pool_address,
+      closedAtMs: row.closed_at,
+      realizedPnlUsd: finiteNumberOrNull(row.realized_pnl_usd),
+      cumulativeFeesClaimedUsd: finiteNumberOrZero(row.cumulative_fees_claimed_usd),
+    });
+  }
+  return positions;
 }
 
 interface AuditSqlRow {
@@ -718,9 +747,11 @@ interface AuditSqlRow {
 
 function readAttributionAuditRows(
   db: Database,
-  positionIds: ReadonlyArray<string>,
+  positionIds: ReadonlyArray<string | null>,
 ): EpochAttributionAuditRow[] {
-  const uniqueIds = [...new Set(positionIds)].filter((id) => id.length > 0);
+  const uniqueIds = [
+    ...new Set(positionIds.filter((id): id is string => id !== null && id.length > 0)),
+  ];
   if (uniqueIds.length === 0) return [];
   if (
     !tableExists(db, "audit") ||
@@ -800,7 +831,7 @@ export function buildEpochAttributionReport(input: EpochAttributionInput): Epoch
       : {
           deployEpochs: input.deployEpochs,
           configHistoryEvents: input.configHistoryEvents,
-          positions: input.positions,
+          positions: input.positions.map(validateRowClosedAtMs),
           auditRows: input.auditRows,
         };
   const positions = toClosedPositions(rows.positions);
@@ -812,7 +843,7 @@ export function buildEpochAttributionReport(input: EpochAttributionInput): Epoch
     tagIndex,
   );
   return {
-    generatedAtMs: normalizeGeneratedAtMs(input.generatedAtMs),
+    generatedAtMs: resolveGeneratedAtMs(input.generatedAtMs),
     preMarkerDeploy: preMarkerMetrics(deployEpochs[0]?.startedAtMs ?? null, positions, tagIndex),
     preMarkerConfig: preMarkerMetrics(configEpochs[0]?.startedAtMs ?? null, positions, tagIndex),
     deployEpochs,

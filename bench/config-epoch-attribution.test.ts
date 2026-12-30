@@ -1170,11 +1170,10 @@ describe("epoch attribution report", () => {
     expect(renderEpochAttributionReport(report)).not.toContain(SYNTHETIC_SK);
   });
 
-  // oxlint-disable-next-line complexity -- assertion bundle covering timestamp normalization and filtering.
-  it("normalizes non-finite or out-of-range generatedAtMs and filters invalid marker timestamps", () => {
-    const before = Date.now();
-    const report = buildEpochAttributionReport({
-      kind: "rows",
+  // oxlint-disable-next-line complexity -- assertion bundle covering generatedAtMs validation and marker filtering.
+  it("rejects invalid generatedAtMs, defaults omitted generatedAtMs, and filters invalid marker timestamps", () => {
+    const baseInput = {
+      kind: "rows" as const,
       deployEpochs: [
         deployMarker("valid", T0),
         deployMarker("nan", Number.NaN),
@@ -1192,33 +1191,30 @@ describe("epoch attribution report", () => {
       ],
       positions: [],
       auditRows: [],
-      generatedAtMs: Number.NaN,
-    });
+    };
+
+    const before = Date.now();
+    const report = buildEpochAttributionReport(baseInput);
     const after = Date.now();
     expect(report.generatedAtMs).toBeGreaterThanOrEqual(before);
     expect(report.generatedAtMs).toBeLessThanOrEqual(after);
     expect(report.deployEpochs.map((epoch) => epoch.epochId)).toEqual(["valid"]);
     expect(report.configEpochs.map((epoch) => epoch.epochId)).toEqual(["cfg-valid"]);
 
-    const validReport = buildEpochAttributionReport({
-      kind: "rows",
-      deployEpochs: [],
-      configHistoryEvents: [],
-      positions: [],
-      auditRows: [],
-      generatedAtMs: T0,
-    });
+    const validReport = buildEpochAttributionReport({ ...baseInput, generatedAtMs: T0 });
     expect(validReport.generatedAtMs).toBe(T0);
 
-    const rangeReport = buildEpochAttributionReport({
-      kind: "rows",
-      deployEpochs: [],
-      configHistoryEvents: [],
-      positions: [],
-      auditRows: [],
-      generatedAtMs: 8.64e15 + 1,
-    });
-    expect(rangeReport.generatedAtMs).toBeGreaterThanOrEqual(before);
+    for (const generatedAtMs of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      1e20,
+      8.64e15 + 1,
+      -8.64e15 - 1,
+    ]) {
+      expect(() => buildEpochAttributionReport({ ...baseInput, generatedAtMs })).toThrow(
+        RangeError,
+      );
+    }
 
     const configReport = buildEpochAttributionReport({
       kind: "rows",
@@ -1241,6 +1237,119 @@ describe("epoch attribution report", () => {
     expect(rendered).toContain("invalid -> open");
     expect(rendered).not.toContain("Invalid Date");
     expect(rendered).not.toContain("NaN");
+  });
+
+  it("throws RangeError for non-finite or out-of-range row closedAtMs instead of dropping the row", () => {
+    for (const closedAtMs of [Number.NaN, Number.POSITIVE_INFINITY, 8.64e15 + 1, -8.64e15 - 1]) {
+      expect(() =>
+        buildEpochAttributionReport({
+          kind: "rows",
+          deployEpochs: [deployMarker("e1", T0)],
+          configHistoryEvents: [],
+          positions: [
+            {
+              positionId: "p1",
+              poolAddress: "PoolA111",
+              closedAtMs,
+              realizedPnlUsd: 1,
+              cumulativeFeesClaimedUsd: 0.1,
+            },
+          ],
+          auditRows: [],
+          generatedAtMs: NOW,
+        }),
+      ).toThrow(RangeError);
+    }
+  });
+
+  it("ignores null or blank pool addresses for repeat-losers and null position ids for audit tags", () => {
+    const report = buildEpochAttributionReport({
+      kind: "rows",
+      deployEpochs: [deployMarker("e1", T0)],
+      configHistoryEvents: [],
+      positions: [
+        {
+          positionId: null,
+          poolAddress: null,
+          closedAtMs: T0 + HOUR,
+          realizedPnlUsd: -2,
+          cumulativeFeesClaimedUsd: 0.5,
+        },
+        {
+          positionId: "",
+          poolAddress: "",
+          closedAtMs: T0 + 2 * HOUR,
+          realizedPnlUsd: -1,
+          cumulativeFeesClaimedUsd: 0.5,
+        },
+        {
+          positionId: "  ",
+          poolAddress: "   ",
+          closedAtMs: T0 + 3 * HOUR,
+          realizedPnlUsd: -1.5,
+          cumulativeFeesClaimedUsd: 0.25,
+        },
+        {
+          positionId: "p-valid-1",
+          poolAddress: "PoolA111",
+          closedAtMs: T0 + 4 * HOUR,
+          realizedPnlUsd: -1,
+          cumulativeFeesClaimedUsd: 0.25,
+        },
+        {
+          positionId: "p-valid-2",
+          poolAddress: "PoolA111",
+          closedAtMs: T0 + 5 * HOUR,
+          realizedPnlUsd: -1,
+          cumulativeFeesClaimedUsd: 0.25,
+        },
+      ],
+      auditRows: [
+        {
+          positionId: null,
+          action: "EXIT",
+          reasoning: "[tp-target] null id",
+          timestamp: T0 + HOUR,
+          executed: true,
+        },
+        {
+          positionId: "",
+          action: "EXIT",
+          reasoning: "[tp-target] empty id",
+          timestamp: T0 + 2 * HOUR,
+          executed: true,
+        },
+        {
+          positionId: "p-valid-1",
+          action: "EXIT",
+          reasoning: "[ta-exhaustion] RSI(2) extreme",
+          timestamp: T0 + 4 * HOUR,
+          executed: true,
+        },
+      ],
+      generatedAtMs: NOW,
+    });
+    const epoch = report.deployEpochs[0];
+    expect(epoch?.closedCount).toBe(5);
+    expect(epoch?.pricedCount).toBe(5);
+    expect(epoch?.repeatLoserPools).toEqual([
+      {
+        poolAddress: "PoolA111",
+        losingCloses: 2,
+        totalCloses: 2,
+        netPnlUsd: -2,
+        grossFeesUsd: 0.5,
+      },
+    ]);
+    expect(epoch?.repeatLoserPools.some((pool) => pool.poolAddress.trim().length === 0)).toBe(
+      false,
+    );
+    const tags = epoch?.exitTagBreakdown ?? [];
+    expect(tags.find((entry) => entry.tag === "unknown")?.count).toBe(4);
+    expect(tags.find((entry) => entry.tag === "ta-exhaustion")?.count).toBe(1);
+    expect(renderEpochAttributionReport(report)).toContain(
+      "PoolA111: 2/2 losing closes, net -$2.00, gross fees $0.50",
+    );
   });
 
   it("throws EpochAttributionReadError with stable codes for missing, directory, and corrupt databases", () => {
@@ -1454,6 +1563,12 @@ describe("epoch attribution report", () => {
       ["forensics", "--epoch-attribution", "--strategy-scorecard", "--db", dbPath],
       ["forensics", "--epoch-attribution", "--paper-drift", "--db", dbPath],
       ["forensics", "--epoch-attribution", "--paper-db", dbPath, "--db", dbPath],
+      ["forensics", "--epoch-attribution", "--window", "7", "--db", dbPath],
+      ["forensics", "--epoch-attribution", "--all", "--db", dbPath],
+      ["forensics", "--epoch-attribution", "--out", "/tmp/x", "--db", dbPath],
+      ["forensics", "--epoch-attribution", "--top", "1", "--db", dbPath],
+      ["forensics", "--epoch-attribution", "--wallet", "Foo", "--db", dbPath],
+      ["forensics", "--epoch-attribution", "--live-db", "/tmp/y", "--db", dbPath],
     ];
     for (const args of conflicts) {
       const result = run(args);

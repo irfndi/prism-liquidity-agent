@@ -979,18 +979,42 @@ function printForensicsOutputs(
   );
 }
 
-function runEpochAttributionCommand(opts: ForensicsCommandOptions, dbPath: string): void {
-  if (opts.reconcile === true) {
-    throw new Error("--epoch-attribution cannot be combined with --reconcile");
-  }
-  if (opts.strategyScorecard !== undefined) {
-    throw new Error("--epoch-attribution cannot be combined with --strategy-scorecard");
-  }
-  if (opts.paperDrift !== undefined) {
-    throw new Error("--epoch-attribution cannot be combined with --paper-drift");
-  }
-  if (opts.paperDb !== undefined) {
-    throw new Error("--epoch-attribution cannot be combined with --paper-db");
+const EPOCH_ATTRIBUTION_UNSUPPORTED_FLAGS: ReadonlyArray<{
+  readonly flag: string;
+  readonly isPresent: (opts: ForensicsCommandOptions, command: Command) => boolean;
+}> = [
+  { flag: "--reconcile", isPresent: (opts) => opts.reconcile === true },
+  { flag: "--strategy-scorecard", isPresent: (opts) => opts.strategyScorecard !== undefined },
+  { flag: "--paper-drift", isPresent: (opts) => opts.paperDrift !== undefined },
+  { flag: "--paper-db", isPresent: (opts) => opts.paperDb !== undefined },
+  { flag: "--window", isPresent: (opts) => opts.window !== undefined },
+  { flag: "--all", isPresent: (opts) => opts.all === true },
+  { flag: "--out", isPresent: (opts) => opts.out !== undefined },
+  { flag: "--wallet", isPresent: (opts) => opts.wallet !== undefined },
+  { flag: "--live-db", isPresent: (opts) => opts.liveDb !== undefined },
+  {
+    flag: "--top",
+    isPresent: (_opts, command) => command.getOptionValueSource("top") === "cli",
+  },
+];
+
+function unsupportedEpochAttributionFlags(
+  opts: ForensicsCommandOptions,
+  command: Command,
+): string[] {
+  return EPOCH_ATTRIBUTION_UNSUPPORTED_FLAGS.filter((entry) => entry.isPresent(opts, command)).map(
+    (entry) => entry.flag,
+  );
+}
+
+function runEpochAttributionCommand(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+  command: Command,
+): void {
+  const unsupported = unsupportedEpochAttributionFlags(opts, command);
+  if (unsupported.length > 0) {
+    throw new Error(`--epoch-attribution cannot be combined with ${unsupported.join(", ")}`);
   }
   const report = buildEpochAttributionReport({ kind: "sqlite", dbPath });
   console.log(
@@ -1132,14 +1156,14 @@ export const forensicsCommand = new Command("forensics")
     "Read-only deploy/config epoch attribution over the config_history and deploy_epoch journals",
   )
   // oxlint-disable-next-line complexity -- subcommand dispatch across five output modes.
-  .action(async (opts: ForensicsCommandOptions) => {
+  .action(async (opts: ForensicsCommandOptions, command: Command) => {
     const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
     const parsedWindow = opts.window === undefined ? Number.NaN : Number(opts.window);
     const parsedTop = Number(opts.top);
     const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
     try {
       if (opts.epochAttribution === true) {
-        runEpochAttributionCommand(opts, dbPath);
+        runEpochAttributionCommand(opts, dbPath, command);
         return;
       }
       if (opts.strategyScorecard !== undefined) {

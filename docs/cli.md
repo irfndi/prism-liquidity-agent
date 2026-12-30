@@ -395,8 +395,10 @@ events with the same `configHash` fold into one epoch carrying its exact
 half-open `[startedAtMs, nextStartedAtMs)` windows, with explicit
 `preMarkerDeploy`/`preMarkerConfig` buckets for closes before the first
 marker; unpriced closes stay `n/a` and never fabricate `$0.00`. `--json` emits
-the report document. It cannot be combined with `--reconcile`,
-`--strategy-scorecard`, `--paper-drift` or `--paper-db`.
+the report document. It accepts `--db` and `--json` only and cannot be
+combined with `--reconcile`, `--strategy-scorecard`, `--paper-drift`,
+`--paper-db`, `--window`, `--all`, `--out`, `--wallet`, `--live-db` or an
+explicit `--top`.
 
 `--paper-drift [paperDbOrDir] --live-db <path>` instead compares a
 paper/shadow profile ledger against a live profile ledger on matched pools
