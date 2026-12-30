@@ -1,9 +1,12 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "vitest";
 import {
+  applyDammPoolObservations,
+  closedBarTimestampForFee,
   createRateLimitedClient,
   dedupeGeckoPools,
   initializeDatabase,
+  parseDammPoolObservation,
   parseDexPairs,
   parseGeckoPool,
   parseGeckoPoolPage,
@@ -11,6 +14,7 @@ import {
   parseRetryAfterMs,
   pruneOldRecorderRows,
   upsertDiscoveredPools,
+  type DammPoolObservation,
   type FetchLike,
 } from "../ops/damm-recorder.js";
 
@@ -300,6 +304,255 @@ describe("GeckoTerminal 429 handling", () => {
     expect(response?.status).toBe(200);
     // attempt 0: 15s; attempt 1: min(30s, 20s cap) = 20s.
     expect(sleeps).toEqual([15_000, 20_000]);
+  });
+});
+
+describe("DAMM v2 fee persistence", () => {
+  const BAR_TS_SEC = 1_800_000_000;
+  const BAR_CLOSE_MS = (BAR_TS_SEC + 3_600) * 1_000;
+  const POOL = {
+    address: "FeePool123",
+    name: "FEE / SOL",
+    createdAtMs: BAR_TS_SEC * 1_000,
+    token0Mint: null,
+    token1Mint: null,
+    geckoReserveUsd: null,
+    geckoVolume24hUsd: null,
+  };
+
+  it("parses published base fee rate and measured interval fees", () => {
+    expect(
+      parseDammPoolObservation(
+        {
+          address: "FeePool123",
+          pool_config: { base_fee_pct: 0.25 },
+          fees: { "1h": 12.5, "24h": 300 },
+        },
+        BAR_CLOSE_MS,
+      ),
+    ).toEqual({
+      address: "FeePool123",
+      programId: null,
+      feeRatePpm: 2_500,
+      fees1hUsd: 12.5,
+      observedAtMs: BAR_CLOSE_MS,
+    });
+  });
+
+  it("keeps absent or malformed fee fields null instead of fabricating values", () => {
+    expect(parseDammPoolObservation({ address: "FeePool123" }, BAR_CLOSE_MS)).toEqual({
+      address: "FeePool123",
+      programId: null,
+      feeRatePpm: null,
+      fees1hUsd: null,
+      observedAtMs: BAR_CLOSE_MS,
+    });
+    expect(
+      parseDammPoolObservation(
+        {
+          address: "FeePool123",
+          pool_config: { base_fee_pct: "not-a-number" },
+          fees: { "1h": -1 },
+        },
+        BAR_CLOSE_MS,
+      ),
+    ).toMatchObject({ feeRatePpm: null, fees1hUsd: null });
+    expect(
+      parseDammPoolObservation(
+        { address: "FeePool123", pool_config: { base_fee_pct: 150 } },
+        BAR_CLOSE_MS,
+      ),
+    ).toMatchObject({ feeRatePpm: null });
+    expect(
+      parseDammPoolObservation(
+        { address: "FeePool123", programId: "SomeOtherProgram" },
+        BAR_CLOSE_MS,
+      ),
+    ).toBeNull();
+    expect(parseDammPoolObservation({ pool_config: { base_fee_pct: 1 } }, BAR_CLOSE_MS)).toBeNull();
+  });
+
+  it("maps an observation to the just-closed bar only inside the alignment window", () => {
+    expect(closedBarTimestampForFee(BAR_CLOSE_MS)).toBe(BAR_TS_SEC);
+    expect(closedBarTimestampForFee(BAR_CLOSE_MS + 15 * 60_000)).toBe(BAR_TS_SEC);
+    expect(closedBarTimestampForFee(BAR_CLOSE_MS + 15 * 60_000 + 1)).toBeNull();
+    expect(closedBarTimestampForFee(Number.NaN)).toBeNull();
+    expect(closedBarTimestampForFee(0)).toBeNull();
+  });
+
+  it("migrates a legacy capture additively without touching existing rows", () => {
+    const db = new Database(":memory:");
+    try {
+      db.exec(`
+        CREATE TABLE pools (
+          address TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          created_at_ms INTEGER,
+          token0_mint TEXT,
+          token1_mint TEXT,
+          first_seen_ms INTEGER NOT NULL,
+          last_seen_ms INTEGER NOT NULL,
+          gecko_reserve_usd REAL,
+          gecko_volume24h_usd REAL,
+          dex_liquidity_usd REAL,
+          dex_price_usd REAL
+        );
+        CREATE TABLE bars (
+          pool TEXT NOT NULL REFERENCES pools(address) ON DELETE CASCADE,
+          ts_sec INTEGER NOT NULL,
+          open REAL NOT NULL,
+          high REAL NOT NULL,
+          low REAL NOT NULL,
+          close REAL NOT NULL,
+          volume_usd REAL NOT NULL,
+          PRIMARY KEY (pool, ts_sec)
+        );
+      `);
+      db.query(
+        "INSERT INTO pools (address, name, created_at_ms, first_seen_ms, last_seen_ms) VALUES (?, ?, ?, ?, ?)",
+      ).run("LegacyPool", "OLD / SOL", 1_000, 1_000, 2_000);
+      db.query(
+        "INSERT INTO bars (pool, ts_sec, open, high, low, close, volume_usd) VALUES (?, ?, 1, 2, 0.5, 1.5, 42)",
+      ).run("LegacyPool", BAR_TS_SEC);
+
+      initializeDatabase(db);
+      initializeDatabase(db);
+
+      const poolColumns = db
+        .query<{ readonly name: string }, []>("PRAGMA table_info(pools)")
+        .all()
+        .map((row) => row.name);
+      const barColumns = db
+        .query<{ readonly name: string }, []>("PRAGMA table_info(bars)")
+        .all()
+        .map((row) => row.name);
+      expect(poolColumns).toContain("fee_rate_ppm");
+      expect(barColumns).toContain("fees_usd");
+      const pool = db
+        .query<
+          {
+            readonly name: string;
+            readonly dex_liquidity_usd: number | null;
+            readonly fee_rate_ppm: number | null;
+          },
+          []
+        >("SELECT name, dex_liquidity_usd, fee_rate_ppm FROM pools WHERE address = 'LegacyPool'")
+        .get();
+      expect(pool).toEqual({ name: "OLD / SOL", dex_liquidity_usd: null, fee_rate_ppm: null });
+      const bar = db
+        .query<{ readonly volume_usd: number; readonly fees_usd: number | null }, []>(
+          "SELECT volume_usd, fees_usd FROM bars WHERE pool = 'LegacyPool'",
+        )
+        .get();
+      expect(bar).toEqual({ volume_usd: 42, fees_usd: null });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("persists fee_rate_ppm and aligned bar fees while leaving unknowns null", () => {
+    const db = new Database(":memory:");
+    try {
+      initializeDatabase(db);
+      const secondPool = { ...POOL, address: "NoFeePool" };
+      upsertDiscoveredPools(db, [POOL, secondPool], 5_000);
+      const insertBar = db.query(
+        "INSERT INTO bars (pool, ts_sec, open, high, low, close, volume_usd) VALUES (?, ?, 1, 2, 0.5, 1.5, 100)",
+      );
+      insertBar.run(POOL.address, BAR_TS_SEC);
+      insertBar.run(secondPool.address, BAR_TS_SEC);
+
+      const observations: DammPoolObservation[] = [
+        {
+          address: POOL.address,
+          programId: null,
+          feeRatePpm: 2_500,
+          fees1hUsd: 9.5,
+          observedAtMs: BAR_CLOSE_MS + 60_000,
+        },
+        {
+          address: secondPool.address,
+          programId: null,
+          feeRatePpm: null,
+          fees1hUsd: null,
+          observedAtMs: BAR_CLOSE_MS + 60_000,
+        },
+      ];
+      expect(applyDammPoolObservations(db, observations)).toEqual({
+        poolsWithFeeRate: 1,
+        barsWithMeasuredFees: 1,
+      });
+
+      const poolRow = db
+        .query<{ readonly fee_rate_ppm: number | null }, [string]>(
+          "SELECT fee_rate_ppm FROM pools WHERE address = ?",
+        )
+        .get(POOL.address);
+      expect(poolRow?.fee_rate_ppm).toBe(2_500);
+      const barRow = db
+        .query<{ readonly fees_usd: number | null }, [string, number]>(
+          "SELECT fees_usd FROM bars WHERE pool = ? AND ts_sec = ?",
+        )
+        .get(POOL.address, BAR_TS_SEC);
+      expect(barRow?.fees_usd).toBe(9.5);
+
+      const unknownPoolRow = db
+        .query<{ readonly fee_rate_ppm: number | null }, [string]>(
+          "SELECT fee_rate_ppm FROM pools WHERE address = ?",
+        )
+        .get(secondPool.address);
+      expect(unknownPoolRow?.fee_rate_ppm).toBeNull();
+      const unknownBarRow = db
+        .query<{ readonly fees_usd: number | null }, [string, number]>(
+          "SELECT fees_usd FROM bars WHERE pool = ? AND ts_sec = ?",
+        )
+        .get(secondPool.address, BAR_TS_SEC);
+      expect(unknownBarRow?.fees_usd).toBeNull();
+
+      // A later observation updates the configured rate but never overwrites a
+      // recorded bar fee; a late observation credits no bar.
+      const latePool = { ...POOL, address: "LatePool" };
+      upsertDiscoveredPools(db, [latePool], 5_000);
+      insertBar.run(latePool.address, BAR_TS_SEC);
+      expect(
+        applyDammPoolObservations(db, [
+          {
+            address: POOL.address,
+            programId: null,
+            feeRatePpm: 3_000,
+            fees1hUsd: 99,
+            observedAtMs: BAR_CLOSE_MS + 60_000,
+          },
+          {
+            address: latePool.address,
+            programId: null,
+            feeRatePpm: 500,
+            fees1hUsd: 77,
+            observedAtMs: BAR_CLOSE_MS + 20 * 60_000,
+          },
+        ]),
+      ).toEqual({ poolsWithFeeRate: 2, barsWithMeasuredFees: 0 });
+      const updatedPoolRow = db
+        .query<{ readonly fee_rate_ppm: number | null }, [string]>(
+          "SELECT fee_rate_ppm FROM pools WHERE address = ?",
+        )
+        .get(POOL.address);
+      expect(updatedPoolRow?.fee_rate_ppm).toBe(3_000);
+      const preservedBarRow = db
+        .query<{ readonly fees_usd: number | null }, [string, number]>(
+          "SELECT fees_usd FROM bars WHERE pool = ? AND ts_sec = ?",
+        )
+        .get(POOL.address, BAR_TS_SEC);
+      expect(preservedBarRow?.fees_usd).toBe(9.5);
+      const lateBarRow = db
+        .query<{ readonly fees_usd: number | null }, [string, number]>(
+          "SELECT fees_usd FROM bars WHERE pool = ? AND ts_sec = ?",
+        )
+        .get(latePool.address, BAR_TS_SEC);
+      expect(lateBarRow?.fees_usd).toBeNull();
+    } finally {
+      db.close();
+    }
   });
 });
 

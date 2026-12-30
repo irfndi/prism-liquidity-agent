@@ -16,6 +16,13 @@
  * `DYN2`, and program `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`. This
  * recorder does not capture fee scheduler configuration or vault reserves.
  *
+ * Fee capture comes from the Meteora DAMM v2 Data API and is additive:
+ * `pools.fee_rate_ppm` records the published `pool_config.base_fee_pct`
+ * (dynamic fee state is not folded in) and `bars.fees_usd` records the
+ * measured trailing-1h `fees["1h"]` USD only when the observation lands
+ * within a bounded post-close window of the just-closed hourly bar. Both stay
+ * strictly NULL when the API omits or malforms them — never fabricated.
+ *
  * Usage: bun run ops/damm-recorder.ts [--once] [--db <path>] [--status]
  *   [--prune [--retention-days <n>]]
  * Default DB: PRISM_DAMM_RECORDER_DB or ./damm-recorder.db
@@ -27,7 +34,11 @@ import * as Schema from "effect/Schema";
 
 const GECKO_BASE = "https://api.geckoterminal.com/api/v2";
 const DEXSCREENER_BASE = "https://api.dexscreener.com/latest/dex/pairs/solana";
+const DAMM_V2_API_BASE = "https://damm-v2.datapi.meteora.ag";
 const DAMM_V2_DEX_ID = "meteora-damm-v2";
+const DAMM_V2_PROGRAM_ID = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
+const HOUR_MS = 3_600_000;
+const BAR_FEE_ALIGNMENT_TOLERANCE_MS = 15 * 60_000;
 const GECKO_MIN_INTERVAL_MS = 2_500;
 const GECKO_429_BACKOFF_BASE_MS = 15_000;
 const GECKO_429_BACKOFF_MAX_MS = 120_000;
@@ -38,6 +49,11 @@ const DEXSCREENER_429_BACKOFF_BASE_MS = 2_000;
 const DEXSCREENER_429_BACKOFF_MAX_MS = 30_000;
 const DEXSCREENER_429_BREAKER_THRESHOLD = 3;
 const DEXSCREENER_429_BREAKER_COOLDOWN_MS = 2 * 60_000;
+const DAMM_API_MIN_INTERVAL_MS = 1_000;
+const DAMM_API_429_BACKOFF_BASE_MS = 2_000;
+const DAMM_API_429_BACKOFF_MAX_MS = 30_000;
+const DAMM_API_429_BREAKER_THRESHOLD = 3;
+const DAMM_API_429_BREAKER_COOLDOWN_MS = 2 * 60_000;
 const MAX_DISCOVERY_PAGES = 3;
 const MAX_OHLCV_PAGES = 3;
 const MAX_TRACKED_POOLS = 120;
@@ -92,6 +108,18 @@ const DexPairSchema = Schema.Struct({
 const DexPairsPayloadSchema = Schema.Struct({
   pairs: Schema.optional(Schema.Array(DexPairSchema)),
 });
+const DammPoolConfigSchema = Schema.Struct({
+  base_fee_pct: Schema.optional(NumericInputSchema),
+});
+const DammPoolFeesSchema = Schema.Struct({
+  "1h": Schema.optional(NumericInputSchema),
+});
+const DammPoolObservationSchema = Schema.Struct({
+  address: Schema.optional(Schema.String),
+  programId: Schema.optional(Schema.String),
+  pool_config: Schema.optional(Schema.NullOr(DammPoolConfigSchema)),
+  fees: Schema.optional(Schema.NullOr(DammPoolFeesSchema)),
+});
 
 type GeckoPoolResource = Schema.Schema.Type<typeof GeckoPoolResourceSchema>;
 type OhlcvPayload = Schema.Schema.Type<typeof OhlcvPayloadSchema>;
@@ -120,6 +148,19 @@ export interface DexPairObservation {
   readonly address: string;
   readonly liquidityUsd: number | null;
   readonly priceUsd: number | null;
+}
+
+export interface DammPoolObservation {
+  readonly address: string;
+  readonly programId: string | null;
+  readonly feeRatePpm: number | null;
+  readonly fees1hUsd: number | null;
+  readonly observedAtMs: number;
+}
+
+export interface FeeObservationSummary {
+  readonly poolsWithFeeRate: number;
+  readonly barsWithMeasuredFees: number;
 }
 
 interface CliArgs {
@@ -309,6 +350,17 @@ const dexScreenerClient = createRateLimitedClient({
   breakerCooldownMs: DEXSCREENER_429_BREAKER_COOLDOWN_MS,
 });
 
+const dammApiClient = createRateLimitedClient({
+  name: "Meteora DAMM v2 API",
+  minIntervalMs: DAMM_API_MIN_INTERVAL_MS,
+  timeoutMs: 20_000,
+  maxAttempts: 2,
+  baseBackoffMs: DAMM_API_429_BACKOFF_BASE_MS,
+  maxBackoffMs: DAMM_API_429_BACKOFF_MAX_MS,
+  breakerThreshold: DAMM_API_429_BREAKER_THRESHOLD,
+  breakerCooldownMs: DAMM_API_429_BREAKER_COOLDOWN_MS,
+});
+
 function stringValue(value: string | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : null;
@@ -492,6 +544,57 @@ export function parseDexPairs<T>(raw: T): DexPairObservation[] {
   return [...byAddress.values()];
 }
 
+function validFeeRatePpm(baseFeePct: number | null): number | null {
+  if (baseFeePct === null || baseFeePct < 0 || baseFeePct > 100) return null;
+  return Math.round(baseFeePct * 10_000);
+}
+
+function validFees1hUsd(fees1hUsd: number | null): number | null {
+  return fees1hUsd !== null && Number.isFinite(fees1hUsd) && fees1hUsd >= 0 ? fees1hUsd : null;
+}
+
+/**
+ * Parse one Meteora DAMM v2 Data API pool payload into the fee observation
+ * the recorder persists. Absent or malformed fee fields stay null; nothing is
+ * derived from volume or heuristics.
+ */
+export function parseDammPoolObservation<T>(
+  raw: T,
+  observedAtMs: number,
+): DammPoolObservation | null {
+  let payload: Schema.Schema.Type<typeof DammPoolObservationSchema>;
+  try {
+    payload = Schema.decodeUnknownSync(DammPoolObservationSchema)(raw);
+  } catch {
+    return null;
+  }
+  const address = stringValue(payload.address);
+  if (address === null) return null;
+  const programId = stringValue(payload.programId);
+  if (programId !== null && programId !== DAMM_V2_PROGRAM_ID) return null;
+  return {
+    address,
+    programId,
+    feeRatePpm: validFeeRatePpm(numericValue(payload.pool_config?.base_fee_pct)),
+    fees1hUsd: validFees1hUsd(numericValue(payload.fees?.["1h"])),
+    observedAtMs,
+  };
+}
+
+/**
+ * Map an observation instant to the hourly bar that just closed, only when
+ * the observation lands within `BAR_FEE_ALIGNMENT_TOLERANCE_MS` of the hour
+ * boundary. Outside that window the trailing-1h reading straddles two bars,
+ * so no bar is credited (returns null).
+ */
+export function closedBarTimestampForFee(observedAtMs: number): number | null {
+  if (!Number.isFinite(observedAtMs) || observedAtMs <= 0) return null;
+  const hourStartMs = Math.floor(observedAtMs / HOUR_MS) * HOUR_MS;
+  if (observedAtMs - hourStartMs > BAR_FEE_ALIGNMENT_TOLERANCE_MS) return null;
+  const closedBarStartSec = hourStartMs / 1_000 - 3_600;
+  return closedBarStartSec > 0 ? closedBarStartSec : null;
+}
+
 /** Merge duplicate discoveries without erasing known metadata with nulls. */
 export function dedupeGeckoPools(pools: ReadonlyArray<DiscoveredPool>): DiscoveredPool[] {
   const byAddress = new Map<string, DiscoveredPool>();
@@ -528,7 +631,8 @@ export function initializeDatabase(db: Database): void {
       gecko_reserve_usd REAL,
       gecko_volume24h_usd REAL,
       dex_liquidity_usd REAL,
-      dex_price_usd REAL
+      dex_price_usd REAL,
+      fee_rate_ppm INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_damm_pools_created ON pools(created_at_ms DESC);
     CREATE INDEX IF NOT EXISTS idx_damm_pools_last_seen ON pools(last_seen_ms DESC);
@@ -540,10 +644,42 @@ export function initializeDatabase(db: Database): void {
       low REAL NOT NULL,
       close REAL NOT NULL,
       volume_usd REAL NOT NULL,
+      fees_usd REAL,
       PRIMARY KEY (pool, ts_sec)
     );
     CREATE INDEX IF NOT EXISTS idx_damm_bars_ts ON bars(ts_sec DESC);
   `);
+  migrateFeeColumns(db);
+}
+
+interface ColumnInfoRow {
+  readonly name: string;
+}
+
+function tableHasColumn(db: Database, table: "pools" | "bars", column: string): boolean {
+  const rows = db.query<ColumnInfoRow, []>(`PRAGMA table_info(${table})`).all();
+  return rows.some((row) => row.name === column);
+}
+
+function addColumnIfMissing(
+  db: Database,
+  table: "pools" | "bars",
+  column: string,
+  definition: string,
+): void {
+  if (tableHasColumn(db, table, column)) return;
+  try {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  } catch (error) {
+    if (tableHasColumn(db, table, column)) return;
+    throw error;
+  }
+}
+
+/** Additive migration for captures created before fee columns existed. */
+function migrateFeeColumns(db: Database): void {
+  addColumnIfMissing(db, "pools", "fee_rate_ppm", "INTEGER");
+  addColumnIfMissing(db, "bars", "fees_usd", "REAL");
 }
 
 /** Upsert de-duplicated discoveries, preserving each pool's first-seen time. */
@@ -598,6 +734,36 @@ function updateDexObservations(
     if (result.changes > 0) updated += 1;
   }
   return updated;
+}
+
+/**
+ * Persist DAMM v2 fee observations: `pools.fee_rate_ppm` takes the latest
+ * published base fee rate (absent observations never erase a recorded value),
+ * and `bars.fees_usd` takes the measured trailing-hour fee only for the bar
+ * that just closed inside the alignment window. Existing bar fees are kept.
+ */
+export function applyDammPoolObservations(
+  db: Database,
+  observations: ReadonlyArray<DammPoolObservation>,
+): FeeObservationSummary {
+  const updateFeeRate = db.query("UPDATE pools SET fee_rate_ppm = ? WHERE address = ?");
+  const updateBarFees = db.query(
+    "UPDATE bars SET fees_usd = ? WHERE pool = ? AND ts_sec = ? AND fees_usd IS NULL",
+  );
+  let poolsWithFeeRate = 0;
+  let barsWithMeasuredFees = 0;
+  for (const observation of observations) {
+    if (observation.feeRatePpm !== null) {
+      const result = updateFeeRate.run(observation.feeRatePpm, observation.address);
+      if (result.changes > 0) poolsWithFeeRate += 1;
+    }
+    if (observation.fees1hUsd === null) continue;
+    const barTsSec = closedBarTimestampForFee(observation.observedAtMs);
+    if (barTsSec === null) continue;
+    const result = updateBarFees.run(observation.fees1hUsd, observation.address, barTsSec);
+    if (result.changes > 0) barsWithMeasuredFees += 1;
+  }
+  return { poolsWithFeeRate, barsWithMeasuredFees };
 }
 
 function takeValue(argv: ReadonlyArray<string>, index: number, flag: string): string {
@@ -848,6 +1014,39 @@ async function fetchDexScreenerBatch(
   return parseDexPairs(await response.json());
 }
 
+async function fetchDammPoolObservation(address: string): Promise<DammPoolObservation | null> {
+  const url = `${DAMM_V2_API_BASE}/pools/${encodeURIComponent(address)}`;
+  const label = `DAMM v2 pool ${address}`;
+  try {
+    const response = await dammApiClient.get(url, label);
+    if (response === null) return null;
+    if (!response.ok) {
+      console.warn(`[damm-recorder] ${label}: HTTP ${response.status}`);
+      return null;
+    }
+    const observation = parseDammPoolObservation(await response.json(), Date.now());
+    if (observation === null || observation.address !== address) {
+      console.warn(`[damm-recorder] ${label}: unparseable pool payload`);
+      return null;
+    }
+    return observation;
+  } catch (error) {
+    console.warn(`[damm-recorder] ${label}: ${errorMessage(error)}`);
+    return null;
+  }
+}
+
+async function collectDammObservations(
+  pools: ReadonlyArray<PoolSweepRow>,
+): Promise<DammPoolObservation[]> {
+  const observations: DammPoolObservation[] = [];
+  for (const pool of pools) {
+    const observation = await fetchDammPoolObservation(pool.address);
+    if (observation !== null) observations.push(observation);
+  }
+  return observations;
+}
+
 async function recordDexScreener(
   db: Database,
   pools: ReadonlyArray<PoolSweepRow>,
@@ -914,15 +1113,20 @@ async function runSweep(db: Database, nowMs: number): Promise<void> {
   const discoveries = await discoverPools();
   const upserted = upsertDiscoveredPools(db, discoveries, nowMs);
   const pools = eligiblePools(db, nowMs);
+  // Observe DAMM v2 fees before the slower OHLCV loop so the trailing-1h
+  // reading lands inside the post-close alignment window of the last bar.
+  const feeObservations = await collectDammObservations(pools);
   const dexUpdated = await recordDexScreener(db, pools);
   let barsInserted = 0;
   for (const pool of pools) {
     barsInserted += await recordPoolBars(db, pool);
   }
+  const fees = applyDammPoolObservations(db, feeObservations);
   const totals = poolAndBarCounts(db);
   console.log(
     `[damm-recorder] sweep complete: discoveries=${upserted} ` +
       `tracked=${pools.length} dex_updated=${dexUpdated} bars_inserted=${barsInserted} ` +
+      `fee_rates=${fees.poolsWithFeeRate} bar_fees=${fees.barsWithMeasuredFees} ` +
       `total_pools=${totals.poolCount} total_bars=${totals.barCount}`,
   );
 }
