@@ -89,10 +89,6 @@ const STATUS_SQL: str = "SELECT
      FROM positions WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL),
   (SELECT MAX(timestamp) FROM audit),
   (SELECT action FROM audit ORDER BY timestamp DESC, rowid DESC LIMIT 1)"
-const MAX_CLOSED_SQL: str = "SELECT COALESCE(MAX(COALESCE(closed_at, paper_exited_at)), 0)
-FROM positions
-WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL"
-
 const SIDE_SQL: str = "SELECT
   printf('%!.17g', COUNT(*)),
   printf('%!.17g', COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 THEN 1 ELSE 0 END), 0)),
@@ -104,7 +100,11 @@ const SIDE_SQL: str = "SELECT
   printf('%!.17g', COUNT(DISTINCT pool_address))
 FROM positions
 WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
-  AND COALESCE(closed_at, paper_exited_at) >= ?"
+  AND COALESCE(closed_at, paper_exited_at) >= ?
+  AND (
+    (? = 1 AND (position_pubkey IS NULL OR position_id LIKE 'paper-%' OR paper_exited_at IS NOT NULL))
+    OR (? = 0 AND NOT (position_pubkey IS NULL OR position_id LIKE 'paper-%' OR paper_exited_at IS NOT NULL))
+  )"
 const POOL_SQL: str = "SELECT pool_address,
   printf('%!.17g', COUNT(*)),
   printf('%!.17g', COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 THEN 1 ELSE 0 END), 0)),
@@ -115,6 +115,10 @@ const POOL_SQL: str = "SELECT pool_address,
 FROM positions
 WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
   AND COALESCE(closed_at, paper_exited_at) >= ?
+  AND (
+    (? = 1 AND (position_pubkey IS NULL OR position_id LIKE 'paper-%' OR paper_exited_at IS NOT NULL))
+    OR (? = 0 AND NOT (position_pubkey IS NULL OR position_id LIKE 'paper-%' OR paper_exited_at IS NOT NULL))
+  )
 GROUP BY pool_address
 ORDER BY COUNT(*) DESC, pool_address ASC"
 fn parse_f64_text(text_opt: Option<str>) -> Option<f64> {
@@ -195,27 +199,15 @@ fn read_status(path: str) -> Option<StatusDoc> needs { std.sys.Fs } {
     })
 }
 
-fn read_max_closed(path: str) -> Option<i64> needs { std.sys.Fs } {
+fn read_side(path: str, cutoff: i64, role: i64) -> Option<SideStats> needs { std.sys.Fs } {
     let db = bsqlite.Database.open(path) ?? { return .None }
     defer bsqlite.Database.close(move db)
 
-    let rs = db.query(MAX_CLOSED_SQL) ?? { return .None }
-    if rs.rows.len() == 0 {
-        return .None
-    }
-    let row = rs.rows.get_view(0) ?? { return .None }
-    let c0 = row.vals.get_view(0) ?? { return .None }
-    match c0.as_i64() {
-        .Some(value) => .Some(value),
-        .None => .None,
-    }
-}
-
-fn read_side(path: str, cutoff: i64) -> Option<SideStats> needs { std.sys.Fs } {
-    let db = bsqlite.Database.open(path) ?? { return .None }
-    defer bsqlite.Database.close(move db)
-
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(cutoff)]
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(cutoff),
+        bsqlite.OwnedVal.Int(role),
+        bsqlite.OwnedVal.Int(role),
+    ]
     let rs = db.query_params(SIDE_SQL, params.view_of()) ?? { return .None }
     if rs.rows.len() == 0 {
         return .None
@@ -246,11 +238,15 @@ fn read_side(path: str, cutoff: i64) -> Option<SideStats> needs { std.sys.Fs } {
     })
 }
 
-fn read_pools(path: str, cutoff: i64) -> Option<Vec<PoolStats>> needs { std.sys.Fs } {
+fn read_pools(path: str, cutoff: i64, role: i64) -> Option<Vec<PoolStats>> needs { std.sys.Fs } {
     let db = bsqlite.Database.open(path) ?? { return .None }
     defer bsqlite.Database.close(move db)
 
-    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(cutoff)]
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(cutoff),
+        bsqlite.OwnedVal.Int(role),
+        bsqlite.OwnedVal.Int(role),
+    ]
     let rs = db.query_params(POOL_SQL, params.view_of()) ?? { return .None }
     let rows: Vec<PoolStats> = Vec.new()
     for i in 0..rs.rows.len() {
@@ -285,12 +281,10 @@ fn read_drift(
     window_days: u64,
     top: u64,
     now_opt: Option<i64>,
-) -> Option<PaperDriftDoc> needs { std.sys.Fs } {
-    let paper_max = read_max_closed(paper_path) ?? { return .None }
-    let live_max = read_max_closed(live_path) ?? { return .None }
+) -> Option<PaperDriftDoc> needs { std.sys.Fs, std.sys.Clock } {
     let reference = match now_opt {
         .Some(value) => value,
-        .None => if live_max > paper_max { live_max } else { paper_max },
+        .None => std.time.wall_ns() / 1_000_000,
     }
     let cutoff = if window_days == 0 {
         0
@@ -299,13 +293,17 @@ fn read_drift(
         reference - span
     }
 
-    let paper = read_side(paper_path, cutoff) ?? { return .None }
-    let live = read_side(live_path, cutoff) ?? { return .None }
-    let paper_pools = read_pools(paper_path, cutoff) ?? { return .None }
-    let live_pools = read_pools(live_path, cutoff) ?? { return .None }
+    let paper = read_side(paper_path, cutoff, 1) ?? { return .None }
+    let live = read_side(live_path, cutoff, 0) ?? { return .None }
+    let paper_pools = read_pools(paper_path, cutoff, 1) ?? { return .None }
+    let live_pools = read_pools(live_path, cutoff, 0) ?? { return .None }
 
     let matched: Vec<DriftPoolDelta> = Vec.new()
     let matched_count: f64 = 0.0
+    let matched_paper_closes: f64 = 0.0
+    let matched_paper_priced: f64 = 0.0
+    let matched_live_closes: f64 = 0.0
+    let matched_live_priced: f64 = 0.0
     let total_wr: f64 = 0.0
     let n_wr: f64 = 0.0
     let total_ar: f64 = 0.0
@@ -316,6 +314,10 @@ fn read_drift(
             let l = live_pools[j]
             if p.poolAddress == l.poolAddress {
                 matched_count += 1.0
+                matched_paper_closes += p.closes
+                matched_paper_priced += p.pricedCloses
+                matched_live_closes += l.closes
+                matched_live_priced += l.pricedCloses
                 let wr_delta = opt_diff(p.winRatePct, l.winRatePct)
                 let ar_delta = opt_diff(p.avgReturnPct, l.avgReturnPct)
                 if wr_delta is .Some(v) {
@@ -343,7 +345,11 @@ fn read_drift(
         }
     }
 
-    let enough = matched_count >= 5.0 && paper.pricedCloses >= 10.0 && live.pricedCloses >= 10.0
+    let enough = matched_count >= 5.0
+        && matched_paper_closes >= 10.0
+        && matched_live_closes >= 10.0
+        && matched_paper_priced >= 10.0
+        && matched_live_priced >= 10.0
     let mean_wr = if n_wr > 0.0 { total_wr / n_wr } else { 0.0 }
     let mean_ar = if n_ar > 0.0 { total_ar / n_ar } else { 0.0 }
     let verdict = if !enough {
@@ -380,7 +386,7 @@ fn ok_document(tool: str, document: str) -> mcp.Tool.Result {
     mcp.Tool.Result.text(out)
 }
 
-fn handle_call(allowed_dir: str, db_path: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs } {
+fn handle_call(allowed_dir: str, db_path: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock } {
     if call.name == "prism_status" {
         let doc = read_status(db_path) ?? { return error_result("prism_status: ledger unreadable") }
         return mcp.Tool.Result.text(std.json.encode(doc))
@@ -434,7 +440,7 @@ fn handle_call(allowed_dir: str, db_path: str, call: mcp.Tool.Call) -> mcp.Tool.
 
 fn serve_readonly(db_path: str) -> u8 needs { std.sys.Host } fails { mcp.Error, mcp.stdio.Error } {
     let paper_schema = mcp.Schema.parse(
-        r#"{"type":"object","properties":{"paperDbPath":{"type":"string","minLength":1,"maxLength":4096},"liveDbPath":{"type":"string","minLength":1,"maxLength":4096},"windowDays":{"type":"integer","minimum":0,"maximum":365},"top":{"type":"integer","minimum":1,"maximum":50},"nowMs":{"type":"integer","minimum":0}},"required":["paperDbPath"]}"#,
+        r#"{"type":"object","properties":{"paperDbPath":{"type":"string","minLength":1,"maxLength":4096},"liveDbPath":{"type":"string","minLength":1,"maxLength":4096},"windowDays":{"type":"integer","minimum":0,"maximum":365,"description":"Lookback window in days; 0 means all-time. Defaults to 7."},"top":{"type":"integer","minimum":1,"maximum":50,"description":"Maximum matched pools returned, ordered by paper close count. Defaults to 10."},"nowMs":{"type":"integer","minimum":0,"description":"Optional reference timestamp in epoch milliseconds; defaults to the current time."}},"required":["paperDbPath"]}"#,
     )?
     let tools: Vec<mcp.Tool> = Vec.new()
     tools.push(mcp.Tool.with_annotations(
@@ -472,7 +478,7 @@ fn serve_readonly(db_path: str) -> u8 needs { std.sys.Host } fails { mcp.Error, 
     tools.push(mcp.Tool.with_annotations(
         mcp.Tool.new(
             "prism_paper_drift",
-            "Read-only paper-vs-live drift summary over two SQLite ledgers (both opened reader-only via bsqlite): matched-pool deltas, bounded verdict and window. Both paths must live in the server ledger directory. Advisory only.",
+            "Read-only paper-vs-live drift summary over two SQLite ledgers (both opened reader-only via bsqlite): matched-pool deltas, bounded verdict and window ending at the current time unless nowMs is supplied. Both paths must live in the server ledger directory. Advisory only.",
             move paper_schema,
         ),
         mcp.Tool.Annotations { read_only_hint: .Some(true) },

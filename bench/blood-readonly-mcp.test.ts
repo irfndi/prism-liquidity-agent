@@ -9,6 +9,7 @@
  *
  * Oracle imports stay test-only; nothing in production selects this server.
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,6 +63,7 @@ interface PaperDriftCallArgs {
   readonly liveDbPath?: string;
   readonly windowDays?: number;
   readonly top?: number;
+  readonly nowMs?: number;
 }
 
 type ToolCallArguments = EmptyArgs | PaperDriftCallArgs;
@@ -229,9 +231,18 @@ function readRssBytes(pid: number | null): number | null {
     const kb = match?.[1];
     if (kb !== undefined) return Number(kb) * 1024;
   } catch {
-    // fall through
+    // fall through to ps
   }
-  return null;
+  try {
+    const out = execFileSync("ps", ["-o", "rss=", "-p", String(pid)], {
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+    const kb = Number(out);
+    return Number.isFinite(kb) && kb > 0 ? kb * 1024 : null;
+  } catch {
+    return null;
+  }
 }
 
 function percentile(values: ReadonlyArray<number>, fraction: number): number {
@@ -347,10 +358,11 @@ function checkStatusDocument(status: StatusDocument): void {
 function checkDriftDocument(drift: DriftDocument): void {
   expect(drift.verdict).toBe("insufficient_sample");
   expect(drift.windowDays).toBe(7);
-  expect(drift.matchedPoolCount).toBe(4);
-  expect(drift.paper?.closes).toBe(6);
-  expect(drift.paper?.pricedCloses).toBe(4);
-  expect(drift.live?.closes).toBe(6);
+  expect(drift.matchedPoolCount).toBe(0);
+  expect(drift.paper?.closes).toBe(1);
+  expect(drift.paper?.pricedCloses).toBe(1);
+  expect(drift.live?.closes).toBe(5);
+  expect(drift.live?.pricedCloses).toBe(3);
   expect(Array.isArray(drift.matchedPools)).toBe(true);
 }
 
@@ -406,6 +418,7 @@ describe.skipIf(BLOOD_BIN === null)("Blood read-only MCP stdio server", () => {
       const drift = await callTool<DriftDocument>(client, 7, "prism_paper_drift", {
         paperDbPath: dbPath,
         liveDbPath: dbPath,
+        nowMs: 1_700_000_600_000,
       });
       checkDriftDocument(drift);
 

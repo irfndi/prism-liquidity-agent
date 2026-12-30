@@ -4227,7 +4227,7 @@ Tools exposed (all annotated `readOnlyHint: true`, no approve/propose/write tool
   (matched-pool deltas + bounded verdict; advisory only, the TypeScript
   `prism_paper_drift` report remains authoritative).
 
-All write, proposal and approval tools stay in the TypeScript `prism mcp`.
+All write and proposal tools stay in the TypeScript `prism mcp`, and approval remains CLI-only.
 Nothing in the production or canary path selects this server; it is an opt-in
 bench-first prototype. `bench/blood-readonly-mcp.test.ts` pins protocol
 conformance (only the five read-only tools, oracle-identical audit/forensics/
