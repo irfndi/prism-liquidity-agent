@@ -347,7 +347,7 @@ pub fn ta_fib_support_state(
     current_micro: u64,
     percent_b_nonpositive: bool,
 ) -> TaSupportState {
-    if swing_high_micro <= swing_low_micro || swing_low_micro == 0 {
+    if swing_high_micro <= swing_low_micro {
         return TaSupportState {
             support_r_bps: 0,
             broken: false,
@@ -362,12 +362,14 @@ pub fn ta_fib_support_state(
     let broken = current_scaled < deepest
     let support_r: u64 = 0
     let support_num: u64 = 0
-    for i in 0..4 {
-        let r = TA_FIB_LEVELS[i]
-        let num = high_scaled - r * range
-        if support_r == 0 && num <= current_scaled {
-            support_r = r
-            support_num = num
+    if swing_low_micro > 0 {
+        for i in 0..4 {
+            let r = TA_FIB_LEVELS[i]
+            let num = high_scaled - r * range
+            if support_r == 0 && num <= current_scaled {
+                support_r = r
+                support_num = num
+            }
         }
     }
     let at_fib = support_r != 0 && 500_000 * current_micro <= 51 * support_num

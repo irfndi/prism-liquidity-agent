@@ -165,6 +165,37 @@ fn wide_less(left: Wide, right: Wide) -> bool {
     left.hi < right.hi || (left.hi == right.hi && left.lo < right.lo)
 }
 
+fn i64_abs_u64(value: i64) -> u64 {
+    if value >= 0 {
+        value.to_u64()
+    } else {
+        (0 - (value + 1)).to_u64() + 1
+    }
+}
+
+/// Exact signed `a * b > c * d` for `b, d > 0` without intermediate overflow.
+fn signed_product_gt(a: i64, b: u64, c: i64, d: u64) -> bool {
+    if a > 0 && c <= 0 {
+        return true
+    }
+    if a <= 0 && c > 0 {
+        return false
+    }
+    if a == 0 && c == 0 {
+        return false
+    }
+    if a == 0 {
+        return true
+    }
+    if c == 0 {
+        return false
+    }
+    if a > 0 {
+        return wide_less(mul_wide(c.to_u64(), b), mul_wide(a.to_u64(), d))
+    }
+    wide_less(mul_wide(i64_abs_u64(a), b), mul_wide(i64_abs_u64(c), d))
+}
+
 fn cohort_pf_gt(h: CohortSummary, l: CohortSummary) -> bool {
     let h_inf = h.gross_losses == 0 && h.gross_wins > 0
     let l_inf = l.gross_losses == 0 && l.gross_wins > 0
@@ -207,7 +238,7 @@ pub fn systemone_cohort_pair(high: [i64], low: [i64]) -> CohortFlags {
     let l = cohort_summary(low)
     let both = 0 < h.count && 0 < l.count
     let positive_net = 0 < h.count && 0 < h.net
-    let avg_lift = both && h.net * l.count.to_i64() > l.net * h.count.to_i64()
+    let avg_lift = both && signed_product_gt(h.net, l.count, l.net, h.count)
     let win_rate_nonneg = both && h.wins * l.count >= l.wins * h.count
     let pf_lift = both && cohort_pf_gt(h, l)
     CohortFlags {

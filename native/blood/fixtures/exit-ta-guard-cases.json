@@ -13946,7 +13946,7 @@
       "current_micro": 0,
       "percent_b_nonpositive": false,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -13957,7 +13957,7 @@
       "current_micro": 0,
       "percent_b_nonpositive": true,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -13981,7 +13981,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high1-cur1000000-pct0",
@@ -14003,7 +14003,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high1-cur10000000-pct0",
@@ -14025,7 +14025,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high1-cur12000000-pct0",
@@ -14047,7 +14047,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high1-cur15000000-pct0",
@@ -14069,7 +14069,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high1-cur24000000-pct0",
@@ -14091,7 +14091,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high1-cur30000000-pct0",
@@ -14113,7 +14113,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high2-cur0-pct0",
@@ -14122,7 +14122,7 @@
       "current_micro": 0,
       "percent_b_nonpositive": false,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14133,7 +14133,7 @@
       "current_micro": 0,
       "percent_b_nonpositive": true,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14157,7 +14157,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high2-cur1000000-pct0",
@@ -14179,7 +14179,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high2-cur10000000-pct0",
@@ -14201,7 +14201,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high2-cur12000000-pct0",
@@ -14223,7 +14223,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high2-cur15000000-pct0",
@@ -14245,7 +14245,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high2-cur24000000-pct0",
@@ -14267,7 +14267,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high2-cur30000000-pct0",
@@ -14289,7 +14289,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high20000000-cur0-pct0",
@@ -14298,7 +14298,7 @@
       "current_micro": 0,
       "percent_b_nonpositive": false,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14309,7 +14309,7 @@
       "current_micro": 0,
       "percent_b_nonpositive": true,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14320,7 +14320,7 @@
       "current_micro": 1,
       "percent_b_nonpositive": false,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14331,7 +14331,7 @@
       "current_micro": 1,
       "percent_b_nonpositive": true,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14342,7 +14342,7 @@
       "current_micro": 1000000,
       "percent_b_nonpositive": false,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14353,7 +14353,7 @@
       "current_micro": 1000000,
       "percent_b_nonpositive": true,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14377,7 +14377,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high20000000-cur12000000-pct0",
@@ -14399,7 +14399,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high20000000-cur15000000-pct0",
@@ -14421,7 +14421,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high20000000-cur24000000-pct0",
@@ -14443,7 +14443,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high20000000-cur30000000-pct0",
@@ -14465,7 +14465,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high25000000-cur0-pct0",
@@ -14474,7 +14474,7 @@
       "current_micro": 0,
       "percent_b_nonpositive": false,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14485,7 +14485,7 @@
       "current_micro": 0,
       "percent_b_nonpositive": true,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14496,7 +14496,7 @@
       "current_micro": 1,
       "percent_b_nonpositive": false,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14507,7 +14507,7 @@
       "current_micro": 1,
       "percent_b_nonpositive": true,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14518,7 +14518,7 @@
       "current_micro": 1000000,
       "percent_b_nonpositive": false,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14529,7 +14529,7 @@
       "current_micro": 1000000,
       "percent_b_nonpositive": true,
       "expected_support_r_bps": 0,
-      "expected_broken": false,
+      "expected_broken": true,
       "expected_at_fib": false,
       "expected_at_support": false
     },
@@ -14553,7 +14553,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high25000000-cur12000000-pct0",
@@ -14575,7 +14575,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high25000000-cur15000000-pct0",
@@ -14597,7 +14597,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high25000000-cur24000000-pct0",
@@ -14619,7 +14619,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low0-high25000000-cur30000000-pct0",
@@ -14641,7 +14641,7 @@
       "expected_support_r_bps": 0,
       "expected_broken": false,
       "expected_at_fib": false,
-      "expected_at_support": false
+      "expected_at_support": true
     },
     {
       "name": "low1-high1-cur0-pct0",

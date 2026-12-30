@@ -98,11 +98,11 @@ function fibSupportRow(
   const high = highMicro / MICRO;
   const low = lowMicro / MICRO;
   const current = currentMicro / MICRO;
-  const valid = high > low && low > 0 && Number.isFinite(high) && Number.isFinite(low);
-  const support = valid ? fibonacciSupportPrice(high, low, current) : null;
+  const valid = high > low && Number.isFinite(high) && Number.isFinite(low);
+  const support = fibonacciSupportPrice(high, low, current);
   const deepest = high - (high - low) * 0.786;
   const broken = valid && current < deepest;
-  const atFib = valid && support !== null && current >= support && current / support - 1 <= 0.02;
+  const atFib = support !== null && current >= support && current / support - 1 <= 0.02;
   const atSupport = valid && !broken && (atFib || percentBNonpositive);
   const supportBps =
     support === null

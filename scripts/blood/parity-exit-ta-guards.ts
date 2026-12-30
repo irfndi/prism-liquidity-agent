@@ -4,6 +4,7 @@
 // `scripts/blood/gen-exit-ta-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { replayIsPositionLossCapBreached as isPositionLossCapBreached } from "../../engine/position-loss-cap-replay.js";
 import { oracleIsDustExit as isDustExit } from "./oracle-exit-ta-guards.js";
@@ -830,109 +831,34 @@ function checkTaTailSections(f: ExitTaGuardFixture, stale: Diff[]): void {
 
 // oxlint-disable-next-line complexity -- fixture staleness across five indicator sections.
 function checkTaIndicatorSections(f: ExitTaGuardFixture, stale: Diff[]): void {
-  const fib = new Map(buildTaFibSupport().map((r) => [r.name, r]));
-  for (const c of f.ta_fib_support) {
-    const want = fib.get(c.name);
-    if (want === undefined) {
-      stale.push(`${c.name}: not produced by TS builder`);
-      continue;
+  const sections: ReadonlyArray<readonly [string, ReadonlyArray<{ name: string }>]> = [
+    ["ta_fib_support", f.ta_fib_support],
+    ["ta_ath_bidask", f.ta_ath_bidask],
+    ["ta_exhaustion_policy", f.ta_exhaustion_policy],
+    ["ta_entry_dip", f.ta_entry_dip],
+    ["ta_profit_lock", f.ta_profit_lock],
+  ];
+  const builders: ReadonlyArray<readonly [string, () => ReadonlyArray<{ name: string }>]> = [
+    ["ta_fib_support", buildTaFibSupport],
+    ["ta_ath_bidask", buildTaAthBidask],
+    ["ta_exhaustion_policy", buildTaExhaustionPolicy],
+    ["ta_entry_dip", buildTaEntryDip],
+    ["ta_profit_lock", buildTaProfitLock],
+  ];
+  for (const [section, rows] of sections) {
+    const builder = builders.find(([name]) => name === section)?.[1];
+    if (builder === undefined) continue;
+    const wants = new Map(builder().map((row) => [row.name, row]));
+    for (const row of rows) {
+      const want = wants.get(row.name);
+      if (want === undefined) {
+        stale.push(`${row.name}: not produced by TS builder`);
+        continue;
+      }
+      if (!isDeepStrictEqual(JSON.parse(JSON.stringify(want)), JSON.parse(JSON.stringify(row)))) {
+        stale.push(`${row.name}: ${section} fixture row differs from TS builder`);
+      }
     }
-    pushNumberField(
-      stale,
-      `${c.name}.expected_support_r_bps`,
-      want.expected_support_r_bps,
-      c.expected_support_r_bps,
-    );
-    pushBoolField(stale, `${c.name}.expected_broken`, want.expected_broken, c.expected_broken);
-    pushBoolField(stale, `${c.name}.expected_at_fib`, want.expected_at_fib, c.expected_at_fib);
-    pushBoolField(
-      stale,
-      `${c.name}.expected_at_support`,
-      want.expected_at_support,
-      c.expected_at_support,
-    );
-  }
-  const ath = new Map(buildTaAthBidask().map((r) => [r.name, r]));
-  for (const c of f.ta_ath_bidask) {
-    const want = ath.get(c.name);
-    if (want === undefined) {
-      stale.push(`${c.name}: not produced by TS builder`);
-      continue;
-    }
-    pushBoolField(
-      stale,
-      `${c.name}.expected_proximity`,
-      want.expected_proximity,
-      c.expected_proximity,
-    );
-  }
-  const policy = new Map(buildTaExhaustionPolicy().map((r) => [r.name, r]));
-  for (const c of f.ta_exhaustion_policy) {
-    const want = policy.get(c.name);
-    if (want === undefined) {
-      stale.push(`${c.name}: not produced by TS builder`);
-      continue;
-    }
-    pushBoolField(stale, `${c.name}.expected_enabled`, want.expected_enabled, c.expected_enabled);
-    pushNumberField(
-      stale,
-      `${c.name}.expected_rsi_threshold`,
-      want.expected_rsi_threshold,
-      c.expected_rsi_threshold,
-    );
-    pushNumberField(
-      stale,
-      `${c.name}.expected_min_hold_ms`,
-      want.expected_min_hold_ms,
-      c.expected_min_hold_ms,
-    );
-    pushNumberField(
-      stale,
-      `${c.name}.expected_min_net_cents`,
-      want.expected_min_net_cents,
-      c.expected_min_net_cents,
-    );
-    pushNumberField(
-      stale,
-      `${c.name}.expected_min_net_bps`,
-      want.expected_min_net_bps,
-      c.expected_min_net_bps,
-    );
-  }
-  const dip = new Map(buildTaEntryDip().map((r) => [r.name, r]));
-  for (const c of f.ta_entry_dip) {
-    const want = dip.get(c.name);
-    if (want === undefined) {
-      stale.push(`${c.name}: not produced by TS builder`);
-      continue;
-    }
-    pushNumberField(
-      stale,
-      `${c.name}.expected_kind_code`,
-      want.expected_kind_code,
-      c.expected_kind_code,
-    );
-    pushNumberField(
-      stale,
-      `${c.name}.expected_dip_offset_bins`,
-      want.expected_dip_offset_bins,
-      c.expected_dip_offset_bins,
-    );
-    pushBoolField(
-      stale,
-      `${c.name}.expected_single_sided_y`,
-      want.expected_single_sided_y,
-      c.expected_single_sided_y,
-    );
-  }
-  const lock = new Map(buildTaProfitLock().map((r) => [r.name, r]));
-  for (const c of f.ta_profit_lock) {
-    const want = lock.get(c.name);
-    if (want === undefined) {
-      stale.push(`${c.name}: not produced by TS builder`);
-      continue;
-    }
-    pushBoolField(stale, `${c.name}.expected_lock`, want.expected_lock, c.expected_lock);
   }
 }
 

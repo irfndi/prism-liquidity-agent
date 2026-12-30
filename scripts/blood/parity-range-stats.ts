@@ -5,6 +5,12 @@
 // `scripts/blood/gen-range-stats-fixtures.ts`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
+import {
+  advancePositionRangeStats,
+  resolveRealizedTimeInRangeMinTrackedMs,
+  timeInRangeFractionFromStats,
+  type PositionRangeStats,
+} from "../../engine/range-stats.js";
 
 const u = z.number().int().nonnegative();
 
@@ -112,9 +118,55 @@ function compareRows(f: RangeStatsFixture, rows: ReadonlyArray<RangeStatsRow>): 
 const rangeStats = {
   id: "range-stats",
   fixture: "fixtures/range-stats-cases.json",
+  // oxlint-disable-next-line complexity -- fixture staleness checks over three range-stats sections.
   checkFixture(text: string): Diff[] {
     const parsed = rangeStatsFixture.safeParse(JSON.parse(text));
-    return parsed.success ? [] : [`range-stats fixture malformed: ${parsed.error.message}`];
+    if (!parsed.success) return [`range-stats fixture malformed: ${parsed.error.message}`];
+    const stale: Diff[] = [];
+    for (const c of parsed.data.min_tracked) {
+      const want = resolveRealizedTimeInRangeMinTrackedMs({
+        scanIntervalMs: c.scan_valid ? c.scan_interval_ms : undefined,
+        defaultFloorMs: c.default_valid ? c.default_floor_ms : undefined,
+        overrideMs: c.override_valid ? c.override_ms : undefined,
+      });
+      if (want !== c.expected_ms) {
+        stale.push(`${c.name}.expected_ms: ts ${want} fixture ${c.expected_ms}`);
+      }
+    }
+    for (const c of parsed.data.advance) {
+      const prev: PositionRangeStats | null = c.has_previous
+        ? {
+            inRangeMs: c.prev_in_range_ms,
+            trackedRangeMs: c.prev_tracked_ms,
+            lastObservedAtMs: c.prev_last_observed_at_ms,
+          }
+        : null;
+      const next = advancePositionRangeStats(prev, {
+        nowMs: c.now_valid ? c.now_ms : Number.NaN,
+        inRange: c.in_range,
+      });
+      if (
+        next.inRangeMs !== c.expected_in_range_ms ||
+        next.trackedRangeMs !== c.expected_tracked_ms ||
+        next.lastObservedAtMs !== c.expected_last_observed_at_ms
+      ) {
+        stale.push(`${c.name}: advance expectations differ from TS oracle`);
+      }
+    }
+    for (const c of parsed.data.trusted) {
+      const stats: PositionRangeStats | null = c.has_stats
+        ? {
+            inRangeMs: c.in_range_valid ? 0 : -1,
+            trackedRangeMs: c.tracked_ms,
+            lastObservedAtMs: c.tracked_ms,
+          }
+        : null;
+      const trusted = timeInRangeFractionFromStats(stats, c.min_tracked_ms) !== null;
+      if (trusted !== c.expected_trusted) {
+        stale.push(`${c.name}.expected_trusted: ts ${trusted} fixture ${c.expected_trusted}`);
+      }
+    }
+    return stale;
   },
   compare(text: string, output: string): Diff[] {
     const parsed = rangeStatsFixture.safeParse(JSON.parse(text));

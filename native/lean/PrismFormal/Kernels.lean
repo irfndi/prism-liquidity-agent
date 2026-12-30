@@ -3543,15 +3543,14 @@ def ta_fib_support_bps (high low current : Nat) : Nat :=
   else 0
 
 def ta_fib_broken (high low current : Nat) : Bool :=
-  decide (high > low) && decide (low ≠ 0) &&
-    decide (10000 * current < ta_fib_level_num high low 7860)
+  decide (high > low) && decide (10000 * current < ta_fib_level_num high low 7860)
 
 def ta_fib_at_fib (high low current : Nat) : Bool :=
   let r := ta_fib_support_bps high low current
   decide (r ≠ 0) && decide (500000 * current ≤ 51 * ta_fib_level_num high low r)
 
 def ta_fib_at_support (high low current : Nat) (pct : Bool) : Bool :=
-  decide (high > low) && decide (low ≠ 0) && !ta_fib_broken high low current &&
+  decide (high > low) && !ta_fib_broken high low current &&
     (ta_fib_at_fib high low current || pct)
 
 def ta_ath_bidask_proximity (current ath : Nat) (known : Bool) : Bool :=

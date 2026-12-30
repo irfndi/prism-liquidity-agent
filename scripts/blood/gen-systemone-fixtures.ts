@@ -306,6 +306,9 @@ const spike = [
   });
 }
 
+const largeCohortHigh = Array.from({ length: 50_000 }, () => 4000);
+const largeCohortLow = Array.from({ length: 50_000 }, () => 0);
+
 const cohortInputs: ReadonlyArray<{
   readonly name: string;
   readonly high: ReadonlyArray<number>;
@@ -323,6 +326,7 @@ const cohortInputs: ReadonlyArray<{
   { name: "winrate-negative", high: [1, -1, -1], low: [-1, -1, 3] },
   { name: "low-profit-factor-worse", high: [1, -1], low: [2, -0.5] },
   { name: "profit-factor-wide-product", high: [4000, -1000], low: [2000, -3000] },
+  { name: "large-cohort-avg-lift-overflow", high: largeCohortHigh, low: largeCohortLow },
 ];
 const cohort = cohortInputs.map((c) => {
   const flags = evaluateSystemOneExpectancyLift(c.high, c.low);
