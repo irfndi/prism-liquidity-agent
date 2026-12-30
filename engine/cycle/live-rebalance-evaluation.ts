@@ -84,6 +84,17 @@ import {
   makerUnwindFactsForPosition,
   makerUnwindTracker,
 } from "./live-maker-unwind-wiring.js";
+import {
+  bidaskFlipHalfWidth,
+  bonusStageForPosition,
+  bonusStageHoldDecision,
+  chaseRunnerEligible,
+  isStaleRead,
+  paperNeverInRangeSinceEntry,
+  phase2RebalanceDue,
+  runnerRelistEligible,
+  volatilityExitEligible,
+} from "./pool-frame-helpers.js";
 
 /** Normalized volatility labels for the [vol-gate] audit/log rows. */
 async function volatilityExitLabels(
@@ -166,31 +177,23 @@ type RebalanceEvaluationHelpers = Pick<
   LivePoolFrame,
   | "evaluateRunnerNetBleed"
   | "volatilitySignalVerified"
-  | "volatilityExitEligible"
   | "volatilityExitDecision"
   | "decidePhase2Exit"
   | "runPhase2Rebalance"
   | "decidePhase2Hold"
-  | "paperNeverInRangeSinceEntry"
   | "paperInRangeObservedFromSnapshots"
   | "paperSolBidFilled"
   | "proveLiveUnfilledForChase"
-  | "chaseRunnerEligible"
   | "researchChaseBlockedByFill"
   | "maybeChaseUpRunner"
-  | "runnerRelistEligible"
   | "maybeRelistRunner"
   | "maybeRedistributePosition"
-  | "phase2RebalanceDue"
   | "maybeRunnerReposition"
   | "maybeRunnerRepositionUnlessStale"
-  | "bidaskFlipHalfWidth"
   | "buildBidaskFlipFacts"
   | "bidaskFlipDecision"
   | "maybeBidaskFlip"
   | "maybeRunnerRepositionOrFlip"
-  | "bonusStageForPosition"
-  | "bonusStageHoldDecision"
   | "maybePhase2GenericRebalance"
   | "decidePhase2Position"
   | "runPhase2Evaluation"
@@ -340,7 +343,7 @@ export function createRebalanceEvaluationHelpers(
   }
   /** Net-bleed + volatility EXIT gates for Phase 2 (runners exempt from vol). */
   function volatilitySignalVerified(pos: PositionRecord): boolean {
-    if (frame.isStaleRead(pos)) return false;
+    if (isStaleRead(frame, pos)) return false;
     const now = Date.now();
     const maxAgeMs = Math.max(5 * 60_000, (rt.config.scanIntervalMs ?? 600_000) * 2);
     if (Number.isFinite(frame.pool.timestamp) && Math.abs(now - frame.pool.timestamp) > maxAgeMs) {
@@ -352,19 +355,6 @@ export function createRebalanceEvaluationHelpers(
     if (lastPushAt === undefined || Math.abs(now - lastPushAt) > maxAgeMs) return false;
     return true;
   }
-  function volatilityExitEligible(
-    isRunnerPosition: boolean,
-    highVol: boolean,
-    driftPct: number,
-    timeSinceRebal: number,
-    oorGraceExpired: boolean,
-  ): boolean {
-    if (isRunnerPosition || !highVol || !(driftPct > 0.6)) return false;
-    // Deliberately the STATIC dwell, not the derived one: this is a
-    // capital-protection EXIT, and a measured break-even hold (which grows
-    // without bound on a cold pool) must never be able to postpone it.
-    return timeSinceRebal >= rt.config.minRebalanceIntervalMs || oorGraceExpired;
-  }
   function volatilityExitDecision(
     pos: PositionRecord,
     isRunnerPosition: boolean,
@@ -374,7 +364,8 @@ export function createRebalanceEvaluationHelpers(
     oorGraceExpired: boolean,
   ): Effect.Effect<AgentDecision | null, never> {
     if (
-      !frame.volatilityExitEligible(
+      !volatilityExitEligible(
+        rt,
         isRunnerPosition,
         highVol,
         driftPct,
@@ -387,7 +378,7 @@ export function createRebalanceEvaluationHelpers(
     return Effect.gen(function* () {
       if (rt.config.exitLossCapOrderGuardEnabled === true) {
         const markUsable =
-          !frame.isStaleRead(pos) && (frame.poolStateFresh || pos.valueMarkKnown === true);
+          !isStaleRead(frame, pos) && (frame.poolStateFresh || pos.valueMarkKnown === true);
         const lossInput = {
           depositedUsd: pos.depositedUsd,
           currentValueUsd: pos.currentValueUsd,
@@ -413,7 +404,7 @@ export function createRebalanceEvaluationHelpers(
           {
             pool: frame.poolAddress,
             position: pos.positionId,
-            stalePositionRead: frame.isStaleRead(pos),
+            stalePositionRead: isStaleRead(frame, pos),
             binReservesKnown: frame.cycleBinArray.reservesKnown !== false,
             binCount: frame.cycleBinArray.bins.length,
             poolStateAgeMs: Number.isFinite(frame.pool.timestamp)
@@ -867,7 +858,7 @@ export function createRebalanceEvaluationHelpers(
   ): AgentDecision | null {
     // Stale-read HOLD: the mark is blind, so the only honest decision is
     // a tagged HOLD (mark gates suppressed upstream, adds blocked).
-    if (decision === null && frame.isStaleRead(pos)) {
+    if (decision === null && isStaleRead(frame, pos)) {
       return {
         action: "HOLD",
         poolAddress: frame.poolAddress,
@@ -920,12 +911,6 @@ export function createRebalanceEvaluationHelpers(
    * merely fails chase closed. Relist fill evidence is positive-only
    * (see `paperInRangeObservedFromSnapshots`).
    */
-  function paperNeverInRangeSinceEntry(pos: PositionRecord): boolean {
-    if (pos.outOfRangeSince === null) return false;
-    const sinceEntryMs = pos.outOfRangeSince - pos.timestamp;
-    const windowMs = 2 * Math.max(1, rt.config.scanIntervalMs);
-    return sinceEntryMs >= 0 && sinceEntryMs <= windowMs;
-  }
   /**
    * POSITIVE paper in-range evidence for the relist fork: a pool snapshot
    * since entry with the active bin inside the position's range. The
@@ -1063,15 +1048,6 @@ export function createRebalanceEvaluationHelpers(
       };
     });
   }
-  /** Chase eligibility: flag on, launch runner, and (paper) never a
-   *  live-tracked row — paper repositioning must not reshape one. */
-  function chaseRunnerEligible(pos: PositionRecord): boolean {
-    return (
-      rt.config.runnerChaseUpEnabled === true &&
-      isLaunchRunnerPosition(pos) &&
-      !(rt.config.paperTrading && pos.positionPubKey !== null)
-    );
-  }
   function researchChaseBlockedByFill(pos: PositionRecord): Effect.Effect<boolean, never> {
     // A gap-down fill that recovered above the band proves filled via the
     // persisted marker; never re-anchor/chase a filled research bid.
@@ -1079,7 +1055,7 @@ export function createRebalanceEvaluationHelpers(
   }
   function maybeChaseUpRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
     return Effect.gen(function* () {
-      if (!frame.chaseRunnerEligible(pos)) return null;
+      if (!chaseRunnerEligible(rt, pos)) return null;
       if (yield* frame.researchChaseBlockedByFill(pos)) return null;
       const band = resolveRunnerBandGeometry(
         rt.config,
@@ -1104,7 +1080,7 @@ export function createRebalanceEvaluationHelpers(
         activeBinId: frame.pool.activeBinId,
         upperBinId: pos.upperBinId,
         paperTrading: rt.config.paperTrading,
-        paperNeverInRange: frame.paperNeverInRangeSinceEntry(pos),
+        paperNeverInRange: paperNeverInRangeSinceEntry(rt, pos),
         liveAmountXAtomic: proof.amountXAtomic,
         liveAmountYAtomic: proof.amountYAtomic,
       });
@@ -1131,17 +1107,9 @@ export function createRebalanceEvaluationHelpers(
    * token above market as a REBALANCE of the tracked row. Dump verdicts
    * fall through: the launch/generic exits own the dump.
    */
-  function runnerRelistEligible(pos: PositionRecord): boolean {
-    return (
-      rt.config.runnerRelistAboveEnabled === true &&
-      isLaunchRunnerPosition(pos) &&
-      // Paper repositioning must never reshape a live-tracked row.
-      !(rt.config.paperTrading && pos.positionPubKey !== null)
-    );
-  }
   function maybeRelistRunner(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
     return Effect.gen(function* () {
-      if (!frame.runnerRelistEligible(pos)) return null;
+      if (!runnerRelistEligible(rt, pos)) return null;
       const relistBand = resolveRunnerBandGeometry(
         rt.config,
         frame.pool.binStep,
@@ -1221,22 +1189,6 @@ export function createRebalanceEvaluationHelpers(
       maxSwapSlippageBps: rt.config.maxSwapSlippageBps ?? 50,
     });
   }
-  /** Generic Phase-2 rebalance gate (runner positions excluded — their
-   *  chase/relist/scale-in lanes own them). */
-  function phase2RebalanceDue(args: {
-    readonly isRunnerPosition: boolean;
-    readonly driftPct: number;
-    readonly oorGraceExpired: boolean;
-    readonly intervalSatisfied: boolean;
-    readonly floorSatisfied: boolean;
-  }): boolean {
-    return (
-      !args.isRunnerPosition &&
-      (args.driftPct > 0.6 || args.oorGraceExpired) &&
-      args.intervalSatisfied &&
-      args.floorSatisfied
-    );
-  }
   /** Chase (unfilled) then relist (filled) — mutually exclusive by proof. */
   function maybeRunnerReposition(
     pos: PositionRecord,
@@ -1254,18 +1206,9 @@ export function createRebalanceEvaluationHelpers(
     pos: PositionRecord,
     isRunnerPosition: boolean,
   ): Effect.Effect<AgentDecision | null, never> {
-    return frame.isStaleRead(pos)
+    return isStaleRead(frame, pos)
       ? Effect.succeed(null)
       : frame.maybeRunnerReposition(pos, isRunnerPosition);
-  }
-  function bidaskFlipHalfWidth(): number {
-    const maxHalf = Math.max(
-      1,
-      Math.floor(numberOrDefault(rt.config.maxRebalanceRangeBins, 200) / 2),
-    );
-    const configuredHalf = numberOrDefault(rt.config.bidaskFlipHalfWidthBins, 0);
-    if (configuredHalf > 0) return Math.min(Math.floor(configuredHalf), maxHalf);
-    return Math.min(Math.floor(frame.rangeHalfWidth), maxHalf);
   }
   function buildBidaskFlipFacts(
     pos: PositionRecord,
@@ -1278,7 +1221,7 @@ export function createRebalanceEvaluationHelpers(
       launchRunner: booleanOrNull(pos.launchRunner),
       paperTrading: rt.config.paperTrading,
       positionPubKey: pos.positionPubKey,
-      staleRead: frame.isStaleRead(pos),
+      staleRead: isStaleRead(frame, pos),
       activeBinId: frame.pool.activeBinId,
       lowerBinId: pos.lowerBinId,
       upperBinId: pos.upperBinId,
@@ -1293,7 +1236,10 @@ export function createRebalanceEvaluationHelpers(
       known24hPriceChangePct: numberOrNull(frame.known24hPriceChangePct),
       maxDrawdown24hPct: numberOrDefault(rt.config.bidaskFlipMaxDrawdown24hPct, 0.25),
       bonusStageActive: bonusStageIsActive(bonusStage),
-      halfWidthBins: frame.bidaskFlipHalfWidth(),
+      halfWidthBins: bidaskFlipHalfWidth({
+        config: rt.config,
+        rangeHalfWidth: frame.rangeHalfWidth,
+      }),
       gapBins: numberOrDefault(rt.config.bidaskFlipGapBins, 1),
     };
   }
@@ -1342,23 +1288,6 @@ export function createRebalanceEvaluationHelpers(
       return yield* frame.maybeBidaskFlip(pos, bonusStage);
     });
   }
-  function bonusStageForPosition(positionId: string): BonusStageVerdict | null {
-    const stage = frame.bonusStageByPosition.get(positionId);
-    return stage === undefined ? null : stage;
-  }
-  function bonusStageHoldDecision(
-    pos: PositionRecord,
-    bonusStage: BonusStageVerdict | null,
-  ): AgentDecision | null {
-    if (!bonusStageIsActive(bonusStage) || bonusStage === null) return null;
-    return {
-      action: "HOLD",
-      poolAddress: frame.poolAddress,
-      positionId: pos.positionId,
-      confidence: 0.5,
-      reasoning: bonusStage.reason,
-    };
-  }
   function maybePhase2GenericRebalance(
     pos: PositionRecord,
     isRunnerPosition: boolean,
@@ -1386,8 +1315,8 @@ export function createRebalanceEvaluationHelpers(
         numberOrDefault(rt.config.rebalanceGraceFloorMs, 3_600_000),
       );
       if (
-        !frame.isStaleRead(pos) &&
-        frame.phase2RebalanceDue({
+        !isStaleRead(frame, pos) &&
+        phase2RebalanceDue({
           isRunnerPosition,
           driftPct,
           oorGraceExpired,
@@ -1411,7 +1340,7 @@ export function createRebalanceEvaluationHelpers(
     pos: PositionRecord,
   ): Effect.Effect<AgentDecision | null, never> {
     if (rt.config.makerUnwindEnabled !== true) return Effect.succeed(null);
-    if (frame.isStaleRead(pos) || !frame.poolStateFresh) return Effect.succeed(null);
+    if (isStaleRead(frame, pos) || !frame.poolStateFresh) return Effect.succeed(null);
     return Effect.gen(function* () {
       const nowMs = Date.now();
       const facts = makerUnwindFactsForPosition(rt, frame, pos, nowMs);
@@ -1462,14 +1391,14 @@ export function createRebalanceEvaluationHelpers(
       (rt.makerUnwindStartedAtMs?.has(pos.positionId) ?? false);
     /** Net-bleed verdict, suppressed on a blind mark (vol exit still fires). */
     function runnerBleedUnlessStale(): Effect.Effect<RunnerNetBleed, never> {
-      return frame.isStaleRead(pos)
+      return isStaleRead(frame, pos)
         ? Effect.succeed({ bleed: false, reason: "" })
         : frame.evaluateRunnerNetBleed(pos, positionHalfWidth);
     }
 
-    const bonusStage = frame.bonusStageForPosition(pos.positionId);
+    const bonusStage = bonusStageForPosition(frame, pos.positionId);
     return Effect.gen(function* () {
-      const bonusHold = frame.bonusStageHoldDecision(pos, bonusStage);
+      const bonusHold = bonusStageHoldDecision(frame, pos, bonusStage);
       if (bonusHold !== null) return bonusHold;
       // Net-bleed sizes off the mark — suppressed on a blind mark; the
       // volatility exit below prices pool drift only and still fires.
@@ -1561,31 +1490,23 @@ export function createRebalanceEvaluationHelpers(
   return {
     evaluateRunnerNetBleed,
     volatilitySignalVerified,
-    volatilityExitEligible,
     volatilityExitDecision,
     decidePhase2Exit,
     runPhase2Rebalance,
     decidePhase2Hold,
-    paperNeverInRangeSinceEntry,
     paperInRangeObservedFromSnapshots,
     paperSolBidFilled,
     proveLiveUnfilledForChase,
-    chaseRunnerEligible,
     researchChaseBlockedByFill,
     maybeChaseUpRunner,
-    runnerRelistEligible,
     maybeRelistRunner,
     maybeRedistributePosition,
-    phase2RebalanceDue,
     maybeRunnerReposition,
     maybeRunnerRepositionUnlessStale,
-    bidaskFlipHalfWidth,
     buildBidaskFlipFacts,
     bidaskFlipDecision,
     maybeBidaskFlip,
     maybeRunnerRepositionOrFlip,
-    bonusStageForPosition,
-    bonusStageHoldDecision,
     maybePhase2GenericRebalance,
     decidePhase2Position,
     runPhase2Evaluation,

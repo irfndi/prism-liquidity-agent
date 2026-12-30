@@ -21,6 +21,11 @@ import { createPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.
 import { createPostCycleHelpers } from "../engine/cycle/post-cycle-maintenance.js";
 import { createScanUniverseHelpers } from "../engine/cycle/scan-universe.js";
 import { createStartupHelpers } from "../engine/cycle/startup-and-hydration.js";
+import {
+  bidaskFlipHalfWidth,
+  isStaleRead,
+  parsePositiveMetaNumber,
+} from "../engine/cycle/pool-frame-helpers.js";
 import { entryFloorUsd } from "../engine/cycle/runtime-capital.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
@@ -73,31 +78,23 @@ const EXIT_KEYS = [
 const REBALANCE_KEYS = [
   "evaluateRunnerNetBleed",
   "volatilitySignalVerified",
-  "volatilityExitEligible",
   "volatilityExitDecision",
   "decidePhase2Exit",
   "runPhase2Rebalance",
   "decidePhase2Hold",
-  "paperNeverInRangeSinceEntry",
   "paperInRangeObservedFromSnapshots",
   "paperSolBidFilled",
   "proveLiveUnfilledForChase",
-  "chaseRunnerEligible",
   "researchChaseBlockedByFill",
   "maybeChaseUpRunner",
-  "runnerRelistEligible",
   "maybeRelistRunner",
   "maybeRedistributePosition",
-  "phase2RebalanceDue",
   "maybeRunnerReposition",
   "maybeRunnerRepositionUnlessStale",
-  "bidaskFlipHalfWidth",
   "buildBidaskFlipFacts",
   "bidaskFlipDecision",
   "maybeBidaskFlip",
   "maybeRunnerRepositionOrFlip",
-  "bonusStageForPosition",
-  "bonusStageHoldDecision",
   "maybePhase2GenericRebalance",
   "decidePhase2Position",
   "runPhase2Evaluation",
@@ -105,32 +102,21 @@ const REBALANCE_KEYS = [
 ] as const;
 
 const POOL_SIGNALS_KEYS = [
-  "isStaleRead",
-  "poolHasStaleRead",
   "isManagedPoolForEnter",
   "resolveExitCooldown",
   "loadPoolPriceOhlcv",
   "loadTaSignal",
-  "barsOfSignal",
-  "ascendingBars",
-  "timeframeFromBars",
-  "buildBonusStageTimeframes",
-  "resolveIntradayTimeframes",
   "loadIntradaySignals",
   "assembleBonusStageSupport",
   "loadBonusStageSupport",
   "loadSupportRangeTaContext",
   "resolveSupportRangePlanForPool",
   "resolveSupportRangeLifecycleExitForPosition",
-  "parsePositiveMetaNumber",
-  "bonusStageLevelKey",
   "clearBonusStageMetadata",
   "clearBonusStageIfStored",
   "updateBonusStageMetadata",
   "computeBonusStageVerdictForPosition",
   "resolveBonusStageForPosition",
-  "resolveExitFeeDensity",
-  "existingOorExitCount",
   "maybeArmTpRearm",
 ] as const;
 
@@ -361,32 +347,26 @@ describe("cycle helper factories (#889 slice 4)", () => {
   });
 
   it("Object.assign attaches the exit helpers and computeIlDominance skips a blind mark", () => {
-    const frame = { isStaleRead: () => false } as unknown as LivePoolFrame;
+    const frame = { stalePositionIds: new Set<string>() } as unknown as LivePoolFrame;
     Object.assign(frame, createExitEvaluationHelpers(minimalRuntime({}), frame));
     const pos = { valueMarkKnown: false, positionId: "pos-1" } as unknown as PositionRecord;
     expect(frame.computeIlDominance(pos)).toBeNull();
   });
 
-  it("Object.assign attaches the rebalance helpers and bidaskFlipHalfWidth resolves its width", () => {
-    const frame = { rangeHalfWidth: 12 } as unknown as LivePoolFrame;
-    Object.assign(
+  it("createRebalanceEvaluationHelpers exposes the helper set and bidaskFlipHalfWidth resolves its width", () => {
+    const frame = {} as LivePoolFrame;
+    const helpers = createRebalanceEvaluationHelpers(
+      minimalRuntime({ maxRebalanceRangeBins: 200, bidaskFlipHalfWidthBins: 0 }),
       frame,
-      createRebalanceEvaluationHelpers(
-        minimalRuntime({ maxRebalanceRangeBins: 200, bidaskFlipHalfWidthBins: 0 }),
-        frame,
-      ),
     );
-    expect(frame.bidaskFlipHalfWidth()).toBe(12);
-
-    const configuredFrame = { rangeHalfWidth: 12 } as unknown as LivePoolFrame;
-    Object.assign(
-      configuredFrame,
-      createRebalanceEvaluationHelpers(
-        minimalRuntime({ maxRebalanceRangeBins: 200, bidaskFlipHalfWidthBins: 4 }),
-        configuredFrame,
-      ),
-    );
-    expect(configuredFrame.bidaskFlipHalfWidth()).toBe(4);
+    expect(Object.keys(helpers).sort()).toEqual([...REBALANCE_KEYS].sort());
+    expect(bidaskFlipHalfWidth({ config: minimalRuntime({}).config, rangeHalfWidth: 12 })).toBe(12);
+    expect(
+      bidaskFlipHalfWidth({
+        config: minimalRuntime({ maxRebalanceRangeBins: 200, bidaskFlipHalfWidthBins: 4 }).config,
+        rangeHalfWidth: 12,
+      }),
+    ).toBe(4);
   });
 
   it("createPoolSignalsHelpers exposes the exact helper set without adding frame keys", () => {
@@ -423,17 +403,13 @@ describe("cycle helper factories (#889 slice 4)", () => {
     expect(Object.keys(rt)).toEqual(["config"]);
   });
 
-  it("Object.assign attaches the signals helpers and parsePositiveMetaNumber parses metadata", () => {
-    const frame = {
-      advisory: {},
-      stalePositionIds: new Set(["pos-1"]),
-    } as unknown as LivePoolFrame;
-    Object.assign(frame, createPoolSignalsHelpers(minimalRuntime({}), frame));
-    expect(frame.isStaleRead({ positionId: "pos-1" } as unknown as PositionRecord)).toBe(true);
-    expect(frame.isStaleRead({ positionId: "pos-2" } as unknown as PositionRecord)).toBe(false);
-    expect(frame.parsePositiveMetaNumber("12.5")).toBe(12.5);
-    expect(frame.parsePositiveMetaNumber("0")).toBeNull();
-    expect(frame.parsePositiveMetaNumber(null)).toBeNull();
+  it("parsePositiveMetaNumber parses metadata and isStaleRead reads the stale set", () => {
+    const frame = { stalePositionIds: new Set(["pos-1"]) };
+    expect(isStaleRead(frame, { positionId: "pos-1" } as unknown as PositionRecord)).toBe(true);
+    expect(isStaleRead(frame, { positionId: "pos-2" } as unknown as PositionRecord)).toBe(false);
+    expect(parsePositiveMetaNumber("12.5")).toBe(12.5);
+    expect(parsePositiveMetaNumber("0")).toBeNull();
+    expect(parsePositiveMetaNumber(null)).toBeNull();
   });
 
   it("Object.assign attaches the valuation helpers and knownPairSiblings fails open when the guard is off", () => {
