@@ -205,20 +205,8 @@ function resolveConfiguredBaseUrl(configuredApiBaseUrl?: string): string | null 
   return configured.replace(/\/+$/, "");
 }
 
-function resolveConfig(
-  db: DbApi,
-  configuredApiBaseUrl?: string,
-): Effect.Effect<RevenueConfig, never> {
+function fetchAndCache(db: DbApi, baseUrl: string): Effect.Effect<RevenueConfig, never> {
   return Effect.gen(function* () {
-    const baseUrl = resolveConfiguredBaseUrl(configuredApiBaseUrl);
-    if (baseUrl === null) {
-      cached = null;
-      return DEFAULT_CONFIG;
-    }
-    if (cached && Date.now() < cached.expiresAt) {
-      return cached.config;
-    }
-
     const apiKey = yield* readApiKey();
     if (apiKey === null) {
       log.warn("No API key found, using default revenue config");
@@ -244,6 +232,23 @@ function resolveConfig(
   });
 }
 
+function resolveConfig(
+  db: DbApi,
+  configuredApiBaseUrl?: string,
+): Effect.Effect<RevenueConfig, never> {
+  return Effect.gen(function* () {
+    const baseUrl = resolveConfiguredBaseUrl(configuredApiBaseUrl);
+    if (baseUrl === null) {
+      cached = null;
+      return DEFAULT_CONFIG;
+    }
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.config;
+    }
+    return yield* fetchAndCache(db, baseUrl);
+  });
+}
+
 function forceRefresh(
   db: DbApi,
   configuredApiBaseUrl?: string,
@@ -254,27 +259,7 @@ function forceRefresh(
     if (baseUrl === null) {
       return DEFAULT_CONFIG;
     }
-
-    const apiKey = yield* readApiKey();
-    if (apiKey === null) {
-      return DEFAULT_CONFIG;
-    }
-
-    const result = yield* Effect.result(fetchWithRetry(apiKey, baseUrl));
-    if (result._tag === "Success") {
-      cached = { config: result.success, expiresAt: Date.now() + CACHE_TTL_MS };
-      yield* Effect.ignore(saveToDb(db, result.success), { log: true });
-      return result.success;
-    }
-
-    const fromDb = yield* Effect.result(loadFromDb(db));
-    if (fromDb._tag === "Success" && fromDb.success !== null) {
-      cached = { config: fromDb.success, expiresAt: Date.now() + CACHE_TTL_MS };
-      return fromDb.success;
-    }
-
-    log.warn("Using local zero-fee revenue config after API refresh failure");
-    return DEFAULT_CONFIG;
+    return yield* fetchAndCache(db, baseUrl);
   });
 }
 

@@ -94,6 +94,33 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
     }
   });
 
+  it("parses an imported migration array spread in declaration order", () => {
+    const root = mkdtempSync(join(tmpdir(), "prism-mig-spread-"));
+    try {
+      mkdirSync(join(root, "engine", "db", "migrations"), { recursive: true });
+      writeFileSync(
+        join(root, "engine", "db.ts"),
+        `import { earlyMigrations } from "./db/migrations/early.js";
+const MIGRATIONS: ReadonlyArray<Migration> = [
+  ...earlyMigrations,
+  { version: 3, name: "inline_last", up: lastUp },
+];
+`,
+      );
+      writeFileSync(
+        join(root, "engine", "db", "migrations", "early.ts"),
+        `export const earlyMigrations: ReadonlyArray<Migration> = [
+  { version: 1, name: "first", up: firstUp },
+  { version: 2, name: "second", up: secondUp },
+];
+`,
+      );
+      expect(parseCurrentMigrationVersions(root)).toEqual([1, 2, 3]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("ignores version-like text in comments and string literals", () => {
     const root = mkdtempSync(join(tmpdir(), "prism-mig-comment-"));
     try {
