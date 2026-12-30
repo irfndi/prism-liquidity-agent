@@ -2,7 +2,11 @@ import { Command } from "commander";
 import { readFile, writeFile } from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import { AdapterService, ConfigService, DbService } from "../engine/services.js";
-import { buildReportAnalytics, type ReportAnalytics } from "../engine/report-analytics.js";
+import {
+  buildReportAnalytics,
+  readReportClosedPositionsPrimary,
+  type ReportAnalytics,
+} from "../engine/report-analytics.js";
 import { formatReportFeeEfficiencyLines } from "../engine/report-book-economics.js";
 import { formatMarketStageStatusLines } from "../engine/market-stage-telemetry.js";
 import { attachLpScoreSnapshots, parseFabriqSnapshots } from "../engine/lp-score-calibration.js";
@@ -21,7 +25,7 @@ import * as harnessContracts from "../engine/harness-contracts.js";
 import type { JsonValue } from "../engine/types.js";
 import { requireBloodFrame } from "../engine/blood-binary.js";
 import { buildCliPortfolioLayer } from "./runtime-adapter.js";
-import { isJsonCliInvocation } from "./runtime.js";
+import { isJsonCliInvocation, resolveCliDbPath } from "./runtime.js";
 
 /**
  * `prism report` — read-only profitability analytics.
@@ -205,7 +209,8 @@ function printHumanReport(report: ReportAnalytics, charts: boolean): void {
 }
 
 async function loadReport(opts: ReportCommandOptions, card: CardRequest): Promise<LoadedReport> {
-  const program = buildCliPortfolioLayer();
+  const dbPath = resolveCliDbPath();
+  const program = buildCliPortfolioLayer(dbPath);
   const loaded = await Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* DbService;
@@ -214,6 +219,7 @@ async function loadReport(opts: ReportCommandOptions, card: CardRequest): Promis
       const wallet = adapter.hasWallet() ? adapter.getWalletAddress() : null;
       const report = yield* buildReportAnalytics({
         db,
+        dbPath,
         walletAddress: wallet,
         agentInstanceId: config.agentInstanceId,
         includeMeteoraHistory: opts.liveHistory === true,
@@ -223,7 +229,7 @@ async function loadReport(opts: ReportCommandOptions, card: CardRequest): Promis
       let calendarDays: ReadonlyArray<PnlCalendarDay> = [];
       let position: PositionRecord | null = null;
       if (wantsCard && card.kind === "calendar") {
-        const closed = yield* db.getClosedPositions();
+        const closed = yield* readReportClosedPositionsPrimary(db, dbPath);
         calendarDays = aggregateDailyCalendarDays(
           closed,
           report.generatedAtMs,

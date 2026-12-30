@@ -452,6 +452,7 @@ async function main(): Promise<void> {
         const report = await runtime.runPromise(
           buildReportAnalytics({
             db: ctx.db,
+            dbPath: ctx.dbPath,
             walletAddress: wallet ?? null,
             agentInstanceId: ctx.config.agentInstanceId,
             includeMeteoraHistory: includeHistory === true,

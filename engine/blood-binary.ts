@@ -60,11 +60,12 @@ export function bloodSqliteQueryText(
   subcommand: string,
   dbPath: string,
   timeoutMs = 30_000,
+  extraArgs: ReadonlyArray<string> = [],
 ): string | null {
   const dir = mkdtempSync(join(tmpdir(), "prism-blood-query-"));
   try {
     const output = join(dir, "rows.json");
-    execFileSync(binary, [subcommand, dbPath, output], {
+    execFileSync(binary, [subcommand, dbPath, output, ...extraArgs], {
       timeout: timeoutMs,
       stdio: "pipe",
       input: "",
