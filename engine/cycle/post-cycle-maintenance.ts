@@ -27,6 +27,8 @@ import { createPostCycleWalletHelpers } from "./post-cycle-wallet.js";
 import { createPostCycleScanTailHelpers } from "./post-cycle-scan-tail.js";
 import { createPostCyclePrefetchHelpers } from "./post-cycle-prefetch.js";
 import { refreshDerivedMoney } from "./derived-money-audit.js";
+import { flushPendingDailyBaselineWrite } from "./daily-baseline-stage.js";
+import { refreshThresholdsAfterReload } from "./lane-evolution-stage.js";
 
 /**
  * Run diagnostics persistence (audit + pool snapshots) inside one SQLite
@@ -80,13 +82,15 @@ export function createPostCycleHelpers(rt: LiveProgramRuntime): PostCycleHelpers
         // a no-op cycle must not replay/parse the whole config-history ledger.
         yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
       }
-      rt.refreshThresholdsAfterReload();
+      const refreshedThresholds = refreshThresholdsAfterReload(rt);
+      rt.evolvedThresholds = refreshedThresholds.evolvedThresholds;
+      rt.laneThresholds = refreshedThresholds.laneThresholds;
       // Slice 4: EXIT-sovereign DLMM Pro reconcile/monitor runs FIRST; a default-off empty book is a no-op.
       yield* runDlmmProLiveCycleHook(dlmmProLiveCycleHookInput(rt));
       yield* refreshDerivedMoney(rt); // AX-DERIVE (re-run below once the SOL price lands)
       rt.coreDataFailuresThisCycle = 0;
       rt.cycleAppliedProposalIds = new Set<string>();
-      yield* rt.flushPendingDailyBaselineWrite();
+      rt.pendingDailyBaselineWrite = yield* flushPendingDailyBaselineWrite(rt);
       // Prune APR observations older than the previous cycle: rotation
       // consumers may read an incumbent not yet re-scanned this cycle, so
       // last-cycle entries must survive — but entries from pools that left

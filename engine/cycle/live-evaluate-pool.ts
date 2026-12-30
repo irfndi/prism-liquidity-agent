@@ -30,6 +30,10 @@ import {
 import { volumeAuthMilliOf } from "../volume-auth-floor.js";
 import { AgentCycle, AgentDecision } from "../types.js";
 import { dynamicFeeRegimeGateConfig, observeDynamicFeeRegime } from "./dynamic-fee-regime.js";
+import {
+  flushPendingDailyBaselineWrite,
+  queueDailyBaselinePersist,
+} from "./daily-baseline-stage.js";
 import { createDecisionExecutionHelpers } from "./live-decision-execution.js";
 import { createDecisionRiskHelpers } from "./live-decision-risk.js";
 import {
@@ -102,9 +106,12 @@ function createEvaluatePoolHelpers(
             : null;
         rt.dailyBaselineSolPriceUsd = rt.dailyBaselineEquitySol !== null ? solPriceForSeed : null;
         rt.dailyBaselineSeedContributions = buildDailySeedContributions(rt, frame.dayKey);
-        yield* rt.queueDailyBaselinePersist(rt.dailyBaselineSeedContributions);
+        rt.pendingDailyBaselineWrite = yield* queueDailyBaselinePersist(
+          rt,
+          rt.dailyBaselineSeedContributions,
+        );
       } else {
-        yield* rt.flushPendingDailyBaselineWrite();
+        rt.pendingDailyBaselineWrite = yield* flushPendingDailyBaselineWrite(rt);
       }
       rt.dailyDrawdownPct = computeDailyDrawdownPct(
         rt.dailyBaselineEquityUsd,
