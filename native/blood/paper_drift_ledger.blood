@@ -1,0 +1,231 @@
+// Read-only SQLite ledger read for `prism forensics --paper-drift`
+// ("paper-drift-ledger" family).
+//
+// Opens one Prism profile ledger database reader-only with bsqlite and emits
+// the row sets the paper-vs-live realism drift reader consumes: every closed
+// position (live `closed_at` or paper `paper_exited_at`), the ENTER audit
+// decisions, the ENTER/EXIT position-event metadata for closed positions, the
+// settlement jobs and the DLMM Pro paper closes. Every numeric cell is
+// projected as text with printf('%!.17g', ...) so the transport document
+// round-trips IEEE-754 doubles exactly through JS Number.
+//
+// The TypeScript read in `engine/paper-drift.ts` stays the fallback on any
+// kernel outage, bsqlite error or malformed document, and the parity oracle is
+// `scripts/blood/oracle-paper-drift-ledger.ts` (same SQL over bun:sqlite). The
+// SQL projects every column unconditionally, so a pre-migration database that
+// it cannot select lands on the schema-aware TypeScript read. No writes, no
+// schema change.
+namespace paper_drift_ledger
+
+@derive(std.Json)
+pub struct PositionRow {
+    pub position_id: str,
+    pub pool_address: str,
+    pub position_pubkey: Option<str>,
+    pub token_x_symbol: Option<str>,
+    pub token_y_symbol: Option<str>,
+    pub timestamp: Option<str>,
+    pub closed_at: Option<str>,
+    pub paper_exited_at: Option<str>,
+    pub deposited_usd: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub realized_pnl_sol: Option<str>,
+    pub cumulative_fees_claimed_usd: Option<str>,
+    pub entry_overhead_usd: Option<str>,
+}
+
+@derive(std.Json)
+pub struct EnterDecisionRow {
+    pub pool_address: str,
+    pub timestamp: Option<str>,
+    pub executed: Option<str>,
+}
+
+@derive(std.Json)
+pub struct EventCostRow {
+    pub position_id: str,
+    pub event: str,
+    pub metadata: Option<str>,
+}
+
+@derive(std.Json)
+pub struct SettlementJobRow {
+    pub position_id: str,
+    pub status: str,
+    pub execution_cost_usd: Option<str>,
+}
+
+@derive(std.Json)
+pub struct DlmmProRow {
+    pub position_id: str,
+    pub pair_name: Option<str>,
+    pub closed_at: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub entry_tvl_usd: Option<str>,
+}
+
+@derive(std.Json)
+pub struct PaperDriftLedgerDoc {
+    pub positions: Vec<PositionRow>,
+    pub enter_decisions: Vec<EnterDecisionRow>,
+    pub event_costs: Vec<EventCostRow>,
+    pub settlement_jobs: Vec<SettlementJobRow>,
+    pub dlmm_pro_positions: Vec<DlmmProRow>,
+}
+
+const POSITIONS_SQL: str = "SELECT
+  p.position_id,
+  p.pool_address,
+  p.position_pubkey,
+  p.token_x_symbol,
+  p.token_y_symbol,
+  CASE WHEN p.timestamp IS NULL THEN NULL ELSE printf('%!.17g', p.timestamp) END AS timestamp,
+  CASE WHEN COALESCE(p.closed_at, p.paper_exited_at) IS NULL THEN NULL ELSE printf('%!.17g', COALESCE(p.closed_at, p.paper_exited_at)) END AS closed_at,
+  CASE WHEN p.paper_exited_at IS NULL THEN NULL ELSE printf('%!.17g', p.paper_exited_at) END AS paper_exited_at,
+  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%!.17g', p.deposited_usd) END AS deposited_usd,
+  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%!.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
+  CASE WHEN p.realized_pnl_sol IS NULL THEN NULL ELSE printf('%!.17g', p.realized_pnl_sol) END AS realized_pnl_sol,
+  CASE WHEN p.cumulative_fees_claimed_usd IS NULL THEN NULL ELSE printf('%!.17g', p.cumulative_fees_claimed_usd) END AS cumulative_fees_claimed_usd,
+  CASE WHEN p.entry_overhead_usd IS NULL THEN NULL ELSE printf('%!.17g', p.entry_overhead_usd) END AS entry_overhead_usd
+FROM positions p
+WHERE p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL
+ORDER BY COALESCE(p.closed_at, p.paper_exited_at) ASC, p.rowid ASC"
+
+const ENTER_DECISIONS_SQL: str = "SELECT
+  pool_address,
+  CASE WHEN timestamp IS NULL THEN NULL ELSE printf('%!.17g', timestamp) END AS timestamp,
+  CASE WHEN executed IS NULL THEN NULL ELSE printf('%!.17g', executed) END AS executed
+FROM audit
+WHERE action = 'ENTER'
+ORDER BY timestamp ASC, rowid ASC"
+
+const EVENT_COSTS_SQL: str = "SELECT e.position_id AS position_id, e.event AS event, e.metadata AS metadata
+  FROM position_events e
+ WHERE e.event IN ('ENTER', 'EXIT')
+   AND e.position_id IN (
+     SELECT p.position_id FROM positions p
+      WHERE p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL
+   )
+ ORDER BY e.created_at ASC, e.rowid ASC"
+
+const SETTLEMENT_JOBS_SQL: str = "SELECT position_id, status,
+  CASE WHEN execution_cost_usd IS NULL THEN NULL ELSE printf('%!.17g', execution_cost_usd) END AS execution_cost_usd
+FROM settlement_jobs
+ORDER BY rowid ASC"
+
+const DLMM_PRO_SQL: str = "SELECT position_id,
+  pair_name,
+  CASE WHEN closed_at IS NULL THEN NULL ELSE printf('%!.17g', closed_at) END AS closed_at,
+  CASE WHEN realized_pnl_usd IS NULL THEN NULL ELSE printf('%!.17g', realized_pnl_usd) END AS realized_pnl_usd,
+  CASE WHEN entry_tvl_usd IS NULL THEN NULL ELSE printf('%!.17g', entry_tvl_usd) END AS entry_tvl_usd
+FROM dlmm_pro_paper_positions
+WHERE closed_at IS NOT NULL
+ORDER BY closed_at ASC, rowid ASC"
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let position_rs = db.query(POSITIONS_SQL) ?? { return .None }
+    let positions: Vec<PositionRow> = Vec.new()
+    for i in 0..position_rs.rows.len() {
+        let row = position_rs.rows.get_view(i) ?? { continue }
+        let p0 = row.vals.get_view(0) ?? { continue }
+        let p1 = row.vals.get_view(1) ?? { continue }
+        let p2 = row.vals.get_view(2) ?? { continue }
+        let p3 = row.vals.get_view(3) ?? { continue }
+        let p4 = row.vals.get_view(4) ?? { continue }
+        let p5 = row.vals.get_view(5) ?? { continue }
+        let p6 = row.vals.get_view(6) ?? { continue }
+        let p7 = row.vals.get_view(7) ?? { continue }
+        let p8 = row.vals.get_view(8) ?? { continue }
+        let p9 = row.vals.get_view(9) ?? { continue }
+        let p10 = row.vals.get_view(10) ?? { continue }
+        let p11 = row.vals.get_view(11) ?? { continue }
+        let p12 = row.vals.get_view(12) ?? { continue }
+        positions.push(PositionRow {
+            position_id: p0.as_str() ?? "",
+            pool_address: p1.as_str() ?? "",
+            position_pubkey: p2.as_str(),
+            token_x_symbol: p3.as_str(),
+            token_y_symbol: p4.as_str(),
+            timestamp: p5.as_str(),
+            closed_at: p6.as_str(),
+            paper_exited_at: p7.as_str(),
+            deposited_usd: p8.as_str(),
+            realized_pnl_usd: p9.as_str(),
+            realized_pnl_sol: p10.as_str(),
+            cumulative_fees_claimed_usd: p11.as_str(),
+            entry_overhead_usd: p12.as_str(),
+        })
+    }
+
+    let enter_rs = db.query(ENTER_DECISIONS_SQL) ?? { return .None }
+    let enter_decisions: Vec<EnterDecisionRow> = Vec.new()
+    for i in 0..enter_rs.rows.len() {
+        let row = enter_rs.rows.get_view(i) ?? { continue }
+        let e0 = row.vals.get_view(0) ?? { continue }
+        let e1 = row.vals.get_view(1) ?? { continue }
+        let e2 = row.vals.get_view(2) ?? { continue }
+        enter_decisions.push(EnterDecisionRow {
+            pool_address: e0.as_str() ?? "",
+            timestamp: e1.as_str(),
+            executed: e2.as_str(),
+        })
+    }
+
+    let event_rs = db.query(EVENT_COSTS_SQL) ?? { return .None }
+    let event_costs: Vec<EventCostRow> = Vec.new()
+    for i in 0..event_rs.rows.len() {
+        let row = event_rs.rows.get_view(i) ?? { continue }
+        let c0 = row.vals.get_view(0) ?? { continue }
+        let c1 = row.vals.get_view(1) ?? { continue }
+        let c2 = row.vals.get_view(2) ?? { continue }
+        event_costs.push(EventCostRow {
+            position_id: c0.as_str() ?? "",
+            event: c1.as_str() ?? "",
+            metadata: c2.as_str(),
+        })
+    }
+
+    let job_rs = db.query(SETTLEMENT_JOBS_SQL) ?? { return .None }
+    let settlement_jobs: Vec<SettlementJobRow> = Vec.new()
+    for i in 0..job_rs.rows.len() {
+        let row = job_rs.rows.get_view(i) ?? { continue }
+        let j0 = row.vals.get_view(0) ?? { continue }
+        let j1 = row.vals.get_view(1) ?? { continue }
+        let j2 = row.vals.get_view(2) ?? { continue }
+        settlement_jobs.push(SettlementJobRow {
+            position_id: j0.as_str() ?? "",
+            status: j1.as_str() ?? "",
+            execution_cost_usd: j2.as_str(),
+        })
+    }
+
+    let dlmm_rs = db.query(DLMM_PRO_SQL) ?? { return .None }
+    let dlmm_pro_positions: Vec<DlmmProRow> = Vec.new()
+    for i in 0..dlmm_rs.rows.len() {
+        let row = dlmm_rs.rows.get_view(i) ?? { continue }
+        let d0 = row.vals.get_view(0) ?? { continue }
+        let d1 = row.vals.get_view(1) ?? { continue }
+        let d2 = row.vals.get_view(2) ?? { continue }
+        let d3 = row.vals.get_view(3) ?? { continue }
+        let d4 = row.vals.get_view(4) ?? { continue }
+        dlmm_pro_positions.push(DlmmProRow {
+            position_id: d0.as_str() ?? "",
+            pair_name: d1.as_str(),
+            closed_at: d2.as_str(),
+            realized_pnl_usd: d3.as_str(),
+            entry_tvl_usd: d4.as_str(),
+        })
+    }
+
+    let doc = PaperDriftLedgerDoc {
+        positions: positions,
+        enter_decisions: enter_decisions,
+        event_costs: event_costs,
+        settlement_jobs: settlement_jobs,
+        dlmm_pro_positions: dlmm_pro_positions,
+    }
+    .Some(std.json.encode(doc))
+}

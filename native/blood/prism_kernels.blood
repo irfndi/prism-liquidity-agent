@@ -71,6 +71,7 @@
 //   prism-blood-kernels ledger-audit DB.sqlite OUT.json
 //   prism-blood-kernels forensics-ledger DB.sqlite OUT.json
 //   prism-blood-kernels audit-replay-ledger DB.sqlite OUT.json
+//   prism-blood-kernels paper-drift-ledger DB.sqlite OUT.json
 //   prism-blood-kernels report-ledger DB.sqlite OUT.json [WALLET AGENT]
 //   prism-blood-kernels report-ledger DB.sqlite OUT.json snapshots START END POOL...
 //   prism-blood-kernels report-ledger DB.sqlite OUT.json latest POOL...
@@ -87,7 +88,7 @@
 // unchanged — no math here.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 70] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "config-layers", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats", "analytics", "ledger-parity", "ledger-audit", "forensics-ledger", "report-ledger", "audit-replay-ledger"]
+pub const FAMILIES: [str; 71] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "config-layers", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats", "analytics", "ledger-parity", "ledger-audit", "forensics-ledger", "report-ledger", "audit-replay-ledger", "paper-drift-ledger"]
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
         pool_score_kernels.run(text)
@@ -227,6 +228,8 @@ fn run_family(family: str, text: str) -> Option<str> {
         .None
     } else if family == "audit-replay-ledger" {
         .None
+    } else if family == "paper-drift-ledger" {
+        .None
     } else if family == "report-ledger" {
         .None
     } else {
@@ -273,7 +276,7 @@ fn prism_main() -> u8 needs { std.sys.Host, tls.Tls } {
         return 2
     }
     let family = args[0]
-    if family == "ledger-parity" || family == "ledger-audit" || family == "forensics-ledger" || family == "report-ledger" || family == "audit-replay-ledger" {
+    if family == "ledger-parity" || family == "ledger-audit" || family == "forensics-ledger" || family == "report-ledger" || family == "audit-replay-ledger" || family == "paper-drift-ledger" {
         if ledger_output_aliases_input(args[1], args[2]) {
             std.sys.Stdio.eprintln("prism-blood-kernels: ${family} output path must differ from the input database")
             return 2
@@ -304,8 +307,10 @@ fn prism_main() -> u8 needs { std.sys.Host, tls.Tls } {
                 let agent = if args.len() >= 5 { args[4] } else { "" }
                 report_ledger.run_base(args[1], wallet, agent)
             }
-        } else {
+        } else if family == "audit-replay-ledger" {
             audit_replay_ledger.run_path(args[1])
+        } else {
+            paper_drift_ledger.run_path(args[1])
         }
         let results = results_opt ?? {
             std.sys.Stdio.eprintln("prism-blood-kernels: cannot read ledger ${args[1]}")
