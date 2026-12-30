@@ -61,7 +61,23 @@ import type {
 import { persistSystemOneVerdict } from "./systemone-runtime.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
-export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
+type PoolSupportHelpers = Pick<
+  LiveProgramRuntime,
+  | "readHotWindowDayState"
+  | "hotWindowEffectiveTvlUsd"
+  | "evaluateHotWindowExits"
+  | "qualifyHotWindowEnter"
+  | "buildHotWindowShortWindowVolume"
+  | "buildHotWindowConfig"
+  | "runHotWindowLane"
+  | "resolvePoolDriftMetrics"
+  | "resolveEntryStrategySpec"
+  | "resolveTailPosition"
+  | "recordEnteredPositionForSystemOne"
+  | "processDecisionTail"
+>;
+
+export function createPoolSupportHelpers(rt: LiveProgramRuntime): PoolSupportHelpers {
   /** Hot-window daily state: loss-halt flag, day key, consumed trip budget. */
   function readHotWindowDayState(nowMs: number, dailyLossHaltUsd: number) {
     return Effect.gen(function* () {
@@ -985,16 +1001,18 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
       }
     });
   }
-  rt.readHotWindowDayState = readHotWindowDayState;
-  rt.hotWindowEffectiveTvlUsd = hotWindowEffectiveTvlUsd;
-  rt.evaluateHotWindowExits = evaluateHotWindowExits;
-  rt.qualifyHotWindowEnter = qualifyHotWindowEnter;
-  rt.buildHotWindowShortWindowVolume = buildHotWindowShortWindowVolume;
-  rt.buildHotWindowConfig = buildHotWindowConfig;
-  rt.runHotWindowLane = runHotWindowLane;
-  rt.resolvePoolDriftMetrics = resolvePoolDriftMetrics;
-  rt.resolveEntryStrategySpec = resolveEntryStrategySpec;
-  rt.resolveTailPosition = resolveTailPosition;
-  rt.recordEnteredPositionForSystemOne = recordEnteredPositionForSystemOne;
-  rt.processDecisionTail = processDecisionTail;
+  return {
+    readHotWindowDayState,
+    hotWindowEffectiveTvlUsd,
+    evaluateHotWindowExits,
+    qualifyHotWindowEnter,
+    buildHotWindowShortWindowVolume,
+    buildHotWindowConfig,
+    runHotWindowLane,
+    resolvePoolDriftMetrics,
+    resolveEntryStrategySpec,
+    resolveTailPosition,
+    recordEnteredPositionForSystemOne,
+    processDecisionTail,
+  };
 }

@@ -85,11 +85,45 @@ import type {
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 
-export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
-  frame.isStaleRead = (pos: PositionRecord): boolean => frame.stalePositionIds.has(pos.positionId);
-  frame.poolHasStaleRead = (): boolean =>
+type PoolSignalsHelpers = Pick<
+  LivePoolFrame,
+  | "isStaleRead"
+  | "poolHasStaleRead"
+  | "isManagedPoolForEnter"
+  | "resolveExitCooldown"
+  | "loadPoolPriceOhlcv"
+  | "loadTaSignal"
+  | "barsOfSignal"
+  | "ascendingBars"
+  | "timeframeFromBars"
+  | "buildBonusStageTimeframes"
+  | "resolveIntradayTimeframes"
+  | "loadIntradaySignals"
+  | "assembleBonusStageSupport"
+  | "loadBonusStageSupport"
+  | "loadSupportRangeTaContext"
+  | "resolveSupportRangePlanForPool"
+  | "resolveSupportRangeLifecycleExitForPosition"
+  | "parsePositiveMetaNumber"
+  | "bonusStageLevelKey"
+  | "clearBonusStageMetadata"
+  | "clearBonusStageIfStored"
+  | "updateBonusStageMetadata"
+  | "computeBonusStageVerdictForPosition"
+  | "resolveBonusStageForPosition"
+  | "resolveExitFeeDensity"
+  | "existingOorExitCount"
+  | "maybeArmTpRearm"
+>;
+
+export function createPoolSignalsHelpers(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): PoolSignalsHelpers {
+  const isStaleRead = (pos: PositionRecord): boolean => frame.stalePositionIds.has(pos.positionId);
+  const poolHasStaleRead = (): boolean =>
     frame.poolPositions.some((p) => frame.stalePositionIds.has(p.positionId));
-  frame.isManagedPoolForEnter = (): boolean =>
+  const isManagedPoolForEnter = (): boolean =>
     frame.poolPositions.length > 0 ||
     rt.approvedPoolAddresses.includes(frame.poolAddress) ||
     rt.autonomousCandidatePools.has(frame.poolAddress) ||
@@ -758,7 +792,7 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       heavyLossMs: heavyLossCooldownMsFor(positionLossFraction(position), rt.config),
     };
   }
-  frame.resolveExitCooldown = (
+  const resolveExitCooldown = (
     exitDecision: AgentDecision,
     position: PositionRecord | undefined,
   ): Effect.Effect<
@@ -827,27 +861,33 @@ export function installPoolSignalsHelpers(rt: LiveProgramRuntime, frame: LivePoo
       );
     });
   frame.advisory.runShadowLog = runSystemOneShadowLog;
-  frame.loadPoolPriceOhlcv = loadPoolPriceOhlcv;
-  frame.loadTaSignal = loadTaSignal;
-  frame.barsOfSignal = barsOfSignal;
-  frame.ascendingBars = ascendingBars;
-  frame.timeframeFromBars = timeframeFromBars;
-  frame.buildBonusStageTimeframes = buildBonusStageTimeframes;
-  frame.resolveIntradayTimeframes = resolveIntradayTimeframes;
-  frame.loadIntradaySignals = loadIntradaySignals;
-  frame.assembleBonusStageSupport = assembleBonusStageSupport;
-  frame.loadBonusStageSupport = loadBonusStageSupport;
-  frame.loadSupportRangeTaContext = loadSupportRangeTaContext;
-  frame.resolveSupportRangePlanForPool = resolveSupportRangePlanForPool;
-  frame.resolveSupportRangeLifecycleExitForPosition = resolveSupportRangeLifecycleExitForPosition;
-  frame.parsePositiveMetaNumber = parsePositiveMetaNumber;
-  frame.bonusStageLevelKey = bonusStageLevelKey;
-  frame.clearBonusStageMetadata = clearBonusStageMetadata;
-  frame.clearBonusStageIfStored = clearBonusStageIfStored;
-  frame.updateBonusStageMetadata = updateBonusStageMetadata;
-  frame.computeBonusStageVerdictForPosition = computeBonusStageVerdictForPosition;
-  frame.resolveBonusStageForPosition = resolveBonusStageForPosition;
-  frame.resolveExitFeeDensity = resolveExitFeeDensity;
-  frame.existingOorExitCount = existingOorExitCount;
-  frame.maybeArmTpRearm = maybeArmTpRearm;
+  return {
+    isStaleRead,
+    poolHasStaleRead,
+    isManagedPoolForEnter,
+    resolveExitCooldown,
+    loadPoolPriceOhlcv,
+    loadTaSignal,
+    barsOfSignal,
+    ascendingBars,
+    timeframeFromBars,
+    buildBonusStageTimeframes,
+    resolveIntradayTimeframes,
+    loadIntradaySignals,
+    assembleBonusStageSupport,
+    loadBonusStageSupport,
+    loadSupportRangeTaContext,
+    resolveSupportRangePlanForPool,
+    resolveSupportRangeLifecycleExitForPosition,
+    parsePositiveMetaNumber,
+    bonusStageLevelKey,
+    clearBonusStageMetadata,
+    clearBonusStageIfStored,
+    updateBonusStageMetadata,
+    computeBonusStageVerdictForPosition,
+    resolveBonusStageForPosition,
+    resolveExitFeeDensity,
+    existingOorExitCount,
+    maybeArmTpRearm,
+  };
 }

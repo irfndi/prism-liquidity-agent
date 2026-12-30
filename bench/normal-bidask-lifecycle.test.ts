@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
-import { installPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.js";
+import { createPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import { evaluateExpectedProfitGate } from "../engine/cycle/entry-economic-gates.js";
@@ -463,7 +463,7 @@ describe("normal-bidask initial OOR alert", () => {
       },
     });
     const frame = asOwner<LivePoolFrame>({ poolAddress: pos.poolAddress });
-    installPoolValuationHelpers(rt, frame);
+    Object.assign(frame, createPoolValuationHelpers(rt, frame));
     const pool = makePool({ address: pos.poolAddress, activeBinId: UPPER + 1 });
     await Effect.runPromise(frame.trackPositionRange(pos, pool));
     return alerts;

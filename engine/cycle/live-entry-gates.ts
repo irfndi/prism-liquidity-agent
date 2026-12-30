@@ -245,7 +245,30 @@ function formatFallingKnifeOutcomeMessage(
   };
 }
 
-export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+type EntryGateHelpers = Pick<
+  LivePoolFrame,
+  | "normalLaneEntryEligible"
+  | "checkEnterPoolEligibility"
+  | "checkEnterWalletReadGate"
+  | "checkEnterWalletRefreshGate"
+  | "checkEnterBackoffGate"
+  | "checkEnterCooldownGate"
+  | "checkEnterUtcSessionGate"
+  | "checkEnterPoolLossMemoryGate"
+  | "checkEnterChurnGate"
+  | "checkEnterTokenBlockGate"
+  | "checkEnterWashGate"
+  | "removeRawEnterDecisions"
+  | "gateHotWindowEntry"
+  | "evaluateFallenAngelEnter"
+  | "checkEnterQualityGates"
+  | "evaluateEnterCandidate"
+>;
+
+export function createEntryGateHelpers(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): EntryGateHelpers {
   // Quality-gate inputs a redeploy dispatcher re-runs before it
   // spends idle capital (sibling route/vamp, dynamic-fee regime, bin
   // crowding). The pass executes outside this pool's cycle scope, so the
@@ -1584,20 +1607,22 @@ export function installEntryGateHelpers(rt: LiveProgramRuntime, frame: LivePoolF
       return { rejected: false, qualified: true, entryScore: verdict.entryScore };
     });
   }
-  frame.normalLaneEntryEligible = normalLaneEntryEligible;
-  frame.checkEnterPoolEligibility = checkEnterPoolEligibility;
-  frame.checkEnterWalletReadGate = checkEnterWalletReadGate;
-  frame.checkEnterWalletRefreshGate = checkEnterWalletRefreshGate;
-  frame.checkEnterBackoffGate = checkEnterBackoffGate;
-  frame.checkEnterCooldownGate = checkEnterCooldownGate;
-  frame.checkEnterUtcSessionGate = checkEnterUtcSessionGate;
-  frame.checkEnterPoolLossMemoryGate = checkEnterPoolLossMemoryGate;
-  frame.checkEnterChurnGate = checkEnterChurnGate;
-  frame.checkEnterTokenBlockGate = checkEnterTokenBlockGate;
-  frame.checkEnterWashGate = checkEnterWashGate;
-  frame.removeRawEnterDecisions = removeRawEnterDecisions;
-  frame.gateHotWindowEntry = gateHotWindowEntry;
-  frame.evaluateFallenAngelEnter = evaluateFallenAngelEnter;
-  frame.checkEnterQualityGates = checkEnterQualityGates;
-  frame.evaluateEnterCandidate = evaluateEnterCandidate;
+  return {
+    normalLaneEntryEligible,
+    checkEnterPoolEligibility,
+    checkEnterWalletReadGate,
+    checkEnterWalletRefreshGate,
+    checkEnterBackoffGate,
+    checkEnterCooldownGate,
+    checkEnterUtcSessionGate,
+    checkEnterPoolLossMemoryGate,
+    checkEnterChurnGate,
+    checkEnterTokenBlockGate,
+    checkEnterWashGate,
+    removeRawEnterDecisions,
+    gateHotWindowEntry,
+    evaluateFallenAngelEnter,
+    checkEnterQualityGates,
+    evaluateEnterCandidate,
+  };
 }

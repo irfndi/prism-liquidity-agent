@@ -63,7 +63,7 @@ import { installScanUniverseHelpers } from "./scan-universe.js";
 import { installPostCycleHelpers } from "./post-cycle-maintenance.js";
 import { installClaimFeesHelpers } from "./live-claim-fees.js";
 import { installPoolScreeningHelpers } from "./live-pool-screening.js";
-import { installPoolSupportHelpers } from "./live-pool-support.js";
+import { createPoolSupportHelpers } from "./live-pool-support.js";
 import { installEvaluatePool } from "./live-evaluate-pool.js";
 import { installPositionRiskWatchdog } from "./position-risk-watchdog.js";
 import { runLiveProgramLifecycle } from "./program-lifecycle.js";
@@ -260,7 +260,7 @@ export const program = Effect.gen(function* () {
   installPostCycleHelpers(rt);
   installClaimFeesHelpers(rt);
   installPoolScreeningHelpers(rt);
-  installPoolSupportHelpers(rt);
+  Object.assign(rt, createPoolSupportHelpers(rt));
   installEvaluatePool(rt);
   installPositionRiskWatchdog(rt);
 

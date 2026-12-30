@@ -33,14 +33,14 @@ import { dynamicFeeRegimeGateConfig, observeDynamicFeeRegime } from "./dynamic-f
 import { createDecisionExecutionHelpers } from "./live-decision-execution.js";
 import { createDecisionRiskHelpers } from "./live-decision-risk.js";
 import {
-  installEntryGateHelpers,
+  createEntryGateHelpers,
   loadBloodEntryGeometryKernelDecisions,
   needsBloodEntryGeometry,
 } from "./live-entry-gates.js";
 import { runEnterSlotPhase } from "./live-entry-lanes.js";
 import { createExitEvaluationHelpers } from "./live-exit-evaluation.js";
-import { installPoolSignalsHelpers } from "./live-pool-signals.js";
-import { installPoolValuationHelpers } from "./live-pool-valuation.js";
+import { createPoolSignalsHelpers } from "./live-pool-signals.js";
+import { createPoolValuationHelpers } from "./live-pool-valuation.js";
 import { createRebalanceEvaluationHelpers } from "./live-rebalance-evaluation.js";
 import { toRiskPosition } from "./position-reconcile.js";
 import { computeDailyDrawdownPct, resolveRedeployPortfolioValueUsd } from "./program-policy.js";
@@ -186,11 +186,11 @@ function runEvaluatePool(
     frame.cycle = cycle;
     frame.executedExitPools = executedExitPools;
     frame.advisory = createPoolAdvisoryFrame(systemOneLossStreaks);
-    installPoolValuationHelpers(rt, frame);
+    Object.assign(frame, createPoolValuationHelpers(rt, frame));
     Object.assign(frame, createExitEvaluationHelpers(rt, frame));
-    installPoolSignalsHelpers(rt, frame);
+    Object.assign(frame, createPoolSignalsHelpers(rt, frame));
     Object.assign(frame, createRebalanceEvaluationHelpers(rt, frame));
-    installEntryGateHelpers(rt, frame);
+    Object.assign(frame, createEntryGateHelpers(rt, frame));
     Object.assign(frame, createDecisionRiskHelpers(rt, frame));
     Object.assign(frame, createDecisionExecutionHelpers(rt, frame));
     installEvaluatePoolHelpers(rt, frame);

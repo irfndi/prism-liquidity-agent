@@ -100,7 +100,27 @@ function paperMarkAllowsOutsideAnchor(solBidResearch: boolean, pos: PositionReco
   return solBidResearch || isHotWindowSolBidPosition(pos);
 }
 
-export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LivePoolFrame): void {
+type PoolValuationHelpers = Pick<
+  LivePoolFrame,
+  | "resolveTvlDropOnChainTvl"
+  | "knownPairSiblings"
+  | "trackPositionRange"
+  | "reconcileExternalCloses"
+  | "recordChainReadOutcome"
+  | "refreshPositionValue"
+  | "maintainHeldPositionsAfterGateFailure"
+  | "buildDegradedEntryGates"
+  | "runEntryGatesWithPositionMaintenance"
+  | "pruneLaunchPeakFees"
+  | "pruneFeeDecayPeaks"
+  | "logToxicGapShadow"
+  | "runPoolEntryGates"
+>;
+
+export function createPoolValuationHelpers(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): PoolValuationHelpers {
   /**
    * Effective funded range for a position: new entries persist funded bounds,
    * legacy single-sided rows are clamped to their entry active bin so OOR
@@ -1648,17 +1668,19 @@ export function installPoolValuationHelpers(rt: LiveProgramRuntime, frame: LiveP
       };
     });
   }
-  frame.resolveTvlDropOnChainTvl = resolveTvlDropOnChainTvl;
-  frame.knownPairSiblings = knownPairSiblings;
-  frame.trackPositionRange = trackPositionRange;
-  frame.reconcileExternalCloses = reconcileExternalCloses;
-  frame.recordChainReadOutcome = recordChainReadOutcome;
-  frame.refreshPositionValue = refreshPositionValue;
-  frame.maintainHeldPositionsAfterGateFailure = maintainHeldPositionsAfterGateFailure;
-  frame.buildDegradedEntryGates = buildDegradedEntryGates;
-  frame.runEntryGatesWithPositionMaintenance = runEntryGatesWithPositionMaintenance;
-  frame.pruneLaunchPeakFees = pruneLaunchPeakFees;
-  frame.pruneFeeDecayPeaks = pruneFeeDecayPeaks;
-  frame.logToxicGapShadow = logToxicGapShadow;
-  frame.runPoolEntryGates = runPoolEntryGates;
+  return {
+    resolveTvlDropOnChainTvl,
+    knownPairSiblings,
+    trackPositionRange,
+    reconcileExternalCloses,
+    recordChainReadOutcome,
+    refreshPositionValue,
+    maintainHeldPositionsAfterGateFailure,
+    buildDegradedEntryGates,
+    runEntryGatesWithPositionMaintenance,
+    pruneLaunchPeakFees,
+    pruneFeeDecayPeaks,
+    logToxicGapShadow,
+    runPoolEntryGates,
+  };
 }
