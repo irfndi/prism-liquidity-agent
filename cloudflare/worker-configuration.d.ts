@@ -25,5 +25,8 @@ declare namespace Cloudflare {
     WATCHDOG_STALE_MS?: string;
     WATCHDOG_COALESCE_MS?: string;
     WATCHDOG_MAX_ALERTS_PER_RUN?: string;
+    EDGE_RATE_LIMIT_MAX?: string;
+    EDGE_RATE_LIMIT_WINDOW_MS?: string;
+    EDGE_CACHE_TTL_MS?: string;
   }
 }

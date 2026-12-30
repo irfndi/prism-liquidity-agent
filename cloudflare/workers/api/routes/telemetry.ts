@@ -13,12 +13,19 @@ import {
   rateLimitHit,
   type WaitUntilContext,
 } from "../lib/core";
+import {
+  DEFAULT_EDGE_CACHE_TTL_MS,
+  TtlCache,
+  nonNegativeIntFromEnv,
+} from "../lib/edge-guard";
 
 const MAX_ERROR_MESSAGE_LENGTH = 4096;
 const MAX_ERROR_TYPE_LENGTH = 128;
 const MAX_STACK_TRACE_LENGTH = 8192;
 
 const VALID_INSTALL_EVENTS = new Set(["install", "setup", "dev_start", "register"]);
+const publicStatsCache = new TtlCache<string>(64);
+const errorStatsCache = new TtlCache<string>(16);
 const INSTALL_RUNTIMES = new Set(["ts-bun", "blood"]);
 const INSTALL_MODES = new Set(["paper", "live"]);
 
@@ -859,9 +866,21 @@ export function registerTelemetryRoutes(app: Hono<ApiHonoEnv>): void {
   });
 
   app.get("/v1/stats/public", async (c) => {
-    const stats = await buildPublicStats(c.env.DB);
+    const ttlMs = nonNegativeIntFromEnv(c.env.EDGE_CACHE_TTL_MS, DEFAULT_EDGE_CACHE_TTL_MS);
+    const cacheKey = "stats:public";
     c.header("Cache-Control", "public, max-age=300, s-maxage=300");
-    return c.json(stats);
+    if (ttlMs > 0) {
+      const cached = publicStatsCache.get(cacheKey);
+      if (cached !== undefined) {
+        c.header("X-Prism-Cache", "HIT");
+        return c.body(cached, 200, { "Content-Type": "application/json; charset=UTF-8" });
+      }
+    }
+    const stats = await buildPublicStats(c.env.DB);
+    const body = JSON.stringify(stats);
+    if (ttlMs > 0) publicStatsCache.set(cacheKey, body, ttlMs);
+    c.header("X-Prism-Cache", "MISS");
+    return c.body(body, 200, { "Content-Type": "application/json; charset=UTF-8" });
   });
 
   app.post("/v1/errors/report", async (c) => {
@@ -986,20 +1005,34 @@ export function registerTelemetryRoutes(app: Hono<ApiHonoEnv>): void {
     if (!(await isAdminAuthorized(c.env, adminToken))) {
       return c.json({ error: "Unauthorized" }, 401);
     }
-    const stats = Effect.tryPromise(() =>
-      DB.prepare(
-        `SELECT error_type, SUM(occurrence_count) as count, COUNT(*) as signatures,
-                 MIN(first_seen_at) as first_seen_at, MAX(last_seen_at) as last_seen_at
-          FROM error_logs
-          WHERE first_seen_at >= datetime('now', '-1 day')
-          GROUP BY error_type
-         ORDER BY count DESC`,
-      ).all(),
-    ).pipe(
-      Effect.map((result) => c.json({ stats: result.results ?? [] })),
-      Effect.catch(() => Effect.succeed(c.json({ error: "Failed to fetch stats" }, 500))),
+    const ttlMs = nonNegativeIntFromEnv(c.env.EDGE_CACHE_TTL_MS, DEFAULT_EDGE_CACHE_TTL_MS);
+    const cacheKey = "errors:stats";
+    if (ttlMs > 0) {
+      const cached = errorStatsCache.get(cacheKey);
+      if (cached !== undefined) {
+        c.header("X-Prism-Cache", "HIT");
+        return c.body(cached, 200, { "Content-Type": "application/json; charset=UTF-8" });
+      }
+    }
+    const body = await Effect.runPromise(
+      Effect.tryPromise(() =>
+        DB.prepare(
+          `SELECT error_type, SUM(occurrence_count) as count, COUNT(*) as signatures,
+                   MIN(first_seen_at) as first_seen_at, MAX(last_seen_at) as last_seen_at
+            FROM error_logs
+            WHERE first_seen_at >= datetime('now', '-1 day')
+            GROUP BY error_type
+           ORDER BY count DESC`,
+        ).all(),
+      ).pipe(
+        Effect.map((result) => JSON.stringify({ stats: result.results ?? [] })),
+        Effect.catch(() => Effect.succeed(null)),
+      ),
     );
-    return Effect.runPromise(stats);
+    if (body === null) return c.json({ error: "Failed to fetch stats" }, 500);
+    if (ttlMs > 0) errorStatsCache.set(cacheKey, body, ttlMs);
+    c.header("X-Prism-Cache", "MISS");
+    return c.body(body, 200, { "Content-Type": "application/json; charset=UTF-8" });
   });
 }
 

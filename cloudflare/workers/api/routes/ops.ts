@@ -3,8 +3,14 @@ import { Hono } from "hono";
 import { readJsonObjectBody } from "../../shared/http";
 import type { ApiHonoEnv } from "../env";
 import { MAX_JSON_BODY_BYTES, causeMessage } from "../lib/core";
+import {
+  DEFAULT_EDGE_CACHE_TTL_MS,
+  TtlCache,
+  nonNegativeIntFromEnv,
+} from "../lib/edge-guard";
 
 const AGENT_STATUS_CACHE_TTL_SEC = 30 * 60;
+const auditCache = new TtlCache<string>(64);
 
 function parseOptionalMode(value: unknown): "paper" | "live" {
   return value === "live" ? "live" : "paper";
@@ -163,30 +169,40 @@ export function registerOpsRoutes(app: Hono<ApiHonoEnv>): void {
     let limit = rawLimit ? Number.parseInt(rawLimit, 10) : 100;
     if (!Number.isFinite(limit) || limit < 1) limit = 100;
     if (limit > 500) limit = 500;
-    const query = Effect.gen(function* () {
-      let sql = "SELECT * FROM audit_event_summary WHERE 1=1";
-      const params: (string | number)[] = [];
-      if (userId) {
-        sql += " AND user_id = ?";
-        params.push(userId);
+    const ttlMs = nonNegativeIntFromEnv(c.env.EDGE_CACHE_TTL_MS, DEFAULT_EDGE_CACHE_TTL_MS);
+    const cacheKey = `audit:${userId ?? ""}:${action ?? ""}:${limit}`;
+    if (ttlMs > 0) {
+      const cached = auditCache.get(cacheKey);
+      if (cached !== undefined) {
+        c.header("X-Prism-Cache", "HIT");
+        return c.body(cached, 200, { "Content-Type": "application/json; charset=UTF-8" });
       }
-      if (action) {
-        sql += " AND action = ?";
-        params.push(action);
-      }
-      sql += " ORDER BY last_seen_at DESC LIMIT ?";
-      params.push(limit);
-      const result = yield* Effect.tryPromise(() =>
-        DB.prepare(sql)
-          .bind(...params)
-          .all(),
-      );
-      return c.json({ events: result.results ?? [] });
-    });
-    return Effect.runPromise(
-      query.pipe(
-        Effect.catch(() => Effect.succeed(c.json({ error: "Failed to fetch audit events" }, 500))),
-      ),
+    }
+    const body = await Effect.runPromise(
+      Effect.gen(function* () {
+        let sql = "SELECT * FROM audit_event_summary WHERE 1=1";
+        const params: (string | number)[] = [];
+        if (userId) {
+          sql += " AND user_id = ?";
+          params.push(userId);
+        }
+        if (action) {
+          sql += " AND action = ?";
+          params.push(action);
+        }
+        sql += " ORDER BY last_seen_at DESC LIMIT ?";
+        params.push(limit);
+        const result = yield* Effect.tryPromise(() =>
+          DB.prepare(sql)
+            .bind(...params)
+            .all(),
+        );
+        return JSON.stringify({ events: result.results ?? [] });
+      }).pipe(Effect.catch(() => Effect.succeed(null))),
     );
+    if (body === null) return c.json({ error: "Failed to fetch audit events" }, 500);
+    if (ttlMs > 0) auditCache.set(cacheKey, body, ttlMs);
+    c.header("X-Prism-Cache", "MISS");
+    return c.body(body, 200, { "Content-Type": "application/json; charset=UTF-8" });
   });
 }
