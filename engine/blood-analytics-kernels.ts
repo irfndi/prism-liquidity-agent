@@ -12,13 +12,11 @@
  * tolerance bands, tax cost-basis arithmetic) stays TypeScript; only the
  * integer decisions dispatch here.
  *
- * Failure policy per subkernel — these are offline report decisions, never a
- * trading gate:
- * - hold bucket: unavailable → `unknown` (never a fabricated bucket);
- * - ledger classification: unavailable → economic (a report outage never
- *   silently drops ledger history; the warning is logged);
- * - attribution enter: unavailable → -1 (no rule is credited without evidence);
- * - win streak: unavailable → 0/0 (no fabricated streak).
+ * Failure policy: an unavailable kernel (missing binary, worker error/timeout,
+ * malformed result) throws, so the offline report fails loudly instead of
+ * silently misreporting a failed classification as an economic trade or a
+ * fabricated streak. Inputs outside the integer grid still fail safe per
+ * operand (hold bucket → `unknown`, attribution pick → -1) without dispatch.
  */
 import { z } from "zod";
 import {
@@ -93,7 +91,7 @@ interface AnalyticsArgs {
 async function dispatchRows(
   args: AnalyticsArgs,
   deps: AnalyticsKernelDeps,
-): Promise<Map<string, OutputRow> | null> {
+): Promise<Map<string, OutputRow>> {
   const payload: JsonValue = {
     hold_bucket: args.hold_bucket ?? [],
     ledger_classify: args.ledger_classify ?? [],
@@ -112,9 +110,9 @@ async function dispatchRows(
     const code = error instanceof BloodKernelWorkerError ? error.code : "worker_crashed";
     const message = error instanceof Error ? error.message : String(error);
     logger.warn(
-      `[${FAMILY}] Blood analytics kernel unavailable (${code}: ${message}) — applying the per-subkernel fail-safe policy`,
+      `[${FAMILY}] Blood analytics kernel unavailable (${code}: ${message}) — failing the report`,
     );
-    return null;
+    throw new Error(`[${FAMILY}] Blood analytics kernel unavailable (${code}: ${message})`);
   }
 }
 
@@ -211,7 +209,7 @@ export async function attributionEnterIndexBatch(
   const verdicts = await dispatchRows({ attribution_enter: rows }, deps);
   return queries.map((_, index) => {
     const row = rowIndex.get(index);
-    if (row === undefined || verdicts === null) return -1;
+    if (row === undefined) return -1;
     return verdicts.get(`attribution_enter|attr-${row}`)?.pick ?? -1;
   });
 }

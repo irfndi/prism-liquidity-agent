@@ -69,22 +69,22 @@ describe("analytics Blood primary", () => {
     ).toEqual({ maxWinStreak: 3, currentWinStreak: 3 });
   });
 
-  it("fails safe per subkernel when the kernel is unavailable", async () => {
-    expect(await holdBucketBatch([3_600_000], { env: MISSING_BIN_ENV })).toEqual(["unknown"]);
-    const classifications = await classifyLedgerRowsKernel([{ emptyReap: true }], {
-      env: MISSING_BIN_ENV,
-    });
-    expect(classifications).toEqual([{ economic: true, quarantineReason: null }]);
-    expect(
-      await attributionEnterIndexBatch(
+  it("fails the report loudly when the kernel is unavailable", async () => {
+    await expect(holdBucketBatch([3_600_000], { env: MISSING_BIN_ENV })).rejects.toThrow(
+      /analytics kernel unavailable/,
+    );
+    await expect(
+      classifyLedgerRowsKernel([{ emptyReap: true }], { env: MISSING_BIN_ENV }),
+    ).rejects.toThrow(/analytics kernel unavailable/);
+    await expect(
+      attributionEnterIndexBatch(
         [{ tsDesc: [1_000], openedAtMs: 1_000, lookbackMs: 1_000, skewMs: 0 }],
         { env: MISSING_BIN_ENV },
       ),
-    ).toEqual([-1]);
-    expect(await winStreakKernel([true, true], { env: MISSING_BIN_ENV })).toEqual({
-      maxWinStreak: 0,
-      currentWinStreak: 0,
-    });
+    ).rejects.toThrow(/analytics kernel unavailable/);
+    await expect(winStreakKernel([true, true], { env: MISSING_BIN_ENV })).rejects.toThrow(
+      /analytics kernel unavailable/,
+    );
   });
 
   it("keeps out-of-domain operands on the fail-safe values without dispatch", async () => {

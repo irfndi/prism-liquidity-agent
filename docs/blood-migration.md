@@ -3654,7 +3654,7 @@ Failure policy: the low-level kernel helpers throw on an unavailable kernel
 (missing binary, worker error/timeout, malformed result); the report-level
 builders (`buildHoldBucketReportKernelPrimary`, `buildRuleAttributionKernelPrimary`,
 `summarizeReportTradeExtrasKernelPrimary`) catch that and fall back to the
-retained TypeScript oracle with a warning, so `prism report --json` still works
+retained TypeScript oracle with a debug log, so `prism report --json` still works
 without the Blood binary and a failed classification is never misreported as an
 economic trade. Inputs outside the integer grid still fail safe per operand
 (hold bucket → `unknown`, attribution pick → -1) without dispatch.

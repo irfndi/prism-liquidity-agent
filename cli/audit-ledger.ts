@@ -36,7 +36,7 @@ function errorEnvelope(code: string, error: string, remediation: string) {
   };
 }
 
-function buildAuditReplayPayload(dbPath: string, windowDays: number, all: boolean) {
+async function buildAuditReplayPayload(dbPath: string, windowDays: number, all: boolean) {
   const db = new Database(dbPath, { readonly: true });
   let auditReturn: ReturnType<typeof auditRows>;
   try {
@@ -44,8 +44,8 @@ function buildAuditReplayPayload(dbPath: string, windowDays: number, all: boolea
   } finally {
     db.close();
   }
-  const forensics = readForensicsReport(dbPath, { all, windowDays });
-  const holdBuckets = readHoldBucketReport(dbPath, { all, windowDays });
+  const forensics = await readForensicsReport(dbPath, { all, windowDays });
+  const holdBuckets = await readHoldBucketReport(dbPath, { all, windowDays });
   const ok = auditReturn.counts.drift === 0;
   return { ok, auditReturn, forensics, holdBuckets };
 }
@@ -65,7 +65,7 @@ function reportAuditReplay(
   options: AuditReplayOptions,
   dbPath: string,
   windowDays: number,
-  result: ReturnType<typeof buildAuditReplayPayload>,
+  result: Awaited<ReturnType<typeof buildAuditReplayPayload>>,
 ): void {
   const { ok, auditReturn, forensics, holdBuckets } = result;
   const payload = {
@@ -113,7 +113,7 @@ export const auditLedgerCommand = new Command("audit-ledger")
   .option("-w, --window <days>", "Trailing window in days (default 30)", "30")
   .option("-a, --all", "Scan all history (ignore --window for forensics)")
   .option("-j, --json", "Emit the combined audit report as JSON")
-  .action((options: AuditReplayOptions) => {
+  .action(async (options: AuditReplayOptions) => {
     const dbPath = options.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
     if (!existsSync(dbPath)) {
       reportMissingDatabase(options, dbPath);
@@ -121,7 +121,7 @@ export const auditLedgerCommand = new Command("audit-ledger")
     }
     try {
       const windowDays = parseWindow(options.window);
-      const result = buildAuditReplayPayload(dbPath, windowDays, options.all === true);
+      const result = await buildAuditReplayPayload(dbPath, windowDays, options.all === true);
       reportAuditReplay(options, dbPath, windowDays, result);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
