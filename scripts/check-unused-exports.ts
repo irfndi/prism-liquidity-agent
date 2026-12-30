@@ -161,6 +161,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "engine/venues/robinhood-evm-readonly.ts",
     "read-only Robinhood Chain EVM pool adapter behind the read-only VenueAdapter subset awaiting engine wiring (test/parity surface)",
   ],
+  [
+    "engine/rwa-registry.ts",
+    "pure RWA provenance classifier + registry + narrow-Spot paper eligibility helper (Issue #576 Slice 1; awaiting lane wiring, test surface)",
+  ],
 ]);
 
 /**

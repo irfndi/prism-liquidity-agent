@@ -89,6 +89,7 @@ describe("fee-realization A/B harness", () => {
       "balanced.toml",
       "conservative.toml",
       "default.toml",
+      "paper-rwa.toml",
       "research.toml",
     ]);
     for (const file of profileFiles) {

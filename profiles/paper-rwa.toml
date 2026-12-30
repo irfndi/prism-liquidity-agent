@@ -1,0 +1,48 @@
+# prism-config-version: 2
+# paper-rwa — PAPER-ONLY RWA / tokenized-equity narrow-Spot lane
+# (Issue #576 Slice 1). Thesis: tokenized equities / pre-IPO pools on a quiet
+# market (narrow Spot, off-hours guard on), never ticker-only impersonators.
+#
+# PAPER-ONLY BY CONSTRUCTION: PAPER_TRADING=true is pinned here, the profile
+# filename is paper-*, and prism config profile refuses paper-* profiles on a
+# live box (PAPER_TRADING=false). RWA provenance is mint-first (never a ticker
+# alone): `RWA_MINTS` is intentionally NOT hard-coded here — no verified
+# canonical RWA mint address is pinned in-repo yet. Set RWA_MINTS in your own
+# .env/profile or supply structured RWA issuer entries; enabling the guard
+# with an empty list emits the startup inert warning until you do.
+#
+# Apply via: prism config profile paper-rwa
+# Secrets (RPC/WALLET/API keys) stay in .env — never put them in a profile.
+PAPER_TRADING = true
+SCAN_INTERVAL_MS = 600000
+MARKET_SCAN_ENABLED = false
+ENABLE_POOL_DISCOVERY = false
+MAX_OPEN_POSITIONS = 3
+MAX_PER_POOL_ALLOCATION_PCT = 0.25
+MAX_ENTRY_SIZE_PCT = 0.05
+MAX_ENTRY_SIZE_USD = 500
+MIN_POOL_TVL_USD = 100000
+MIN_ENTRY_SIZE_USD = 10
+# Narrow Spot shape: fixed narrow half-width (10 bins each side), adaptive
+# volatility widening OFF so every entry/sizing stays a calm quiet-market spot.
+ENTRY_STRATEGY_TYPE = "spot"
+VOLATILITY_ADAPTIVE_RANGES = false
+ENTRY_RANGE_HALF_WIDTH_BINS = 10
+MIN_RANGE_HALF_WIDTH_PCT = 0
+IL_PROTECTION_ENABLED = true
+MIN_FEE_IL_RATIO = 1.2
+AUTO_COMPOUND_FEES = false
+# Conservative stop-loss envelope for gap-prone stock tokens.
+STOP_LOSS_PCT = 0.1
+TRAILING_STOP_PCT = 0.08
+MAX_POSITION_LOSS_PCT = 0.2
+RUG_EXIT_LOSS_PCT = 0.5
+# RWA safety: US-equity market-hours guard (ENTER blocks + open-position EXIT
+# while closed) and fail-closed stock-lookalike rejection.
+RWA_MARKET_HOURS_GUARD_ENABLED = true
+RWA_PRE_CLOSE_BUFFER_MINUTES = 15
+BLOCK_STOCK_LOOKALIKES = true
+POOL_PNL_KILL_SWITCH_ENABLED = true
+MAX_CONSECUTIVE_EXECUTION_FAILURES = 3
+DEXSCREENER_ENABLED = true
+GECKO_TERMINAL_ENABLED = true

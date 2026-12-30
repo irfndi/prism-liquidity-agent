@@ -37,7 +37,7 @@
 ## Docs
 
 - End-user onboarding (one-line, pasteable playbook; paper first, self-custodial, explicit budgets, human-approved live execution): START.md
-- Profiles: the bundled profiles are `profiles/default.toml` plus the starting-point presets `conservative`, `balanced`, `research`; install one with `prism setup --preset <name>` or `prism config profile <name>`, and keep user-owned profiles outside the repo (install by path)
+- Profiles: the bundled profiles are `profiles/default.toml` plus the starting-point presets `conservative`, `balanced`, `research`, and the paper-only `paper-rwa`; install one with `prism setup --preset <name>` or `prism config profile <name>`, and keep user-owned profiles outside the repo (install by path)
 - Agent harness guide (journeys, proposal safety order, anti-patterns): docs/agent-harness.md
 - Companion bots, multi-harness onboarding and read-only dashboards (shipped local-first BYO Telegram bot via `prism bot init|run|card`; `prism bot init --target mcp|http-agent|all` bundles for Claude Code, Codex, OpenCode, pi, OpenBot, Hermes, GrokBot, Muse, OpenClaw and scripts; Discord/Slack, loopback HTTP/SSE, MCP, sourceAgent attribution, SSH/Tailscale remote tunnels, security rules, planned Issue #1027 roadmap): docs/companion-bots.md
 - SQLite schema contract for foreign readers (`PRAGMA user_version`, retention boundaries): docs/schema-contract.md
