@@ -206,8 +206,12 @@ export async function retryableJob<T>(
   const preparedNoSig = job.status === "prepared" && job.txSignature === null;
   const transient = isTransientSettlementError(error);
   const state =
-    (await settlementRetryStateKernel({ preparedNoSig, transient, expired })) ??
-    (expired ? 0 : preparedNoSig ? 2 : 1);
+    (await settlementRetryStateKernel({
+      preparedNoSig,
+      transient,
+      expired,
+      blockhashExpiredConfirmed: false,
+    })) ?? (expired ? 0 : preparedNoSig ? 2 : 1);
   if (state === 2) return ambiguousPreparedJob(job, now, error, attempts, expired);
   if (state === 1) return transientFailedJob(job, now, error, attempts, expired);
   if (preparedNoSig) return ambiguousPreparedJob(job, now, error, attempts, expired);
@@ -273,7 +277,7 @@ export interface SettlementSwapOps {
  * past, the transaction can no longer land: terminalize it like any
  * other unrecoverable settlement so it stops retrying.
  */
-function retainSubmittedSettlement(
+function retainedSubmittedState(
   input: SettlementProcessorInput,
   job: SettlementJobRecord,
   unavailableReason?: string,
@@ -290,6 +294,93 @@ function retainSubmittedSettlement(
       : (unavailableReason ?? job.error),
     updatedAt: input.now,
   };
+}
+
+/**
+ * Proves a broadcast settlement's blockhash expired AND the signature is
+ * still absent: finalized block height strictly past the persisted
+ * lastValidBlockHeight plus a fresh history-searched status read that is
+ * still `not_found`. Any RPC error, missing height, or non-not_found status
+ * fails closed (returns false) so the job stays `submitted`.
+ */
+function blockhashExpiryProof(
+  input: SettlementProcessorInput,
+  job: SettlementJobRecord,
+): Effect.Effect<boolean, never> {
+  const lastValidBlockHeight = job.lastValidBlockHeight;
+  const txSignature = job.txSignature;
+  const getProof = input.adapter.getBlockhashExpiryProof;
+  if (
+    lastValidBlockHeight == null ||
+    !Number.isSafeInteger(lastValidBlockHeight) ||
+    txSignature === null ||
+    getProof === undefined
+  ) {
+    return Effect.succeed(false);
+  }
+  return Effect.gen(function* () {
+    const proof = yield* getProof(txSignature);
+    if (!Number.isSafeInteger(proof.finalizedBlockHeight)) return false;
+    if (proof.finalizedBlockHeight <= lastValidBlockHeight) return false;
+    return proof.signatureStatus === "not_found";
+  }).pipe(
+    Effect.catch((error) => {
+      logger.warn(
+        "[settlement-expiry] blockhash expiry proof failed; retaining submitted signature",
+        {
+          jobId: job.id,
+          txSignature,
+          lastValidBlockHeight,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return Effect.succeed(false);
+    }),
+  );
+}
+
+/**
+ * Retains the submitted signature (or terminalizes at expiry), except when a
+ * `not_found` signature is proven dead: finalized height past the persisted
+ * lastValidBlockHeight and a re-checked status still null. Only then is the
+ * broadcast evidence cleared to `retryable` for a safe re-quote; the
+ * settlement retry kernel encodes that transition (`blockhashExpiredConfirmed`).
+ */
+function retainSubmittedSettlement(
+  input: SettlementProcessorInput,
+  job: SettlementJobRecord,
+  unavailableReason?: string,
+): Effect.Effect<SettlementJobRecord, Error> {
+  const retained = retainedSubmittedState(input, job, unavailableReason);
+  if (retained.status === "terminal") return Effect.succeed(retained);
+  if (job.lastValidBlockHeight == null || job.txSignature === null) {
+    return Effect.succeed(retained);
+  }
+  return Effect.gen(function* () {
+    const proven = yield* blockhashExpiryProof(input, job);
+    if (!proven) return retained;
+    const state = yield* Effect.tryPromise({
+      try: () =>
+        settlementRetryStateKernel({
+          preparedNoSig: false,
+          transient: false,
+          expired: false,
+          blockhashExpiredConfirmed: true,
+        }),
+      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (state !== null && state !== 3) return retained;
+    return {
+      ...job,
+      status: "retryable" as const,
+      attempts: retained.attempts,
+      nextRetryAt: nextSettlementRetryAt(input.now, retained.attempts),
+      txSignature: null,
+      lastValidBlockHeight: null,
+      error: `Broadcast swap blockhash expired (lastValidBlockHeight ${String(job.lastValidBlockHeight)}) with signature still not_found — cleared for re-quote`,
+      updatedAt: input.now,
+    };
+  });
 }
 
 /** Confirms a broadcast settlement from on-chain swap-output evidence. */
@@ -374,12 +465,10 @@ export function resolveBroadcastSettlement(
     // Fail closed: retain the submitted state for reconciliation instead of
     // returning null (which the processor treats as permission to re-quote
     // and re-submit the same balance).
-    return Effect.succeed(
-      retainSubmittedSettlement(
-        input,
-        job,
-        "Broadcast swap status unavailable from adapter — retaining submitted signature for reconciliation",
-      ),
+    return retainSubmittedSettlement(
+      input,
+      job,
+      "Broadcast swap status unavailable from adapter — retaining submitted signature for reconciliation",
     );
   }
   return Effect.gen(function* () {
@@ -397,7 +486,7 @@ export function resolveBroadcastSettlement(
         updatedAt: input.now,
       };
     }
-    if (status.state === "not_found") return retainSubmittedSettlement(input, job);
+    if (status.state === "not_found") return yield* retainSubmittedSettlement(input, job);
     // status.state === "failed": the transaction definitively failed on
     // chain — fall through and submit a fresh swap.
     return null;

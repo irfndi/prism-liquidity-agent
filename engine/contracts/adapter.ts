@@ -338,6 +338,21 @@ export interface AdapterSwapsApi {
 
   readonly getSwapStatus?: (signature: string) => Effect.Effect<SwapStatus, Error>;
 
+  /**
+   * Coherent blockhash-expiry proof from ONE RPC connection: the finalized
+   * block height AND a history-searched signature status read on the same
+   * provider, so a lagging pool member can never combine a caught-up height
+   * with a stale `not_found` status. Used with a persisted
+   * `lastValidBlockHeight` to prove a broadcast blockhash can no longer land.
+   */
+  readonly getBlockhashExpiryProof?: (signature: string) => Effect.Effect<
+    {
+      readonly finalizedBlockHeight: number;
+      readonly signatureStatus: SwapStatus["state"];
+    },
+    Error
+  >;
+
   readonly getConfirmedSwapOutput?: (
     signature: string,
   ) => Effect.Effect<{ outputAtomic: bigint; feeAtomic: bigint } | null, Error>;

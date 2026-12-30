@@ -390,13 +390,17 @@ export interface SettlementRetryStateInput {
   readonly preparedNoSig: boolean;
   readonly transient: boolean;
   readonly expired: boolean;
+  /** True only when finalized height > lastValidBlockHeight AND the
+   *  signature re-check is still not_found. */
+  readonly blockhashExpiredConfirmed?: boolean | undefined;
 }
 
-/** Settlement retry state machine: 0 terminal, 1 retryable, 2 prepared. */
+/** Settlement retry state machine: 0 terminal, 1 retryable, 2 prepared,
+ *  3 retryable after confirmed blockhash expiry (clear dead signature). */
 export async function settlementRetryStateKernel(
   input: SettlementRetryStateInput,
   deps: OpsMarketGuardKernelDeps = {},
-): Promise<0 | 1 | 2 | null> {
+): Promise<0 | 1 | 2 | 3 | null> {
   const doc: OpsCaseDoc = {
     ...emptyDoc(),
     settlement_retry_state: [
@@ -405,6 +409,7 @@ export async function settlementRetryStateKernel(
         prepared_no_sig: input.preparedNoSig,
         transient: input.transient,
         expired: input.expired,
+        blockhash_expired_confirmed: input.blockhashExpiredConfirmed ?? false,
         expected_state: 0,
       },
     ],
@@ -416,7 +421,7 @@ export async function settlementRetryStateKernel(
       candidate.family === "settlement_retry_state" && candidate.name === "retry-state",
   );
   if (row === undefined) return null;
-  if (row.state === 0 || row.state === 1 || row.state === 2) return row.state;
+  if (row.state === 0 || row.state === 1 || row.state === 2 || row.state === 3) return row.state;
   return null;
 }
 

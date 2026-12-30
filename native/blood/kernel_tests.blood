@@ -2987,32 +2987,45 @@ test "volume auth fee rate band replays the Lean ceiling and outlier laws" {
     }
 }
 
-priv fn retry_flags(prepared_no_sig: bool, transient: bool, expired: bool) -> ops_market_guard_kernels.SettlementRetryFlags {
+priv fn retry_flags(prepared_no_sig: bool, transient: bool, expired: bool, blockhash_expired_confirmed: bool) -> ops_market_guard_kernels.SettlementRetryFlags {
     ops_market_guard_kernels.SettlementRetryFlags {
         prepared_no_sig: prepared_no_sig,
         transient: transient,
         expired: expired,
+        blockhash_expired_confirmed: blockhash_expired_confirmed,
     }
 }
 
 test "settlement retry state replays the Lean state machine laws" {
     for p in 0..2 {
         for t in 0..2 {
-            assert ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, t == 1, true)) == 0
-            assert ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, false, true)) == 0
-            let state = ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, t == 1, false))
-            assert state == 0 || state == 1 || state == 2
-            if p == 1 {
-                assert state != 1
+            for c in 0..2 {
+                assert ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, t == 1, true, c == 1)) == 0
+                assert ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, false, true, c == 1)) == 0
+                let state = ops_market_guard_kernels.settlement_retry_state(retry_flags(p == 1, t == 1, false, c == 1))
+                assert state == 0 || state == 1 || state == 2 || state == 3
+                if p == 1 {
+                    assert state != 1
+                    assert state != 3
+                }
+                if c == 0 {
+                    assert state != 3
+                }
+                let retryable = state == 1
+                assert retryable == (p == 0 && t == 1 && c == 0)
+                let expiryRecovery = state == 3
+                assert expiryRecovery == (p == 0 && c == 1)
             }
-            let retryable = state == 1
-            assert retryable == (p == 0 && t == 1)
         }
     }
-    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, true, false)) == 1
-    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, false, false)) == 0
-    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(true, false, false)) == 2
-    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(true, true, true)) == 0
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, true, false, false)) == 1
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, false, false, false)) == 0
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(true, false, false, false)) == 2
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(true, true, true, false)) == 0
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, false, false, true)) == 3
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, true, false, true)) == 3
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(true, false, false, true)) == 2
+    assert ops_market_guard_kernels.settlement_retry_state(retry_flags(false, false, true, true)) == 0
 }
 
 priv fn probe_list3(a: u64, b: u64, c: u64) -> Vec<ops_market_guard_kernels.ProbeEntry> {

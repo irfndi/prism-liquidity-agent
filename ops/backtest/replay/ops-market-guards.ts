@@ -159,14 +159,19 @@ export function replayResolveDyadicSaleProbe<T>(
   return chosen;
 }
 
-/** Settlement retry state machine: 0 terminal, 1 retryable, 2 prepared-no-sig. */
+/**
+ * Settlement retry state machine: 0 terminal, 1 retryable, 2 prepared-no-sig,
+ * 3 retryable after proven blockhash expiry (dead signature cleared).
+ */
 export function replaySettlementRetryState(
   preparedNoSig: boolean,
   transient: boolean,
   expired: boolean,
-): 0 | 1 | 2 {
+  blockhashExpiredConfirmed = false,
+): 0 | 1 | 2 | 3 {
   if (expired) return 0;
   if (preparedNoSig) return 2;
+  if (blockhashExpiredConfirmed) return 3;
   if (transient) return 1;
   return 0;
 }

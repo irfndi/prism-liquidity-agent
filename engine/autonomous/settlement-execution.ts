@@ -699,6 +699,7 @@ function quoteAndSubmitSettlement(
         status: "prepared",
         attempts: job.attempts + 1,
         txSignature: prepared.preparedSignature ?? job.txSignature,
+        lastValidBlockHeight: prepared.lastValidBlockHeight ?? null,
         confirmedOutputAtomic: null,
         outputUsd: null,
         executionCostUsd: null,
@@ -731,6 +732,7 @@ function quoteAndSubmitSettlement(
           attempts: job.attempts + 1,
           nextRetryAt: nextSettlementRetryAt(input.now, job.attempts + 1),
           txSignature: broadcastSignature,
+          lastValidBlockHeight: prepared.lastValidBlockHeight ?? null,
           updatedAt: input.now,
         });
       });
@@ -743,7 +745,7 @@ function quoteAndSubmitSettlement(
         return yield* Effect.fail(new Error("Settlement output balance delta unavailable"));
       }
       const confirmed = buildConfirmedSettlement(
-        job,
+        { ...job, lastValidBlockHeight: prepared.lastValidBlockHeight ?? null },
         sale.chunkAtomic,
         confirmedOutputAtomic,
         solPriceUsd,
@@ -778,6 +780,7 @@ function quoteAndSubmitSettlement(
                 {
                   ...job,
                   txSignature: capturedSignature ?? job.txSignature,
+                  lastValidBlockHeight: prepared.lastValidBlockHeight ?? null,
                   confirmedOutputAtomic: capturedConfirmedOutputAtomic.toString(),
                 },
                 input.now,
@@ -789,7 +792,15 @@ function quoteAndSubmitSettlement(
               // the prepared signature for on-chain reconciliation instead of
               // letting a pre-broadcast retry clear it.
               Effect.succeed(
-                reconciliationJob({ ...job, txSignature: error.signature }, input.now, error),
+                reconciliationJob(
+                  {
+                    ...job,
+                    txSignature: error.signature,
+                    lastValidBlockHeight: prepared.lastValidBlockHeight ?? null,
+                  },
+                  input.now,
+                  error,
+                ),
               )
             : Effect.fail(error),
       ),

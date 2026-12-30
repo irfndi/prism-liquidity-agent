@@ -1204,6 +1204,7 @@ interface OpsMarketGuardShimDoc {
     prepared_no_sig: boolean;
     transient: boolean;
     expired: boolean;
+    blockhash_expired_confirmed?: boolean;
   }>;
 }
 
@@ -1280,7 +1281,15 @@ function opsMarketGuardAnswer(family: string, rawArgs: string | undefined): Serv
     rows.push({ family: "resolve_probe_aux", name: c.name, chunk: chosen });
   }
   for (const c of args.settlement_retry_state ?? []) {
-    const state = c.expired ? 0 : c.prepared_no_sig ? 2 : c.transient ? 1 : 0;
+    const state = c.expired
+      ? 0
+      : c.prepared_no_sig
+        ? 2
+        : c.blockhash_expired_confirmed
+          ? 3
+          : c.transient
+            ? 1
+            : 0;
     rows.push({ family: "settlement_retry_state", name: c.name, state });
   }
   return { family, ok: true, result: JSON.stringify(rows) };

@@ -98,6 +98,7 @@ export type SwapsRuntime = Pick<
   | "simulateSwap"
   | "submitSwap"
   | "getSwapStatus"
+  | "getBlockhashExpiryProof"
   | "quoteSwapUSDCForToken"
   | "getConfirmedSwapOutput"
   | "getConfirmedSwapFee"
@@ -1349,6 +1350,33 @@ export function createSwaps(
     });
   }
 
+  function getBlockhashExpiryProof(signature: string): Effect.Effect<
+    {
+      readonly finalizedBlockHeight: number;
+      readonly signatureStatus: SwapStatus["state"];
+    },
+    Error
+  > {
+    return rpcCall(async (conn) => {
+      const finalizedBlockHeight = await conn.getBlockHeight("finalized");
+      const response = await conn.getSignatureStatuses([signature], {
+        searchTransactionHistory: true,
+      });
+      const status = response.value[0];
+      const signatureStatus: SwapStatus["state"] =
+        status === null || status === undefined
+          ? "not_found"
+          : status.err !== null
+            ? "failed"
+            : status.confirmationStatus === "finalized"
+              ? "finalized"
+              : status.confirmationStatus === "confirmed"
+                ? "confirmed"
+                : "processed";
+      return { finalizedBlockHeight, signatureStatus };
+    });
+  }
+
   function fetchConfirmedTransaction(signature: string) {
     return rpcCall((conn) =>
       conn.getTransaction(signature, {
@@ -1544,6 +1572,7 @@ export function createSwaps(
     simulateSwap,
     submitSwap,
     getSwapStatus,
+    getBlockhashExpiryProof,
     getConfirmedSwapTokenOutput,
     quoteSwapToken,
 

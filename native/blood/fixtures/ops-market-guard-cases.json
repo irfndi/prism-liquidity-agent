@@ -6120,75 +6120,163 @@
   ],
   "settlement_retry_state": [
     {
-      "name": "combo-preparedfalse-transientfalse-expiredfalse",
+      "name": "combo-preparedfalse-transientfalse-expiredfalse-expiryfalse",
       "job_status": "retryable",
       "has_signature": false,
       "prepared_no_sig": false,
       "transient": false,
       "expired": false,
+      "blockhash_expired_confirmed": false,
       "expected_state": 0
     },
     {
-      "name": "combo-preparedfalse-transientfalse-expiredtrue",
+      "name": "combo-preparedfalse-transientfalse-expiredfalse-expirytrue",
+      "job_status": "retryable",
+      "has_signature": false,
+      "prepared_no_sig": false,
+      "transient": false,
+      "expired": false,
+      "blockhash_expired_confirmed": true,
+      "expected_state": 3
+    },
+    {
+      "name": "combo-preparedfalse-transientfalse-expiredtrue-expiryfalse",
       "job_status": "retryable",
       "has_signature": false,
       "prepared_no_sig": false,
       "transient": false,
       "expired": true,
+      "blockhash_expired_confirmed": false,
       "expected_state": 0
     },
     {
-      "name": "combo-preparedfalse-transienttrue-expiredfalse",
+      "name": "combo-preparedfalse-transientfalse-expiredtrue-expirytrue",
+      "job_status": "retryable",
+      "has_signature": false,
+      "prepared_no_sig": false,
+      "transient": false,
+      "expired": true,
+      "blockhash_expired_confirmed": true,
+      "expected_state": 0
+    },
+    {
+      "name": "combo-preparedfalse-transienttrue-expiredfalse-expiryfalse",
       "job_status": "retryable",
       "has_signature": false,
       "prepared_no_sig": false,
       "transient": true,
       "expired": false,
+      "blockhash_expired_confirmed": false,
       "expected_state": 1
     },
     {
-      "name": "combo-preparedfalse-transienttrue-expiredtrue",
+      "name": "combo-preparedfalse-transienttrue-expiredfalse-expirytrue",
+      "job_status": "retryable",
+      "has_signature": false,
+      "prepared_no_sig": false,
+      "transient": true,
+      "expired": false,
+      "blockhash_expired_confirmed": true,
+      "expected_state": 3
+    },
+    {
+      "name": "combo-preparedfalse-transienttrue-expiredtrue-expiryfalse",
       "job_status": "retryable",
       "has_signature": false,
       "prepared_no_sig": false,
       "transient": true,
       "expired": true,
+      "blockhash_expired_confirmed": false,
       "expected_state": 0
     },
     {
-      "name": "combo-preparedtrue-transientfalse-expiredfalse",
+      "name": "combo-preparedfalse-transienttrue-expiredtrue-expirytrue",
+      "job_status": "retryable",
+      "has_signature": false,
+      "prepared_no_sig": false,
+      "transient": true,
+      "expired": true,
+      "blockhash_expired_confirmed": true,
+      "expected_state": 0
+    },
+    {
+      "name": "combo-preparedtrue-transientfalse-expiredfalse-expiryfalse",
       "job_status": "prepared",
       "has_signature": false,
       "prepared_no_sig": true,
       "transient": false,
       "expired": false,
+      "blockhash_expired_confirmed": false,
       "expected_state": 2
     },
     {
-      "name": "combo-preparedtrue-transientfalse-expiredtrue",
+      "name": "combo-preparedtrue-transientfalse-expiredfalse-expirytrue",
+      "job_status": "prepared",
+      "has_signature": false,
+      "prepared_no_sig": true,
+      "transient": false,
+      "expired": false,
+      "blockhash_expired_confirmed": true,
+      "expected_state": 2
+    },
+    {
+      "name": "combo-preparedtrue-transientfalse-expiredtrue-expiryfalse",
       "job_status": "prepared",
       "has_signature": false,
       "prepared_no_sig": true,
       "transient": false,
       "expired": true,
+      "blockhash_expired_confirmed": false,
       "expected_state": 0
     },
     {
-      "name": "combo-preparedtrue-transienttrue-expiredfalse",
+      "name": "combo-preparedtrue-transientfalse-expiredtrue-expirytrue",
+      "job_status": "prepared",
+      "has_signature": false,
+      "prepared_no_sig": true,
+      "transient": false,
+      "expired": true,
+      "blockhash_expired_confirmed": true,
+      "expected_state": 0
+    },
+    {
+      "name": "combo-preparedtrue-transienttrue-expiredfalse-expiryfalse",
       "job_status": "prepared",
       "has_signature": false,
       "prepared_no_sig": true,
       "transient": true,
       "expired": false,
+      "blockhash_expired_confirmed": false,
       "expected_state": 2
     },
     {
-      "name": "combo-preparedtrue-transienttrue-expiredtrue",
+      "name": "combo-preparedtrue-transienttrue-expiredfalse-expirytrue",
+      "job_status": "prepared",
+      "has_signature": false,
+      "prepared_no_sig": true,
+      "transient": true,
+      "expired": false,
+      "blockhash_expired_confirmed": true,
+      "expected_state": 2
+    },
+    {
+      "name": "combo-preparedtrue-transienttrue-expiredtrue-expiryfalse",
       "job_status": "prepared",
       "has_signature": false,
       "prepared_no_sig": true,
       "transient": true,
       "expired": true,
+      "blockhash_expired_confirmed": false,
+      "expected_state": 0
+    },
+    {
+      "name": "combo-preparedtrue-transienttrue-expiredtrue-expirytrue",
+      "job_status": "prepared",
+      "has_signature": false,
+      "prepared_no_sig": true,
+      "transient": true,
+      "expired": true,
+      "blockhash_expired_confirmed": true,
       "expected_state": 0
     }
   ]

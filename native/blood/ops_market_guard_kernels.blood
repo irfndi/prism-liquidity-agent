@@ -181,16 +181,21 @@ pub struct SettlementRetryFlags {
     pub prepared_no_sig: bool,
     pub transient: bool,
     pub expired: bool,
+    pub blockhash_expired_confirmed: bool,
 }
 
 /// Settlement retry state machine (Lean `settlement_retry_state`): 0 =
-/// terminal, 1 = retryable, 2 = prepared-no-signature (ambiguous). Expiry
-/// terminalizes every path; a prepared no-signature job never becomes retryable.
+/// terminal, 1 = retryable, 2 = prepared-no-signature (ambiguous), 3 =
+/// retryable after confirmed blockhash expiry (dead signature cleared). Expiry
+/// terminalizes every path; a prepared no-signature job never becomes retryable;
+/// recovery (3) requires confirmed blockhash expiry and an unexpired job.
 pub fn settlement_retry_state(flags: SettlementRetryFlags) -> u64 {
     if flags.expired {
         0
     } else if flags.prepared_no_sig {
         2
+    } else if flags.blockhash_expired_confirmed {
+        3
     } else if flags.transient {
         1
     } else {
@@ -280,6 +285,7 @@ pub struct SettlementRetryStateCase {
     pub prepared_no_sig: bool,
     pub transient: bool,
     pub expired: bool,
+    pub blockhash_expired_confirmed: bool,
     pub expected_state: u64,
 }
 
@@ -467,6 +473,7 @@ priv fn emit_settlement_retry_state_row(
         prepared_no_sig: c.prepared_no_sig,
         transient: c.transient,
         expired: c.expired,
+        blockhash_expired_confirmed: c.blockhash_expired_confirmed,
     }))
     out.push_str("}")
     next

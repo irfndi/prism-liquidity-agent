@@ -28,6 +28,22 @@ export const feeClaimsTxSignatureIndexMigration = {
 } as const;
 
 /**
+ * Broadcast blockhash expiry on settlement jobs: persists the transaction's
+ * `lastValidBlockHeight` so a `not_found` signature can be proven expired
+ * once the finalized block height passes it. Legacy rows stay NULL and keep
+ * the conservative retain-until-expiry behavior.
+ */
+export const settlementJobsLastValidBlockHeightMigration = {
+  version: 64,
+  name: "settlement_jobs_last_valid_block_height",
+  up: (db: Database) => {
+    if (!hasTable(db, "settlement_jobs")) return;
+    if (hasColumn(db, "settlement_jobs", "last_valid_block_height")) return;
+    db.exec("ALTER TABLE settlement_jobs ADD COLUMN last_valid_block_height INTEGER");
+  },
+} as const;
+
+/**
  * Per-position market-cap thesis break: the ENTER-time non-major-leg market
  * cap is stamped once and carried across rebalances (the upsert COALESCEs it),
  * so the stop always compares against the original entry thesis. NULL means

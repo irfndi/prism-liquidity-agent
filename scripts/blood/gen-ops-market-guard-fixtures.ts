@@ -228,6 +228,7 @@ interface RetryStateRow {
   readonly prepared_no_sig: boolean;
   readonly transient: boolean;
   readonly expired: boolean;
+  readonly blockhash_expired_confirmed: boolean;
   readonly expected_state: number;
 }
 
@@ -902,6 +903,7 @@ function retryStateExpect(
   hasSignature: boolean,
   transient: boolean,
   expired: boolean,
+  blockhashExpiredConfirmed: boolean,
 ): number {
   const EXPIRES_AT = 1_000_000;
   const now = expired ? EXPIRES_AT : EXPIRES_AT - 1;
@@ -935,7 +937,12 @@ function retryStateExpect(
     updatedAt: 0,
   };
   const preparedNoSig = jobStatus === "prepared" && !hasSignature;
-  const state = replaySettlementRetryState(preparedNoSig, transient, expired);
+  const state = replaySettlementRetryState(
+    preparedNoSig,
+    transient,
+    expired,
+    blockhashExpiredConfirmed,
+  );
   if (now >= job.expiresAt && state !== 0) {
     throw new Error("retry state expired drift");
   }
@@ -948,10 +955,25 @@ function addRetryState(
   hasSignature: boolean,
   transient: boolean,
   expired: boolean,
+  blockhashExpiredConfirmed: boolean,
 ): void {
   const preparedNoSig = jobStatus === "prepared" && !hasSignature;
-  const expected = retryStateExpect(jobStatus, hasSignature, transient, expired);
-  const rational = expired ? 0 : preparedNoSig ? 2 : transient ? 1 : 0;
+  const expected = retryStateExpect(
+    jobStatus,
+    hasSignature,
+    transient,
+    expired,
+    blockhashExpiredConfirmed,
+  );
+  const rational = expired
+    ? 0
+    : preparedNoSig
+      ? 2
+      : blockhashExpiredConfirmed
+        ? 3
+        : transient
+          ? 1
+          : 0;
   if (expected !== rational) throw new Error(`settlement_retry_state TS drift for ${name}`);
   retryState.push({
     name,
@@ -960,36 +982,43 @@ function addRetryState(
     prepared_no_sig: preparedNoSig,
     transient,
     expired,
+    blockhash_expired_confirmed: blockhashExpiredConfirmed,
     expected_state: expected,
   });
 }
 
 function buildSettlementRetryState(): void {
-  // Exhaustive 2^3 combinations over the kernel inputs (job shape realizes
+  // Exhaustive 2^4 combinations over the kernel inputs (job shape realizes
   // prepared_no_sig as status=prepared & no signature).
   for (const preparedNoSig of [false, true]) {
     for (const transient of [false, true]) {
       for (const expired of [false, true]) {
-        addRetryState(
-          `combo-prepared${String(preparedNoSig)}-transient${String(transient)}-expired${String(expired)}`,
-          preparedNoSig ? "prepared" : "retryable",
-          false,
-          transient,
-          expired,
-        );
+        for (const blockhashExpiredConfirmed of [false, true]) {
+          addRetryState(
+            `combo-prepared${String(preparedNoSig)}-transient${String(transient)}-expired${String(expired)}-expiry${String(blockhashExpiredConfirmed)}`,
+            preparedNoSig ? "prepared" : "retryable",
+            false,
+            transient,
+            expired,
+            blockhashExpiredConfirmed,
+          );
+        }
       }
     }
   }
   // Prepared WITH a signature is NOT the ambiguous prepared-no-signature branch.
   for (const transient of [false, true]) {
     for (const expired of [false, true]) {
-      addRetryState(
-        `prepared-with-signature-transient${String(transient)}-expired${String(expired)}`,
-        "prepared",
-        true,
-        transient,
-        expired,
-      );
+      for (const blockhashExpiredConfirmed of [false, true]) {
+        addRetryState(
+          `prepared-with-signature-transient${String(transient)}-expired${String(expired)}-expiry${String(blockhashExpiredConfirmed)}`,
+          "prepared",
+          true,
+          transient,
+          expired,
+          blockhashExpiredConfirmed,
+        );
+      }
     }
   }
   // Pending job without signature is also retryable on transient, not prepared.
@@ -999,6 +1028,7 @@ function buildSettlementRetryState(): void {
       "pending",
       false,
       transient,
+      false,
       false,
     );
   }
@@ -1061,7 +1091,13 @@ const resolve_probe_aux = dedupeBy(probeAux, (r) =>
   JSON.stringify([r.probes, r.floor, r.expected_chunk]),
 );
 const settlement_retry_state = dedupeBy(retryState, (r) =>
-  JSON.stringify([r.prepared_no_sig, r.transient, r.expired, r.expected_state]),
+  JSON.stringify([
+    r.prepared_no_sig,
+    r.transient,
+    r.expired,
+    r.blockhash_expired_confirmed,
+    r.expected_state,
+  ]),
 );
 
 const fixture = {
