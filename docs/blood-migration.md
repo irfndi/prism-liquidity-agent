@@ -1,13 +1,13 @@
 # Blood migration: dual lane
 
 Status: **Phase 4 complete (measured).** Blood is the primary computation for 47 of the
-47 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
+48 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
 `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
 `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`,
 `launch-exit` and `decide-guards`
-are Blood primary; no fixture-covered kernel family is left unwired.
+are Blood primary; the `scoring` family is fixture-covered but still unwired.
 Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -36,7 +36,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 47 kernel families (47 Blood primary, 0 fixture-covered unwired), 14 frame families, 61 subcommands (+ `serve`), 354 named Blood tests, 17,464 fixture rows.
+**Current measured totals:** 48 kernel families (47 Blood primary, 1 fixture-covered unwired: `scoring`), 14 frame families, 62 subcommands (+ `serve`), 359 named Blood tests, 17,647 fixture rows.
 
 **Blood-primary kernel families (47, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -50,7 +50,7 @@ family dispatched through its production wiring path (including the batch-17
 shared-entry additions and the batch-18 through batch-27 families, which are
 primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (0).** Every integer kernel family is
+**Fixture-covered but unwired kernel families (1).** Every integer kernel family is
 now called from a production path; the frozen fixtures and parity scripts remain the
 contract.
 
@@ -2154,7 +2154,7 @@ money in whole cents. The host keeps the float indicator projection
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (61 subcommands, plus `serve` for the persistent worker mode:
+  (62 subcommands, plus `serve` for the persistent worker mode:
   `pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
   `shortfall`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `ticket-sizing`,
   `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`, `fee-decay`,
@@ -2165,8 +2165,8 @@ money in whole cents. The host keeps the float indicator projection
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
   `report`, `portfolio`, `doctor`, `proposals`, `watch`, `status`, `pnl-audit`,
   `robinhood`, `robinhood-permissions`, `trailing-tp`, `launch-exit`,
-  `small-predicates`, `decide-guards`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 354 named tests: the Lean laws for every ported kernel
+  `small-predicates`, `decide-guards`, `scoring`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 359 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -3507,3 +3507,50 @@ the pre-candidate reject precedence.
   `isIlDominant`, and the synchronous offline replay driver (it still consumes
   the frozen replay guards until it can dispatch Blood asynchronously; the new
   family pins that mirror row for row).
+
+## Scoring / calibration / models slice — new `scoring` family (2026-12-30)
+
+The offline scoring/calibration/models pure-math slice adds one parity-proven
+Blood family (`native/blood/scoring_kernels.blood`) for the integer/fixed-point
+parts of `engine/lp-score.ts`, `engine/systemone-calibration.ts` and
+`engine/promotion-readiness.ts`. The TypeScript twins stay alive as the
+production path; the family is fixture-covered but not yet wired into a
+production caller (the three functions are synchronous and the primary path is
+async).
+
+- **LP-score diagnostic kernels** (`engine/lp-score.ts`): neutral-band
+  win/neutral/loss classification over pico-USD (`lp_win_class`), weighted
+  five-dimension centi score 30/20/20/15/15 half-up (`lp_weighted_centi`),
+  cohort-bias coverage guard ≤25% (`lp_coverage_complete`), sample-aware
+  evidence level (`lp_evidence_level`) and profit-source share classification
+  ≥60% (`lp_profit_source`).
+- **System One observed-event labels** (`engine/systemone-calibration.ts`):
+  drain / wash / spike label derivation over an already-windowed in-order
+  snapshot series (`drain_label`, `wash_label`, `spike_label`), exact rational
+  cross-multiplies over nano-USD (no division). Label code: 0 unknown, 1 true,
+  2 false.
+- **Promotion-readiness threshold checks** (`engine/promotion-readiness.ts`):
+  `promotion_live_days_pass`, `promotion_priced_closes_pass`,
+  `promotion_profit_factor_pass`, `promotion_mean_net_pnl_pass` and
+  `promotion_max_drawdown_pass` over nano-USD sums and integer ppm thresholds.
+- **Fixtures and oracles:** `native/blood/fixtures/scoring-cases.json` (183
+  rows: 26 win-class, 26 weighted, 70 coverage, 18 profit-source, 17 promotion,
+  26 labels), generated by `scripts/blood/gen-scoring-fixtures.ts` from
+  `scripts/blood/oracle-scoring.ts`; parity in
+  `scripts/blood/parity-scoring.ts`; Lean twins and laws in
+  `native/lean/PrismFormal/Kernels.lean` / `Laws.lean`;
+  `native/blood/kernel_tests.blood` carries the named boundary pins.
+- **Quantization band:** `bench/scoring-exact.test.ts` runs seeded
+  integer-vs-float sweeps over the pico-USD (LP) and nano-USD (labels /
+  promotion) grids and asserts every mismatch sits inside the documented
+  ≤1e-7 relative boundary band around its threshold. LP amounts quantize at
+  pico-USD (documented domain up to $18.4M); labels and promotion at nano-USD.
+- **Stays in TypeScript (float-heavy):** the transcendental LP-score curves
+  and lever inverses (`exp`/`log`/`pow`), capital-at-work time-weighting and
+  metric percentage ratios, the snapshot import schema/rounding, calibration
+  holdout Brier/ECE/pf-lift/Brier-bucket math, fidelity-calibration bootstrap,
+  median and stress-grid floats, the seeded autoresearch grid and config
+  validator, the LVR and fee-volatility `sqrt`/`pow` models, the System One
+  model-catalog token parsing, the continuous paper hedge simulation, and
+  fee-disposition report sums. None of these are integer/fixed-point-exact
+  decisions without a larger contract change.

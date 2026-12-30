@@ -7292,3 +7292,82 @@ theorem pre_candidate_ta_first :
 
 theorem pre_candidate_fee_il_last :
     pre_candidate_reject_code false false true = 3 := by decide
+/-! ## Scoring / calibration / models golden integer kernels
+
+Concrete boundary pins mirrored by `native/blood/scoring_kernels.blood` and
+its fixture table (`native/blood/fixtures/scoring-cases.json`). -/
+
+/-- LP neutral band is inclusive: pnl exactly at `deposits × 1e-4` is neutral,
+one pico-unit above is a win (or a loss when negative). -/
+theorem lp_win_class_band_boundary :
+    (lp_win_class (false) (1000000001) (10000000000000) = 0 ∧
+      lp_win_class (false) (1000000000) (10000000000000) = 1 ∧
+      lp_win_class (true) (1000000001) (10000000000000) = 2 ∧
+      lp_win_class (true) (1000000000) (10000000000000) = 1) := by decide
+
+theorem lp_weighted_centi_edges :
+    (lp_weighted_centi (0) (0) (0) (0) (0) = 0 ∧
+      lp_weighted_centi (10000) (10000) (10000) (10000) (10000) = 10000) := by decide
+
+/-- The coverage guard is inclusive at an exact 25% untrustworthy share. -/
+theorem lp_coverage_complete_boundary :
+    (lp_coverage_complete (12) (2) (1) = true ∧
+      lp_coverage_complete (12) (3) (0) = true ∧
+      lp_coverage_complete (11) (4) (0) = false ∧
+      lp_coverage_complete (0) (0) (0) = false) := by decide
+
+/-- Evidence level needs complete coverage, four active weeks and ten scored closes. -/
+theorem lp_evidence_level_gate :
+    (lp_evidence_level (4) (10) (true) = 2 ∧
+      lp_evidence_level (4) (10) (false) = 1 ∧
+      lp_evidence_level (2) (4) (false) = 1 ∧
+      lp_evidence_level (1) (4) (false) = 0) := by decide
+
+/-- Profit source: exactly 60% wins the source, one unit below is mixed. -/
+theorem lp_profit_source_share_boundary :
+    (lp_profit_source (true) (60) (20) (20) = 0 ∧
+      lp_profit_source (true) (59) (21) (20) = 3 ∧
+      lp_profit_source (true) (60) (40) (0) = 0 ∧
+      lp_profit_source (true) (30) (30) (0) = 3 ∧
+      lp_profit_source (false) (100) (0) (0) = 4 ∧
+      lp_profit_source (true) (0) (0) (0) = 3) := by decide
+
+/-- Profit-factor threshold is inclusive (`>=`); zero priced closes always fails. -/
+theorem promotion_profit_factor_boundary :
+    (promotion_profit_factor_pass (10) (1100000000) (1000000000) (1100000) (false) = true ∧
+      promotion_profit_factor_pass (10) (1099999999) (1000000000) (1100000) (false) = false ∧
+      promotion_profit_factor_pass (0) (1100000000) (1000000000) (1100000) (false) = false ∧
+      promotion_profit_factor_pass (10) (1) (0) (1100000) (true) = true) := by decide
+
+/-- Mean net PnL is strictly above the floor and fails on a negative net. -/
+theorem promotion_mean_net_pnl_boundary :
+    (promotion_mean_net_pnl_pass (2) (false) (1) (0) = true ∧
+      promotion_mean_net_pnl_pass (2) (false) (0) (0) = false ∧
+      promotion_mean_net_pnl_pass (2) (true) (5) (0) = false) := by decide
+
+/-- Max drawdown is inclusive at the ceiling and requires a positive deposit base. -/
+theorem promotion_max_drawdown_boundary :
+    (promotion_max_drawdown_pass (true) (200000000000) (1000000000000) (200000) = true ∧
+      promotion_max_drawdown_pass (true) (200000000001) (1000000000000) (200000) = false ∧
+      promotion_max_drawdown_pass (false) (0) (1000) (200000) = false) := by decide
+
+/-- Observed-label thresholds: 50% drain collapse, 5x/2x wash band, 500%/100% spike band. -/
+theorem systemone_label_thresholds :
+    (drain_collapsed (499) (1000) = true ∧
+      drain_collapsed (500) (1000) = false ∧
+      drain_cleared (1000) (1000) (1000) = true ∧
+      drain_cleared (799) (1000) (1000) = false ∧
+      wash_peak_at_least_5 (5000) (1000) = true ∧
+      wash_peak_at_least_5 (4999) (1000) = false ∧
+      wash_collapsed (1250) (1000) (5000) (1000) = true ∧
+      wash_collapsed (1251) (1000) (5000) (1000) = false ∧
+      wash_peak_below_2 (1999) (1000) = true ∧
+      wash_peak_below_2 (2000) (1000) = false) := by decide
+
+theorem systemone_spike_thresholds :
+    (spike_peak_at_least_500 (1) (73) = true ∧
+      spike_peak_at_least_500 (1) (74) = false ∧
+      spike_collapsed (250) (73) (1000) (73) = true ∧
+      spike_collapsed (251) (73) (1000) (73) = false ∧
+      spike_peak_below_100 (100) (36500) = false ∧
+      spike_peak_below_100 (99) (36500) = true) := by decide

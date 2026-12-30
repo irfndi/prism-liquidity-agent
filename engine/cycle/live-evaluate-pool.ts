@@ -30,7 +30,7 @@ import {
 import { volumeAuthMilliOf } from "../volume-auth-floor.js";
 import { AgentCycle, AgentDecision } from "../types.js";
 import { dynamicFeeRegimeGateConfig, observeDynamicFeeRegime } from "./dynamic-fee-regime.js";
-import { installDecisionExecutionHelpers } from "./live-decision-execution.js";
+import { createDecisionExecutionHelpers } from "./live-decision-execution.js";
 import { installDecisionRiskHelpers } from "./live-decision-risk.js";
 import {
   installEntryGateHelpers,
@@ -192,7 +192,7 @@ function runEvaluatePool(
     installRebalanceEvaluationHelpers(rt, frame);
     installEntryGateHelpers(rt, frame);
     installDecisionRiskHelpers(rt, frame);
-    installDecisionExecutionHelpers(rt, frame);
+    Object.assign(frame, createDecisionExecutionHelpers(rt, frame));
     installEvaluatePoolHelpers(rt, frame);
     frame.cycleId = frame.cycle.cycleId;
     // Defined before the gate-phase call: maintenance refresh closures below

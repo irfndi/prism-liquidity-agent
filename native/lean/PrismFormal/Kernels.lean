@@ -3416,3 +3416,111 @@ cumulative spend after the hop stays within it; a zero budget always rejects.
 The TS twin is `intermediateSpendAllowed` in `engine/swap-token-policy.ts`. -/
 def intermediate_spend_allowed (budget spent amount : Nat) : Bool :=
   decide (0 < budget) && decide (spent + amount ≤ budget)
+
+/-! ## Scoring / calibration / models golden integer kernels
+
+`engine/lp-score.ts` neutral-band classification, weighted centi score,
+cohort-bias coverage guard, evidence level and profit-source share; the
+`engine/systemone-calibration.ts` observed-event label threshold predicates;
+and the `engine/promotion-readiness.ts` metric threshold checks. Blood twin:
+`native/blood/scoring_kernels.blood` (`scoring` family).
+
+Amounts are integers (LP pico-USD, labels/promotion nano-USD); every decision
+is an exact cross-multiply with no division except the centi score's single
+half-up rounding. -/
+
+/-- LP neutral-band classification: 0 win, 1 neutral, 2 loss. The neutral band
+is `deposits_pico / 10000`; `pnl_pico * 10000 > deposits_pico` crosses above it. -/
+def lp_win_class (pnl_negative : Bool) (pnl_pico deposits_pico : Nat) : Nat :=
+  let over := deposits_pico < pnl_pico * 10000
+  if pnl_negative then (if over then 2 else 1)
+  else (if over then 0 else 1)
+
+/-- Weighted five-dimension score in centi (weights 30/20/20/15/15, half-up). -/
+def lp_weighted_centi
+    (profit_centi capital_centi fee_centi consistency_centi loss_centi : Nat) : Nat :=
+  (30 * profit_centi + 20 * capital_centi + 20 * fee_centi
+    + 15 * consistency_centi + 15 * loss_centi + 50) / 100
+
+/-- Cohort-bias guard: untrustworthy share ≤ 25% over a non-empty cohort. -/
+def lp_coverage_complete (scored incomplete rent_unaccounted : Nat) : Bool :=
+  let untrustworthy := incomplete + rent_unaccounted
+  let denominator := scored + untrustworthy
+  decide (0 < denominator) && decide (4 * untrustworthy ≤ denominator)
+
+/-- Evidence level: 2 full (weeks ≥ 4, scored ≥ 10, complete), 1 developing
+(weeks ≥ 2, scored ≥ 4), 0 limited. -/
+def lp_evidence_level (active_weeks scored : Nat) (coverage_complete : Bool) : Nat :=
+  if coverage_complete && 4 ≤ active_weeks && 10 ≤ scored then 2
+  else if 2 ≤ active_weeks && 4 ≤ scored then 1
+  else 0
+
+/-- Profit-source code: 0 fees, 1 rewards, 2 liquidity, 3 mixed, 4 no_profit.
+Ties keep the earlier source (fees first); a top share below 60% is mixed. -/
+def lp_profit_source
+    (net_positive : Bool) (fees_nano rewards_nano liquidity_nano : Nat) : Nat :=
+  if !net_positive then 4
+  else
+    let total := fees_nano + rewards_nano + liquidity_nano
+    if total == 0 then 3
+    else
+      let top1 := max fees_nano rewards_nano
+      let top := max top1 liquidity_nano
+      let index :=
+        if liquidity_nano > top1 then 2
+        else if rewards_nano > fees_nano then 1
+        else 0
+      if total * 6 ≤ top * 10 then index else 3
+
+def promotion_live_days_pass
+    (live_span_known : Bool) (live_span_ms min_live_ms : Nat) : Bool :=
+  live_span_known && decide (min_live_ms ≤ live_span_ms)
+
+def promotion_priced_closes_pass (priced_closes min_priced_closes : Nat) : Bool :=
+  decide (min_priced_closes ≤ priced_closes)
+
+def promotion_profit_factor_pass
+    (priced_closes gross_wins_nano gross_losses_nano min_profit_factor_ppm : Nat)
+    (profit_factor_unbounded : Bool) : Bool :=
+  if priced_closes == 0 then false
+  else if profit_factor_unbounded then true
+  else if gross_losses_nano == 0 then false
+  else decide (min_profit_factor_ppm * gross_losses_nano ≤ gross_wins_nano * 1000000)
+
+def promotion_mean_net_pnl_pass
+    (priced_closes : Nat) (net_negative : Bool) (net_abs_nano min_mean_net_nano : Nat) : Bool :=
+  if priced_closes == 0 || net_negative then false
+  else decide (min_mean_net_nano * priced_closes < net_abs_nano)
+
+def promotion_max_drawdown_pass
+    (drawdown_known : Bool) (max_drawdown_nano total_deposited_nano max_drawdown_ppm : Nat) : Bool :=
+  if !drawdown_known || total_deposited_nano == 0 then false
+  else decide (max_drawdown_nano * 1000000 ≤ max_drawdown_ppm * total_deposited_nano)
+
+/-! System One observed-event label threshold predicates (engine/systemone-calibration.ts).
+The list reduction/windowing stays in the host/Blood; these are the pure integer
+comparisons each label applies to the chosen entry/peak/last points. -/
+
+def drain_collapsed (last peak : Nat) : Bool :=
+  decide (last * 2 < peak)
+
+def drain_cleared (last entry peak : Nat) : Bool :=
+  decide (entry * 4 ≤ last * 5) && decide (peak * 4 ≤ last * 5)
+
+def wash_peak_at_least_5 (peak_vol peak_tvl : Nat) : Bool :=
+  decide (peak_tvl * 5 ≤ peak_vol)
+
+def wash_collapsed (last_vol last_tvl peak_vol peak_tvl : Nat) : Bool :=
+  decide (last_vol * peak_tvl * 4 ≤ peak_vol * last_tvl)
+
+def wash_peak_below_2 (peak_vol peak_tvl : Nat) : Bool :=
+  decide (peak_vol < peak_tvl * 2)
+
+def spike_peak_at_least_500 (peak_fees peak_tvl : Nat) : Bool :=
+  decide (peak_tvl ≤ peak_fees * 73)
+
+def spike_collapsed (last_fees last_tvl peak_fees peak_tvl : Nat) : Bool :=
+  decide (last_fees * peak_tvl * 4 ≤ peak_fees * last_tvl)
+
+def spike_peak_below_100 (peak_fees peak_tvl : Nat) : Bool :=
+  decide (peak_fees * 365 < peak_tvl)

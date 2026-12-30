@@ -18,7 +18,7 @@
  * Exit codes: 0 = ok, 1 = validation or collision failure.
  */
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { codeOnly } from "./check-unused-exports.js";
@@ -26,9 +26,8 @@ import { codeOnly } from "./check-unused-exports.js";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MIGRATIONS_ARRAY_START = /const\s+MIGRATIONS\s*:\s*ReadonlyArray<Migration>\s*=\s*\[/;
 const MAX_SUPPORTED_VERSION = /export\s+const\s+MAX_SUPPORTED_DB_MIGRATION_VERSION\s*=\s*(\d+)/;
-const VERSION_FIELD = /\bversion:\s*(\d+)/;
 const IMPORT_FROM_DB = /import\s+(type\s+)?\{([^}]*)\}\s+from\s+["'](\.\/db\/[^"']+)["']/g;
-const STANDALONE_IDENTIFIER = /^\s*([A-Za-z_$][\w$]*)\s*,?\s*$/;
+const STANDALONE_IDENTIFIER = /^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*,?\s*$/;
 const INLINE_VERSION = /\bversion:\s*(\d+)/g;
 
 /** Human-readable validation errors for a migration version list. */
@@ -93,11 +92,11 @@ function extractMigrationsArray(source: string): string {
   return source.slice(openIndex + 1, closeIndex);
 }
 
-function importedMigrationVersion(
+function importedMigrationVersions(
   repoRoot: string,
   modulePath: string,
   identifier: string,
-): number {
+): number[] {
   const filePath = resolve(repoRoot, "engine", modulePath.replace(/\.js$/, ".ts"));
   let source: string;
   try {
@@ -106,15 +105,20 @@ function importedMigrationVersion(
     throw new Error(`could not read migration module ${modulePath} for ${identifier}`);
   }
   const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const declaration = new RegExp(
-    `export\\s+const\\s+${escaped}\\b[\\s\\S]*?${VERSION_FIELD.source}`,
-  );
-  const version = declaration.exec(codeOnly(source));
-  const rawVersion = version?.[1];
-  if (rawVersion === undefined) {
+  const declaration = new RegExp(`export\\s+const\\s+${escaped}\\b`);
+  const code = codeOnly(source);
+  const match = declaration.exec(code);
+  if (match === null) {
+    throw new Error(`could not find declared migration ${identifier} in ${modulePath}`);
+  }
+  const declarationCode = code.slice(match.index).split(/\nexport\s/)[0] ?? "";
+  const versions = [...declarationCode.matchAll(INLINE_VERSION)]
+    .map((m) => Number(m[1]))
+    .filter((version) => Number.isFinite(version));
+  if (versions.length === 0) {
     throw new Error(`could not find version for ${identifier} in ${modulePath}`);
   }
-  return Number(rawVersion);
+  return versions;
 }
 
 /** Migration versions in declaration order from the live repository sources. */
@@ -129,7 +133,7 @@ export function parseCurrentMigrationVersions(repoRoot: string = REPO_ROOT): num
     if (identifier !== undefined) {
       const modulePath = imports.get(identifier);
       if (modulePath !== undefined) {
-        versions.push(importedMigrationVersion(repoRoot, modulePath, identifier));
+        versions.push(...importedMigrationVersions(repoRoot, modulePath, identifier));
         continue;
       }
     }
@@ -159,6 +163,50 @@ const DESTRUCTIVE_SQL_PATTERNS: ReadonlyArray<{ readonly kind: string; readonly 
   { kind: "RENAME", re: /\bALTER\s+TABLE\b[^;]*\bRENAME\b|\bRENAME\s+COLUMN\b/i },
   { kind: "ALTER COLUMN", re: /\bALTER\s+TABLE\b[^;]*\bALTER\s+COLUMN\b/i },
 ];
+
+interface DiffMigrationDeclaration {
+  readonly version: number;
+  readonly name: string | null;
+}
+
+/** Migration version/name declarations on one side of a unified diff. */
+function parseDiffMigrationDeclarations(diff: string, sign: "+" | "-"): DiffMigrationDeclaration[] {
+  const declarations: DiffMigrationDeclaration[] = [];
+  const header = sign.repeat(3);
+  let pendingVersion: number | null = null;
+  for (const line of diff.split("\n")) {
+    if (!line.startsWith(sign) || line.startsWith(header)) continue;
+    const raw = line.slice(1);
+    const code = codeOnly(raw);
+    const versions = [...code.matchAll(INLINE_VERSION)];
+    const lastVersion = versions[versions.length - 1]?.[1];
+    if (lastVersion !== undefined) pendingVersion = Number(lastVersion);
+    if (pendingVersion === null) continue;
+    const name = /\bname:\s*"([^"]+)"/.exec(raw)?.[1];
+    if (name !== undefined) {
+      declarations.push({ version: pendingVersion, name });
+      pendingVersion = null;
+    }
+  }
+  return declarations;
+}
+
+/**
+ * Versions added by this branch's diff that are not simply moved declarations:
+ * a version is exempt only when the identical version AND name were removed
+ * elsewhere in the same diff (a file move/re-home). A different migration
+ * claiming the same number still collides.
+ */
+export function migrationVersionsAddedOutsideMoves(diff: string): number[] {
+  const removed = new Set(
+    parseDiffMigrationDeclarations(diff, "-")
+      .filter((entry) => entry.name !== null)
+      .map((entry) => `${entry.version}:${entry.name}`),
+  );
+  return parseDiffMigrationDeclarations(diff, "+")
+    .filter((entry) => entry.name === null || !removed.has(`${entry.version}:${entry.name}`))
+    .map((entry) => entry.version);
+}
 
 interface SqlStringLiteral {
   readonly index: number;
@@ -311,12 +359,19 @@ export function scanMigrationSqlSafetySource(
 
 /** Verify the live migration sources stay additive-only. */
 export function scanMigrationSqlSafety(repoRoot: string = REPO_ROOT): MigrationSqlSafetyIssue[] {
+  const migrationsDir = join(repoRoot, "engine", "db", "migrations");
   const files = [
     join(repoRoot, "engine", "db.ts"),
     ...readdirSync(join(repoRoot, "engine", "db"))
       .filter((name) => name.endsWith(".ts"))
       .sort()
       .map((name) => join(repoRoot, "engine", "db", name)),
+    ...(existsSync(migrationsDir)
+      ? readdirSync(migrationsDir)
+          .filter((name) => name.endsWith(".ts"))
+          .sort()
+          .map((name) => join(migrationsDir, name))
+      : []),
   ];
   const issues: MigrationSqlSafetyIssue[] = [];
   for (const file of files) {
@@ -392,7 +447,7 @@ function baseVersionErrors(repoRoot: string): string[] {
   if (diff === undefined) {
     return ["could not diff migration files against origin/main"];
   }
-  const added = parseAddedMigrationVersions(diff);
+  const added = migrationVersionsAddedOutsideMoves(diff);
   const maxVersion = Number(baseMax);
   return findAddedVersionCollisions(maxVersion, added).map(
     (version) =>

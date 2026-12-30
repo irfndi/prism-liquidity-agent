@@ -67,6 +67,9 @@ on:
       - "engine/pnl-halt.ts"
       - "engine/pool-pnl-kill-switch.ts"
       - "engine/pool-score.ts"
+      - "engine/lp-score.ts"
+      - "engine/systemone-calibration.ts"
+      - "engine/promotion-readiness.ts"
       - "engine/position-loss-cap.ts"
       - "engine/rebalance-policy.ts"
       - "engine/risk-service.ts"
@@ -204,6 +207,7 @@ jobs:
           bun run scripts/blood/gen-trailing-tp-fixtures.ts
           bun run scripts/blood/gen-launch-exit-fixtures.ts
           bun run scripts/blood/gen-small-predicates-fixtures.ts
+          bun run scripts/blood/gen-scoring-fixtures.ts
           git diff --exit-code native/blood/fixtures/
 
       - name: Blood kernels check + test + lint

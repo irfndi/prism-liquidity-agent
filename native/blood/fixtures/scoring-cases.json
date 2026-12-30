@@ -1,0 +1,2556 @@
+{
+  "win_class": [
+    {
+      "name": "deposits-10-just-win",
+      "pnl_negative": false,
+      "pnl_pico": 1000000001,
+      "deposits_pico": 10000000000000,
+      "expected": 0
+    },
+    {
+      "name": "deposits-10-at-band-positive",
+      "pnl_negative": false,
+      "pnl_pico": 1000000000,
+      "deposits_pico": 10000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-10-below-band",
+      "pnl_negative": false,
+      "pnl_pico": 999999999,
+      "deposits_pico": 10000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-10-just-loss",
+      "pnl_negative": true,
+      "pnl_pico": 1000000001,
+      "deposits_pico": 10000000000000,
+      "expected": 2
+    },
+    {
+      "name": "deposits-10-at-band-negative",
+      "pnl_negative": true,
+      "pnl_pico": 1000000000,
+      "deposits_pico": 10000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-25-just-win",
+      "pnl_negative": false,
+      "pnl_pico": 2500000001,
+      "deposits_pico": 25000000000000,
+      "expected": 0
+    },
+    {
+      "name": "deposits-25-at-band-positive",
+      "pnl_negative": false,
+      "pnl_pico": 2500000000,
+      "deposits_pico": 25000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-25-below-band",
+      "pnl_negative": false,
+      "pnl_pico": 2499999999,
+      "deposits_pico": 25000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-25-just-loss",
+      "pnl_negative": true,
+      "pnl_pico": 2500000001,
+      "deposits_pico": 25000000000000,
+      "expected": 2
+    },
+    {
+      "name": "deposits-25-at-band-negative",
+      "pnl_negative": true,
+      "pnl_pico": 2500000000,
+      "deposits_pico": 25000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-100.5-just-win",
+      "pnl_negative": false,
+      "pnl_pico": 10050000001,
+      "deposits_pico": 100500000000000,
+      "expected": 0
+    },
+    {
+      "name": "deposits-100.5-at-band-positive",
+      "pnl_negative": false,
+      "pnl_pico": 10050000000,
+      "deposits_pico": 100500000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-100.5-below-band",
+      "pnl_negative": false,
+      "pnl_pico": 10049999999,
+      "deposits_pico": 100500000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-100.5-just-loss",
+      "pnl_negative": true,
+      "pnl_pico": 10050000001,
+      "deposits_pico": 100500000000000,
+      "expected": 2
+    },
+    {
+      "name": "deposits-100.5-at-band-negative",
+      "pnl_negative": true,
+      "pnl_pico": 10050000000,
+      "deposits_pico": 100500000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-500-just-win",
+      "pnl_negative": false,
+      "pnl_pico": 50000000001,
+      "deposits_pico": 500000000000000,
+      "expected": 0
+    },
+    {
+      "name": "deposits-500-at-band-positive",
+      "pnl_negative": false,
+      "pnl_pico": 50000000000,
+      "deposits_pico": 500000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-500-below-band",
+      "pnl_negative": false,
+      "pnl_pico": 49999999999,
+      "deposits_pico": 500000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-500-just-loss",
+      "pnl_negative": true,
+      "pnl_pico": 50000000001,
+      "deposits_pico": 500000000000000,
+      "expected": 2
+    },
+    {
+      "name": "deposits-500-at-band-negative",
+      "pnl_negative": true,
+      "pnl_pico": 50000000000,
+      "deposits_pico": 500000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-900-just-win",
+      "pnl_negative": false,
+      "pnl_pico": 90000000001,
+      "deposits_pico": 900000000000000,
+      "expected": 0
+    },
+    {
+      "name": "deposits-900-at-band-positive",
+      "pnl_negative": false,
+      "pnl_pico": 90000000000,
+      "deposits_pico": 900000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-900-below-band",
+      "pnl_negative": false,
+      "pnl_pico": 89999999999,
+      "deposits_pico": 900000000000000,
+      "expected": 1
+    },
+    {
+      "name": "deposits-900-just-loss",
+      "pnl_negative": true,
+      "pnl_pico": 90000000001,
+      "deposits_pico": 900000000000000,
+      "expected": 2
+    },
+    {
+      "name": "deposits-900-at-band-negative",
+      "pnl_negative": true,
+      "pnl_pico": 90000000000,
+      "deposits_pico": 900000000000000,
+      "expected": 1
+    },
+    {
+      "name": "zero-pnl",
+      "pnl_negative": false,
+      "pnl_pico": 0,
+      "deposits_pico": 10000000000000,
+      "expected": 1
+    }
+  ],
+  "weighted": [
+    {
+      "name": "weighted-zero",
+      "profit_centi": 0,
+      "capital_centi": 0,
+      "fee_centi": 0,
+      "consistency_centi": 0,
+      "loss_centi": 0,
+      "expected": 0
+    },
+    {
+      "name": "weighted-full",
+      "profit_centi": 10000,
+      "capital_centi": 10000,
+      "fee_centi": 10000,
+      "consistency_centi": 10000,
+      "loss_centi": 10000,
+      "expected": 10000
+    },
+    {
+      "name": "weighted-random-0",
+      "profit_centi": 5692,
+      "capital_centi": 4374,
+      "fee_centi": 5614,
+      "consistency_centi": 2663,
+      "loss_centi": 1820,
+      "expected": 4378
+    },
+    {
+      "name": "weighted-random-1",
+      "profit_centi": 7522,
+      "capital_centi": 1176,
+      "fee_centi": 8690,
+      "consistency_centi": 2185,
+      "loss_centi": 9140,
+      "expected": 5929
+    },
+    {
+      "name": "weighted-random-2",
+      "profit_centi": 1757,
+      "capital_centi": 1725,
+      "fee_centi": 6777,
+      "consistency_centi": 7320,
+      "loss_centi": 3642,
+      "expected": 3872
+    },
+    {
+      "name": "weighted-random-3",
+      "profit_centi": 7887,
+      "capital_centi": 8509,
+      "fee_centi": 3883,
+      "consistency_centi": 7117,
+      "loss_centi": 9127,
+      "expected": 7281
+    },
+    {
+      "name": "weighted-random-4",
+      "profit_centi": 3830,
+      "capital_centi": 6953,
+      "fee_centi": 4628,
+      "consistency_centi": 6278,
+      "loss_centi": 8365,
+      "expected": 5662
+    },
+    {
+      "name": "weighted-random-5",
+      "profit_centi": 9655,
+      "capital_centi": 3332,
+      "fee_centi": 2933,
+      "consistency_centi": 4353,
+      "loss_centi": 8183,
+      "expected": 6030
+    },
+    {
+      "name": "weighted-random-6",
+      "profit_centi": 7835,
+      "capital_centi": 3541,
+      "fee_centi": 7081,
+      "consistency_centi": 9918,
+      "loss_centi": 4572,
+      "expected": 6648
+    },
+    {
+      "name": "weighted-random-7",
+      "profit_centi": 6291,
+      "capital_centi": 4413,
+      "fee_centi": 1937,
+      "consistency_centi": 2703,
+      "loss_centi": 2464,
+      "expected": 3932
+    },
+    {
+      "name": "weighted-random-8",
+      "profit_centi": 6279,
+      "capital_centi": 5268,
+      "fee_centi": 2301,
+      "consistency_centi": 8201,
+      "loss_centi": 8609,
+      "expected": 5919
+    },
+    {
+      "name": "weighted-random-9",
+      "profit_centi": 2493,
+      "capital_centi": 4482,
+      "fee_centi": 4326,
+      "consistency_centi": 300,
+      "loss_centi": 1072,
+      "expected": 2715
+    },
+    {
+      "name": "weighted-random-10",
+      "profit_centi": 5161,
+      "capital_centi": 8309,
+      "fee_centi": 2429,
+      "consistency_centi": 2289,
+      "loss_centi": 99,
+      "expected": 4054
+    },
+    {
+      "name": "weighted-random-11",
+      "profit_centi": 4106,
+      "capital_centi": 546,
+      "fee_centi": 2881,
+      "consistency_centi": 3471,
+      "loss_centi": 4739,
+      "expected": 3149
+    },
+    {
+      "name": "weighted-random-12",
+      "profit_centi": 822,
+      "capital_centi": 4549,
+      "fee_centi": 2467,
+      "consistency_centi": 6942,
+      "loss_centi": 307,
+      "expected": 2737
+    },
+    {
+      "name": "weighted-random-13",
+      "profit_centi": 4483,
+      "capital_centi": 8420,
+      "fee_centi": 4755,
+      "consistency_centi": 829,
+      "loss_centi": 2758,
+      "expected": 4518
+    },
+    {
+      "name": "weighted-random-14",
+      "profit_centi": 2997,
+      "capital_centi": 4299,
+      "fee_centi": 5754,
+      "consistency_centi": 2358,
+      "loss_centi": 1412,
+      "expected": 3475
+    },
+    {
+      "name": "weighted-random-15",
+      "profit_centi": 5849,
+      "capital_centi": 5583,
+      "fee_centi": 1095,
+      "consistency_centi": 5968,
+      "loss_centi": 5350,
+      "expected": 4788
+    },
+    {
+      "name": "weighted-random-16",
+      "profit_centi": 3547,
+      "capital_centi": 9306,
+      "fee_centi": 906,
+      "consistency_centi": 6880,
+      "loss_centi": 6901,
+      "expected": 5174
+    },
+    {
+      "name": "weighted-random-17",
+      "profit_centi": 9057,
+      "capital_centi": 100,
+      "fee_centi": 6706,
+      "consistency_centi": 8897,
+      "loss_centi": 8613,
+      "expected": 6705
+    },
+    {
+      "name": "weighted-random-18",
+      "profit_centi": 8483,
+      "capital_centi": 4197,
+      "fee_centi": 2467,
+      "consistency_centi": 2882,
+      "loss_centi": 1763,
+      "expected": 4574
+    },
+    {
+      "name": "weighted-random-19",
+      "profit_centi": 8519,
+      "capital_centi": 5215,
+      "fee_centi": 1630,
+      "consistency_centi": 7060,
+      "loss_centi": 2396,
+      "expected": 5343
+    },
+    {
+      "name": "weighted-random-20",
+      "profit_centi": 9901,
+      "capital_centi": 1036,
+      "fee_centi": 7414,
+      "consistency_centi": 8559,
+      "loss_centi": 7455,
+      "expected": 7062
+    },
+    {
+      "name": "weighted-random-21",
+      "profit_centi": 1111,
+      "capital_centi": 8416,
+      "fee_centi": 4038,
+      "consistency_centi": 472,
+      "loss_centi": 1489,
+      "expected": 3118
+    },
+    {
+      "name": "weighted-random-22",
+      "profit_centi": 2915,
+      "capital_centi": 1635,
+      "fee_centi": 8813,
+      "consistency_centi": 4540,
+      "loss_centi": 3998,
+      "expected": 4245
+    },
+    {
+      "name": "weighted-random-23",
+      "profit_centi": 6175,
+      "capital_centi": 4169,
+      "fee_centi": 8143,
+      "consistency_centi": 5353,
+      "loss_centi": 9424,
+      "expected": 6531
+    }
+  ],
+  "coverage": [
+    {
+      "name": "coverage-0-0-0-w0",
+      "scored": 0,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 0,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-0-0-w1",
+      "scored": 0,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 1,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-0-0-w2",
+      "scored": 0,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 2,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-0-0-w4",
+      "scored": 0,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 4,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-0-0-w9",
+      "scored": 0,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 9,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-10-0-0-w0",
+      "scored": 10,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-10-0-0-w1",
+      "scored": 10,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-10-0-0-w2",
+      "scored": 10,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-10-0-0-w4",
+      "scored": 10,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 2,
+      "expected_ready": true
+    },
+    {
+      "name": "coverage-10-0-0-w9",
+      "scored": 10,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 2,
+      "expected_ready": true
+    },
+    {
+      "name": "coverage-9-0-0-w0",
+      "scored": 9,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-9-0-0-w1",
+      "scored": 9,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-9-0-0-w2",
+      "scored": 9,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-9-0-0-w4",
+      "scored": 9,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-9-0-0-w9",
+      "scored": 9,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-1-w0",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 1,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-1-w1",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 1,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-1-w2",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 1,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-1-w4",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 1,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-1-w9",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 1,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-2-0-w0",
+      "scored": 8,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-2-0-w1",
+      "scored": 8,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-2-0-w2",
+      "scored": 8,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-2-0-w4",
+      "scored": 8,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-2-0-w9",
+      "scored": 8,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-2-w0",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 2,
+      "active_weeks": 0,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-2-w1",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 2,
+      "active_weeks": 1,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-2-w2",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 2,
+      "active_weeks": 2,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-2-w4",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 2,
+      "active_weeks": 4,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-8-1-2-w9",
+      "scored": 8,
+      "incomplete": 1,
+      "rent_unaccounted": 2,
+      "active_weeks": 9,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-1-0-w0",
+      "scored": 4,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-1-0-w1",
+      "scored": 4,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-1-0-w2",
+      "scored": 4,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-1-0-w4",
+      "scored": 4,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-1-0-w9",
+      "scored": 4,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-2-0-w0",
+      "scored": 4,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 0,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-2-0-w1",
+      "scored": 4,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 1,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-2-0-w2",
+      "scored": 4,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 2,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-2-0-w4",
+      "scored": 4,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 4,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-4-2-0-w9",
+      "scored": 4,
+      "incomplete": 2,
+      "rent_unaccounted": 0,
+      "active_weeks": 9,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-3-0-0-w0",
+      "scored": 3,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-3-0-0-w1",
+      "scored": 3,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-3-0-0-w2",
+      "scored": 3,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-3-0-0-w4",
+      "scored": 3,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-3-0-0-w9",
+      "scored": 3,
+      "incomplete": 0,
+      "rent_unaccounted": 0,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-1-0-w0",
+      "scored": 0,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 0,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-1-0-w1",
+      "scored": 0,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 1,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-1-0-w2",
+      "scored": 0,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 2,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-1-0-w4",
+      "scored": 0,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 4,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-0-1-0-w9",
+      "scored": 0,
+      "incomplete": 1,
+      "rent_unaccounted": 0,
+      "active_weeks": 9,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-12-3-1-w0",
+      "scored": 12,
+      "incomplete": 3,
+      "rent_unaccounted": 1,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-12-3-1-w1",
+      "scored": 12,
+      "incomplete": 3,
+      "rent_unaccounted": 1,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-12-3-1-w2",
+      "scored": 12,
+      "incomplete": 3,
+      "rent_unaccounted": 1,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-12-3-1-w4",
+      "scored": 12,
+      "incomplete": 3,
+      "rent_unaccounted": 1,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 2,
+      "expected_ready": true
+    },
+    {
+      "name": "coverage-12-3-1-w9",
+      "scored": 12,
+      "incomplete": 3,
+      "rent_unaccounted": 1,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 2,
+      "expected_ready": true
+    },
+    {
+      "name": "coverage-12-2-2-w0",
+      "scored": 12,
+      "incomplete": 2,
+      "rent_unaccounted": 2,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-12-2-2-w1",
+      "scored": 12,
+      "incomplete": 2,
+      "rent_unaccounted": 2,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-12-2-2-w2",
+      "scored": 12,
+      "incomplete": 2,
+      "rent_unaccounted": 2,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-12-2-2-w4",
+      "scored": 12,
+      "incomplete": 2,
+      "rent_unaccounted": 2,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 2,
+      "expected_ready": true
+    },
+    {
+      "name": "coverage-12-2-2-w9",
+      "scored": 12,
+      "incomplete": 2,
+      "rent_unaccounted": 2,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 2,
+      "expected_ready": true
+    },
+    {
+      "name": "coverage-100-25-8-w0",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 8,
+      "active_weeks": 0,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-100-25-8-w1",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 8,
+      "active_weeks": 1,
+      "expected_complete": true,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-100-25-8-w2",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 8,
+      "active_weeks": 2,
+      "expected_complete": true,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-100-25-8-w4",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 8,
+      "active_weeks": 4,
+      "expected_complete": true,
+      "expected_level": 2,
+      "expected_ready": true
+    },
+    {
+      "name": "coverage-100-25-8-w9",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 8,
+      "active_weeks": 9,
+      "expected_complete": true,
+      "expected_level": 2,
+      "expected_ready": true
+    },
+    {
+      "name": "coverage-100-25-9-w0",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 9,
+      "active_weeks": 0,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-100-25-9-w1",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 9,
+      "active_weeks": 1,
+      "expected_complete": false,
+      "expected_level": 0,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-100-25-9-w2",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 9,
+      "active_weeks": 2,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-100-25-9-w4",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 9,
+      "active_weeks": 4,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    },
+    {
+      "name": "coverage-100-25-9-w9",
+      "scored": 100,
+      "incomplete": 25,
+      "rent_unaccounted": 9,
+      "active_weeks": 9,
+      "expected_complete": false,
+      "expected_level": 1,
+      "expected_ready": false
+    }
+  ],
+  "profit_source": [
+    {
+      "name": "profit-none",
+      "net_positive": false,
+      "fees_nano": 5000000000,
+      "rewards_nano": 0,
+      "liquidity_nano": 0,
+      "expected": 4
+    },
+    {
+      "name": "profit-mixed-zero-total",
+      "net_positive": true,
+      "fees_nano": 0,
+      "rewards_nano": 0,
+      "liquidity_nano": 0,
+      "expected": 3
+    },
+    {
+      "name": "profit-fees-60",
+      "net_positive": true,
+      "fees_nano": 60000000000,
+      "rewards_nano": 20000000000,
+      "liquidity_nano": 20000000000,
+      "expected": 0
+    },
+    {
+      "name": "profit-fees-below-60",
+      "net_positive": true,
+      "fees_nano": 59000000000,
+      "rewards_nano": 21000000000,
+      "liquidity_nano": 20000000000,
+      "expected": 3
+    },
+    {
+      "name": "profit-tie-fees-rewards",
+      "net_positive": true,
+      "fees_nano": 30000000000,
+      "rewards_nano": 30000000000,
+      "liquidity_nano": 0,
+      "expected": 3
+    },
+    {
+      "name": "profit-liquidity-top",
+      "net_positive": true,
+      "fees_nano": 1000000000,
+      "rewards_nano": 1000000000,
+      "liquidity_nano": 8000000000,
+      "expected": 2
+    },
+    {
+      "name": "profit-random-0",
+      "net_positive": true,
+      "fees_nano": 101224336307,
+      "rewards_nano": 753232992487,
+      "liquidity_nano": 215198970632,
+      "expected": 1
+    },
+    {
+      "name": "profit-random-1",
+      "net_positive": true,
+      "fees_nano": 633045840077,
+      "rewards_nano": 369469257304,
+      "liquidity_nano": 607141117332,
+      "expected": 3
+    },
+    {
+      "name": "profit-random-2",
+      "net_positive": true,
+      "fees_nano": 848564836429,
+      "rewards_nano": 203456812771,
+      "liquidity_nano": 936504658777,
+      "expected": 3
+    },
+    {
+      "name": "profit-random-3",
+      "net_positive": true,
+      "fees_nano": 819482778431,
+      "rewards_nano": 434041478205,
+      "liquidity_nano": 754900795407,
+      "expected": 3
+    },
+    {
+      "name": "profit-random-4",
+      "net_positive": true,
+      "fees_nano": 963357635773,
+      "rewards_nano": 89648273074,
+      "liquidity_nano": 80970573937,
+      "expected": 0
+    },
+    {
+      "name": "profit-random-5",
+      "net_positive": true,
+      "fees_nano": 295856645330,
+      "rewards_nano": 940824131248,
+      "liquidity_nano": 588889054488,
+      "expected": 3
+    },
+    {
+      "name": "profit-random-6",
+      "net_positive": true,
+      "fees_nano": 479552452918,
+      "rewards_nano": 15407010680,
+      "liquidity_nano": 521576123777,
+      "expected": 3
+    },
+    {
+      "name": "profit-random-7",
+      "net_positive": true,
+      "fees_nano": 952595884911,
+      "rewards_nano": 326283722883,
+      "liquidity_nano": 230872351443,
+      "expected": 0
+    },
+    {
+      "name": "profit-random-8",
+      "net_positive": true,
+      "fees_nano": 462022631429,
+      "rewards_nano": 209469893947,
+      "liquidity_nano": 88373018894,
+      "expected": 0
+    },
+    {
+      "name": "profit-random-9",
+      "net_positive": true,
+      "fees_nano": 429332836065,
+      "rewards_nano": 588870416628,
+      "liquidity_nano": 335573158459,
+      "expected": 3
+    },
+    {
+      "name": "profit-random-10",
+      "net_positive": true,
+      "fees_nano": 964238079264,
+      "rewards_nano": 313845628174,
+      "liquidity_nano": 849403872620,
+      "expected": 3
+    },
+    {
+      "name": "profit-random-11",
+      "net_positive": false,
+      "fees_nano": 937258873833,
+      "rewards_nano": 625485142460,
+      "liquidity_nano": 595618811668,
+      "expected": 4
+    }
+  ],
+  "promotion": [
+    {
+      "name": "promo-all-pass",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-live-just-pass",
+      "live_span_known": true,
+      "live_span_ms": 7776000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-live-one-ms-short",
+      "live_span_known": true,
+      "live_span_ms": 7775999999,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": false,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-live-unknown",
+      "live_span_known": false,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": false,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-closes-just-pass",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 100,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-closes-short",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 99,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": false,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-pf-just-pass",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 1100000000000,
+      "gross_losses_nano": 1000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-pf-below",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 1099000000000,
+      "gross_losses_nano": 1000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": false,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-pf-unbounded",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 0,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": true,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-pf-zero-closes",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 0,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": false,
+      "expected_profit_factor": false,
+      "expected_mean_net_pnl": false,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-mean-positive",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-mean-zero",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 0,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": false,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-mean-negative",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": true,
+      "net_abs_nano": 5,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": false,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-drawdown-just-pass",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 200000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": true
+    },
+    {
+      "name": "promo-drawdown-above",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 200000000001,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": false
+    },
+    {
+      "name": "promo-drawdown-unknown",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": false,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 1000000000000,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": false
+    },
+    {
+      "name": "promo-drawdown-no-deposits",
+      "live_span_known": true,
+      "live_span_ms": 10368000000,
+      "min_live_ms": 7776000000,
+      "priced_closes": 150,
+      "min_priced_closes": 100,
+      "gross_wins_nano": 3000000000000,
+      "gross_losses_nano": 2000000000000,
+      "min_profit_factor_ppm": 1100000,
+      "profit_factor_unbounded": false,
+      "net_negative": false,
+      "net_abs_nano": 1000000000000,
+      "min_mean_net_nano": 0,
+      "drawdown_known": true,
+      "max_drawdown_nano": 100000000000,
+      "total_deposited_nano": 0,
+      "max_drawdown_ppm": 200000,
+      "expected_live_days": true,
+      "expected_priced_closes": true,
+      "expected_profit_factor": true,
+      "expected_mean_net_pnl": true,
+      "expected_max_drawdown": false
+    }
+  ],
+  "labels": [
+    {
+      "name": "labels-too-short",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        }
+      ],
+      "expected_drain": 0,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-drain-true",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 900000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 400000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        }
+      ],
+      "expected_drain": 1,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-drain-false",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1200000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 2,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-drain-null",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 600000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        }
+      ],
+      "expected_drain": 0,
+      "expected_wash": 2,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-wash-true",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 5000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 1,
+      "expected_spike": 2
+    },
+    {
+      "name": "labels-wash-false",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1500000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 2,
+      "expected_spike": 2
+    },
+    {
+      "name": "labels-wash-null",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 3000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 2000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 2
+    },
+    {
+      "name": "labels-wash-gecko-source",
+      "points": [
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 5000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 1,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-wash-ignores-other-source",
+      "points": [
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 5000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-spike-true",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 73000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 73000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 250000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 1
+    },
+    {
+      "name": "labels-spike-false",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 73000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 100000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 73000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 100000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 2
+    },
+    {
+      "name": "labels-spike-null",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 73000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 500000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 73000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 400000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-spike-ignores-gecko",
+      "points": [
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 73000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 73000000000,
+          "volume_known": true,
+          "volume_nano": 1000000000000,
+          "fees_known": true,
+          "fees_nano": 250000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-mixed-events",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1000000000000,
+          "volume_known": true,
+          "volume_nano": 5000000000000,
+          "fees_known": true,
+          "fees_nano": 20000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 800000000000,
+          "volume_known": true,
+          "volume_nano": 3000000000000,
+          "fees_known": true,
+          "fees_nano": 15000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 700000000000,
+          "volume_known": true,
+          "volume_nano": 2000000000000,
+          "fees_known": true,
+          "fees_nano": 10000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 400000000000,
+          "volume_known": true,
+          "volume_nano": 400000000000,
+          "fees_known": true,
+          "fees_nano": 2000000000
+        }
+      ],
+      "expected_drain": 1,
+      "expected_wash": 1,
+      "expected_spike": 1
+    },
+    {
+      "name": "labels-random-0",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": false,
+          "tvl_nano": 0,
+          "volume_known": true,
+          "volume_nano": 5003000000000,
+          "fees_known": true,
+          "fees_nano": 22000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 8012000000000,
+          "volume_known": true,
+          "volume_nano": 18269000000000,
+          "fees_known": true,
+          "fees_nano": 0
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 8458000000000,
+          "volume_known": true,
+          "volume_nano": 13951000000000,
+          "fees_known": true,
+          "fees_nano": 28000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 9545000000000,
+          "volume_known": true,
+          "volume_nano": 7641000000000,
+          "fees_known": true,
+          "fees_nano": 14000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-1",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 6277000000000,
+          "volume_known": true,
+          "volume_nano": 12990000000000,
+          "fees_known": true,
+          "fees_nano": 40000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 9440000000000,
+          "volume_known": true,
+          "volume_nano": 10072000000000,
+          "fees_known": true,
+          "fees_nano": 2000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 4147000000000,
+          "volume_known": true,
+          "volume_nano": 1542000000000,
+          "fees_known": true,
+          "fees_nano": 7000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 1026000000000,
+          "volume_known": false,
+          "volume_nano": 0,
+          "fees_known": true,
+          "fees_nano": 36000000000
+        }
+      ],
+      "expected_drain": 1,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-2",
+      "points": [
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 8093000000000,
+          "volume_known": true,
+          "volume_nano": 5501000000000,
+          "fees_known": true,
+          "fees_nano": 3000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 8892000000000,
+          "volume_known": true,
+          "volume_nano": 18240000000000,
+          "fees_known": false,
+          "fees_nano": 0
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 6587000000000,
+          "volume_known": true,
+          "volume_nano": 15158000000000,
+          "fees_known": true,
+          "fees_nano": 29000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 9649000000000,
+          "volume_known": true,
+          "volume_nano": 19322000000000,
+          "fees_known": true,
+          "fees_nano": 32000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-3",
+      "points": [
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 9692000000000,
+          "volume_known": true,
+          "volume_nano": 3901000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 6043000000000,
+          "volume_known": true,
+          "volume_nano": 17276000000000,
+          "fees_known": true,
+          "fees_nano": 23000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 3746000000000,
+          "volume_known": true,
+          "volume_nano": 9980000000000,
+          "fees_known": true,
+          "fees_nano": 21000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 5678000000000,
+          "volume_known": true,
+          "volume_nano": 1754000000000,
+          "fees_known": true,
+          "fees_nano": 38000000000
+        }
+      ],
+      "expected_drain": 0,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-4",
+      "points": [
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 4965000000000,
+          "volume_known": true,
+          "volume_nano": 14869000000000,
+          "fees_known": true,
+          "fees_nano": 22000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 7504000000000,
+          "volume_known": false,
+          "volume_nano": 0,
+          "fees_known": true,
+          "fees_nano": 35000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 1795000000000,
+          "volume_known": true,
+          "volume_nano": 6141000000000,
+          "fees_known": true,
+          "fees_nano": 34000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 6974000000000,
+          "volume_known": true,
+          "volume_nano": 15688000000000,
+          "fees_known": true,
+          "fees_nano": 36000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-5",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 8705000000000,
+          "volume_known": true,
+          "volume_nano": 18678000000000,
+          "fees_known": true,
+          "fees_nano": 36000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 7222000000000,
+          "volume_known": true,
+          "volume_nano": 8995000000000,
+          "fees_known": true,
+          "fees_nano": 38000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 4848000000000,
+          "volume_known": true,
+          "volume_nano": 10080000000000,
+          "fees_known": true,
+          "fees_nano": 4000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 2569000000000,
+          "volume_known": true,
+          "volume_nano": 11171000000000,
+          "fees_known": true,
+          "fees_nano": 18000000000
+        }
+      ],
+      "expected_drain": 1,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-6",
+      "points": [
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 8150000000000,
+          "volume_known": true,
+          "volume_nano": 19629000000000,
+          "fees_known": true,
+          "fees_nano": 22000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 8673000000000,
+          "volume_known": true,
+          "volume_nano": 3812000000000,
+          "fees_known": true,
+          "fees_nano": 19000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-7",
+      "points": [
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 3903000000000,
+          "volume_known": true,
+          "volume_nano": 9430000000000,
+          "fees_known": true,
+          "fees_nano": 35000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 2438000000000,
+          "volume_known": true,
+          "volume_nano": 5538000000000,
+          "fees_known": true,
+          "fees_nano": 3000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 2095000000000,
+          "volume_known": true,
+          "volume_nano": 14373000000000,
+          "fees_known": true,
+          "fees_nano": 27000000000
+        }
+      ],
+      "expected_drain": 0,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-8",
+      "points": [
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 5537000000000,
+          "volume_known": true,
+          "volume_nano": 9791000000000,
+          "fees_known": true,
+          "fees_nano": 30000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 8038000000000,
+          "volume_known": true,
+          "volume_nano": 7113000000000,
+          "fees_known": true,
+          "fees_nano": 28000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": false,
+          "tvl_nano": 0,
+          "volume_known": true,
+          "volume_nano": 8993000000000,
+          "fees_known": true,
+          "fees_nano": 36000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-9",
+      "points": [
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 6687000000000,
+          "volume_known": true,
+          "volume_nano": 5092000000000,
+          "fees_known": true,
+          "fees_nano": 21000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 5231000000000,
+          "volume_known": true,
+          "volume_nano": 12236000000000,
+          "fees_known": true,
+          "fees_nano": 12000000000
+        },
+        {
+          "source": 1,
+          "tvl_known": true,
+          "tvl_nano": 3580000000000,
+          "volume_known": true,
+          "volume_nano": 9008000000000,
+          "fees_known": true,
+          "fees_nano": 12000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 8728000000000,
+          "volume_known": true,
+          "volume_nano": 16733000000000,
+          "fees_known": true,
+          "fees_nano": 29000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-10",
+      "points": [
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 5162000000000,
+          "volume_known": true,
+          "volume_nano": 5668000000000,
+          "fees_known": true,
+          "fees_nano": 17000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": false,
+          "tvl_nano": 0,
+          "volume_known": true,
+          "volume_nano": 2265000000000,
+          "fees_known": true,
+          "fees_nano": 38000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 4507000000000,
+          "volume_known": true,
+          "volume_nano": 18567000000000,
+          "fees_known": true,
+          "fees_nano": 1000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 0,
+      "expected_spike": 0
+    },
+    {
+      "name": "labels-random-11",
+      "points": [
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 4829000000000,
+          "volume_known": true,
+          "volume_nano": 6303000000000,
+          "fees_known": true,
+          "fees_nano": 31000000000
+        },
+        {
+          "source": 0,
+          "tvl_known": true,
+          "tvl_nano": 8949000000000,
+          "volume_known": true,
+          "volume_nano": 4995000000000,
+          "fees_known": true,
+          "fees_nano": 7000000000
+        },
+        {
+          "source": 2,
+          "tvl_known": true,
+          "tvl_nano": 8209000000000,
+          "volume_known": true,
+          "volume_nano": 7306000000000,
+          "fees_known": true,
+          "fees_nano": 8000000000
+        }
+      ],
+      "expected_drain": 2,
+      "expected_wash": 2,
+      "expected_spike": 0
+    }
+  ]
+}
