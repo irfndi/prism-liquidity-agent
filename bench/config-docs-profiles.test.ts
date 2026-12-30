@@ -113,8 +113,6 @@ describe("shipped profiles vs config-service", () => {
       "MARKET_SCAN_ROTATION_ENABLED",
       "FALLEN_ANGEL_ENABLED",
       "SOL_BID_RESEARCH_ENABLED",
-      "SUPPORT_RANGE_ENABLED",
-      "BIDASK_FLIP_ENABLED",
       "BONUS_STAGE_ENABLED",
       "TP_REARM_ENABLED",
       "MARKET_SCAN_ENABLED",

@@ -48,7 +48,6 @@ Tier 0 operator decisions live in `prism.toml` and Tier 1 formulas derive from t
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `BIDASK_FLIP_COOLDOWN_MS` | `1800000` | Minimum time between flips on a position (ms). |
 | `CAPITAL_DEPLOYED_PCT` | `0` (off) | Fraction of equity allowed deployed at once (e.g. `0.8`). Derived position count = `clamp(floor(deployedCeiling / ticket), 1, MAX_OPEN_POSITIONS)` — raise `MAX_OPEN_POSITIONS` for the count to scale, otherwise it stays the binding cap. `0` = policy off. Tier 0 presets set it to their `risk.max_pool_exposure_pct`. |
 | `CAPITAL_OVERHEAD_MULTIPLE` | `2` | Multiple of measured fixed entry overhead behind the derived min-ticket floor: `fixed × multiple / (1 − CAPITAL_PREP_SLIPPAGE_PCT)`, where fixed = refundable rent lock + entry transaction buffer + wSOL wrap buffer, valued at the cycle SOL price. 2 lands the floor in the $25–100 band that ran PF 1.03 on-chain at shipped lamport budgets. |
 | `CAPITAL_PER_POSITION_PCT` | `0` (off) | Fraction of equity per position (e.g. `0.25`). Ticket = `clamp(equity × pct, overhead floor, MAX_ENTRY_SIZE_USD)`. `0` = policy off — BUT with `CAPITAL_POLICY_ENABLED=true` both percentages are REQUIRED: a missing or non-numeric value (which the loader would otherwise coerce to `0`) makes the policy refuse new ENTERs with `[capital-policy] percentages-invalid` rather than quietly reverting to the static limits. Tier 0 presets set it to their `risk.max_position_size_pct`. |

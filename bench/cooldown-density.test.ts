@@ -7,10 +7,18 @@ import {
   nextOorExitCount,
   type ExitCooldownConfig,
 } from "../engine/cooldown.js";
-import {
-  resolveFeeDensityPerDay,
-  resolveFeeDensityPpmPerDay,
-} from "../engine/cycle/program-policy.js";
+import { resolveFeeDensityPpmPerDay } from "../engine/cycle/program-policy.js";
+import type { PoolState } from "../engine/types.js";
+
+function resolveFeeDensityPerDay(
+  statsSource: PoolState["statsSource"],
+  tvlUsd: number,
+  fees24hUsd: number,
+): number | null {
+  return statsSource === "datapi" && tvlUsd > 0 && Number.isFinite(fees24hUsd) && fees24hUsd >= 0
+    ? fees24hUsd / tvlUsd
+    : null;
+}
 import type { PoolCooldown } from "../engine/types.js";
 
 const HOUR = 60 * 60 * 1000;

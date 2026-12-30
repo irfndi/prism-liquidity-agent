@@ -798,11 +798,11 @@ describe("profile install", () => {
     fs.writeFileSync(envPath, "PAPER_TRADING=false\n", { mode: 0o600 });
     const before = sha256(dest);
     const src = path.join(tmp, "mine.toml");
-    fs.writeFileSync(src, "SCAN_INTERVAL_MS = 120000\nSUPPORT_RANGE_ENABLED = true\n");
+    fs.writeFileSync(src, "SCAN_INTERVAL_MS = 120000\nSOL_BID_RESEARCH_ENABLED = true\n");
     await withEnv({ PAPER_TRADING: undefined }, () => {
       const result = runProfileInstall(src, { configDir, envPath });
       expect(result.ok).toBe(false);
-      expect(result.messages.join("\n")).toContain("SUPPORT_RANGE_ENABLED");
+      expect(result.messages.join("\n")).toContain("SOL_BID_RESEARCH_ENABLED");
       expect(result.messages.join("\n")).toContain("paper-only");
     });
     expect(sha256(dest)).toBe(before);

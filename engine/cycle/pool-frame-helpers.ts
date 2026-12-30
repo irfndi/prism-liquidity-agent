@@ -14,7 +14,6 @@ import type { AppConfig } from "../config-service.js";
 import type { PositionRecord } from "../db-service.js";
 import { isLaunchRunnerPosition } from "../launch-position.js";
 import type { AgentDecision, PoolState } from "../types.js";
-import { numberOrDefault } from "./cycle-support.js";
 import { bonusStageIsActive, resolveFeeDensityPpmPerDay } from "./program-policy.js";
 
 /** The read view is the config-bearing runtime (structural, so `LiveProgramRuntime` satisfies it). */
@@ -146,18 +145,6 @@ export function phase2RebalanceDue(args: {
     args.intervalSatisfied &&
     args.floorSatisfied
   );
-}
-
-export function bidaskFlipHalfWidth(
-  view: ConfigView & { readonly rangeHalfWidth: number },
-): number {
-  const maxHalf = Math.max(
-    1,
-    Math.floor(numberOrDefault(view.config.maxRebalanceRangeBins, 200) / 2),
-  );
-  const configuredHalf = numberOrDefault(view.config.bidaskFlipHalfWidthBins, 0);
-  if (configuredHalf > 0) return Math.min(Math.floor(configuredHalf), maxHalf);
-  return Math.min(Math.floor(view.rangeHalfWidth), maxHalf);
 }
 
 export function bonusStageForPosition(

@@ -54,6 +54,7 @@ import {
   RESEARCH_DOC_PATH,
   RESEARCH_FLAG_REGISTRY,
   RESEARCH_REGISTRY_MAX_HORIZON_DAYS,
+  researchLaneAuditFor,
 } from "../engine/config/research-registry.js";
 
 // ─── Scope ────────────────────────────────────────────────────────────────────
@@ -849,6 +850,22 @@ function missingRegistryViolations(registryKeys: ReadonlySet<string>): Violation
   }));
 }
 
+function researchLaneViolations(): Violation[] {
+  const violations: Violation[] = [];
+  for (const entry of RESEARCH_FLAG_REGISTRY) {
+    if (!entry.paperOnly) continue;
+    const lane = researchLaneAuditFor(entry.key);
+    if (lane === null || lane.retired === true) {
+      violations.push({
+        doc: "engine/config/research-registry.ts",
+        claim: entry.key,
+        reason: "paper-only Tier 2 flag has no active research-lane classification",
+      });
+    }
+  }
+  return violations;
+}
+
 function environmentRowViolations(envText: string, tier2: ReadonlySet<string>): Violation[] {
   const violations: Violation[] = [];
   for (const line of envText.split("\n")) {
@@ -905,6 +922,7 @@ function tier2ResearchViolations(): Violation[] {
   };
   const violations: Violation[] = [
     ...duplicateRegistryViolations(registryKeys),
+    ...researchLaneViolations(),
     ...RESEARCH_FLAG_REGISTRY.flatMap((entry) => researchEntryViolations(entry, context)),
     ...missingRegistryViolations(new Set(registryKeys)),
     ...environmentRowViolations(envText, tier2),

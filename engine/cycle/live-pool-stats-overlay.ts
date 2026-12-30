@@ -17,7 +17,6 @@ import {
 } from "../meteora-datapi-service.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { failOpenPromise } from "../promise-seam.js";
-import { supportRangeActive } from "../support-range.js";
 import { PoolSnapshot, PoolState, positivePriceOrNull } from "../types.js";
 import { MAX_TRACKED_POOL_STATE, PREVIOUS_SNAPSHOT_WINDOW_MS, logger } from "./cycle-support.js";
 import { pushBinHistory } from "./bin-history-stage.js";
@@ -215,10 +214,7 @@ export function createPoolStatsOverlayHelpers(rt: StatsOverlayRuntime): StatsOve
     if (rt.config.hotWindowEnabled === true) {
       floors.push(rt.config.hotWindowMinPoolTvlUsd ?? 500);
     }
-    if (
-      solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading) ||
-      supportRangeActive(rt.config.supportRangeEnabled, rt.config.paperTrading)
-    ) {
+    if (solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading)) {
       floors.push(0);
     }
     const finite = floors.filter((floor) => Number.isFinite(floor));

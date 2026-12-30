@@ -24,15 +24,6 @@ import {
   normalizeGeckoOhlcvToPoolPrice,
 } from "../gecko-ohlcv-service.js";
 import { failOpenPromise } from "../promise-seam.js";
-import {
-  evaluateSupportRangeLifecycleExit,
-  parseSupportRangeEntryMeta,
-  resolveSupportRangePlan,
-  selectNearestCredibleSupport,
-  supportRangeActive,
-  supportRangeMaxWidthBins,
-  supportRangeMetaKey,
-} from "../support-range.js";
 import { TA_EXHAUSTION_MIN_POINTS } from "../ta-exhaustion.js";
 import { TA_SIGNAL_MIN_POINTS, assessTaSignal } from "../ta-signals.js";
 import { AgentDecision, PoolCooldown } from "../types.js";
@@ -57,14 +48,9 @@ import {
 import * as Effect from "effect/Effect";
 import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { GeckoOhlcvSignals, OhlcvRequestOptions } from "../gecko-ohlcv-service.js";
-import type { SupportRangePlan } from "../support-range.js";
 import type { TaSignal } from "../ta-signals.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
-import type {
-  BonusStageSupportContext,
-  LifecycleExit,
-  SupportRangeTaContext,
-} from "./live-program-model.js";
+import type { BonusStageSupportContext } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 
@@ -77,9 +63,6 @@ type PoolSignalsHelpers = Pick<
   | "loadIntradaySignals"
   | "assembleBonusStageSupport"
   | "loadBonusStageSupport"
-  | "loadSupportRangeTaContext"
-  | "resolveSupportRangePlanForPool"
-  | "resolveSupportRangeLifecycleExitForPosition"
   | "clearBonusStageMetadata"
   | "clearBonusStageIfStored"
   | "updateBonusStageMetadata"
@@ -206,69 +189,6 @@ export function createPoolSignalsHelpers(
       const [hourly, fifteenMin] = yield* frame.loadIntradaySignals();
       frame.bonusStageSupportCache = frame.assembleBonusStageSupport(daily, hourly, fifteenMin);
       return frame.bonusStageSupportCache;
-    });
-  }
-  function loadSupportRangeTaContext(): Effect.Effect<SupportRangeTaContext, never> {
-    return Effect.gen(function* () {
-      if (frame.supportRangeTaCache !== null) return frame.supportRangeTaCache;
-      const dailySignal = yield* frame.loadTaSignal(true);
-      const [hourly, fifteenMin] = yield* frame.loadIntradaySignals();
-      const timeframes = resolveIntradayTimeframes(hourly, fifteenMin);
-      frame.supportRangeTaCache = { dailySignal, timeframes };
-      return frame.supportRangeTaCache;
-    });
-  }
-  function resolveSupportRangePlanForPool(): Effect.Effect<SupportRangePlan | null, never> {
-    if (!supportRangeActive(rt.config.supportRangeEnabled, rt.config.paperTrading)) {
-      return Effect.succeed(null);
-    }
-    return Effect.gen(function* () {
-      const maxWidthBins = supportRangeMaxWidthBins(rt.config.maxRebalanceRangeBins);
-      if (maxWidthBins < 5) return null;
-      const ta = yield* frame.loadSupportRangeTaContext();
-      const support = selectNearestCredibleSupport({
-        currentPrice: frame.pool.currentPrice,
-        dailySignal: ta.dailySignal,
-        timeframes: ta.timeframes,
-      });
-      return resolveSupportRangePlan({
-        activeBinId: frame.pool.activeBinId,
-        binStep: frame.pool.binStep,
-        currentPrice: frame.pool.currentPrice,
-        support,
-        taSignal: ta.dailySignal,
-        config: {
-          defaultLowerPct: numberOrDefault(rt.config.supportRangeDefaultLowerPct, 0.5),
-          extendedLowerPct: numberOrDefault(rt.config.supportRangeExtendedLowerPct, 0.7),
-          upperPct: numberOrDefault(rt.config.supportRangeUpperPct, 0.05),
-          athExtremeProximity: numberOrDefault(rt.config.supportRangeAthExtremeProximity, 0.95),
-          maxWidthBins,
-        },
-      });
-    });
-  }
-  function resolveSupportRangeLifecycleExitForPosition(
-    pos: PositionRecord,
-    currentPrice: number = frame.pool.currentPrice,
-  ): Effect.Effect<LifecycleExit | null, never> {
-    if (!supportRangeActive(rt.config.supportRangeEnabled, rt.config.paperTrading)) {
-      return Effect.succeed(null);
-    }
-    return Effect.gen(function* () {
-      const raw = yield* rt.db
-        .getMetadata(supportRangeMetaKey(pos.positionId))
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      const meta = parseSupportRangeEntryMeta(raw);
-      const verdict = evaluateSupportRangeLifecycleExit({
-        enabled: true,
-        meta,
-        positionTimestampMs: pos.timestamp,
-        currentPrice,
-        nowMs: Date.now(),
-        invalidationStopPct: numberOrDefault(rt.config.supportRangeInvalidationStopPct, 0.08),
-        maxHoldMs: numberOrDefault(rt.config.supportRangeMaxHoldMs, 0),
-      });
-      return verdict.exit && verdict.reasoning !== null ? { reasoning: verdict.reasoning } : null;
     });
   }
   function clearBonusStageMetadata(metaKey: string): Effect.Effect<void, never> {
@@ -586,9 +506,6 @@ export function createPoolSignalsHelpers(
     loadIntradaySignals,
     assembleBonusStageSupport,
     loadBonusStageSupport,
-    loadSupportRangeTaContext,
-    resolveSupportRangePlanForPool,
-    resolveSupportRangeLifecycleExitForPosition,
     clearBonusStageMetadata,
     clearBonusStageIfStored,
     updateBonusStageMetadata,

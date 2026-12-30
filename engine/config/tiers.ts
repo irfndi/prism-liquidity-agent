@@ -10,7 +10,6 @@ import { KNOWN_CONFIG_KEYS } from "./fields.js";
 import { TIER0_ENV_KEYS } from "./tier0.js";
 
 export const TIER1_ENV_KEYS: readonly string[] = [
-  "BIDASK_FLIP_COOLDOWN_MS",
   "CAPITAL_OVERHEAD_MULTIPLE",
   "CAPITAL_PREP_SLIPPAGE_PCT",
   "CAPITAL_TIER",

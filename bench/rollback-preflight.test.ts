@@ -150,7 +150,7 @@ describe("rollback preflight", () => {
     const paperOnlyPath = join(dir, "paper-only.toml");
     writeFileSync(
       paperOnlyPath,
-      "# prism-config-version: 3\nPAPER_TRADING = false\nSUPPORT_RANGE_ENABLED = true\n",
+      "# prism-config-version: 3\nPAPER_TRADING = false\nSOL_BID_RESEARCH_ENABLED = true\n",
     );
     const paperOnly = evaluateRollbackPreflight(
       await collectRollbackPreflightFacts(options({ configPath: paperOnlyPath })),

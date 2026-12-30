@@ -47,7 +47,6 @@ import { resolveNormalEntrySingleSidedSide } from "../engine/paper-ledger.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
-import type { SupportRangePlan } from "../engine/types.js";
 import { asOwner, defaultAppConfig, makeDatapiStats, makePool } from "./helpers.js";
 
 const POOL = "PoolPayoffRatioGuards1111111111111111111111111";
@@ -350,7 +349,6 @@ function makeGateStub(options: {
     cycleId: "cycle-payoff-ratio",
     poolAddress: POOL,
     cycleBinArray: undefined,
-    resolveSupportRangePlanForPool: () => Effect.succeed(null),
     poolTaDip:
       options.singleSided == null
         ? null
@@ -402,7 +400,7 @@ describe("[expected-profit] asymmetric payoff ratio (gate integration)", () => {
       config: { expectedProfitMinRiskRewardRatio: 5, singleSidedMaxPositionLossPct: 0.6 },
       singleSided: "y",
     });
-    const side = resolveNormalEntrySingleSidedSide(null, singleSided.frame.poolTaDip, null);
+    const side = resolveNormalEntrySingleSidedSide(singleSided.frame.poolTaDip, null);
     expect(side).toBe("y");
     const singleSidedVerdict = await Effect.runPromise(
       evaluateExpectedProfitGate(
@@ -429,7 +427,7 @@ describe("[expected-profit] asymmetric payoff ratio (gate integration)", () => {
     // TP-rearm dips are forced single-sided Y (quote leg). The resolver reads
     // the SAME precedence the lane's decision fields use, so this entry prices
     // the 60% cap it will carry instead of the 10% symmetric base.
-    const side = resolveNormalEntrySingleSidedSide(null, null, {
+    const side = resolveNormalEntrySingleSidedSide(null, {
       dipOffsetBins: -6,
       singleSidedSide: "y",
     });
@@ -442,32 +440,6 @@ describe("[expected-profit] asymmetric payoff ratio (gate integration)", () => {
       expect(verdict.reason).toContain("60% loss cap");
       expect(verdict.reason).toContain("stop risk $30.00");
     }
-    // A support-range band is two-sided by construction and keeps the base cap
-    // even when a TA dip is also present.
-    const supportPlan: SupportRangePlan = {
-      lowerBinId: 4_950,
-      upperBinId: 5_050,
-      lowerBins: 50,
-      upperBins: 50,
-      widthBins: 100,
-      targetLowerPct: 0.5,
-      actualLowerDropPct: 0.5,
-      actualUpperRisePct: 0.05,
-      supportLevel: 100,
-      supportSource: "daily",
-      widened: false,
-      extendedPeak: false,
-      widthClamped: false,
-      reason: "support",
-      allocation: { basePct: 50, quotePct: 50 },
-    };
-    expect(
-      resolveNormalEntrySingleSidedSide(
-        supportPlan,
-        { singleSided: "y", dipOffsetBins: -6, kind: "limit-proxy" },
-        null,
-      ),
-    ).toBeUndefined();
   });
 
   it("keeps a two-sided support-spot TA dip under the base cap (TP rearm cannot override it)", async () => {
@@ -479,7 +451,6 @@ describe("[expected-profit] asymmetric payoff ratio (gate integration)", () => {
     // to that TP-rearm side.
     expect(
       resolveNormalEntrySingleSidedSide(
-        null,
         { singleSided: null, dipOffsetBins: -6, kind: "support-spot" },
         { dipOffsetBins: -6, singleSidedSide: "y" },
       ),
@@ -491,7 +462,7 @@ describe("[expected-profit] asymmetric payoff ratio (gate integration)", () => {
     if (verdict.blocked) expect(verdict.reason).toContain("10% loss cap");
     // Without the TA dip, the same TP-rearm plan still resolves single-sided.
     expect(
-      resolveNormalEntrySingleSidedSide(null, null, { dipOffsetBins: -6, singleSidedSide: "y" }),
+      resolveNormalEntrySingleSidedSide(null, { dipOffsetBins: -6, singleSidedSide: "y" }),
     ).toBe("y");
   });
 

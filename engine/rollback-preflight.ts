@@ -38,11 +38,7 @@ import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
 import { compareVersions, isValidVersion } from "./semver-utils.js";
 
 const REQUIRED_ROLLBACK_TABLES = ["positions", "position_events"] as const;
-const PAPER_ONLY_PROFILE_KEYS = [
-  "SOL_BID_RESEARCH_ENABLED",
-  "SUPPORT_RANGE_ENABLED",
-  "HEDGE_SHADOW_ENABLED",
-] as const;
+const PAPER_ONLY_PROFILE_KEYS = ["SOL_BID_RESEARCH_ENABLED", "HEDGE_SHADOW_ENABLED"] as const;
 
 export interface RollbackPreflightOptions {
   readonly backupDir: string;
