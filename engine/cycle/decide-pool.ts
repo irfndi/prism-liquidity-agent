@@ -288,7 +288,7 @@ export function feeIlExitGateFlags(context: QuantizedPoolContext) {
   };
 }
 
-function economicExitMature(
+export function economicExitMature(
   context: QuantizedPoolContext,
   position: QuantizedPositionFacts,
 ): boolean {
@@ -365,33 +365,30 @@ export function evaluateFeeIlExit(
   };
 }
 
+/** Kernel decision consumed by the [yield-regression] EXIT predicate. The
+ *  Blood `decide-guards` kernel owns the eligibility, cross-multiply and
+ *  hold-bias suppression; the offline replay core supplies its frozen copy. */
+export interface YieldRegressionKernelDecision {
+  readonly fires: boolean;
+  readonly suppressedByHoldBias: boolean;
+}
+
 /** [yield-regression] EXIT over quantized percent-bps/ppm fields. */
-// oxlint-disable-next-line complexity -- yield-regression guard/compare ladder over quantized fields.
-export function evaluateYieldRegressionExit(context: QuantizedPoolContext): ExitGateVerdict {
+export function evaluateYieldRegressionExit(
+  context: QuantizedPoolContext,
+  kernel: YieldRegressionKernelDecision,
+): ExitGateVerdict {
   const tag = "yield-regression";
-  const { pool, policy, position } = context;
-  if (position === null) return noExit(tag, CONFIDENCE_EXIT_CRITICAL_PPM);
-  if (!economicExitMature(context, position)) return noExit(tag, CONFIDENCE_EXIT_CRITICAL_PPM);
-  if (position.positionMode === "launch") return noExit(tag, CONFIDENCE_EXIT_CRITICAL_PPM);
-  if (pool.statsSource !== "datapi") return noExit(tag, CONFIDENCE_EXIT_CRITICAL_PPM);
-  const currentAprBps = pool.feeAprPctBps;
-  const entryAprBps = position.entryAprPctBps;
-  const regressionPpm = policy.yieldRegressionPpm;
-  if (
-    currentAprBps === null ||
-    currentAprBps <= 0 ||
-    entryAprBps === null ||
-    entryAprBps <= 0 ||
-    regressionPpm === null
-  ) {
+  if (!kernel.fires) {
+    if (kernel.suppressedByHoldBias) {
+      return holdBiasSuppressed(tag, CONFIDENCE_EXIT_CRITICAL_PPM);
+    }
     return noExit(tag, CONFIDENCE_EXIT_CRITICAL_PPM);
   }
-  // current < entry × regression ⇔ currentBps × 1e6 < entryBps × regressionPpm.
-  const fires = currentAprBps * 1_000_000 < entryAprBps * regressionPpm;
-  if (!fires) return noExit(tag, CONFIDENCE_EXIT_CRITICAL_PPM);
-  if (holdBiasInRangeNonUnderwater(position, policy)) {
-    return holdBiasSuppressed(tag, CONFIDENCE_EXIT_CRITICAL_PPM);
-  }
+  const { pool, policy, position } = context;
+  const currentAprBps = pool.feeAprPctBps;
+  const entryAprBps = position?.entryAprPctBps ?? null;
+  const regressionPpm = policy.yieldRegressionPpm;
   const currentAprPct = bpsToPercent(currentAprBps) ?? Number.NaN;
   const entryAprPct = bpsToPercent(entryAprBps) ?? Number.NaN;
   const regressionPct = ppmToRate(regressionPpm) ?? Number.NaN;
@@ -402,17 +399,6 @@ export function evaluateYieldRegressionExit(context: QuantizedPoolContext): Exit
     confidencePpm: CONFIDENCE_EXIT_CRITICAL_PPM,
     reasoning: `[yield-regression] APR ${currentAprPct.toFixed(0)}% < ${(regressionPct * 100).toFixed(0)}% of entry ${entryAprPct.toFixed(0)}%`,
   };
-}
-
-/** Counter transition (Bend `next_breach_count`): breach increments, recovery
- *  resets. Launch positions pass through untouched. */
-export function nextTrailingBreachCount(
-  isLaunch: boolean,
-  breached: boolean,
-  previous: number,
-): number {
-  if (isLaunch) return previous;
-  return breached ? previous + 1 : 0;
 }
 
 /** Trailing-stop fire predicate (kept exported for Lean parity tests). */
@@ -429,9 +415,12 @@ export function trailingStopFires(args: {
   );
 }
 
-/** Kernel decision consumed by the [trailing-stop] EXIT predicate. */
+/** Kernel decision consumed by the [trailing-stop] EXIT predicate. The breach
+ *  counter transition is the Blood `decide-guards` kernel's next count; the
+ *  offline replay core supplies its frozen copy. */
 export interface TrailingDrawdownKernelDecision {
   readonly breached: boolean;
+  readonly breachCount: number;
 }
 
 export interface TrailingDrawdownGuardInput {
@@ -515,7 +504,7 @@ export function evaluateTrailingStopExit(
     entryAmountYUsd: usdOrNull(position.entryAmountYMicro),
   });
   const breached = kernel.breached;
-  const breachCount = nextTrailingBreachCount(isLaunch, breached, prev);
+  const breachCount = kernel.breachCount;
   if (!breached || breachCount < requiredCycles) {
     return {
       ...noExit(tag, CONFIDENCE_EXIT_STRONG_PPM),

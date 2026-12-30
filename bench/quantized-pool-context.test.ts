@@ -28,7 +28,8 @@ import {
   evaluateReplayVolumeAuthExit as evaluateVolumeAuthExit,
   decidePool,
 } from "../ops/backtest/replay/decide-pool.js";
-import { nextTrailingBreachCount, trailingStopFires } from "../engine/cycle/decide-pool.js";
+import { trailingStopFires } from "../engine/cycle/decide-pool.js";
+import { nextTrailingBreachCountFrozen as nextTrailingBreachCount } from "../ops/backtest/replay/decide-guards.js";
 import { matchStrategyLane } from "../engine/cycle/strategy-lane.js";
 import {
   NO_ADVISORY_PLUGINS,

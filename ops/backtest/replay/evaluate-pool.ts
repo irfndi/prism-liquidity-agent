@@ -21,7 +21,7 @@ import {
 } from "../../../engine/cycle/quantized-pool-context.js";
 import { decidePool, decidePoolResultToReplayFields } from "./decide-pool.js";
 
-export { nextTrailingBreachCount, trailingStopFires } from "../../../engine/cycle/decide-pool.js";
+export { trailingStopFires } from "../../../engine/cycle/decide-pool.js";
 
 export interface ReplayPosition {
   readonly positionPubKey: string;

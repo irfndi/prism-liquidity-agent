@@ -19,6 +19,7 @@ import {
   evaluateTrailingStopExit,
   evaluateVolumeAuthExit,
   evaluateYieldRegressionExit,
+  economicExitMature,
   feeIlEnterFloorRejected,
   feeIlExitGateFlags,
   trailingDrawdownGuardInput,
@@ -28,6 +29,14 @@ import {
   type TrailingExitGateVerdict,
 } from "../../../engine/cycle/decide-pool.js";
 import { replayTrailingDrawdownBreached } from "./capital-exit.js";
+import {
+  exitLadderWinnerFrozen,
+  ilDominanceFiresFrozen,
+  lossCapBreachedFrozen,
+  nextTrailingBreachCountFrozen,
+  preCandidateRejectCodeFrozen,
+  yieldRegressionDecisionForContext,
+} from "./decide-guards.js";
 import {
   bpsToFraction,
   milliToRate,
@@ -137,7 +146,13 @@ export function evaluateReplayTrailingStopExit(
 ): TrailingExitGateVerdict {
   const input = trailingDrawdownGuardInput(context);
   const breached = input === null ? false : replayTrailingDrawdownBreached(input);
-  return evaluateTrailingStopExit(context, { breached });
+  const position = context.position;
+  const breachCount = nextTrailingBreachCountFrozen(
+    position?.positionMode === "launch",
+    breached,
+    position?.trailingBreachCount ?? 0,
+  );
+  return evaluateTrailingStopExit(context, { breached, breachCount });
 }
 
 export function evaluateReplayFeeIlEnterFloorRejected(context: QuantizedPoolContext): boolean {
@@ -291,7 +306,13 @@ function evaluateEconomicExitChain(context: QuantizedPoolContext) {
   const yieldRegression =
     volumeAuth.fires || feeDecay.fires || feeIl.fires
       ? noExit("yield-regression", CONFIDENCE_EXIT_CRITICAL_PPM)
-      : evaluateYieldRegressionExit(context);
+      : evaluateYieldRegressionExit(
+          context,
+          yieldRegressionDecisionForContext({
+            context,
+            mature: context.position !== null && economicExitMature(context, context.position),
+          }),
+        );
   const trailingReached = !(
     volumeAuth.fires ||
     feeDecay.fires ||
@@ -336,13 +357,18 @@ function resolveLossCapReason(context: QuantizedPoolContext): string | null {
   ) {
     return null;
   }
-  const pnlMicro =
-    position.currentValueMicro +
-    position.cumulativeFeesMicro +
-    position.cumulativeRewardsMicro -
-    position.depositedMicro;
-  // pnl <= -(deposited × floorBps / 10000)  ⇔  pnl × 10000 <= -deposited × floorBps.
-  if (pnlMicro * 10_000n > -position.depositedMicro * BigInt(floorBps)) return null;
+  if (
+    !lossCapBreachedFrozen({
+      valid: true,
+      depositedMicro: position.depositedMicro,
+      currentMicro: position.currentValueMicro,
+      feesMicro: position.cumulativeFeesMicro,
+      rewardsMicro: position.cumulativeRewardsMicro,
+      floorBps,
+    })
+  ) {
+    return null;
+  }
   return positionLossCapReasoning({
     depositedUsd: microUsdToUsd(position.depositedMicro),
     currentValueUsd: microUsdToUsd(position.currentValueMicro),
@@ -451,16 +477,26 @@ function resolveIlDominanceReason(context: QuantizedPoolContext): string | null 
   const factorPpm = policy.ilDominanceExitFactorPpm;
   const minMicro = policy.ilDominanceMinMicro;
   if (factorPpm === null || minMicro === null) return null;
-  const ilMicro = position.hodlValueMicro - position.currentValueMicro;
   const feesMicro = position.cumulativeFeesMicro;
-  // il > fees × factor  ⇔  ilMicro × 1e6 > feesMicro × factorPpm.
-  if (ilMicro > 0n && ilMicro * 1_000_000n > feesMicro * BigInt(factorPpm) && ilMicro > minMicro) {
-    const ilUsd = microUsdToUsd(ilMicro);
-    const feesUsd = microUsdToUsd(feesMicro);
-    const factor = ppmToRate(factorPpm) ?? Number.NaN;
-    return `IL dominance: $${ilUsd.toFixed(2)} IL exceeds ${factor}× cumulative fees ($${feesUsd.toFixed(2)}) while out of range`;
+  if (
+    !ilDominanceFiresFrozen({
+      enabled: true,
+      outOfRange: true,
+      known: true,
+      hodlMicro: position.hodlValueMicro,
+      currentMicro: position.currentValueMicro,
+      feesMicro,
+      factorPpm,
+      minMicro,
+    })
+  ) {
+    return null;
   }
-  return null;
+  const ilMicro = position.hodlValueMicro - position.currentValueMicro;
+  const ilUsd = microUsdToUsd(ilMicro);
+  const feesUsd = microUsdToUsd(feesMicro);
+  const factor = ppmToRate(factorPpm) ?? Number.NaN;
+  return `IL dominance: $${ilUsd.toFixed(2)} IL exceeds ${factor}× cumulative fees ($${feesUsd.toFixed(2)}) while out of range`;
 }
 
 // ─── ENTER sizing + gates (replay semantics) ────────────────────────────────
@@ -574,20 +610,25 @@ function resolveExpectedProfitReject(
 
 function resolvePreCandidateGateReject(context: QuantizedPoolContext): EnterGateReject | null {
   const { pool, policy } = context;
-  if (policy.taEnterBlocked) {
+  const code = preCandidateRejectCodeFrozen(
+    policy.taEnterBlocked,
+    driftEnterGateRejected(context),
+    evaluateReplayFeeIlEnterFloorRejected(context),
+  );
+  if (code === 1) {
     return {
       tag: "[ta-gate]",
       reasoning: "[ta-gate] extended top or broken support — no momentum entry",
     };
   }
-  const netDriftBins = pool.netDriftBins ?? 0;
-  if (driftEnterGateRejected(context)) {
+  if (code === 2) {
+    const netDriftBins = pool.netDriftBins ?? 0;
     return {
       tag: "[drift-gate]",
       reasoning: `[drift-gate] net drift ${netDriftBins} bins below floor — falling price, no momentum entry`,
     };
   }
-  if (evaluateReplayFeeIlEnterFloorRejected(context)) {
+  if (code === 3) {
     const ratio = ppmToRate(pool.feeIlRatioPpm) ?? Number.NaN;
     const minimum = ppmToRate(policy.feeIlHardFloorPpm) ?? Number.NaN;
     return {
@@ -739,18 +780,17 @@ function resolveExitContext(context: QuantizedPoolContext): ResolvedExitContext 
   const yieldReason = chain.yieldRegression.fires ? chain.yieldRegression.reasoning : null;
   const trailingReason = chain.trailing.fires ? chain.trailing.reasoning : null;
   // Confidence ladder in live chain order (only one reason fires).
-  const ladder: ReadonlyArray<readonly [string | null, number]> = [
-    [lossCapReason, CONFIDENCE_EXIT_CRITICAL_PPM],
-    [taReason, CONFIDENCE_EXIT_CRITICAL_PPM],
-    [ilDominanceReason, CONFIDENCE_EXIT_CRITICAL_PPM],
-    [yieldReason, CONFIDENCE_EXIT_CRITICAL_PPM],
-    [feeDecayReason, CONFIDENCE_EXIT_STRONG_PPM],
-    [feeIlReason, CONFIDENCE_EXIT_FEE_IL_PPM],
-    [volumeAuthReason, CONFIDENCE_EXIT_STRONG_PPM],
-    [trailingReason, CONFIDENCE_EXIT_STRONG_PPM],
-  ];
-  const fired = ladder.find(([reason]) => reason !== null);
-  const action: ActionType = fired !== undefined ? "EXIT" : "HOLD";
+  const winner = exitLadderWinnerFrozen({
+    lossCap: lossCapReason !== null,
+    ta: taReason !== null,
+    ilDominance: ilDominanceReason !== null,
+    yieldRegression: yieldReason !== null,
+    feeDecay: feeDecayReason !== null,
+    feeIl: feeIlReason !== null,
+    volumeAuth: volumeAuthReason !== null,
+    trailing: trailingReason !== null,
+  });
+  const action: ActionType = winner.code !== 0 ? "EXIT" : "HOLD";
   const summary: DecidePoolExitSummary = {
     hotReason: null,
     lossCapReason,
@@ -761,7 +801,7 @@ function resolveExitContext(context: QuantizedPoolContext): ResolvedExitContext 
     feeIlReason,
     yieldReason,
     trailingReason,
-    exitConfidencePpm: fired?.[1] ?? null,
+    exitConfidencePpm: winner.code !== 0 ? winner.confidencePpm : null,
     trailingBreachCount: chain.trailingBreachCount,
   };
   return { summary, action, hotWindowOwnsPool: false };

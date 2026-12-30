@@ -132,10 +132,8 @@ import {
   rebalanceVerdictKernel,
 } from "../engine/blood-rebalance-force-kernels.js";
 import { applyMinReentryFloor, redistributionDue } from "../scripts/blood/oracle-policy-guards.js";
-import {
-  nextTrailingBreachCount,
-  trailingStopFires,
-} from "../ops/backtest/replay/evaluate-pool.js";
+import { trailingStopFires } from "../ops/backtest/replay/evaluate-pool.js";
+import { nextTrailingBreachCountFrozen as nextTrailingBreachCount } from "../ops/backtest/replay/decide-guards.js";
 import {
   binVolatilityPriceBps,
   isHighVolatilityForPool,

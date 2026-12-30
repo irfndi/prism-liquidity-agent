@@ -17,6 +17,17 @@ import { createInterface } from "node:readline";
 import type { JsonValue } from "../../engine/types.js";
 import { oraclePrimaryKernelOutputText } from "../../scripts/blood/oracle-primary-kernels.js";
 import {
+  exitLadderWinnerFrozen,
+  holdBiasInRangeNonUnderwaterFrozen,
+  hotWindowExitCodeFrozen,
+  ilDominanceFiresFrozen,
+  lossCapBreachedFrozen,
+  nextTrailingBreachCountFrozen,
+  preCandidateRejectCodeFrozen,
+  trailingConfirmFiresFrozen,
+  yieldRegressionDecisionFrozen,
+} from "../../ops/backtest/replay/decide-guards.js";
+import {
   consecLossOracle,
   confirmLossCapOracle,
   feeStarvedOracle,
@@ -1821,6 +1832,218 @@ function ticketSizingAnswer(family: string, rawArgs: string | undefined): ServeR
   return { family, ok: true, result: JSON.stringify(rows) };
 }
 
+interface DecideGuardsArgs {
+  readonly hold_bias?: ReadonlyArray<{
+    name: string;
+    enabled: boolean;
+    out_of_range: boolean;
+    known: boolean;
+    current_micro: number;
+    deposited_micro: number;
+  }>;
+  readonly yield_regression?: ReadonlyArray<{
+    name: string;
+    mature: boolean;
+    is_launch: boolean;
+    datapi: boolean;
+    current_apr_bps: number;
+    entry_apr_bps: number;
+    regression_ppm: number;
+    hold_bias_enabled: boolean;
+    out_of_range: boolean;
+    hold_bias_known: boolean;
+    current_micro: number;
+    deposited_micro: number;
+  }>;
+  readonly trailing_breach_next?: ReadonlyArray<{
+    name: string;
+    is_launch: boolean;
+    breached: boolean;
+    previous: number;
+  }>;
+  readonly trailing_confirm_fires?: ReadonlyArray<{
+    name: string;
+    is_launch: boolean;
+    breached: boolean;
+    breach_count: number;
+    required_cycles: number;
+  }>;
+  readonly hot_window?: ReadonlyArray<{
+    name: string;
+    mode_hot: boolean;
+    halted: boolean;
+    out_of_range: boolean;
+    age_known: boolean;
+    age_ms: number;
+    hold_max_known: boolean;
+    hold_max_ms: number;
+  }>;
+  readonly loss_cap?: ReadonlyArray<{
+    name: string;
+    valid: boolean;
+    deposited_micro: number;
+    current_micro: number;
+    fees_micro: number;
+    rewards_micro: number;
+    floor_bps: number;
+  }>;
+  readonly il_dominance?: ReadonlyArray<{
+    name: string;
+    enabled: boolean;
+    out_of_range: boolean;
+    known: boolean;
+    hodl_micro: number;
+    current_micro: number;
+    fees_micro: number;
+    factor_ppm: number;
+    min_micro: number;
+  }>;
+  readonly exit_ladder?: ReadonlyArray<{
+    name: string;
+    loss_cap: boolean;
+    ta: boolean;
+    il_dominance: boolean;
+    yield_regression: boolean;
+    fee_decay: boolean;
+    fee_il: boolean;
+    volume_auth: boolean;
+    trailing: boolean;
+  }>;
+  readonly pre_candidate_reject?: ReadonlyArray<{
+    name: string;
+    ta_blocked: boolean;
+    drift_rejected: boolean;
+    fee_il_floor_rejected: boolean;
+  }>;
+}
+
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the frozen kernel groups.
+function decideGuardsAnswer(family: string, rawArgs: string | undefined): ServeResult {
+  const args = parseArgs<DecideGuardsArgs>(rawArgs);
+  const rows: Array<Record<string, string | number | boolean>> = [];
+  for (const c of args.hold_bias ?? []) {
+    rows.push({
+      family: "hold_bias",
+      name: c.name,
+      suppressed: holdBiasInRangeNonUnderwaterFrozen({
+        enabled: c.enabled,
+        outOfRange: c.out_of_range,
+        known: c.known,
+        currentMicro: BigInt(c.current_micro),
+        depositedMicro: BigInt(c.deposited_micro),
+      }),
+    });
+  }
+  for (const c of args.yield_regression ?? []) {
+    const decision = yieldRegressionDecisionFrozen({
+      mature: c.mature,
+      isLaunch: c.is_launch,
+      datapi: c.datapi,
+      currentAprBps: c.current_apr_bps,
+      entryAprBps: c.entry_apr_bps,
+      regressionPpm: c.regression_ppm,
+      holdBias: {
+        enabled: c.hold_bias_enabled,
+        outOfRange: c.out_of_range,
+        known: c.hold_bias_known,
+        currentMicro: BigInt(c.current_micro),
+        depositedMicro: BigInt(c.deposited_micro),
+      },
+    });
+    rows.push({
+      family: "yield_regression",
+      name: c.name,
+      fires: decision.fires,
+      suppressed: decision.suppressedByHoldBias,
+    });
+  }
+  for (const c of args.trailing_breach_next ?? []) {
+    rows.push({
+      family: "trailing_breach_next",
+      name: c.name,
+      next: nextTrailingBreachCountFrozen(c.is_launch, c.breached, c.previous),
+    });
+  }
+  for (const c of args.trailing_confirm_fires ?? []) {
+    rows.push({
+      family: "trailing_confirm_fires",
+      name: c.name,
+      fires: trailingConfirmFiresFrozen(c.is_launch, c.breached, c.breach_count, c.required_cycles),
+    });
+  }
+  for (const c of args.hot_window ?? []) {
+    rows.push({
+      family: "hot_window",
+      name: c.name,
+      code: hotWindowExitCodeFrozen({
+        modeHot: c.mode_hot,
+        halted: c.halted,
+        outOfRange: c.out_of_range,
+        ageKnown: c.age_known,
+        ageMs: c.age_ms,
+        holdMaxKnown: c.hold_max_known,
+        holdMaxMs: c.hold_max_ms,
+      }),
+    });
+  }
+  for (const c of args.loss_cap ?? []) {
+    rows.push({
+      family: "loss_cap",
+      name: c.name,
+      breached: lossCapBreachedFrozen({
+        valid: c.valid,
+        depositedMicro: BigInt(c.deposited_micro),
+        currentMicro: BigInt(c.current_micro),
+        feesMicro: BigInt(c.fees_micro),
+        rewardsMicro: BigInt(c.rewards_micro),
+        floorBps: c.floor_bps,
+      }),
+    });
+  }
+  for (const c of args.il_dominance ?? []) {
+    rows.push({
+      family: "il_dominance",
+      name: c.name,
+      fires: ilDominanceFiresFrozen({
+        enabled: c.enabled,
+        outOfRange: c.out_of_range,
+        known: c.known,
+        hodlMicro: BigInt(c.hodl_micro),
+        currentMicro: BigInt(c.current_micro),
+        feesMicro: BigInt(c.fees_micro),
+        factorPpm: c.factor_ppm,
+        minMicro: BigInt(c.min_micro),
+      }),
+    });
+  }
+  for (const c of args.exit_ladder ?? []) {
+    const winner = exitLadderWinnerFrozen({
+      lossCap: c.loss_cap,
+      ta: c.ta,
+      ilDominance: c.il_dominance,
+      yieldRegression: c.yield_regression,
+      feeDecay: c.fee_decay,
+      feeIl: c.fee_il,
+      volumeAuth: c.volume_auth,
+      trailing: c.trailing,
+    });
+    rows.push({
+      family: "exit_ladder",
+      name: c.name,
+      code: winner.code,
+      confidence_ppm: winner.confidencePpm,
+    });
+  }
+  for (const c of args.pre_candidate_reject ?? []) {
+    rows.push({
+      family: "pre_candidate_reject",
+      name: c.name,
+      code: preCandidateRejectCodeFrozen(c.ta_blocked, c.drift_rejected, c.fee_il_floor_rejected),
+    });
+  }
+  return { family, ok: true, result: JSON.stringify(rows) };
+}
+
 // oxlint-disable-next-line complexity -- test-only serve shim dispatches each frozen family.
 function answer(family: string, rawArgs: string | undefined): ServeResult {
   switch (family) {
@@ -1872,6 +2095,8 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       return normalBidAskAnswer(family, rawArgs);
     case "small-predicates":
       return smallPredicatesAnswer(family, rawArgs);
+    case "decide-guards":
+      return decideGuardsAnswer(family, rawArgs);
     default: {
       const primaryText = oraclePrimaryKernelOutputText(family, parseArgs<JsonValue>(rawArgs));
       if (primaryText !== null) return { family, ok: true, result: primaryText };

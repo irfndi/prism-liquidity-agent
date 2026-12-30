@@ -1,0 +1,650 @@
+// Quantized decision-core guards (decide-guards family).
+//
+// Soc: integer-exact guards shared by the live quantized decision gates
+// (`engine/cycle/decide-pool.ts`) and the frozen offline replay mirror
+// (`ops/backtest/replay/decide-guards.ts`). Three oracles must agree:
+// - TS oracle: the frozen replay guards in `ops/backtest/replay/decide-guards.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `next_breach_count`, `trailing_fires`, `yield_regression_fires`
+//   (the loss-cap, IL-dominance, hold-bias, hot-window, ladder and
+//   pre-candidate precedence guards are pinned by this fixture table)
+// - this file
+//
+// Domain: money in integer micro-USD (i64/i64 magnitudes), rates in ppm/bps,
+// counts and timestamps as u64. Codes: yield-regression 0 none / 1 fires /
+// 2 hold-bias suppressed; hot-window 0 none / 1 halt / 2 oor / 3 timebox;
+// exit ladder 0 none / 1 loss-cap / 2 ta / 3 il-dominance / 4 yield-regression
+// / 5 fee-decay / 6 fee-il / 7 volume-auth / 8 trailing; pre-candidate reject
+// 0 none / 1 ta / 2 drift / 3 fee-il floor.
+namespace decide_guard_kernels
+
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+fn wide_less(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo < right.lo)
+}
+
+fn wide_leq(left: Wide, right: Wide) -> bool {
+    !wide_less(right, left)
+}
+
+fn wide_gt(left: Wide, right: Wide) -> bool {
+    wide_less(right, left)
+}
+
+fn abs_i64(value: i64) -> u64 {
+    if value < 0 {
+        (0 - value).to_u64()
+    } else {
+        value.to_u64()
+    }
+}
+
+/// signed a×ka >= b×kb for non-negative multipliers ka/kb (exact 128-bit compare).
+fn scaled_ge_signed(a: i64, ka: u64, b: i64, kb: u64) -> bool {
+    let a_neg = a < 0
+    let b_neg = b < 0
+    if a_neg && !b_neg {
+        false
+    } else if !a_neg && b_neg {
+        true
+    } else {
+        let left = mul_wide(abs_i64(a), ka)
+        let right = mul_wide(abs_i64(b), kb)
+        if a_neg {
+            wide_leq(left, right)
+        } else {
+            wide_leq(right, left)
+        }
+    }
+}
+
+@derive(Copy)
+pub struct HoldBiasFlags {
+    pub enabled: bool,
+    pub out_of_range: bool,
+    pub known: bool,
+}
+
+/// Hold-bias suppression: enabled, in range, priced, at/above 90% of deposit.
+pub fn hold_bias_in_range_non_underwater(
+    flags: HoldBiasFlags,
+    current_micro: i64,
+    deposited_micro: i64,
+) -> bool {
+    flags.enabled &&
+        !flags.out_of_range &&
+        flags.known &&
+        scaled_ge_signed(current_micro, 10, deposited_micro, 9)
+}
+
+@derive(Copy)
+pub struct YieldRegressionFlags {
+    pub mature: bool,
+    pub is_launch: bool,
+    pub datapi: bool,
+}
+
+/// Yield-regression code: 0 none, 1 fires, 2 hold-bias suppressed.
+/// `current_apr_bps * 1e6 < entry_apr_bps * regression_ppm` (strict).
+pub fn yield_regression_exit_code(
+    flags: YieldRegressionFlags,
+    current_apr_bps: i64,
+    entry_apr_bps: i64,
+    regression_ppm: i64,
+    hold_bias: HoldBiasFlags,
+    current_micro: i64,
+    deposited_micro: i64,
+) -> u64 {
+    if !flags.mature || flags.is_launch || !flags.datapi {
+        0
+    } else if current_apr_bps <= 0 || entry_apr_bps <= 0 || regression_ppm <= 0 {
+        0
+    } else if !wide_less(
+        mul_wide(current_apr_bps.to_u64(), 1_000_000),
+        mul_wide(entry_apr_bps.to_u64(), regression_ppm.to_u64()),
+    ) {
+        0
+    } else if hold_bias_in_range_non_underwater(hold_bias, current_micro, deposited_micro) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Trailing breach counter transition: breach increments, recovery resets,
+/// launch passes through untouched.
+pub fn next_trailing_breach_count(is_launch: bool, breached: bool, previous: u64) -> u64 {
+    if is_launch {
+        previous
+    } else if breached {
+        previous + 1
+    } else {
+        0
+    }
+}
+
+/// Confirmed trailing-stop predicate over the integer counter.
+pub fn trailing_confirm_fires(
+    is_launch: bool,
+    breached: bool,
+    breach_count: u64,
+    required_cycles: u64,
+) -> bool {
+    !is_launch && breached && required_cycles <= breach_count
+}
+
+/// Hot-window exit code: 0 none, 1 halt, 2 oor, 3 timebox (halt > oor > timebox).
+pub fn hot_window_exit_code(
+    mode_hot: bool,
+    halted: bool,
+    out_of_range: bool,
+    age_known: bool,
+    age_ms: u64,
+    hold_max_known: bool,
+    hold_max_ms: u64,
+) -> u64 {
+    if !mode_hot {
+        0
+    } else if halted {
+        1
+    } else if out_of_range {
+        2
+    } else if !age_known {
+        3
+    } else if hold_max_known && hold_max_ms <= age_ms {
+        3
+    } else {
+        0
+    }
+}
+
+/// Loss-cap breach over micro-USD: pnl × 10000 <= −deposited × floorBps
+/// (floor clamped to 10000 bps). `valid` carries the TS precondition checks.
+pub fn loss_cap_breached(
+    valid: bool,
+    deposited_micro: u64,
+    current_micro: i64,
+    fees_micro: u64,
+    rewards_micro: u64,
+    floor_bps: u64,
+) -> bool {
+    let floor = if floor_bps > 10_000 { 10_000 } else { floor_bps }
+    if !valid || floor == 0 {
+        false
+    } else {
+        // loss = deposited − (current + fees + rewards); fires when loss is
+        // positive and loss × 10000 >= deposited × floor.
+        let loss = deposited_micro.to_i64() - current_micro - fees_micro.to_i64() - rewards_micro.to_i64()
+        if loss <= 0 {
+            false
+        } else {
+            wide_leq(
+                mul_wide(deposited_micro, floor),
+                mul_wide(loss.to_u64(), 10_000),
+            )
+        }
+    }
+}
+
+/// IL-dominance gate over micro-USD + ppm factor: out of range, IL exceeds
+/// fees × factor and the USD floor.
+pub fn il_dominance_fires(
+    enabled: bool,
+    out_of_range: bool,
+    known: bool,
+    hodl_micro: i64,
+    current_micro: i64,
+    fees_micro: i64,
+    factor_ppm: u64,
+    min_micro: u64,
+) -> bool {
+    if !enabled || !out_of_range || !known {
+        false
+    } else {
+        let il = hodl_micro - current_micro
+        if il <= 0 {
+            false
+        } else if il.to_u64() <= min_micro {
+            false
+        } else if fees_micro <= 0 {
+            true
+        } else {
+            wide_gt(
+                mul_wide(il.to_u64(), 1_000_000),
+                mul_wide(fees_micro.to_u64(), factor_ppm),
+            )
+        }
+    }
+}
+
+@derive(Copy)
+pub struct ExitLadderFlags {
+    pub loss_cap: bool,
+    pub ta: bool,
+    pub il_dominance: bool,
+    pub yield_regression: bool,
+    pub fee_decay: bool,
+    pub fee_il: bool,
+    pub volume_auth: bool,
+    pub trailing: bool,
+}
+
+/// Ordered exit-reason ladder: first present flag wins.
+pub fn exit_ladder_code(flags: ExitLadderFlags) -> u64 {
+    if flags.loss_cap {
+        1
+    } else if flags.ta {
+        2
+    } else if flags.il_dominance {
+        3
+    } else if flags.yield_regression {
+        4
+    } else if flags.fee_decay {
+        5
+    } else if flags.fee_il {
+        6
+    } else if flags.volume_auth {
+        7
+    } else if flags.trailing {
+        8
+    } else {
+        0
+    }
+}
+
+fn exit_ladder_confidence_ppm(code: u64) -> u64 {
+    if code == 0 {
+        0
+    } else if code <= 4 {
+        1_000_000
+    } else if code == 6 {
+        750_000
+    } else {
+        800_000
+    }
+}
+
+/// Pre-candidate gate precedence: 0 none, 1 ta, 2 drift, 3 fee-IL floor.
+pub fn pre_candidate_reject_code(
+    ta_blocked: bool,
+    drift_rejected: bool,
+    fee_il_floor_rejected: bool,
+) -> u64 {
+    if ta_blocked {
+        1
+    } else if drift_rejected {
+        2
+    } else if fee_il_floor_rejected {
+        3
+    } else {
+        0
+    }
+}
+
+@derive(std.Json)
+pub struct HoldBiasCase {
+    pub name: str,
+    pub enabled: bool,
+    pub out_of_range: bool,
+    pub known: bool,
+    pub current_micro: i64,
+    pub deposited_micro: i64,
+    pub expected_suppressed: bool,
+}
+
+@derive(std.Json)
+pub struct YieldRegressionCase {
+    pub name: str,
+    pub mature: bool,
+    pub is_launch: bool,
+    pub datapi: bool,
+    pub current_apr_bps: i64,
+    pub entry_apr_bps: i64,
+    pub regression_ppm: i64,
+    pub hold_bias_enabled: bool,
+    pub out_of_range: bool,
+    pub hold_bias_known: bool,
+    pub current_micro: i64,
+    pub deposited_micro: i64,
+    pub expected_fires: bool,
+    pub expected_suppressed: bool,
+}
+
+@derive(std.Json)
+pub struct TrailingBreachNextCase {
+    pub name: str,
+    pub is_launch: bool,
+    pub breached: bool,
+    pub previous: u64,
+    pub expected_next: u64,
+}
+
+@derive(std.Json)
+pub struct TrailingConfirmFiresCase {
+    pub name: str,
+    pub is_launch: bool,
+    pub breached: bool,
+    pub breach_count: u64,
+    pub required_cycles: u64,
+    pub expected_fires: bool,
+}
+
+@derive(std.Json)
+pub struct HotWindowCase {
+    pub name: str,
+    pub mode_hot: bool,
+    pub halted: bool,
+    pub out_of_range: bool,
+    pub age_known: bool,
+    pub age_ms: u64,
+    pub hold_max_known: bool,
+    pub hold_max_ms: u64,
+    pub expected_code: u64,
+}
+
+@derive(std.Json)
+pub struct LossCapCase {
+    pub name: str,
+    pub valid: bool,
+    pub deposited_micro: u64,
+    pub current_micro: i64,
+    pub fees_micro: u64,
+    pub rewards_micro: u64,
+    pub floor_bps: u64,
+    pub expected_breached: bool,
+}
+
+@derive(std.Json)
+pub struct IlDominanceCase {
+    pub name: str,
+    pub enabled: bool,
+    pub out_of_range: bool,
+    pub known: bool,
+    pub hodl_micro: i64,
+    pub current_micro: i64,
+    pub fees_micro: i64,
+    pub factor_ppm: u64,
+    pub min_micro: u64,
+    pub expected_fires: bool,
+}
+
+@derive(std.Json)
+pub struct ExitLadderCase {
+    pub name: str,
+    pub loss_cap: bool,
+    pub ta: bool,
+    pub il_dominance: bool,
+    pub yield_regression: bool,
+    pub fee_decay: bool,
+    pub fee_il: bool,
+    pub volume_auth: bool,
+    pub trailing: bool,
+    pub expected_code: u64,
+    pub expected_confidence_ppm: u64,
+}
+
+@derive(std.Json)
+pub struct PreCandidateRejectCase {
+    pub name: str,
+    pub ta_blocked: bool,
+    pub drift_rejected: bool,
+    pub fee_il_floor_rejected: bool,
+    pub expected_code: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub hold_bias: Vec<HoldBiasCase>,
+    pub yield_regression: Vec<YieldRegressionCase>,
+    pub trailing_breach_next: Vec<TrailingBreachNextCase>,
+    pub trailing_confirm_fires: Vec<TrailingConfirmFiresCase>,
+    pub hot_window: Vec<HotWindowCase>,
+    pub loss_cap: Vec<LossCapCase>,
+    pub il_dominance: Vec<IlDominanceCase>,
+    pub exit_ladder: Vec<ExitLadderCase>,
+    pub pre_candidate_reject: Vec<PreCandidateRejectCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn begin_row(mut out: std.bytes.Bytes, first: bool, family: str, name: str) -> bool {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    false
+}
+
+priv fn emit_hold_bias_row(c: HoldBiasCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "hold_bias", c.name)
+    out.push_str(",\"suppressed\":")
+    push_bool(
+        mut out,
+        hold_bias_in_range_non_underwater(
+            HoldBiasFlags { enabled: c.enabled, out_of_range: c.out_of_range, known: c.known },
+            c.current_micro,
+            c.deposited_micro,
+        ),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_yield_regression_row(
+    c: YieldRegressionCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let code = yield_regression_exit_code(
+        YieldRegressionFlags { mature: c.mature, is_launch: c.is_launch, datapi: c.datapi },
+        c.current_apr_bps,
+        c.entry_apr_bps,
+        c.regression_ppm,
+        HoldBiasFlags {
+            enabled: c.hold_bias_enabled,
+            out_of_range: c.out_of_range,
+            known: c.hold_bias_known,
+        },
+        c.current_micro,
+        c.deposited_micro,
+    )
+    let next = begin_row(mut out, first, "yield_regression", c.name)
+    out.push_str(",\"fires\":")
+    push_bool(mut out, code == 1)
+    out.push_str(",\"suppressed\":")
+    push_bool(mut out, code == 2)
+    out.push_str("}")
+    next
+}
+
+priv fn emit_trailing_breach_next_row(
+    c: TrailingBreachNextCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next_row = begin_row(mut out, first, "trailing_breach_next", c.name)
+    out.push_str(",\"next\":")
+    out.push_u64(next_trailing_breach_count(c.is_launch, c.breached, c.previous))
+    out.push_str("}")
+    next_row
+}
+
+priv fn emit_trailing_confirm_fires_row(
+    c: TrailingConfirmFiresCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "trailing_confirm_fires", c.name)
+    out.push_str(",\"fires\":")
+    push_bool(
+        mut out,
+        trailing_confirm_fires(c.is_launch, c.breached, c.breach_count, c.required_cycles),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_hot_window_row(c: HotWindowCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "hot_window", c.name)
+    out.push_str(",\"code\":")
+    out.push_u64(
+        hot_window_exit_code(
+            c.mode_hot,
+            c.halted,
+            c.out_of_range,
+            c.age_known,
+            c.age_ms,
+            c.hold_max_known,
+            c.hold_max_ms,
+        ),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_loss_cap_row(c: LossCapCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "loss_cap", c.name)
+    out.push_str(",\"breached\":")
+    push_bool(
+        mut out,
+        loss_cap_breached(
+            c.valid,
+            c.deposited_micro,
+            c.current_micro,
+            c.fees_micro,
+            c.rewards_micro,
+            c.floor_bps,
+        ),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_il_dominance_row(c: IlDominanceCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "il_dominance", c.name)
+    out.push_str(",\"fires\":")
+    push_bool(
+        mut out,
+        il_dominance_fires(
+            c.enabled,
+            c.out_of_range,
+            c.known,
+            c.hodl_micro,
+            c.current_micro,
+            c.fees_micro,
+            c.factor_ppm,
+            c.min_micro,
+        ),
+    )
+    out.push_str("}")
+    next
+}
+
+priv fn emit_exit_ladder_row(c: ExitLadderCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let code = exit_ladder_code(ExitLadderFlags {
+        loss_cap: c.loss_cap,
+        ta: c.ta,
+        il_dominance: c.il_dominance,
+        yield_regression: c.yield_regression,
+        fee_decay: c.fee_decay,
+        fee_il: c.fee_il,
+        volume_auth: c.volume_auth,
+        trailing: c.trailing,
+    })
+    let next = begin_row(mut out, first, "exit_ladder", c.name)
+    out.push_str(",\"code\":")
+    out.push_u64(code)
+    out.push_str(",\"confidence_ppm\":")
+    out.push_u64(exit_ladder_confidence_ppm(code))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_pre_candidate_reject_row(
+    c: PreCandidateRejectCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "pre_candidate_reject", c.name)
+    out.push_str(",\"code\":")
+    out.push_u64(pre_candidate_reject_code(
+        c.ta_blocked,
+        c.drift_rejected,
+        c.fee_il_floor_rejected,
+    ))
+    out.push_str("}")
+    next
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.hold_bias.len() {
+        first = emit_hold_bias_row(file.hold_bias[i], mut out, first)
+    }
+    for i in 0..file.yield_regression.len() {
+        first = emit_yield_regression_row(file.yield_regression[i], mut out, first)
+    }
+    for i in 0..file.trailing_breach_next.len() {
+        first = emit_trailing_breach_next_row(file.trailing_breach_next[i], mut out, first)
+    }
+    for i in 0..file.trailing_confirm_fires.len() {
+        first = emit_trailing_confirm_fires_row(file.trailing_confirm_fires[i], mut out, first)
+    }
+    for i in 0..file.hot_window.len() {
+        first = emit_hot_window_row(file.hot_window[i], mut out, first)
+    }
+    for i in 0..file.loss_cap.len() {
+        first = emit_loss_cap_row(file.loss_cap[i], mut out, first)
+    }
+    for i in 0..file.il_dominance.len() {
+        first = emit_il_dominance_row(file.il_dominance[i], mut out, first)
+    }
+    for i in 0..file.exit_ladder.len() {
+        first = emit_exit_ladder_row(file.exit_ladder[i], mut out, first)
+    }
+    for i in 0..file.pre_candidate_reject.len() {
+        first = emit_pre_candidate_reject_row(file.pre_candidate_reject[i], mut out, first)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

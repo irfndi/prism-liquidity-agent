@@ -57,6 +57,7 @@ import { feeDecay } from "./parity-fee-decay.js";
 import { trailingTp } from "./parity-trailing-tp.js";
 import { launchExit } from "./parity-launch-exit.js";
 import { smallPredicates } from "./parity-small-predicates.js";
+import { decideGuards } from "./parity-decide-guards.js";
 import { rebalanceForce } from "./parity-rebalance-force.js";
 import { configUnits } from "./parity-config-units.js";
 import { marketStage } from "./parity-market-stage.js";
@@ -1760,6 +1761,7 @@ const FAMILIES = [
   trailingTp,
   launchExit,
   smallPredicates,
+  decideGuards,
 ];
 
 function hasBlood(): boolean {

@@ -1,12 +1,12 @@
 # Blood migration: dual lane
 
-Status: **Phase 4 complete (measured).** Blood is the primary computation for 46 of the
-46 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
+Status: **Phase 4 complete (measured).** Blood is the primary computation for 47 of the
+47 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
 `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
-`robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`
-and `launch-exit`
+`robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`,
+`launch-exit` and `decide-guards`
 are Blood primary; no fixture-covered kernel family is left unwired.
 Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
@@ -23,7 +23,7 @@ device C and parity-gated against the Blood CPU binary for dev sweeps — see
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
 host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
 Blood shadow-oracle parity lane covers its integer decision surface (46 kernel
-families, 14 frame families, 60 subcommands, plus `serve`), and nothing in
+families, 14 frame families, 61 subcommands, plus `serve`), and nothing in
 the TS engine, production path, or release product called it. The retirement
 removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
 `systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
@@ -36,16 +36,16 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 46 kernel families (46 Blood primary, 0 fixture-covered unwired), 14 frame families, 60 subcommands (+ `serve`), 354 named Blood tests, 17,381 fixture rows.
+**Current measured totals:** 47 kernel families (47 Blood primary, 0 fixture-covered unwired), 14 frame families, 61 subcommands (+ `serve`), 354 named Blood tests, 17,464 fixture rows.
 
-**Blood-primary kernel families (46, no TypeScript twin):** `exit-ta-guards`,
+**Blood-primary kernel families (47, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
 `runner-guards`, `sol-bid`, `ticket-sizing`, `tremor-exit`, `low-yield`, `cooldown`,
 `cooldown-win`, `shortfall`, `maker-unwind`, `policy-guards`, `companion-guard`,
 `wallet-reserve`, `tx-priority`, `strategy-guards`, `systemone`, `version-policy`,
-`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`, `launch-exit`. These dispatch through the
+`token2022`, `capital` (`capital-exit`), `tvl-threshold`, `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`, `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`, `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`, `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`, `launch-exit`, `decide-guards`. These dispatch through the
 persistent worker regardless of the opt-in flags and have no TS fallback; `bun run
-blood:probe` covers all 46 primary families, with one representative fixture per
+blood:probe` covers all 47 primary families, with one representative fixture per
 family dispatched through its production wiring path (including the batch-17
 shared-entry additions and the batch-18 through batch-27 families, which are
 primary through the shared primary path).
@@ -2154,7 +2154,7 @@ money in whole cents. The host keeps the float indicator projection
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (60 subcommands, plus `serve` for the persistent worker mode:
+  (61 subcommands, plus `serve` for the persistent worker mode:
   `pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
   `shortfall`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `ticket-sizing`,
   `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`, `fee-decay`,
@@ -2165,7 +2165,7 @@ money in whole cents. The host keeps the float indicator projection
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
   `report`, `portfolio`, `doctor`, `proposals`, `watch`, `status`, `pnl-audit`,
   `robinhood`, `robinhood-permissions`, `trailing-tp`, `launch-exit`,
-  `small-predicates`), each a pure `str -> str` transform over its fixture.
+  `small-predicates`, `decide-guards`), each a pure `str -> str` transform over its fixture.
 - `native/blood/kernel_tests.blood` — 354 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
@@ -3467,3 +3467,37 @@ and production modules no longer fall back to them on omitted kernel verdicts.
 - **Kept frozen:** committed Blood fixtures, Lean parity vectors, parity gates and
   the Blood primary dispatch paths are untouched; live behavior is unchanged
   because every live caller already supplied the Blood verdicts or fails closed.
+
+## Phase 4 batch 28 — `decide-guards` family + live quantized guards Blood primary
+
+A new `decide-guards` family (`native/blood/decide_guard_kernels.blood`) covers the
+integer-exact guards of the shared quantized decision core
+(`engine/cycle/decide-pool.ts`) and the frozen offline replay mirror:
+hold-bias suppression, the yield-regression code, the trailing breach counter
+transition and confirm predicate, the hot-window exit code, the micro-USD loss-cap
+breach, the micro-USD/ppm IL-dominance gate, the ordered exit-reason ladder and
+the pre-candidate reject precedence.
+
+- **Fixtures and oracle:** `native/blood/fixtures/decide-guard-cases.json`
+  (83 rows) is generated by `scripts/blood/gen-decide-guard-fixtures.ts` from the
+  frozen replay guards in `ops/backtest/replay/decide-guards.ts` (extracted
+  verbatim from the shared gates and the replay decide core); parity lives in
+  `scripts/blood/parity-decide-guards.ts` and the test serve shim answers the
+  family from the same oracle.
+- **Blood-primary wiring:** `engine/cycle/decide-guards-kernels.ts` dispatches
+  through `runBloodKernelPrimary` (persistent worker regardless of the opt-in
+  worker/shadow flags, no TypeScript twin). `[yield-regression]` EXIT now takes
+  the Blood decision (`evaluateYieldRegressionDecisionKernel`) and the trailing
+  breach counter transition dispatches `nextTrailingBreachCountKernel` inside
+  `evaluateLiveTrailingStopExit`. The shared gates in
+  `engine/cycle/decide-pool.ts` take the required kernel decisions and keep only
+  formatting/host projections; `nextTrailingBreachCount` moved out of the
+  shared module into the frozen replay guards.
+- **Failure policy:** fail SAFE for both live gates — a kernel outage returns no
+  yield-regression EXIT and leaves the trailing breach counter untouched (never a
+  fabricated exit or stop trigger).
+- **Skipped (stay TS):** float maturity/cost projections (`economicExitMature`),
+  APR/fee formatting and reasoning strings, float-PnL host inputs for
+  `isIlDominant`, and the synchronous offline replay driver (it still consumes
+  the frozen replay guards until it can dispatch Blood asynchronously; the new
+  family pins that mirror row for row).
