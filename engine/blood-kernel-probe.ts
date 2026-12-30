@@ -66,7 +66,7 @@ import {
   winStreakKernel,
 } from "./blood-analytics-kernels.js";
 import { advancePositionRangeStatsPrimary } from "./blood-range-stats-kernels.js";
-import { deriveObservedEventLabelsPrimary } from "./systemone-calibration.js";
+import { evaluatePromotionReadinessPrimary } from "./promotion-readiness.js";
 import { evaluateTaEnterBlocked } from "./cycle/blood-ta-enter-guard.js";
 import { isMaxPositionAgeBreached } from "./max-position-age.js";
 import {
@@ -780,30 +780,33 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
     );
   },
   scoring: async (deps) => {
-    const labels = await deriveObservedEventLabelsPrimary(
+    const report = await evaluatePromotionReadinessPrimary(
       {
-        openedAt: 0,
-        closedAt: 10,
-        snapshots: [
-          {
-            timestamp: 0,
-            tvlUsd: 1_000,
-            volume24hUsd: null,
-            fees24hUsd: null,
-            statsSource: "datapi",
-          },
-          {
-            timestamp: 1,
-            tvlUsd: 400,
-            volume24hUsd: null,
-            fees24hUsd: null,
-            statsSource: "datapi",
-          },
-        ],
+        sourceReadable: true,
+        sourceReason: null,
+        binaryVersion: "0.23.2",
+        maxSupportedSchemaVersion: 1,
+        schema: {
+          schemaVersion: 1,
+          userVersion: 1,
+          integrityOk: true,
+          requiredTablesPresent: true,
+          missingTables: [],
+        },
+        positions: [],
+        auditCounts: { ok: 0, drift: 0, unpriced: 0, rentUnaccounted: 0 },
       },
+      {
+        minLiveDays: 90,
+        minPricedCloses: 100,
+        minProfitFactor: 1.1,
+        maxDrawdownPct: 20,
+        minMeanNetPnlUsd: 0,
+      },
+      1_800_000_000_000,
       { worker: deps.worker, env: deps.env },
     );
-    return labels.drainRisk === true && labels.washManipulation === null;
+    return report.ready === false && report.code !== "invalid_thresholds";
   },
   "range-stats": async (deps) => {
     const next = await advancePositionRangeStatsPrimary(

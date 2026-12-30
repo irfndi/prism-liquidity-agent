@@ -76,6 +76,8 @@ output columns are not consumed by any production call site.
 | `version-policy` | `version_policy_blocks_action` (`blocks_action`), `version_policy_blocks_enter` (`blocks_enter`) | — |
 | `token2022` | `token2022_entry_rejects`, `token2022_screen_safe`, `token2022_tlv_rejects` | — |
 | `small-predicates` | `max_age`, `fee_starved`, `single_sided_oor`, `per_token_cap`, `session_window`, `consec_loss`, `risk_reward`, `severe_loss_cap`, `confirm_loss_cap`, `watchdog_cache`, `quote_impact` | — |
+| `scoring` | `win_class`, `coverage`, `profit_source`, `weighted`, `promotion` | `labels` (its only caller, the db close stamp, runs synchronously via `Effect.runSync`) |
+| `range-stats` | `range_stats_min_tracked_ms`, `range_stats_advance`, `range_stats_trusted` | — |
 
 **Phase 4 batch 22 — unwired subkernel cleanup.** After batches 19-21, the remaining integer-exact
 subkernels in primary families were wired through the shared primary path
@@ -3521,14 +3523,17 @@ Blood family (`native/blood/scoring_kernels.blood`) for the integer/fixed-point
 parts of `engine/lp-score.ts`, `engine/systemone-calibration.ts` and
 `engine/promotion-readiness.ts`. **Wired 2026-12-30** through
 `engine/blood-scoring-kernels.ts` with async seams (`buildReportLpScorePrimary`,
-`deriveObservedEventLabelsPrimary`, `evaluatePromotionReadinessPrimary`); the
-TypeScript twins stay alive as parity oracles and fail-safe fallbacks. The LP
-score primary dispatches win-class/coverage/profit-source and the weighted centi
-score in two requests per window; the observed-event labels dispatch at the db
-close stamp (`stampSystemOneObservedLabelsForPosition`, now async); and the
-promotion-readiness threshold checks dispatch in `scripts/promote-readiness.ts`.
-Kernel failure or an off-grid input (pico/nano/centi projection) falls back to
-the retained oracle with a debug log.
+`evaluatePromotionReadinessPrimary`); the TypeScript twins stay alive as parity
+oracles and fail-safe fallbacks. The LP score primary dispatches
+win-class/coverage/profit-source and the weighted centi score in two requests
+per window (`report-analytics`); the promotion-readiness threshold checks
+dispatch in `scripts/promote-readiness.ts`. Kernel failure or an off-grid input
+(pico/nano/centi projection) falls back to the retained oracle with a debug log.
+The `labels` subkernel (System One observed-event drain/wash/spike) stays
+unwired: its only production caller is the synchronous db close stamp
+(`stampSystemOneObservedLabelsForPosition`), whose db Effect methods are executed
+synchronously (`Effect.runSync`) by callers and tests, so an awaited kernel
+dispatch there would break the synchronous db contract.
 
 - **LP-score diagnostic kernels** (`engine/lp-score.ts`): neutral-band
   win/neutral/loss classification over pico-USD (`lp_win_class`), weighted

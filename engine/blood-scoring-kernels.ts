@@ -2,15 +2,18 @@
  * Blood-primary dispatch for the `scoring` kernel family: the integer /
  * fixed-point decisions behind the offline scoring surface.
  *
- * Six subkernels, each keeping its TypeScript twin as the parity oracle and
+ * Wired subkernels, each keeping its TypeScript twin as the parity oracle and
  * the fail-safe fallback:
  * - `win_class` / `coverage` / `profit_source` / `weighted` — the LP-score
  *   diagnostic decisions in `engine/lp-score.ts` (amounts quantized to
  *   pico-USD, dimensions to centi).
- * - `labels` — the System One observed-event drain / wash / spike labels in
- *   `engine/systemone-calibration.ts` (nano-USD points, no division).
  * - `promotion` — the five promotion-readiness threshold checks in
  *   `engine/promotion-readiness.ts` (nano-USD sums, ppm thresholds).
+ *
+ * The `labels` subkernel (System One observed-event drain/wash/spike) stays
+ * unwired: its only production caller is the synchronous db close stamp
+ * (`stampSystemOneObservedLabelsForPosition`), which db callers run through
+ * synchronous Effect execution; see `docs/blood-migration.md`.
  *
  * Everything float-heavy stays TypeScript: the transcendental LP-score
  * curves, the snapshot import schema/rounding, calibration Brier/ECE math and
@@ -74,7 +77,6 @@ export function quantizeUsdToNano(value: number): number {
   return scaled;
 }
 
-const labelCodeSchema = z.union([z.literal(0), z.literal(1), z.literal(2)]);
 const levelSchema = z.union([z.literal(0), z.literal(1), z.literal(2)]);
 
 const outputRowSchema = z.discriminatedUnion("family", [
@@ -98,13 +100,6 @@ const outputRowSchema = z.discriminatedUnion("family", [
     profit_factor: z.boolean(),
     mean_net_pnl: z.boolean(),
     max_drawdown: z.boolean(),
-  }),
-  z.object({
-    family: z.literal("labels"),
-    name: z.string(),
-    drain: labelCodeSchema,
-    wash: labelCodeSchema,
-    spike: labelCodeSchema,
   }),
 ]);
 
@@ -194,7 +189,6 @@ const WIN_ROW = (index: number): string => `win-${index}`;
 const COVERAGE_ROW = "cov-0";
 const PROFIT_SOURCE_ROW = "ps-0";
 const WEIGHTED_ROW = "weighted-0";
-const LABELS_ROW = "labels-0";
 const PROMOTION_ROW = "promotion-0";
 
 interface LpDiagnosticQuery {
@@ -353,55 +347,6 @@ export async function lpWeightedCentiKernel(
     throw new Error(`[${FAMILY}] Blood scoring kernel returned a malformed weighted row`);
   }
   return row.value;
-}
-
-interface ScoringLabelPoint {
-  readonly source: 0 | 1 | 2;
-  readonly tvlKnown: boolean;
-  readonly tvlNano: number;
-  readonly volumeKnown: boolean;
-  readonly volumeNano: number;
-  readonly feesKnown: boolean;
-  readonly feesNano: number;
-}
-
-/**
- * System One observed-event labels over an already-windowed, in-order point
- * series. Codes: 0 unknown, 1 true, 2 false.
- */
-export async function systemOneLabelsKernel(
-  points: ReadonlyArray<ScoringLabelPoint>,
-  deps: ScoringKernelDeps = {},
-): Promise<{ readonly drain: 0 | 1 | 2; readonly wash: 0 | 1 | 2; readonly spike: 0 | 1 | 2 }> {
-  const key = `labels|${LABELS_ROW}`;
-  const verdicts = await dispatchRows(
-    {
-      labels: [
-        {
-          name: LABELS_ROW,
-          points: points.map((point) => ({
-            source: point.source,
-            tvl_known: point.tvlKnown,
-            tvl_nano: point.tvlNano,
-            volume_known: point.volumeKnown,
-            volume_nano: point.volumeNano,
-            fees_known: point.feesKnown,
-            fees_nano: point.feesNano,
-          })),
-          expected_drain: 0,
-          expected_wash: 0,
-          expected_spike: 0,
-        },
-      ],
-    },
-    [key],
-    deps,
-  );
-  const row = verdicts.get(key);
-  if (row?.family !== "labels") {
-    throw new Error(`[${FAMILY}] Blood scoring kernel returned a malformed labels row`);
-  }
-  return { drain: row.drain, wash: row.wash, spike: row.spike };
 }
 
 interface PromotionThresholdKernelInput {

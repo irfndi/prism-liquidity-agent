@@ -667,6 +667,15 @@ export function loadPromotionReadinessInput(
   }
 }
 
+function exactScaledInt(value: number, scale: number, label: string): number {
+  const raw = value * scale;
+  const rounded = Math.round(raw);
+  if (!Number.isSafeInteger(rounded) || Math.abs(raw - rounded) > 1e-6) {
+    throw new Error(`${label}=${value} is off the integer grid at ×${scale}`);
+  }
+  return rounded;
+}
+
 function msExactFromDays(days: number): number {
   const raw = days * MS_PER_DAY;
   if (!Number.isFinite(raw)) throw new Error(`days ${days} is not finite`);
@@ -698,6 +707,12 @@ export async function evaluatePromotionReadinessPrimary(
     const minLiveMs = msExactFromDays(thresholds.minLiveDays);
     const netPnl = metrics.netPnlUsd;
     const drawdownKnown = metrics.maxDrawdownUsd !== null && metrics.maxDrawdownPct !== null;
+    const minProfitFactorPpm = exactScaledInt(
+      thresholds.minProfitFactor,
+      1_000_000,
+      "minProfitFactor",
+    );
+    const maxDrawdownPpm = exactScaledInt(thresholds.maxDrawdownPct, 10_000, "maxDrawdownPct");
     const decisions = await promotionThresholdsKernel(
       {
         liveSpanKnown,
@@ -707,7 +722,7 @@ export async function evaluatePromotionReadinessPrimary(
         minPricedCloses: thresholds.minPricedCloses,
         grossWinsNano: quantizeUsdToNano(metrics.grossWinsUsd),
         grossLossesNano: quantizeUsdToNano(metrics.grossLossesUsd),
-        minProfitFactorPpm: Math.round(thresholds.minProfitFactor * 1_000_000),
+        minProfitFactorPpm,
         profitFactorUnbounded: metrics.profitFactorUnbounded,
         netNegative: netPnl < 0,
         netAbsNano: quantizeUsdToNano(Math.abs(netPnl)),
@@ -715,7 +730,7 @@ export async function evaluatePromotionReadinessPrimary(
         drawdownKnown,
         maxDrawdownNano: quantizeUsdToNano(metrics.maxDrawdownUsd ?? 0),
         totalDepositedNano: quantizeUsdToNano(metrics.totalDepositedUsd),
-        maxDrawdownPpm: Math.round(thresholds.maxDrawdownPct * 10_000),
+        maxDrawdownPpm,
       },
       deps,
     );

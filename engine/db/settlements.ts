@@ -316,85 +316,81 @@ export function createSettlementStore(
 ): SettlementStore {
   return {
     finalizeSettlementGroup: (input) =>
-      Effect.gen(function* () {
-        yield* Effect.try({
-          try: () => {
-            assertValidSettlementInput(input.positionId, input.realizedPnlUsd, {
-              fn: "finalizeSettlementGroup",
-            });
-            db.transaction(() => {
-              const actualization = input.settlementActualization;
-              if (actualization) {
-                // Actualization revises the booked figure in place: the
-                // original close time stands (COALESCE), the EXIT event
-                // residual + adjustment event are rewritten below.
+      Effect.try({
+        try: () => {
+          assertValidSettlementInput(input.positionId, input.realizedPnlUsd, {
+            fn: "finalizeSettlementGroup",
+          });
+          db.transaction(() => {
+            const actualization = input.settlementActualization;
+            if (actualization) {
+              // Actualization revises the booked figure in place: the
+              // original close time stands (COALESCE), the EXIT event
+              // residual + adjustment event are rewritten below.
+              runOne(
+                db,
+                "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = COALESCE(?, realized_pnl_sol), settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+                input.finalizedAt,
+                input.realizedPnlUsd,
+                input.realizedPnlSol ?? null,
+                input.settlementDirectLegProceedsUsd ?? null,
+                input.positionId,
+              );
+              if (input.signalSnapshotId !== null) {
+                // Correct the training outcome only when it still holds
+                // the booked (pre-actualization) figure.
                 runOne(
                   db,
-                  "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = COALESCE(?, realized_pnl_sol), settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+                  "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd = ?",
+                  actualization.toUsd,
                   input.finalizedAt,
-                  input.realizedPnlUsd,
-                  input.realizedPnlSol ?? null,
-                  input.settlementDirectLegProceedsUsd ?? null,
-                  input.positionId,
+                  input.signalSnapshotId,
+                  actualization.fromUsd,
                 );
-                if (input.signalSnapshotId !== null) {
-                  // Correct the training outcome only when it still holds
-                  // the booked (pre-actualization) figure.
-                  runOne(
-                    db,
-                    "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd = ?",
-                    actualization.toUsd,
-                    input.finalizedAt,
-                    input.signalSnapshotId,
-                    actualization.fromUsd,
-                  );
-                }
-                applySettlementActualization(db, {
-                  positionId: input.positionId,
-                  finalizedAt: input.finalizedAt,
-                  jobIds: input.jobIds,
-                  actualization,
-                });
-              } else {
-                // Re-finalization is idempotent: the original close time
-                // stands (COALESCE), matching the actualization branch.
-                runOne(
-                  db,
-                  "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = COALESCE(?, realized_pnl_sol), settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
-                  input.finalizedAt,
-                  input.realizedPnlUsd,
-                  input.realizedPnlSol ?? null,
-                  input.settlementDirectLegProceedsUsd ?? null,
-                  input.positionId,
-                );
-                if (input.signalSnapshotId !== null && input.realizedPnlUsd !== null) {
-                  // First-writer wins (see recordSignalOutcome): settlement
-                  // finalization may re-book a snapshot an attributed close
-                  // already labelled — same value, never an overwrite.
-                  runOne(
-                    db,
-                    "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd IS NULL",
-                    input.realizedPnlUsd,
-                    input.finalizedAt,
-                    input.signalSnapshotId,
-                  );
-                }
               }
-              stampFinalizedSettlementJobs(db, input);
-            })();
-          },
-          catch: (error) =>
-            error instanceof InvariantViolationError
-              ? error
-              : new Error(
-                  `finalizeSettlementGroup failed: ${error instanceof Error ? error.message : String(error)}`,
-                ),
-        });
-        // Finalization re-stamps observed labels when the initial close
-        // raced ahead of snapshot capture (idempotent: first stamp wins).
-        yield* Effect.promise(() =>
-          stampSystemOneObservedLabelsForPosition(db, input.positionId, input.finalizedAt),
-        );
+              applySettlementActualization(db, {
+                positionId: input.positionId,
+                finalizedAt: input.finalizedAt,
+                jobIds: input.jobIds,
+                actualization,
+              });
+            } else {
+              // Re-finalization is idempotent: the original close time
+              // stands (COALESCE), matching the actualization branch.
+              runOne(
+                db,
+                "UPDATE positions SET closed_at = COALESCE(closed_at, ?), realized_pnl_usd = ?, realized_pnl_sol = COALESCE(?, realized_pnl_sol), settlement_direct_leg_proceeds_usd = COALESCE(?, settlement_direct_leg_proceeds_usd), close_pending_verification_at = NULL WHERE position_id = ?",
+                input.finalizedAt,
+                input.realizedPnlUsd,
+                input.realizedPnlSol ?? null,
+                input.settlementDirectLegProceedsUsd ?? null,
+                input.positionId,
+              );
+              if (input.signalSnapshotId !== null && input.realizedPnlUsd !== null) {
+                // First-writer wins (see recordSignalOutcome): settlement
+                // finalization may re-book a snapshot an attributed close
+                // already labelled — same value, never an overwrite.
+                runOne(
+                  db,
+                  "UPDATE signal_snapshots SET outcome_pnl_usd = ?, outcome_recorded_at = ? WHERE id = ? AND outcome_pnl_usd IS NULL",
+                  input.realizedPnlUsd,
+                  input.finalizedAt,
+                  input.signalSnapshotId,
+                );
+              }
+            }
+            stampFinalizedSettlementJobs(db, input);
+            // Finalization re-stamps observed labels when the initial close
+            // raced ahead of snapshot capture (idempotent: first stamp wins).
+            stampSystemOneObservedLabelsForPosition(db, input.positionId, input.finalizedAt);
+          })();
+        },
+        catch: (error) =>
+          error instanceof InvariantViolationError
+            ? error
+            : new Error(
+                `finalizeSettlementGroup failed: ${error instanceof Error ? error.message : String(error)}`,
+              ),
       }),
 
     claimSettlementJob: (input) =>

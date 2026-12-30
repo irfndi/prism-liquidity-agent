@@ -22,15 +22,6 @@
  *   real per-pool fees; modeled/heuristic fees never label).
  */
 
-import {
-  quantizeUsdToNano,
-  systemOneLabelsKernel,
-  type ScoringKernelDeps,
-} from "./blood-scoring-kernels.js";
-import { createLogger } from "./logger.js";
-
-const logger = createLogger("systemone-calibration");
-
 export interface SystemOneObservedEventLabels {
   readonly drainRisk: boolean | null;
   readonly washManipulation: boolean | null;
@@ -182,72 +173,4 @@ export function deriveObservedEventLabels(input: {
     washManipulation: washLabel(window),
     spikeExhaustion: spikeLabel(window),
   };
-}
-
-function labelSourceCode(source: string | null | undefined): 0 | 1 | 2 {
-  if (source === "datapi") return 1;
-  if (source === "geckoterminal") return 2;
-  return 0;
-}
-
-function projectLabelPoint(point: SystemOneSnapshotPoint) {
-  const tvl = finitePositive(point.tvlUsd);
-  const volume = finiteNonNegative(point.volume24hUsd);
-  const fees = finiteNonNegative(point.fees24hUsd);
-  return {
-    source: labelSourceCode(point.statsSource),
-    tvlKnown: tvl !== null,
-    tvlNano: tvl !== null ? quantizeUsdToNano(tvl) : 0,
-    volumeKnown: volume !== null,
-    volumeNano: volume !== null ? quantizeUsdToNano(volume) : 0,
-    feesKnown: fees !== null,
-    feesNano: fees !== null ? quantizeUsdToNano(fees) : 0,
-  };
-}
-
-function labelFromCode(code: 0 | 1 | 2): boolean | null {
-  return code === 0 ? null : code === 1;
-}
-
-/**
- * Blood-primary observed-event labels: the drain / wash / spike classification
- * dispatches to the `scoring` kernel family over nano-USD projections of the
- * windowed snapshot series. Kernel failure or an off-grid input falls back to
- * the retained TypeScript oracle.
- */
-export async function deriveObservedEventLabelsPrimary(
-  input: {
-    readonly openedAt: number | null;
-    readonly closedAt: number | null;
-    readonly snapshots: ReadonlyArray<SystemOneSnapshotPoint>;
-  },
-  deps: ScoringKernelDeps = {},
-): Promise<SystemOneObservedEventLabels> {
-  const { openedAt, closedAt } = input;
-  if (
-    openedAt === null ||
-    closedAt === null ||
-    !Number.isFinite(openedAt) ||
-    !Number.isFinite(closedAt) ||
-    closedAt < openedAt
-  ) {
-    return UNKNOWN_LABELS;
-  }
-  const window = sortedWindow(input.snapshots, openedAt, closedAt);
-  if (window.length < 2) return UNKNOWN_LABELS;
-  try {
-    const codes = await systemOneLabelsKernel(window.map(projectLabelPoint), deps);
-    return {
-      drainRisk: labelFromCode(codes.drain),
-      washManipulation: labelFromCode(codes.wash),
-      spikeExhaustion: labelFromCode(codes.spike),
-    };
-  } catch (error) {
-    logger.debug(
-      `[scoring] System One label primary kernel unavailable; using the TypeScript oracle (${
-        error instanceof Error ? error.message : String(error)
-      })`,
-    );
-    return deriveObservedEventLabels(input);
-  }
 }

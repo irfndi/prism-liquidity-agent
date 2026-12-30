@@ -827,63 +827,55 @@ export function createPositionStore(db: Database): PositionStore {
       }),
 
     markPaperExited: (positionId) =>
-      Effect.gen(function* () {
+      tryDb(() => {
         const exitedAt = Date.now();
-        yield* tryDb(() => {
-          runOne(
-            db,
-            "UPDATE positions SET paper_exited_at = ? WHERE position_id = ?",
-            exitedAt,
-            positionId,
-          );
-        });
-        yield* Effect.promise(() =>
-          stampSystemOneObservedLabelsForPosition(db, positionId, exitedAt),
+        runOne(
+          db,
+          "UPDATE positions SET paper_exited_at = ? WHERE position_id = ?",
+          exitedAt,
+          positionId,
         );
+        stampSystemOneObservedLabelsForPosition(db, positionId, exitedAt);
       }),
 
     closePosition: (positionId, realizedPnlUsd, realizedPnlSol, currentValueUsd) =>
-      Effect.gen(function* () {
-        const closedAtMs = Date.now();
-        yield* Effect.try({
-          try: () => {
-            assertNonEmptyString(positionId, "position.id", { fn: "closePosition" });
-            if (realizedPnlUsd !== null) {
-              assertFiniteNumber(realizedPnlUsd, "position.realizedPnlUsd", {
-                fn: "closePosition",
-                positionId,
-              });
-            }
-            if (realizedPnlSol !== undefined && realizedPnlSol !== null) {
-              assertFiniteNumber(realizedPnlSol, "position.realizedPnlSol", {
-                fn: "closePosition",
-                positionId,
-              });
-            }
-            if (currentValueUsd !== undefined && currentValueUsd !== null) {
-              assertFiniteNonNegative(currentValueUsd, "position.currentValueUsd", {
-                fn: "closePosition",
-                positionId,
-              });
-            }
-            requireOneChange(
-              runOne(
-                db,
-                "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, current_value_usd = COALESCE(?, current_value_usd), close_pending_verification_at = NULL WHERE position_id = ? AND closed_at IS NULL",
-                closedAtMs,
-                realizedPnlUsd,
-                realizedPnlSol ?? null,
-                currentValueUsd ?? null,
-                positionId,
-              ),
-              `closePosition ${positionId}`,
-            );
-          },
-          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-        });
-        yield* Effect.promise(() =>
-          stampSystemOneObservedLabelsForPosition(db, positionId, closedAtMs),
-        );
+      Effect.try({
+        try: () => {
+          assertNonEmptyString(positionId, "position.id", { fn: "closePosition" });
+          if (realizedPnlUsd !== null) {
+            assertFiniteNumber(realizedPnlUsd, "position.realizedPnlUsd", {
+              fn: "closePosition",
+              positionId,
+            });
+          }
+          if (realizedPnlSol !== undefined && realizedPnlSol !== null) {
+            assertFiniteNumber(realizedPnlSol, "position.realizedPnlSol", {
+              fn: "closePosition",
+              positionId,
+            });
+          }
+          if (currentValueUsd !== undefined && currentValueUsd !== null) {
+            assertFiniteNonNegative(currentValueUsd, "position.currentValueUsd", {
+              fn: "closePosition",
+              positionId,
+            });
+          }
+          const closedAtMs = Date.now();
+          requireOneChange(
+            runOne(
+              db,
+              "UPDATE positions SET closed_at = ?, realized_pnl_usd = ?, realized_pnl_sol = ?, current_value_usd = COALESCE(?, current_value_usd), close_pending_verification_at = NULL WHERE position_id = ? AND closed_at IS NULL",
+              closedAtMs,
+              realizedPnlUsd,
+              realizedPnlSol ?? null,
+              currentValueUsd ?? null,
+              positionId,
+            ),
+            `closePosition ${positionId}`,
+          );
+          stampSystemOneObservedLabelsForPosition(db, positionId, closedAtMs);
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 
     markClosePendingVerification: (positionId, at) =>

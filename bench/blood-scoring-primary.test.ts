@@ -19,11 +19,6 @@ import {
   type PromotionClosedPosition,
   type PromotionReadinessInput,
 } from "../engine/promotion-readiness.js";
-import {
-  deriveObservedEventLabels,
-  deriveObservedEventLabelsPrimary,
-  type SystemOneSnapshotPoint,
-} from "../engine/systemone-calibration.js";
 
 class ScriptedWorker extends BloodKernelWorker {
   constructor(
@@ -138,54 +133,6 @@ describe("scoring Blood primary", () => {
     expect(primary.usd.score).toBe(oracle.usd.score);
   });
 
-  it("dispatches System One observed-event labels with both flags off", async () => {
-    const cases: ReadonlyArray<readonly SystemOneSnapshotPoint[]> = [
-      // TVL collapse → drain true.
-      [
-        {
-          timestamp: 0,
-          tvlUsd: 1_000,
-          volume24hUsd: null,
-          fees24hUsd: null,
-          statsSource: "datapi",
-        },
-        { timestamp: 1, tvlUsd: 400, volume24hUsd: null, fees24hUsd: null, statsSource: "datapi" },
-      ],
-      // Wash burst and collapse → wash true.
-      [
-        { timestamp: 0, tvlUsd: 100, volume24hUsd: 600, fees24hUsd: 0, statsSource: "datapi" },
-        { timestamp: 1, tvlUsd: 100, volume24hUsd: 100, fees24hUsd: 0, statsSource: "datapi" },
-      ],
-      // Fee spike and collapse → spike true.
-      [
-        { timestamp: 0, tvlUsd: 100, volume24hUsd: null, fees24hUsd: 2, statsSource: "datapi" },
-        { timestamp: 1, tvlUsd: 100, volume24hUsd: null, fees24hUsd: 0.3, statsSource: "datapi" },
-      ],
-      // Quiet datapi window → clear (false) / unknown.
-      [
-        { timestamp: 0, tvlUsd: 1_000, volume24hUsd: 100, fees24hUsd: 0.1, statsSource: "datapi" },
-        { timestamp: 1, tvlUsd: 1_000, volume24hUsd: 100, fees24hUsd: 0.1, statsSource: "datapi" },
-      ],
-      // Single measured point after an unmeasured one → unknown for wash/spike.
-      [
-        {
-          timestamp: 0,
-          tvlUsd: 100,
-          volume24hUsd: 500,
-          fees24hUsd: 1,
-          statsSource: "geckoterminal",
-        },
-        { timestamp: 1, tvlUsd: 100, volume24hUsd: 100, fees24hUsd: null, statsSource: "datapi" },
-      ],
-    ];
-    for (const snapshots of cases) {
-      const input = { openedAt: 0, closedAt: 10, snapshots };
-      expect(await deriveObservedEventLabelsPrimary(input, { env: FLAGS_OFF_ENV })).toEqual(
-        deriveObservedEventLabels(input),
-      );
-    }
-  });
-
   it("dispatches promotion-readiness threshold checks with both flags off", async () => {
     const input = promoInput([
       promoPosition({ positionId: "p1", realizedPnlUsd: 20 }),
@@ -205,18 +152,6 @@ describe("scoring Blood primary", () => {
       await buildReportLpScorePrimary(positions, NOW, [], {}, { env: MISSING_BIN_ENV }),
     ).toEqual(buildReportLpScore(positions, NOW, [], {}));
 
-    const labelInput = {
-      openedAt: 0,
-      closedAt: 10,
-      snapshots: [
-        { timestamp: 0, tvlUsd: 1_000, volume24hUsd: 600, fees24hUsd: null, statsSource: "datapi" },
-        { timestamp: 1, tvlUsd: 400, volume24hUsd: 100, fees24hUsd: null, statsSource: "datapi" },
-      ],
-    };
-    expect(await deriveObservedEventLabelsPrimary(labelInput, { env: MISSING_BIN_ENV })).toEqual(
-      deriveObservedEventLabels(labelInput),
-    );
-
     const promo = promoInput([
       promoPosition({ positionId: "p1", realizedPnlUsd: 20 }),
       promoPosition({ positionId: "p2", realizedPnlUsd: -4 }),
@@ -230,23 +165,15 @@ describe("scoring Blood primary", () => {
 
   it("falls back to the oracles on a malformed kernel result", async () => {
     const emptyWorker = new ScriptedWorker(() => [{ family: "scoring", ok: true, result: "[]" }]);
-    const labelInput = {
-      openedAt: 0,
-      closedAt: 10,
-      snapshots: [
-        {
-          timestamp: 0,
-          tvlUsd: 1_000,
-          volume24hUsd: null,
-          fees24hUsd: null,
-          statsSource: "datapi",
-        },
-        { timestamp: 1, tvlUsd: 400, volume24hUsd: null, fees24hUsd: null, statsSource: "datapi" },
-      ],
-    };
-    expect(await deriveObservedEventLabelsPrimary(labelInput, { worker: emptyWorker })).toEqual(
-      deriveObservedEventLabels(labelInput),
-    );
+    const promo = promoInput([
+      promoPosition({ positionId: "p1", realizedPnlUsd: 20 }),
+      promoPosition({ positionId: "p2", realizedPnlUsd: -4 }),
+    ]);
+    expect(
+      await evaluatePromotionReadinessPrimary(promo, DEFAULT_PROMOTION_THRESHOLDS, NOW, {
+        worker: emptyWorker,
+      }),
+    ).toEqual(evaluatePromotionReadiness(promo, DEFAULT_PROMOTION_THRESHOLDS, NOW));
 
     const positions = lpPositions();
     expect(
