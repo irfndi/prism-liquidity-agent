@@ -28,7 +28,10 @@ import {
   type TrailingExitGateVerdict,
 } from "./decide-pool.js";
 import type { QuantizedPoolContext } from "./quantized-pool-context.js";
-import { nextTrailingBreachCountKernel } from "./decide-guards-kernels.js";
+import {
+  nextTrailingBreachCountKernel,
+  trailingConfirmFiresKernel,
+} from "./decide-guards-kernels.js";
 
 const logger = createLogger("CapitalExitKernels");
 
@@ -82,8 +85,13 @@ export function evaluateLiveTrailingStopExit(
   const input = trailingDrawdownGuardInput(context);
   const position = context.position;
   const previous = position?.trailingBreachCount ?? 0;
+  const noTrailing = {
+    breached: false,
+    breachCount: 0,
+    confirmFires: false,
+  } as const;
   if (input === null) {
-    return Effect.succeed(evaluateTrailingStopExit(context, { breached: false, breachCount: 0 }));
+    return Effect.succeed(evaluateTrailingStopExit(context, noTrailing));
   }
   const request = capitalExitRequest(
     "trailing-drawdown",
@@ -107,18 +115,17 @@ export function evaluateLiveTrailingStopExit(
     Effect.flatMap((batch) => {
       if (batch === null) {
         logger.warn("Blood capital trailing-drawdown kernel unavailable — failing safe");
-        return Effect.succeed(
-          evaluateTrailingStopExit(context, { breached: false, breachCount: 0 }),
-        );
+        return Effect.succeed(evaluateTrailingStopExit(context, noTrailing));
       }
       const decisionRow = request.read(batch)["trailing-drawdown"];
       const breached = decisionRow?.trailingFires ?? false;
+      const isLaunch = position?.positionMode === "launch";
       return failOpenPromise(
         "cycle.trailing-breach-count-blood",
         () =>
           nextTrailingBreachCountKernel(
             {
-              isLaunch: position?.positionMode === "launch",
+              isLaunch,
               breached,
               previous,
             },
@@ -126,14 +133,39 @@ export function evaluateLiveTrailingStopExit(
           ),
         () => null,
       ).pipe(
-        Effect.map((breachCount) =>
-          evaluateTrailingStopExit(
-            context,
-            breachCount === null
-              ? { breached: false, breachCount: breached ? previous : 0 }
-              : { breached, breachCount },
-          ),
-        ),
+        Effect.flatMap((breachCount) => {
+          if (breachCount === null) {
+            return Effect.succeed(
+              evaluateTrailingStopExit(context, {
+                breached: false,
+                breachCount: breached ? previous : 0,
+                confirmFires: false,
+              }),
+            );
+          }
+          return failOpenPromise(
+            "cycle.trailing-confirm-blood",
+            () =>
+              trailingConfirmFiresKernel(
+                {
+                  isLaunch,
+                  breached,
+                  breachCount,
+                  requiredCycles: context.policy.trailingStopConfirmCycles,
+                },
+                { worker: deps.worker, env: deps.env, pool: poolAddress },
+              ),
+            () => null,
+          ).pipe(
+            Effect.map((confirmFires) =>
+              evaluateTrailingStopExit(context, {
+                breached,
+                breachCount,
+                confirmFires: confirmFires === true,
+              }),
+            ),
+          );
+        }),
       );
     }),
   );

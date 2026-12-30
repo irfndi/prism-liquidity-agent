@@ -13,7 +13,10 @@ import { taggedExitReason } from "../exit-reason.js";
 import { isFeeDecayNormalLane, measureFeeDecayFees1h } from "../fee-decay-exit.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
 import { evaluateFeeIlExit, evaluateYieldRegressionExit } from "./decide-pool.js";
-import { evaluateYieldRegressionDecisionKernel } from "./decide-guards-kernels.js";
+import {
+  evaluateHoldBiasSuppressionKernel,
+  evaluateYieldRegressionDecisionKernel,
+} from "./decide-guards-kernels.js";
 import { evaluateLaunchFeeIlExit, evaluateLiveFeeIlExit } from "./fee-il-live-kernels.js";
 import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
 import { evaluateLiveTrailingStopExit } from "./capital-exit-kernels.js";
@@ -1365,7 +1368,12 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
         () => evaluateLiveFeeIlExit(context),
         () => false,
       );
-      const verdict = evaluateFeeIlExit(context, fires);
+      const holdBiasSuppressed = yield* failOpenPromise(
+        "cycle.fee-il-hold-bias-blood",
+        () => evaluateHoldBiasSuppressionKernel(context, { pool: frame.poolAddress }),
+        () => true,
+      );
+      const verdict = evaluateFeeIlExit(context, { fires, holdBiasSuppressed });
       if (!verdict.fires) return null;
       if (verdict.suppressedByHoldBias) {
         // Hold-bias: a fee/IL dip on an in-range position not yet down

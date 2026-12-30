@@ -271,16 +271,6 @@ function holdBiasSuppressed(tag: string, confidencePpm: number): ExitGateVerdict
   };
 }
 
-function holdBiasInRangeNonUnderwater(
-  position: QuantizedPositionFacts,
-  policy: QuantizedDecisionPolicy,
-): boolean {
-  if (!policy.holdBiasEnabled || position.outOfRange) return false;
-  if (position.currentValueMicro === null || position.depositedMicro === null) return false;
-  // current >= deposited × 0.9  ⇔  10 × current >= 9 × deposited.
-  return position.currentValueMicro * 10n >= position.depositedMicro * 9n;
-}
-
 export function feeIlExitGateFlags(context: QuantizedPoolContext) {
   const { pool, position } = context;
   return {
@@ -343,18 +333,26 @@ export function evaluateVolumeAuthExit(
   };
 }
 
-/** [fee-il] EXIT. Callers pass the Blood kernel verdict (`kernelFires`); the
- *  offline replay core supplies its frozen copy explicitly. */
+/** Kernel decision consumed by the [fee-il] EXIT predicate. The Blood
+ *  `decide-guards` hold_bias kernel owns suppression; the offline replay core
+ *  supplies its frozen copy. */
+export interface FeeIlExitKernelDecision {
+  readonly fires: boolean;
+  readonly holdBiasSuppressed: boolean;
+}
+
+/** [fee-il] EXIT. Callers pass the Blood kernel verdicts (`fee-il` fire and
+ *  `decide-guards` hold-bias); the offline replay core supplies its frozen
+ *  copies explicitly. */
 export function evaluateFeeIlExit(
   context: QuantizedPoolContext,
-  kernelFires: boolean,
+  kernel: FeeIlExitKernelDecision,
 ): ExitGateVerdict {
   const tag = "fee-il";
-  const { pool, policy, position } = context;
-  if (position === null) return noExit(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
-  const fires = kernelFires;
-  if (!fires) return noExit(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
-  if (holdBiasInRangeNonUnderwater(position, policy)) {
+  const { pool } = context;
+  if (context.position === null) return noExit(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
+  if (!kernel.fires) return noExit(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
+  if (kernel.holdBiasSuppressed) {
     return holdBiasSuppressed(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
   }
   const ratio = ppmToRate(pool.feeIlRatioPpm) ?? Number.NaN;
@@ -418,11 +416,12 @@ export function trailingStopFires(args: {
 }
 
 /** Kernel decision consumed by the [trailing-stop] EXIT predicate. The breach
- *  counter transition is the Blood `decide-guards` kernel's next count; the
- *  offline replay core supplies its frozen copy. */
+ *  counter transition and confirm predicate are the Blood `decide-guards`
+ *  kernel's verdicts; the offline replay core supplies its frozen copies. */
 export interface TrailingDrawdownKernelDecision {
   readonly breached: boolean;
   readonly breachCount: number;
+  readonly confirmFires: boolean;
 }
 
 export interface TrailingDrawdownGuardInput {
@@ -505,9 +504,8 @@ export function evaluateTrailingStopExit(
     entryAmountXUsd: usdOrNull(position.entryAmountXMicro),
     entryAmountYUsd: usdOrNull(position.entryAmountYMicro),
   });
-  const breached = kernel.breached;
   const breachCount = kernel.breachCount;
-  if (!breached || breachCount < requiredCycles) {
+  if (!kernel.confirmFires) {
     return {
       ...noExit(tag, CONFIDENCE_EXIT_STRONG_PPM),
       breachCount,

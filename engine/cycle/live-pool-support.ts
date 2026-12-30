@@ -10,7 +10,6 @@ import {
   computeShortWindowVolumes,
   detectVolumeSpike,
   evaluateHotWindowEnter,
-  evaluateHotWindowExit,
   hotWindowDayKey,
   hotWindowTvlThresholdRow,
   isHotLossReentryBlocked,
@@ -25,7 +24,12 @@ import {
 } from "../blood-entry-kernels.js";
 import { classifyOorSideKernel } from "../blood-entry-subkernels.js";
 import { failOpenPromise } from "../promise-seam.js";
-import { isHotWindowSolBidPosition, type HotWindowSolBidExitFacts } from "../hot-window-sol-bid.js";
+import {
+  evaluateHotWindowSolBidExit,
+  isHotWindowSolBidPosition,
+  type HotWindowSolBidExitFacts,
+} from "../hot-window-sol-bid.js";
+import { hotWindowExitCodeKernel } from "./decide-guards-kernels.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
 import { computeBinVolatilityStddev, recommendStrategy } from "../strategy-service.js";
 import {
@@ -135,29 +139,63 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
     readonly nowMs: number;
     readonly halted: boolean;
     readonly belowMarketBid: HotWindowSolBidExitFacts | undefined;
-  }): AgentDecision | null {
-    const { pos, pool, hotCfg, nowMs, halted, belowMarketBid } = input;
-    const exitEval = evaluateHotWindowExit({
-      config: hotCfg,
-      ageMs: nowMs - pos.timestamp,
-      outOfRangeSince: pos.outOfRangeSince,
-      halted,
-      ...(belowMarketBid !== undefined ? { belowMarketBid } : undefined),
+  }): Effect.Effect<AgentDecision | null, never> {
+    // oxlint-disable-next-line complexity -- hot-window geometric OOR + Blood exit code mapping.
+    return Effect.gen(function* () {
+      const { pos, pool, hotCfg, nowMs, halted, belowMarketBid } = input;
+      const ageMs = nowMs - pos.timestamp;
+      // The below-market SOL bid OOR verdict is geometric (fill state and
+      // bin ratio) and stays TS; the ordered halt > oor > timebox exit code
+      // is the Blood `decide-guards` kernel's decision.
+      const oorReason =
+        belowMarketBid !== undefined
+          ? evaluateHotWindowSolBidExit(belowMarketBid)
+          : pos.outOfRangeSince !== null
+            ? "oor"
+            : null;
+      const ageKnown = Number.isFinite(ageMs);
+      const ageSafeKnown = ageKnown
+        ? Math.min(Math.max(Math.trunc(ageMs), 0), Number.MAX_SAFE_INTEGER)
+        : 0;
+      const holdMaxKnown = Number.isFinite(hotCfg.holdMaxMs);
+      const holdMaxSafe = holdMaxKnown
+        ? Math.min(Math.max(Math.trunc(hotCfg.holdMaxMs), 0), Number.MAX_SAFE_INTEGER)
+        : 0;
+      const code = yield* failOpenPromise(
+        "hot-window.exit-code-blood",
+        () =>
+          hotWindowExitCodeKernel(
+            {
+              modeHot: true,
+              halted,
+              outOfRange: oorReason !== null,
+              ageKnown,
+              ageMs: ageSafeKnown,
+              holdMaxKnown,
+              holdMaxMs: holdMaxSafe,
+            },
+            { pool: pos.poolAddress },
+          ),
+        () => null,
+      );
+      if (code === null) return null;
+      const reason =
+        code === 1 ? "halt" : code === 2 ? (oorReason ?? "oor") : code === 3 ? "timebox" : null;
+      if (reason === null) return null;
+      // The bid tag makes an unfilled-above read ("still resting") auditable
+      // against a filled-and-recovered one when the lane does exit.
+      const bidTag =
+        belowMarketBid === undefined
+          ? ""
+          : `, sol-bid ${pos.lowerBinId}..${pos.upperBinId} active ${pool.activeBinId} filled=${belowMarketBid.filled}`;
+      return {
+        action: "EXIT",
+        poolAddress: pos.poolAddress,
+        positionId: pos.positionId,
+        confidence: 1,
+        reasoning: `[hot-window:${reason}] ${pos.positionId} (halted=${halted}, age ${(ageMs / 60_000).toFixed(0)}m, hold ${hotCfg.holdMaxMs / 60_000}m${bidTag})`,
+      };
     });
-    if (!exitEval.exit) return null;
-    // The bid tag makes an unfilled-above read ("still resting") auditable
-    // against a filled-and-recovered one when the lane does exit.
-    const bidTag =
-      belowMarketBid === undefined
-        ? ""
-        : `, sol-bid ${pos.lowerBinId}..${pos.upperBinId} active ${pool.activeBinId} filled=${belowMarketBid.filled}`;
-    return {
-      action: "EXIT",
-      poolAddress: pos.poolAddress,
-      positionId: pos.positionId,
-      confidence: 1,
-      reasoning: `[hot-window:${exitEval.reason}] ${pos.positionId} (halted=${halted}, age ${((nowMs - pos.timestamp) / 60_000).toFixed(0)}m, hold ${hotCfg.holdMaxMs / 60_000}m${bidTag})`,
-    };
   }
   /** Exit lifecycle for held hot positions. */
   function evaluateHotWindowExits(
@@ -202,7 +240,7 @@ export function installPoolSupportHelpers(rt: LiveProgramRuntime): void {
               ),
             }
           : undefined;
-        const exit = hotWindowPositionExit({
+        const exit = yield* hotWindowPositionExit({
           pos,
           pool,
           hotCfg,
