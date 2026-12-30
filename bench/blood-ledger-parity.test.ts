@@ -2,7 +2,14 @@
 // the TypeScript oracle over the committed synthetic fixture. Skips (like the
 // other Blood tests) when no kernel binary is available.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
