@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { env, createExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "./index";
-import { buildRequest, clearRegisterRateLimit, setupCommonSchema } from "./test-utils";
+import { buildRequest, setupCommonSchema } from "./test-utils";
 
 // Shared bot secret for bot-authenticated endpoints (X-Bot-Api-Secret header).
 const BOT_SECRET = "test-bot-api-secret";
@@ -61,7 +61,6 @@ describe("Telegram binding routes", () => {
   describe("POST /v1/register with a duplicate telegram_id", () => {
     it("does not leave an orphan user, API key, or subscription behind", async () => {
       await insertUser("existing-tg-user", "900700");
-      await clearRegisterRateLimit(env.CACHE);
       const before = await env.DB.prepare(
         "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM api_keys) AS keys, (SELECT COUNT(*) FROM subscriptions) AS subs",
       ).first<{ users: number; keys: number; subs: number }>();
