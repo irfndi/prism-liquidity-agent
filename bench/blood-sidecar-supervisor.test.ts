@@ -97,6 +97,10 @@ rl.on("line", (line) => {
     process.exit(4);
   }
   if (parsed.family === "hang") return;
+  if (parsed.family === "kernel-error") {
+    process.stdout.write(JSON.stringify({ id: parsed.id, family: parsed.family, ok: false, error: { code: "bad_args", message: "kernel rejected the fixture" } }) + "\\n");
+    return;
+  }
   process.stdout.write(JSON.stringify({ id: parsed.id, family: parsed.family, ok: true, result: JSON.stringify({ pid: process.pid }) }) + "\\n");
 });
 `;
@@ -412,6 +416,20 @@ describe("blood sidecar supervisor process lifecycle", () => {
       });
     } finally {
       supervisor.close();
+    }
+
+    const kernelError = new BloodSidecarSupervisor({
+      binary: writeChild("echo-kernel-error.js", ECHO_CHILD),
+      env: baseEnv(),
+      log: () => undefined,
+    });
+    try {
+      await expect(kernelError.request("kernel-error", {})).rejects.toMatchObject({
+        code: "kernel_error",
+      });
+      expect(kernelError.rejectedPending).toBe(1);
+    } finally {
+      kernelError.close();
     }
 
     const live = new BloodSidecarSupervisor({

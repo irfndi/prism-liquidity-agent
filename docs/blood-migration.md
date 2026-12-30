@@ -4043,6 +4043,9 @@ Supervisor telemetry in `/v1/capabilities` (read-only, `bloodKernel` object):
 null until a supervisor worker exists), `circuitOpen` (restart circuit breaker
 open right now), `restarts` (existing counter; under the supervisor it reports
 the supervisor's restarts), `rejectedPending` (pending requests rejected on
-crash/timeout/protocol error/close), and `sidecarRssKb` (live sidecar VmRSS
-read from `/proc/<pid>/status`, null when unreadable or not running). With the
-flag off every field reports the inert defaults and no process is spawned.
+crash, timeout, protocol error, kernel error reply, write failure, or close), and
+`sidecarRssKb` (live sidecar VmRSS read from `/proc/<pid>/status`, null when
+unreadable or not running). With the supervisor flag off the five new
+supervisor-specific fields report inert defaults and reading telemetry never
+spawns a supervisor; the legacy `PRISM_BLOOD_KERNEL_WORKER` spawn path and its
+`restarts` counter are unaffected.

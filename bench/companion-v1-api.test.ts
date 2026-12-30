@@ -1117,8 +1117,10 @@ describe("Companion v1 API and SSE", () => {
   it("exposes the Blood kernel shadow soak counters on /v1/capabilities", async () => {
     const previousWorkerFlag = process.env.PRISM_BLOOD_KERNEL_WORKER;
     const previousShadowFlag = process.env.PRISM_BLOOD_KERNEL_SHADOW;
+    const previousSupervisorFlag = process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR;
     delete process.env.PRISM_BLOOD_KERNEL_WORKER;
     delete process.env.PRISM_BLOOD_KERNEL_SHADOW;
+    delete process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR;
     resetBloodKernelShadowStats();
     try {
       await withServer(readModel(), async (base) => {
@@ -1167,6 +1169,8 @@ describe("Companion v1 API and SSE", () => {
       else process.env.PRISM_BLOOD_KERNEL_WORKER = previousWorkerFlag;
       if (previousShadowFlag === undefined) delete process.env.PRISM_BLOOD_KERNEL_SHADOW;
       else process.env.PRISM_BLOOD_KERNEL_SHADOW = previousShadowFlag;
+      if (previousSupervisorFlag === undefined) delete process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR;
+      else process.env.PRISM_BLOOD_SIDECAR_SUPERVISOR = previousSupervisorFlag;
     }
   });
 

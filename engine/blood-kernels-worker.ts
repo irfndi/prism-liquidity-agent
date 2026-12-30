@@ -556,7 +556,10 @@ export interface BloodKernelShadowStats {
   readonly correlationId: string | null;
   /** True while the supervisor's restart circuit breaker refuses new spawns. */
   readonly circuitOpen: boolean;
-  /** Pending sidecar requests rejected (crash, timeout, protocol error, close). */
+  /**
+   * Pending sidecar requests rejected in total (crash, timeout, protocol
+   * error, kernel error reply, write failure, or close).
+   */
   readonly rejectedPending: number;
   /** Live sidecar resident set size in KiB, or null when unreadable/not running. */
   readonly sidecarRssKb: number | null;

@@ -448,7 +448,10 @@ export class BloodSidecarSupervisor {
     return this.circuitOpenUntil !== null && this.nowMs() < this.circuitOpenUntil;
   }
 
-  /** Pending requests rejected in total (crash, timeout, protocol error, close). */
+  /**
+   * Pending requests rejected in total (crash, timeout, protocol error,
+   * kernel error reply, write failure, or close).
+   */
   get rejectedPending(): number {
     return this.rejectedPendingCount;
   }
