@@ -22,7 +22,8 @@
  *     Effect v3 APIs (Context.Tag, Effect.catchAll, Effect.catchAllCause)
  *   - the public repo ships only the fixed bundled-profile set
  *     (profiles/default.toml plus the three generic presets conservative,
- *     balanced, research); tuned/user-owned profiles live outside the repo
+ *     balanced, research, and the paper-only paper-rwa lane profile);
+ *     tuned/user-owned profiles live outside the repo
  *   - no two agent docs ship byte-identical content under different names
  *   - every explicit env-only config key (ENV_ONLY_CONFIG_KEYS in
  *     engine/config/fields.ts) is documented as env-only in
@@ -664,14 +665,20 @@ function profileViolations(): Violation[] {
   // baseline plus the three generic presets from docs/config-layers.md §8).
   // Tuned/user-owned profiles are installed by path from outside the repo
   // (`prism config profile <path.toml>`) and must never be committed here.
-  const bundled = new Set(["default.toml", "conservative.toml", "balanced.toml", "research.toml"]);
+  const bundled = new Set([
+    "default.toml",
+    "conservative.toml",
+    "balanced.toml",
+    "research.toml",
+    "paper-rwa.toml",
+  ]);
   const unexpected = files.filter((file) => !bundled.has(file));
   if (unexpected.length > 0) {
     violations.push({
       doc: "profiles/",
       claim: unexpected.map((file) => `profiles/${file}`).join(", "),
       reason:
-        "public repo ships only the bundled set (profiles/default.toml + conservative/balanced/research presets); keep tuned/user profiles outside the repo",
+        "public repo ships only the bundled set (profiles/default.toml + conservative/balanced/research presets + paper-rwa); keep tuned/user profiles outside the repo",
     });
   }
   for (const file of files) {

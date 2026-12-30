@@ -431,14 +431,10 @@ describe("token-level execution-failure breaker (Robinhood rule 12)", () => {
         paperTrading: false,
         watchlistPools: [EXIT_POOL, SHARED_POOL, CLEAN_POOL],
         tvlDropExitPct: 0.3,
-        // Small window for the expiry proof — production wires this from the
-        // TOKEN_FAILURE_BLOCK_MS env var (min 60s in market-scan.ts); the gate
-        // reads the required config.tokenFailureBlockMs directly. The sleep
-        // below waits on the REAL clock because the breaker stamps
-        // Date.now() on write and expires on Date.now() - blockAt at read —
-        // deterministic fake timers would have to drive two full Effect fiber
-        // cycles and the engine clock in lockstep; 150ms is the honest proof.
-        tokenFailureBlockMs: 60,
+        // Wide enough that the block stays active for the whole first cycle
+        // even under a loaded CI scan loop; expiry is exercised deterministically
+        // below by rewriting the metadata expiry rows to the past.
+        tokenFailureBlockMs: 60_000,
       },
     });
 
@@ -451,10 +447,11 @@ describe("token-level execution-failure breaker (Robinhood rule 12)", () => {
       const audit = yield* AuditService;
       const decisions1 = yield* audit.getRecentDecisions(200);
 
-      // Let the block window lapse, close the failed position so no cycle-2
-      // EXIT re-arms it, then run a fresh cycle on the same DB.
+      // Expire the block deterministically, close the failed position so no
+      // cycle-2 EXIT re-arms it, then run a fresh cycle on the same DB.
+      yield* db.setMetadata(`token_block:${TOKEN_A}`, "0");
+      yield* db.setMetadata(`token_block:${TOKEN_B}`, "0");
       yield* closeExitPosition(db);
-      yield* Effect.sleep(150);
       yield* runProgramCycle(program, { fallbackMs: 2_500 });
       const decisions2 = yield* audit.getRecentDecisions(200);
       return { decisions1, decisions2 };

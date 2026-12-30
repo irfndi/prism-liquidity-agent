@@ -68,6 +68,7 @@ describe("shipped profiles vs config-service", () => {
       "profiles/balanced.toml",
       "profiles/conservative.toml",
       "profiles/default.toml",
+      "profiles/paper-rwa.toml",
       "profiles/research.toml",
     ]);
     for (const rel of profileFiles()) {
