@@ -100,6 +100,26 @@ describe("backtest unmodeled replay lanes guard", () => {
     expect(unmodeled).not.toContain("SOL_BID_RESEARCH_ENABLED");
   });
 
+  it("treats the normal-lane below-spot BidAsk entry as modeled", () => {
+    const flags = {
+      fallenAngelEnabled: false,
+      normalEntryBelowSpotBidaskEnabled: true,
+    };
+    expect(detectEnabledUnmodeledReplayLanes(flags)).toEqual([]);
+    expect(UNMODELED_REPLAY_LANES.map((lane) => lane.envVar)).not.toContain(
+      "NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED",
+    );
+  });
+
+  it("forwards the below-spot BidAsk lane knobs through the live backtest defaults", async () => {
+    vi.stubEnv("NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED", "true");
+    vi.stubEnv("NORMAL_BIDASK_RUNAWAY_PCT", "12");
+    const live = await loadLiveBacktestConfig();
+    expect(live.defaults.normalEntryBelowSpotBidaskEnabled).toBe(true);
+    expect(live.defaults.normalBidaskRunawayPct).toBe(12);
+    expect(live.unmodeledLanes).toEqual([]);
+  });
+
   it("loads enabled lane flags from the effective config", async () => {
     vi.stubEnv("FALLEN_ANGEL_ENABLED", "true");
     const live = await loadLiveBacktestConfig();

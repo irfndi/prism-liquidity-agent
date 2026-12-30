@@ -62,7 +62,7 @@ export interface ReplayPosition {
   /** Proven fill evidence for a below-market SOL hot bid (in-band/deep tick or fees). */
   readonly solBidFilled?: boolean | undefined;
   /** Launch-mode positions are exempt from the generic trailing stop. */
-  readonly positionMode?: "launch" | "normal" | "hot-window";
+  readonly positionMode?: "launch" | "normal" | "normal-bidask" | "hot-window";
 }
 
 export interface ReplayEvaluationInput {

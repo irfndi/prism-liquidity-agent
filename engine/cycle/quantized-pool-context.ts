@@ -432,7 +432,14 @@ export interface QuantizedPoolFactsInput {
 export interface QuantizedPositionInput {
   readonly positionId: string;
   readonly positionPubKey?: string | null | undefined;
-  readonly positionMode?: "launch" | "normal" | "hot-window" | "fallen-angel" | null | undefined;
+  readonly positionMode?:
+    | "launch"
+    | "normal"
+    | "normal-bidask"
+    | "hot-window"
+    | "fallen-angel"
+    | null
+    | undefined;
   readonly lowerBinId?: number | null | undefined;
   readonly upperBinId?: number | null | undefined;
   readonly depositedUsd?: number | null | undefined;

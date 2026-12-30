@@ -3,6 +3,10 @@
  * rejected every tick), rejections carry live-vocabulary tags, and the result
  * reports the admit/reject census + winrate by exit reason. */
 import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
+import {
+  replayNormalBidAskPlan,
+  replayNormalBidAskQuoteSkip,
+} from "../ops/backtest/replay/normal-bidask.js";
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import fs from "fs";
@@ -1485,6 +1489,7 @@ describe("backtest replay fidelity", () => {
             tokenXMint: MEME_BID,
             tokenYMint: "UsdcQuoteMint111111111111111111111111111111",
             binStep: 100,
+            fees24hUsd: 600,
             activeBinId: 5000,
             currentPrice: 150,
             binArray: makeBinArray(5000),
@@ -1534,6 +1539,149 @@ describe("backtest replay fidelity", () => {
         researchConfig({ runnerChaseUpEnabled: false }),
       );
       expect(off.totalRebalances ?? 0).toBe(0);
+    }, 15_000);
+  });
+
+  describe("normal-lane below-spot BidAsk entry (NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED replay parity)", () => {
+    const SOL_MINT_BID = "So11111111111111111111111111111111111111112";
+    const MEME_QUOTE_MINT = "MemeBelowSpotBidMint11111111111111111111111";
+
+    const bidSnapshot = (over: Partial<PoolSnapshot> = {}): PoolSnapshot =>
+      makeSnapshot({
+        tokenXSymbol: "MEME",
+        tokenYSymbol: "SOL",
+        tokenXMint: MEME_QUOTE_MINT,
+        tokenYMint: SOL_MINT_BID,
+        binStep: 100,
+        fees24hUsd: 600,
+        ...over,
+      });
+
+    const snapAt = (k: number, at: Partial<PoolSnapshot>) =>
+      bidSnapshot({
+        timestamp: 1_800_000_000_000 + k * 600_000,
+        ...at,
+      });
+
+    const bidaskConfig = (over: Partial<BacktestConfig> = {}): BacktestConfig => ({
+      ...BASE_CONFIG,
+      halfWidth: 60,
+      minHoldTicks: 1,
+      driftThreshold: 1000,
+      ilProtectionEnabled: false,
+      taExhaustionEnabled: false,
+      trailingStopPct: 0.99,
+      normalEntryBelowSpotBidaskEnabled: true,
+      normalBidaskMinBandBins: 60,
+      minEntrySizeUsd: 10,
+      entrySizeFloorUsd: 10,
+      confidenceThreshold: 0.1,
+      ...over,
+    });
+
+    const flatTicks = () =>
+      snapshotsToTicks(
+        Array.from({ length: 4 }, (_v, k) =>
+          snapAt(k, { activeBinId: 5000, currentPrice: 150, binArray: makeBinArray(5000) }),
+        ),
+      );
+
+    it("plans the band wholly below spot with the kernel geometry", () => {
+      const tick = flatTicks()[0]!;
+      expect(replayNormalBidAskPlan(tick, bidaskConfig(), 60)).toEqual({
+        lowerBinId: 4923,
+        upperBinId: 4991,
+        bandBins: 69,
+        dipOffsetBins: 8,
+      });
+      expect(
+        replayNormalBidAskPlan(tick, bidaskConfig({ normalBidaskMinBandBins: 10 }), 10),
+      ).toEqual({
+        lowerBinId: 4980,
+        upperBinId: 4991,
+        bandBins: 12,
+        dipOffsetBins: 8,
+      });
+      expect(
+        replayNormalBidAskPlan(
+          tick,
+          bidaskConfig({ normalEntryBelowSpotBidaskEnabled: false }),
+          60,
+        ),
+      ).toBeNull();
+      expect(replayNormalBidAskQuoteSkip(tick, bidaskConfig())).toBeNull();
+    });
+
+    it("opens a resting below-spot bid only when enabled", async () => {
+      const on = await runBacktestFromTicks(flatTicks(), bidaskConfig());
+      expect(on.admitted ?? 0).toBeGreaterThanOrEqual(1);
+
+      const off = await runBacktestFromTicks(
+        flatTicks(),
+        bidaskConfig({ normalEntryBelowSpotBidaskEnabled: false }),
+      );
+      expect(off.admitted ?? 0).toBeGreaterThanOrEqual(1);
+    }, 15_000);
+
+    it("skips a non-SOL-quoted pool with the [normal-bidask] rejection tag", async () => {
+      const ticks = snapshotsToTicks(
+        Array.from({ length: 4 }, (_v, k) =>
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            tokenXSymbol: "MEME",
+            tokenYSymbol: "USDC",
+            tokenXMint: MEME_QUOTE_MINT,
+            tokenYMint: "UsdcQuoteMint111111111111111111111111111111",
+            binStep: 100,
+            fees24hUsd: 600,
+            activeBinId: 5000,
+            currentPrice: 150,
+            binArray: makeBinArray(5000),
+          }),
+        ),
+      );
+      const result = await runBacktestFromTicks(ticks, bidaskConfig());
+      expect(result.admitted ?? 0).toBe(0);
+      expect(result.rejectionsByReason?.["[normal-bidask]"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
+    it("holds a resting bid above its band without a drift/rebalance artifact", async () => {
+      const ticks = flatTicks();
+      const resting = await runBacktestFromTicks(
+        ticks,
+        bidaskConfig({ driftThreshold: 0.05, maxRebalances: 10 }),
+      );
+      expect(resting.admitted ?? 0).toBeGreaterThanOrEqual(1);
+      expect(resting.totalRebalances ?? 0).toBe(0);
+      expect(Object.keys(resting.exitsByReason ?? {})).toEqual([]);
+    }, 15_000);
+
+    it("exits an unfilled bid on the timebox and the runaway lifecycle", async () => {
+      const timeboxed = await runBacktestFromTicks(
+        flatTicks(),
+        bidaskConfig({ normalBidaskMaxHoldHours: 0.05 }),
+      );
+      expect(timeboxed.exitsByReason?.["normal-bidask-timebox"] ?? 0).toBeGreaterThan(0);
+
+      const rally = snapshotsToTicks([
+        snapAt(0, { activeBinId: 5000, currentPrice: 150, binArray: makeBinArray(5000) }),
+        snapAt(1, {
+          activeBinId: 5020,
+          currentPrice: 150 * Math.pow(1.01, 20),
+          binArray: makeBinArray(5020),
+        }),
+      ]);
+      const ranAway = await runBacktestFromTicks(
+        rally,
+        bidaskConfig({ normalBidaskRunawayPct: 1 }),
+      );
+      expect(ranAway.exitsByReason?.["normal-bidask-runaway"] ?? 0).toBeGreaterThan(0);
+
+      const off = await runBacktestFromTicks(
+        rally,
+        bidaskConfig({ normalBidaskRunawayPct: 1, normalEntryBelowSpotBidaskEnabled: false }),
+      );
+      expect(off.exitsByReason?.["normal-bidask-runaway"] ?? 0).toBe(0);
     }, 15_000);
   });
 
