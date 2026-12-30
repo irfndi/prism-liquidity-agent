@@ -573,6 +573,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "AUTO_UPDATE",
       "BACKTEST_TOLERATE_EMPTY_BINS",
       "CHURN_MAX_ENTRIES_PER_POOL_PER_DAY",
+      "CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY",
       "COPY_SIGNALS_ENABLED",
       "COPY_SIGNALS_ENDPOINT",
       "COPY_SIGNALS_MAX_BOOST",

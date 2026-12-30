@@ -353,6 +353,14 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       4,
       100,
     );
+    // Opt-in win-aware churn ceiling: when the pool's most recent closed
+    // position was a measured win (realizedPnlUsd finite > 0), allow up to
+    // this many entries per UTC day instead of the strict base cap. Losing,
+    // scratch, unpriced and never-closed pools stay at the base cap.
+    // Default 0 = off (100% legacy behavior).
+    const churnWinMaxEntriesPerPoolPerDay = Math.floor(
+      yield* validatedNumber("CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY", 0, 0, 20),
+    );
     const holdBiasEnabled = yield* validatedBoolean("HOLD_BIAS_ENABLED", false);
     // Normal-lane fast 1h-fee decay EXIT (#575): opt-in, paper-first. Peak is
     // tracked in memory per position from the first post-entry datapi print;
@@ -851,6 +859,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       flashBaselineWindow,
       flashMinVolumeUsd,
       churnMaxEntriesPerPoolPerDay,
+      churnWinMaxEntriesPerPoolPerDay,
       holdBiasEnabled,
       feeDecayExitEnabled,
       feeDecayExitPct,

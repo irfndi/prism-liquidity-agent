@@ -534,6 +534,7 @@ All entries: owner `@irfandi`, review cadence `quarterly`.
 | `AUTO_UPDATE` | `true` | @irfandi | 2027-06-25 | no | Check for releases periodically. |
 | `BACKTEST_TOLERATE_EMPTY_BINS` | `true` | @irfandi | 2027-06-25 | no | Backtest replay fidelity: empty-bin snapshots (the paper DB stores `bins:[]` for every row) degrade bin-utilization to UNKNOWN (skip the requirement) instead of 0 (reject every tick). False = parity with the pre-fix replay. |
 | `CHURN_MAX_ENTRIES_PER_POOL_PER_DAY` | `4` | @irfandi | 2027-06-25 | no | Shared entry/sizing/exit tuning. |
+| `CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY` | `0` | @irfandi | 2027-06-25 | no | Opt-in win-aware daily churn ceiling (0–20, default `0` = off). When the pool's most recent closed position has a measured finite `realizedPnlUsd > 0`, the daily churn guard allows up to this many entries per pool per UTC day instead of `CHURN_MAX_ENTRIES_PER_POOL_PER_DAY`. Losing, breakeven, unpriced (`NULL`), non-finite or never-closed pools stay strictly at the base cap (fail-closed). Only adjusts the daily cap after every safety/loss/cooldown gate has passed. |
 | `COPY_SIGNALS_ENABLED` | `false` | @irfandi | 2027-06-25 | no | Consume the copy-trading signal feed (advisory confidence boost, capped). |
 | `COPY_SIGNALS_ENDPOINT` | `""` | @irfandi | 2027-06-25 | no | Feed URL served by `prism copy-feed` (e.g. `http://127.0.0.1:18793/signals`). |
 | `COPY_SIGNALS_MAX_BOOST` | `0.05` | @irfandi | 2027-06-25 | no | Copy-signal / take-profit tuning. |

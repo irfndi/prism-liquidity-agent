@@ -60,3 +60,28 @@ export function evaluateChurnGuard(params: {
   const todayCount = countEntriesOnUtcDay(params.history, utcDayStart(params.nowMs));
   return { blocked: todayCount >= params.maxEntriesPerPoolPerDay, todayCount };
 }
+
+/** Resolve the daily churn cap for one pool, optionally elevating it for a
+ *  proven recent winner (CHURN_WIN_MAX_ENTRIES_PER_POOL_PER_DAY).
+ *
+ *  Fail-closed by construction:
+ *   - base cap ≤ 0 (gate disabled) or win cap ≤ base cap (including the
+ *     default 0 = off) returns the base cap unchanged;
+ *   - the win cap applies ONLY when the pool's most recent closed position
+ *     (already selected newest-first; open rows excluded by the caller) has a
+ *     measured finite realized PnL strictly > 0. A missing close, NULL/
+ *     unpriced PnL, breakeven, or loss keeps the strict base cap.
+ */
+export function resolveEffectiveDailyChurnCap(params: {
+  readonly baseCap: number;
+  readonly winCap: number;
+  readonly latestClose: { readonly realizedPnlUsd: number | null } | null;
+}): number {
+  if (params.baseCap <= 0) return params.baseCap;
+  if (!(params.winCap > params.baseCap)) return params.baseCap;
+  const pnl = params.latestClose?.realizedPnlUsd;
+  if (pnl !== null && pnl !== undefined && Number.isFinite(pnl) && pnl > 0) {
+    return params.winCap;
+  }
+  return params.baseCap;
+}
