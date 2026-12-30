@@ -84,6 +84,7 @@ import { solBid } from "./parity-sol-bid.js";
 import { strategyGuard } from "./parity-strategy-guard.js";
 import { systemOne } from "./parity-systemone.js";
 import { rangeStats } from "./parity-range-stats.js";
+import { analytics } from "./parity-analytics.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1766,6 +1767,7 @@ const FAMILIES = [
   decideGuards,
   scoring,
   rangeStats,
+  analytics,
 ];
 
 function hasBlood(): boolean {

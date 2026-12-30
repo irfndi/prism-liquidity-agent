@@ -16,14 +16,17 @@ import {
   type ReconciliationChain,
 } from "../engine/pnl-reconcile.js";
 import {
-  buildRuleAttribution,
+  buildRuleAttributionKernelPrimary,
   DEFAULT_ENTER_LOOKBACK_MS,
   parseRuleIdsJson,
   type AttributionDecision,
   type AttributionPosition,
   type RuleAttributionReport,
 } from "../engine/rule-attribution.js";
-import { buildHoldBucketReport, type HoldBucketReport } from "../engine/hold-buckets.js";
+import {
+  buildHoldBucketReportKernelPrimary,
+  type HoldBucketReport,
+} from "../engine/hold-buckets.js";
 import {
   buildMarketStageAttribution,
   type MarketStageAttributionReport,
@@ -250,10 +253,10 @@ function loadExitReasons(db: Database): ReadonlyMap<string, string> {
  * Read the ledger read-only and build the attribution report. Opens with
  * SQLite `readonly` so a forensics run can never mutate (or migrate) the DB.
  */
-export function readForensicsReport(
+export async function readForensicsReport(
   dbPath: string,
   options: ForensicsOptions = {},
-): RuleAttributionReport {
+): Promise<RuleAttributionReport> {
   if (!existsSync(dbPath)) {
     throw new Error(`Database not found: ${dbPath}`);
   }
@@ -272,7 +275,7 @@ export function readForensicsReport(
     const auditCutoff = windowMs > 0 ? cutoff - enterLookbackMs : 0;
     const auditRows = loadAuditRows(db, windowMs, auditCutoff);
     const positionRows = loadPositionRows(db, windowMs, cutoff);
-    return buildRuleAttribution({
+    return await buildRuleAttributionKernelPrimary({
       decisions: auditRows.map(toDecision),
       positions: positionRows.map(toPosition),
       now,
@@ -291,10 +294,10 @@ export function readForensicsReport(
  * live SOL prices); legacy/unpriced rows stay unknown in the SOL subset —
  * never converted at a static or current price.
  */
-export function readHoldBucketReport(
+export async function readHoldBucketReport(
   dbPath: string,
   options: ForensicsOptions = {},
-): HoldBucketReport {
+): Promise<HoldBucketReport> {
   if (!existsSync(dbPath)) {
     throw new Error(`Database not found: ${dbPath}`);
   }
@@ -307,7 +310,7 @@ export function readHoldBucketReport(
   try {
     const positionRows = loadPositionRows(db, windowMs, cutoff);
     const exitReasons = loadExitReasons(db);
-    return buildHoldBucketReport(
+    return await buildHoldBucketReportKernelPrimary(
       positionRows.map((row) => ({
         // NULL open time stays NaN (→ `unknown` bucket), never epoch 0 (→ `>48h`).
         openedAtMs: row.timestamp === null ? Number.NaN : Number(row.timestamp),
@@ -676,8 +679,8 @@ export const forensicsCommand = new Command("forensics")
         all: opts.all === true,
         windowDays: Number.isFinite(parsedWindow) ? parsedWindow : 30,
       };
-      const report = readForensicsReport(dbPath, windowOptions);
-      const holdBuckets = readHoldBucketReport(dbPath, windowOptions);
+      const report = await readForensicsReport(dbPath, windowOptions);
+      const holdBuckets = await readHoldBucketReport(dbPath, windowOptions);
       const marketStage = readMarketStageAttributionReport(dbPath, windowOptions);
       const syntheticSettlements = readSyntheticSettlementSummary(dbPath, windowOptions);
       printForensicsOutputs(

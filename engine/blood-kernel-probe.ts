@@ -60,6 +60,11 @@ import { evaluateTaProfitFloorKernel } from "./blood-ta-profit-floor-kernels.js"
 import { evaluateTrailingTakeProfit } from "./blood-trailing-tp-kernels.js";
 import { launchPositionExit } from "./blood-launch-exit-kernels.js";
 import { nextTrailingBreachCountKernel } from "./cycle/decide-guards-kernels.js";
+import {
+  attributionEnterIndexBatch,
+  holdBucketBatch,
+  winStreakKernel,
+} from "./blood-analytics-kernels.js";
 import { evaluateTaEnterBlocked } from "./cycle/blood-ta-enter-guard.js";
 import { isMaxPositionAgeBreached } from "./max-position-age.js";
 import {
@@ -122,6 +127,7 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "trailing-tp",
   "launch-exit",
   "decide-guards",
+  "analytics",
 ] as const;
 
 type ProbedBloodKernelFamily = (typeof PROBED_BLOOD_KERNEL_FAMILIES)[number];
@@ -754,6 +760,20 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       { worker: deps.worker, env: deps.env },
     );
     return next === 1;
+  },
+  analytics: async (deps) => {
+    const [bucket] = await holdBucketBatch([3_600_000], deps);
+    const [pick] = await attributionEnterIndexBatch(
+      [{ tsDesc: [1_000, 500], openedAtMs: 1_200, lookbackMs: 1_000, skewMs: 300 }],
+      deps,
+    );
+    const streaks = await winStreakKernel([true, false, true, true], deps);
+    return (
+      bucket === "1-6h" &&
+      pick === 0 &&
+      streaks.maxWinStreak === 2 &&
+      streaks.currentWinStreak === 2
+    );
   },
   "launch-exit": async (deps) => {
     const now = 1_800_000_000_000;

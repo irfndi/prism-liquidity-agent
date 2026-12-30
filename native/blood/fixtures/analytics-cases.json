@@ -1,0 +1,935 @@
+{
+  "hold_bucket": [
+    {
+      "name": "zero",
+      "known": true,
+      "hold_ms": 0,
+      "expected": 0
+    },
+    {
+      "name": "just-before-1h",
+      "known": true,
+      "hold_ms": 3599999,
+      "expected": 0
+    },
+    {
+      "name": "at-1h",
+      "known": true,
+      "hold_ms": 3600000,
+      "expected": 1
+    },
+    {
+      "name": "just-before-6h",
+      "known": true,
+      "hold_ms": 21599999,
+      "expected": 1
+    },
+    {
+      "name": "at-6h",
+      "known": true,
+      "hold_ms": 21600000,
+      "expected": 2
+    },
+    {
+      "name": "just-before-48h",
+      "known": true,
+      "hold_ms": 172799999,
+      "expected": 2
+    },
+    {
+      "name": "at-48h",
+      "known": true,
+      "hold_ms": 172800000,
+      "expected": 3
+    },
+    {
+      "name": "far-future",
+      "known": true,
+      "hold_ms": 31536000000,
+      "expected": 3
+    },
+    {
+      "name": "unknown-null",
+      "known": false,
+      "hold_ms": 0,
+      "expected": 4
+    },
+    {
+      "name": "unknown-negative",
+      "known": false,
+      "hold_ms": 0,
+      "expected": 4
+    },
+    {
+      "name": "unknown-nan",
+      "known": false,
+      "hold_ms": 3600000,
+      "expected": 4
+    }
+  ],
+  "ledger_classify": [
+    {
+      "name": "noEmpty-noBackfill-verifiedFill-notRepaired-noDeposit-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 4
+    },
+    {
+      "name": "noEmpty-noBackfill-verifiedFill-notRepaired-noDeposit-realized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-verifiedFill-notRepaired-deposited-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-verifiedFill-notRepaired-deposited-realized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-verifiedFill-repaired-noDeposit-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 4
+    },
+    {
+      "name": "noEmpty-noBackfill-verifiedFill-repaired-noDeposit-realized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-verifiedFill-repaired-deposited-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-verifiedFill-repaired-deposited-realized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-unverifiedFill-notRepaired-noDeposit-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 3
+    },
+    {
+      "name": "noEmpty-noBackfill-unverifiedFill-notRepaired-noDeposit-realized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-unverifiedFill-notRepaired-deposited-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-unverifiedFill-notRepaired-deposited-realized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-unverifiedFill-repaired-noDeposit-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 3
+    },
+    {
+      "name": "noEmpty-noBackfill-unverifiedFill-repaired-noDeposit-realized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-unverifiedFill-repaired-deposited-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-noBackfill-unverifiedFill-repaired-deposited-realized",
+      "empty_reap": false,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-backfill-verifiedFill-notRepaired-noDeposit-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-verifiedFill-notRepaired-noDeposit-realized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-verifiedFill-notRepaired-deposited-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-verifiedFill-notRepaired-deposited-realized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-verifiedFill-repaired-noDeposit-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-verifiedFill-repaired-noDeposit-realized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-verifiedFill-repaired-deposited-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-verifiedFill-repaired-deposited-realized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "noEmpty-backfill-unverifiedFill-notRepaired-noDeposit-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-unverifiedFill-notRepaired-noDeposit-realized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-unverifiedFill-notRepaired-deposited-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-unverifiedFill-notRepaired-deposited-realized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-unverifiedFill-repaired-noDeposit-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-unverifiedFill-repaired-noDeposit-realized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-unverifiedFill-repaired-deposited-noRealized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 2
+    },
+    {
+      "name": "noEmpty-backfill-unverifiedFill-repaired-deposited-realized",
+      "empty_reap": false,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 0
+    },
+    {
+      "name": "empty-noBackfill-verifiedFill-notRepaired-noDeposit-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-verifiedFill-notRepaired-noDeposit-realized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-verifiedFill-notRepaired-deposited-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-verifiedFill-notRepaired-deposited-realized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-verifiedFill-repaired-noDeposit-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-verifiedFill-repaired-noDeposit-realized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-verifiedFill-repaired-deposited-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-verifiedFill-repaired-deposited-realized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-unverifiedFill-notRepaired-noDeposit-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-unverifiedFill-notRepaired-noDeposit-realized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-unverifiedFill-notRepaired-deposited-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-unverifiedFill-notRepaired-deposited-realized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-unverifiedFill-repaired-noDeposit-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-unverifiedFill-repaired-noDeposit-realized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-unverifiedFill-repaired-deposited-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-noBackfill-unverifiedFill-repaired-deposited-realized",
+      "empty_reap": true,
+      "tx_history_backfill": false,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-verifiedFill-notRepaired-noDeposit-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-verifiedFill-notRepaired-noDeposit-realized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-verifiedFill-notRepaired-deposited-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-verifiedFill-notRepaired-deposited-realized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-verifiedFill-repaired-noDeposit-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-verifiedFill-repaired-noDeposit-realized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-verifiedFill-repaired-deposited-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-verifiedFill-repaired-deposited-realized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": false,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-unverifiedFill-notRepaired-noDeposit-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-unverifiedFill-notRepaired-noDeposit-realized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-unverifiedFill-notRepaired-deposited-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-unverifiedFill-notRepaired-deposited-realized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": false,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-unverifiedFill-repaired-noDeposit-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-unverifiedFill-repaired-noDeposit-realized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": false,
+      "realized_known": true,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-unverifiedFill-repaired-deposited-noRealized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": false,
+      "expected": 1
+    },
+    {
+      "name": "empty-backfill-unverifiedFill-repaired-deposited-realized",
+      "empty_reap": true,
+      "tx_history_backfill": true,
+      "entry_fill_unverified": true,
+      "repaired": true,
+      "deposited_positive": true,
+      "realized_known": true,
+      "expected": 1
+    }
+  ],
+  "attribution_enter": [
+    {
+      "name": "empty",
+      "ts_desc": [],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": -1
+    },
+    {
+      "name": "exact-open",
+      "ts_desc": [
+        1700000000000
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": 0
+    },
+    {
+      "name": "within-skew",
+      "ts_desc": [
+        1700000060000
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": 0
+    },
+    {
+      "name": "beyond-skew-skipped-to-match",
+      "ts_desc": [
+        1700000060001,
+        1699999999999
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": 1
+    },
+    {
+      "name": "beyond-skew-only",
+      "ts_desc": [
+        1700000060001
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": -1
+    },
+    {
+      "name": "at-lookback-edge",
+      "ts_desc": [
+        1699978400000
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": 0
+    },
+    {
+      "name": "beyond-lookback",
+      "ts_desc": [
+        1699978399999
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": -1
+    },
+    {
+      "name": "newest-wins",
+      "ts_desc": [
+        1699999995000,
+        1699999990000
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": 0
+    },
+    {
+      "name": "future-then-in-window",
+      "ts_desc": [
+        1700000120000,
+        1699999910000,
+        1699999880000
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": 1
+    },
+    {
+      "name": "older-out-of-window-only",
+      "ts_desc": [
+        1699978399999,
+        1699978399998
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": -1
+    },
+    {
+      "name": "opened-before-all",
+      "ts_desc": [
+        1700000010000
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": 0
+    },
+    {
+      "name": "negative-delta",
+      "ts_desc": [
+        1699999999999
+      ],
+      "opened_at_ms": 1700000000000,
+      "lookback_ms": 21600000,
+      "skew_ms": 60000,
+      "expected": 0
+    }
+  ],
+  "win_streak": [
+    {
+      "name": "empty",
+      "outcomes": [],
+      "expected_max": 0,
+      "expected_current": 0
+    },
+    {
+      "name": "single-win",
+      "outcomes": [
+        1
+      ],
+      "expected_max": 1,
+      "expected_current": 1
+    },
+    {
+      "name": "single-loss",
+      "outcomes": [
+        0
+      ],
+      "expected_max": 0,
+      "expected_current": 0
+    },
+    {
+      "name": "alternating",
+      "outcomes": [
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "expected_max": 1,
+      "expected_current": 1
+    },
+    {
+      "name": "trailing-run",
+      "outcomes": [
+        1,
+        1,
+        0,
+        1,
+        1,
+        1
+      ],
+      "expected_max": 3,
+      "expected_current": 3
+    },
+    {
+      "name": "leading-run",
+      "outcomes": [
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected_max": 3,
+      "expected_current": 1
+    },
+    {
+      "name": "all-wins",
+      "outcomes": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected_max": 4,
+      "expected_current": 4
+    },
+    {
+      "name": "all-losses",
+      "outcomes": [
+        0,
+        0,
+        0
+      ],
+      "expected_max": 0,
+      "expected_current": 0
+    },
+    {
+      "name": "longest-middle",
+      "outcomes": [
+        0,
+        1,
+        1,
+        0,
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "expected_max": 3,
+      "expected_current": 1
+    }
+  ]
+}

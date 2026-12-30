@@ -25,10 +25,19 @@
 import {
   classifyLedgerRow,
   emptyQuarantineByReason,
+  type LedgerClassification,
   type QuarantineReason,
 } from "./ledger-classification.js";
+import {
+  classifyLedgerRowsKernel,
+  holdBucketBatch,
+  type AnalyticsKernelDeps,
+} from "./blood-analytics-kernels.js";
+import { createLogger } from "./logger.js";
 
-type HoldBucket = "<1h" | "1-6h" | "6-48h" | ">48h" | "unknown";
+const logger = createLogger("blood-analytics-fallback");
+
+export type HoldBucket = "<1h" | "1-6h" | "6-48h" | ">48h" | "unknown";
 
 const HOLD_BUCKET_ORDER: ReadonlyArray<HoldBucket> = ["<1h", "1-6h", "6-48h", ">48h", "unknown"];
 
@@ -233,10 +242,14 @@ function exitReasonLabel(close: HoldBucketClose): string {
   return reason !== undefined && reason.length > 0 ? reason : "unknown";
 }
 
+function holdDurationOf(close: HoldBucketClose): number | null {
+  if (close.closedAtMs === null || !Number.isFinite(close.closedAtMs)) return null;
+  if (!Number.isFinite(close.openedAtMs)) return null;
+  return close.closedAtMs - close.openedAtMs;
+}
+
 function bucketOf(close: HoldBucketClose): HoldBucket {
-  if (close.closedAtMs === null || !Number.isFinite(close.closedAtMs)) return "unknown";
-  if (!Number.isFinite(close.openedAtMs)) return "unknown";
-  return bucketForHoldMs(close.closedAtMs - close.openedAtMs);
+  return bucketForHoldMs(holdDurationOf(close));
 }
 
 /**
@@ -249,19 +262,36 @@ interface QuarantinePartition {
   readonly quarantinedByReason: Record<QuarantineReason, number>;
 }
 
-function partitionQuarantinedCloses(closesIn: ReadonlyArray<HoldBucketClose>): QuarantinePartition {
+/**
+ * Precomputed classification/bucket verdicts for a report. The sync report
+ * builder defaults to the retained TypeScript oracles; the async
+ * `buildHoldBucketReportKernelPrimary` passes the Blood `analytics` verdicts.
+ */
+export interface HoldBucketVerdicts {
+  readonly classificationOf: (close: HoldBucketClose) => LedgerClassification;
+  readonly bucketOf: (close: HoldBucketClose) => HoldBucket;
+}
+
+function ledgerClassificationInput(close: HoldBucketClose) {
+  return {
+    depositedUsd: close.depositedUsd,
+    realizedPnlUsd: close.realizedPnlUsd,
+    provenanceKind: close.provenanceKind,
+    emptyReap: close.emptyReap,
+    entryFillVerified: close.entryFillVerified,
+    repaired: close.repaired,
+  };
+}
+
+function partitionQuarantinedCloses(
+  closesIn: ReadonlyArray<HoldBucketClose>,
+  classify: (close: HoldBucketClose) => LedgerClassification,
+): QuarantinePartition {
   const quarantinedByReason = emptyQuarantineByReason();
   let quarantinedCloses = 0;
   const closes: HoldBucketClose[] = [];
   for (const close of closesIn) {
-    const classification = classifyLedgerRow({
-      depositedUsd: close.depositedUsd,
-      realizedPnlUsd: close.realizedPnlUsd,
-      provenanceKind: close.provenanceKind,
-      emptyReap: close.emptyReap,
-      entryFillVerified: close.entryFillVerified,
-      repaired: close.repaired,
-    });
+    const classification = classify(close);
     // A close with NO deposit field and no provenance/empty-reap evidence
     // is a legacy caller shape, not evidence of a zero basis: keep it.
     const callerOmitsClassificationFields =
@@ -283,10 +313,20 @@ function partitionQuarantinedCloses(closesIn: ReadonlyArray<HoldBucketClose>): Q
   return { closes, quarantinedCloses, quarantinedByReason };
 }
 
-export function buildHoldBucketReport(allCloses: ReadonlyArray<HoldBucketClose>): HoldBucketReport {
+export function buildHoldBucketReport(
+  allCloses: ReadonlyArray<HoldBucketClose>,
+  verdicts?: HoldBucketVerdicts,
+): HoldBucketReport {
+  const classify =
+    verdicts?.classificationOf ??
+    ((close: HoldBucketClose) => classifyLedgerRow(ledgerClassificationInput(close)));
+  const bucketFor = verdicts?.bucketOf ?? bucketOf;
   // Non-economic ledger history never enters a bucket: synthetic backfill
   // rows and empty reaps are counted separately with their reason.
-  const { closes, quarantinedCloses, quarantinedByReason } = partitionQuarantinedCloses(allCloses);
+  const { closes, quarantinedCloses, quarantinedByReason } = partitionQuarantinedCloses(
+    allCloses,
+    classify,
+  );
   const rows = new Map<
     string,
     { bucket: HoldBucket; lane: string; exitReason: string; acc: StatsAccumulator }
@@ -294,7 +334,7 @@ export function buildHoldBucketReport(allCloses: ReadonlyArray<HoldBucketClose>)
   const totals = new Map<HoldBucket, StatsAccumulator>();
 
   for (const close of closes) {
-    const bucket = bucketOf(close);
+    const bucket = bucketFor(close);
     const lane = laneLabel(close);
     const exitReason = exitReasonLabel(close);
     const key = `${bucket}\u0000${lane}\u0000${exitReason}`;
@@ -330,4 +370,47 @@ export function buildHoldBucketReport(allCloses: ReadonlyArray<HoldBucketClose>)
   );
 
   return { rows: sortedRows, bucketTotals, quarantinedCloses, quarantinedByReason };
+}
+
+/**
+ * Blood-primary bucket report: the hold-bucket and closed-ledger-classification
+ * decisions dispatch to the `analytics` kernel family, then the pure TS
+ * aggregation formats the same report shape.
+ */
+export async function buildHoldBucketReportKernelPrimary(
+  allCloses: ReadonlyArray<HoldBucketClose>,
+  deps: AnalyticsKernelDeps = {},
+): Promise<HoldBucketReport> {
+  if (allCloses.length === 0) return buildHoldBucketReport(allCloses);
+  try {
+    const verdictByClose = new Map<
+      HoldBucketClose,
+      { classification: LedgerClassification; bucket: HoldBucket }
+    >();
+    const [classifications, buckets] = await Promise.all([
+      classifyLedgerRowsKernel(allCloses.map(ledgerClassificationInput), deps),
+      holdBucketBatch(allCloses.map(holdDurationOf), deps),
+    ]);
+    allCloses.forEach((close, index) => {
+      verdictByClose.set(close, {
+        classification: classifications[index] ?? { economic: true, quarantineReason: null },
+        bucket: buckets[index] ?? "unknown",
+      });
+    });
+    return buildHoldBucketReport(allCloses, {
+      classificationOf: (close) =>
+        verdictByClose.get(close)?.classification ?? {
+          economic: true,
+          quarantineReason: null,
+        },
+      bucketOf: (close) => verdictByClose.get(close)?.bucket ?? "unknown",
+    });
+  } catch (error) {
+    // The JSON report/hold-bucket read must work without the Blood binary;
+    // fall back to the retained TypeScript oracle rather than misreport.
+    logger.debug(
+      `[analytics] Blood hold-bucket kernel unavailable (${error instanceof Error ? error.message : String(error)}); using the TypeScript oracle`,
+    );
+    return buildHoldBucketReport(allCloses);
+  }
 }
