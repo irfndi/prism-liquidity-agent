@@ -1,0 +1,520 @@
+// Read-only MCP stdio server backed directly by bsqlite (opt-in prototype).
+//
+// Exposes five read-only tools over MCP (`pkg/mcp` + `pkg/mcp/stdio`) with zero
+// wallet/secret access and mandatory `tls.Disabled` at the DI entrypoint:
+// `prism_status`, `prism_audit_pnl`, `prism_forensics`, `prism_report`,
+// `prism_paper_drift`. Every handler opens the ledger reader-only through
+// bsqlite and returns JSON text; nothing writes, proposes, approves or executes.
+// All write/proposal tools stay in the TypeScript `prism mcp` server, and this
+// subcommand is never selected by the production path.
+namespace readonly_mcp
+
+@derive(std.Json)
+pub struct PaperDriftArgs {
+    pub paperDbPath: str,
+    pub liveDbPath: Option<str>,
+    pub windowDays: Option<u64>,
+    pub top: Option<u64>,
+    pub nowMs: Option<i64>,
+}
+
+@derive(std.Json)
+pub struct StatusDoc {
+    pub ok: bool,
+    pub tool: str,
+    pub openPositions: f64,
+    pub liveClosedPositions: f64,
+    pub paperExitedPositions: f64,
+    pub pendingProposals: f64,
+    pub approvedProposals: f64,
+    pub decisionCount: f64,
+    pub realizedPnlUsd: Option<f64>,
+    pub lastDecisionAt: Option<f64>,
+    pub lastDecisionAction: Option<str>,
+}
+
+@derive(std.Json)
+pub struct SideStats {
+    pub closes: f64,
+    pub pricedCloses: f64,
+    pub wins: f64,
+    pub winRatePct: Option<f64>,
+    pub realizedPnlUsd: Option<f64>,
+    pub avgReturnPct: Option<f64>,
+    pub pools: f64,
+}
+
+@derive(std.Json)
+pub struct DriftPoolDelta {
+    pub poolAddress: str,
+    pub paperCloses: f64,
+    pub liveCloses: f64,
+    pub paperWinRatePct: Option<f64>,
+    pub liveWinRatePct: Option<f64>,
+    pub paperAvgReturnPct: Option<f64>,
+    pub liveAvgReturnPct: Option<f64>,
+    pub winRateDeltaPp: Option<f64>,
+    pub avgReturnDeltaPp: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct PaperDriftDoc {
+    pub paper: SideStats,
+    pub live: SideStats,
+    pub matchedPools: Vec<DriftPoolDelta>,
+    pub matchedPoolCount: f64,
+    pub windowDays: f64,
+    pub verdict: str,
+    pub note: str,
+}
+
+pub struct PoolStats {
+    pub poolAddress: str,
+    pub closes: f64,
+    pub pricedCloses: f64,
+    pub wins: f64,
+    pub winRatePct: Option<f64>,
+    pub avgReturnPct: Option<f64>,
+}
+
+const STATUS_SQL: str = "SELECT
+  (SELECT COUNT(*) FROM positions WHERE closed_at IS NULL AND paper_exited_at IS NULL),
+  (SELECT COUNT(*) FROM positions WHERE closed_at IS NOT NULL),
+  (SELECT COUNT(*) FROM positions WHERE paper_exited_at IS NOT NULL),
+  (SELECT COUNT(*) FROM proposals WHERE status = 'pending'),
+  (SELECT COUNT(*) FROM proposals WHERE status = 'approved'),
+  (SELECT COUNT(*) FROM audit),
+  (SELECT CASE WHEN SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 THEN 1 ELSE 0 END) = 0 THEN NULL
+     ELSE printf('%!.17g', SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 THEN realized_pnl_usd ELSE 0 END)) END
+     FROM positions WHERE closed_at IS NOT NULL OR paper_exited_at IS NOT NULL),
+  (SELECT MAX(timestamp) FROM audit),
+  (SELECT action FROM audit ORDER BY timestamp DESC, rowid DESC LIMIT 1)"
+const SIDE_SQL: str = "SELECT
+  printf('%!.17g', COUNT(*)),
+  printf('%!.17g', COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 THEN 1 ELSE 0 END), 0)),
+  printf('%!.17g', COALESCE(SUM(CASE WHEN realized_pnl_usd > 0 AND abs(realized_pnl_usd) < 1e308 THEN 1 ELSE 0 END), 0)),
+  printf('%!.17g', COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 THEN realized_pnl_usd ELSE 0 END), 0)),
+  CASE WHEN AVG(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 AND deposited_usd > 0 THEN 100.0 * realized_pnl_usd / deposited_usd END) IS NULL
+    THEN NULL
+    ELSE printf('%!.17g', AVG(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 AND deposited_usd > 0 THEN 100.0 * realized_pnl_usd / deposited_usd END)) END,
+  printf('%!.17g', COUNT(DISTINCT pool_address))
+FROM positions
+WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+  AND COALESCE(closed_at, paper_exited_at) >= ?
+  AND (
+    (? = 1 AND (position_pubkey IS NULL OR position_id LIKE 'paper-%' OR paper_exited_at IS NOT NULL))
+    OR (? = 0 AND NOT (position_pubkey IS NULL OR position_id LIKE 'paper-%' OR paper_exited_at IS NOT NULL))
+  )"
+const POOL_SQL: str = "SELECT pool_address,
+  printf('%!.17g', COUNT(*)),
+  printf('%!.17g', COALESCE(SUM(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 THEN 1 ELSE 0 END), 0)),
+  printf('%!.17g', COALESCE(SUM(CASE WHEN realized_pnl_usd > 0 AND abs(realized_pnl_usd) < 1e308 THEN 1 ELSE 0 END), 0)),
+  CASE WHEN AVG(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 AND deposited_usd > 0 THEN 100.0 * realized_pnl_usd / deposited_usd END) IS NULL
+    THEN NULL
+    ELSE printf('%!.17g', AVG(CASE WHEN realized_pnl_usd IS NOT NULL AND abs(realized_pnl_usd) < 1e308 AND deposited_usd > 0 THEN 100.0 * realized_pnl_usd / deposited_usd END)) END
+FROM positions
+WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+  AND COALESCE(closed_at, paper_exited_at) >= ?
+  AND (
+    (? = 1 AND (position_pubkey IS NULL OR position_id LIKE 'paper-%' OR paper_exited_at IS NOT NULL))
+    OR (? = 0 AND NOT (position_pubkey IS NULL OR position_id LIKE 'paper-%' OR paper_exited_at IS NOT NULL))
+  )
+GROUP BY pool_address
+ORDER BY COUNT(*) DESC, pool_address ASC"
+fn parse_f64_text(text_opt: Option<str>) -> Option<f64> {
+    let text = match text_opt {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let parsed = try {
+        std.num.parse_f64(text)?
+    } catch {
+        _ => return .None,
+    }
+    .Some(parsed)
+}
+
+fn opt_diff(left: Option<f64>, right: Option<f64>) -> Option<f64> {
+    match left {
+        .Some(a) => match right {
+            .Some(b) => .Some(a - b),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+fn ledger_dir(db_path: str) -> Option<str> needs { std.sys.Fs } {
+    let resolved = std.path.resolve(db_path) catch { _ => return .None }
+    let parent = std.path.parent(resolved) catch { _ => return .None }
+    .Some(parent)
+}
+
+fn confined_path(allowed_dir: str, requested: str) -> Option<str> needs { std.sys.Fs } {
+    if requested.len() == 0 {
+        return .None
+    }
+    let resolved = std.path.resolve(requested) catch { _ => return .None }
+    if !std.path.is_under_in(std.path.host_flavor(), resolved, allowed_dir) {
+        return .None
+    }
+    .Some(resolved)
+}
+
+fn read_status(path: str) -> Option<StatusDoc> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let rs = db.query(STATUS_SQL) ?? { return .None }
+    if rs.rows.len() == 0 {
+        return .None
+    }
+    let row = rs.rows.get_view(0) ?? { return .None }
+    let c0 = row.vals.get_view(0) ?? { return .None }
+    let c1 = row.vals.get_view(1) ?? { return .None }
+    let c2 = row.vals.get_view(2) ?? { return .None }
+    let c3 = row.vals.get_view(3) ?? { return .None }
+    let c4 = row.vals.get_view(4) ?? { return .None }
+    let c5 = row.vals.get_view(5) ?? { return .None }
+    let c6 = row.vals.get_view(6) ?? { return .None }
+    let c7 = row.vals.get_view(7) ?? { return .None }
+    let c8 = row.vals.get_view(8) ?? { return .None }
+
+    let last_decision_at: Option<f64> = match c7.as_i64() {
+        .Some(value) => .Some(value.to_f64()),
+        .None => .None,
+    }
+    .Some(StatusDoc {
+        ok: true,
+        tool: "prism_status",
+        openPositions: (c0.as_i64() ?? 0).to_f64(),
+        liveClosedPositions: (c1.as_i64() ?? 0).to_f64(),
+        paperExitedPositions: (c2.as_i64() ?? 0).to_f64(),
+        pendingProposals: (c3.as_i64() ?? 0).to_f64(),
+        approvedProposals: (c4.as_i64() ?? 0).to_f64(),
+        decisionCount: (c5.as_i64() ?? 0).to_f64(),
+        realizedPnlUsd: parse_f64_text(c6.as_str()),
+        lastDecisionAt: last_decision_at,
+        lastDecisionAction: c8.as_str(),
+    })
+}
+
+fn read_side(path: str, cutoff: i64, role: i64) -> Option<SideStats> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(cutoff),
+        bsqlite.OwnedVal.Int(role),
+        bsqlite.OwnedVal.Int(role),
+    ]
+    let rs = db.query_params(SIDE_SQL, params.view_of()) ?? { return .None }
+    if rs.rows.len() == 0 {
+        return .None
+    }
+    let row = rs.rows.get_view(0) ?? { return .None }
+    let c0 = row.vals.get_view(0) ?? { return .None }
+    let c1 = row.vals.get_view(1) ?? { return .None }
+    let c2 = row.vals.get_view(2) ?? { return .None }
+    let c3 = row.vals.get_view(3) ?? { return .None }
+    let c4 = row.vals.get_view(4) ?? { return .None }
+    let c5 = row.vals.get_view(5) ?? { return .None }
+
+    let closes = parse_f64_text(c0.as_str()) ?? 0.0
+    let priced = parse_f64_text(c1.as_str()) ?? 0.0
+    let wins = parse_f64_text(c2.as_str()) ?? 0.0
+    let pnl: Option<f64> = if priced > 0.0 { parse_f64_text(c3.as_str()) } else { .None }
+    let avg = parse_f64_text(c4.as_str())
+    let pools = parse_f64_text(c5.as_str()) ?? 0.0
+    let win_rate: Option<f64> = if priced > 0.0 { .Some(100.0 * wins / priced) } else { .None }
+    .Some(SideStats {
+        closes,
+        pricedCloses: priced,
+        wins,
+        winRatePct: win_rate,
+        realizedPnlUsd: pnl,
+        avgReturnPct: avg,
+        pools,
+    })
+}
+
+fn read_pools(path: str, cutoff: i64, role: i64) -> Option<Vec<PoolStats>> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.Int(cutoff),
+        bsqlite.OwnedVal.Int(role),
+        bsqlite.OwnedVal.Int(role),
+    ]
+    let rs = db.query_params(POOL_SQL, params.view_of()) ?? { return .None }
+    let rows: Vec<PoolStats> = Vec.new()
+    for i in 0..rs.rows.len() {
+        let row = rs.rows.get_view(i) ?? { continue }
+        let c0 = row.vals.get_view(0) ?? { continue }
+        let c1 = row.vals.get_view(1) ?? { continue }
+        let c2 = row.vals.get_view(2) ?? { continue }
+        let c3 = row.vals.get_view(3) ?? { continue }
+        let c4 = row.vals.get_view(4) ?? { continue }
+
+        let pool_address = c0.as_str() ?? ""
+        let closes = parse_f64_text(c1.as_str()) ?? 0.0
+        let priced = parse_f64_text(c2.as_str()) ?? 0.0
+        let wins = parse_f64_text(c3.as_str()) ?? 0.0
+        let avg = parse_f64_text(c4.as_str())
+        let win_rate: Option<f64> = if priced > 0.0 { .Some(100.0 * wins / priced) } else { .None }
+        rows.push(PoolStats {
+            poolAddress: pool_address,
+            closes,
+            pricedCloses: priced,
+            wins,
+            winRatePct: win_rate,
+            avgReturnPct: avg,
+        })
+    }
+    .Some(rows)
+}
+
+fn read_drift(
+    paper_path: str,
+    live_path: str,
+    window_days: u64,
+    top: u64,
+    now_opt: Option<i64>,
+) -> Option<PaperDriftDoc> needs { std.sys.Fs, std.sys.Clock } {
+    let reference = match now_opt {
+        .Some(value) => value,
+        .None => std.time.wall_ns() / 1_000_000,
+    }
+    let cutoff = if window_days == 0 {
+        0
+    } else {
+        let span = (window_days * 86_400_000).to_i64()
+        reference - span
+    }
+
+    let paper = read_side(paper_path, cutoff, 1) ?? { return .None }
+    let live = read_side(live_path, cutoff, 0) ?? { return .None }
+    let paper_pools = read_pools(paper_path, cutoff, 1) ?? { return .None }
+    let live_pools = read_pools(live_path, cutoff, 0) ?? { return .None }
+
+    let matched: Vec<DriftPoolDelta> = Vec.new()
+    let matched_count: f64 = 0.0
+    let matched_paper_closes: f64 = 0.0
+    let matched_paper_priced: f64 = 0.0
+    let matched_live_closes: f64 = 0.0
+    let matched_live_priced: f64 = 0.0
+    let total_wr: f64 = 0.0
+    let n_wr: f64 = 0.0
+    let total_ar: f64 = 0.0
+    let n_ar: f64 = 0.0
+    for i in 0..paper_pools.len() {
+        let p = paper_pools[i]
+        for j in 0..live_pools.len() {
+            let l = live_pools[j]
+            if p.poolAddress == l.poolAddress {
+                matched_count += 1.0
+                matched_paper_closes += p.closes
+                matched_paper_priced += p.pricedCloses
+                matched_live_closes += l.closes
+                matched_live_priced += l.pricedCloses
+                let wr_delta = opt_diff(p.winRatePct, l.winRatePct)
+                let ar_delta = opt_diff(p.avgReturnPct, l.avgReturnPct)
+                if wr_delta is .Some(v) {
+                    total_wr += if v < 0.0 { -v } else { v }
+                    n_wr += 1.0
+                }
+                if ar_delta is .Some(v) {
+                    total_ar += if v < 0.0 { -v } else { v }
+                    n_ar += 1.0
+                }
+                if matched.len().to_f64() < top.to_f64() {
+                    matched.push(DriftPoolDelta {
+                        poolAddress: p.poolAddress.clone(),
+                        paperCloses: p.closes,
+                        liveCloses: l.closes,
+                        paperWinRatePct: p.winRatePct,
+                        liveWinRatePct: l.winRatePct,
+                        paperAvgReturnPct: p.avgReturnPct,
+                        liveAvgReturnPct: l.avgReturnPct,
+                        winRateDeltaPp: wr_delta,
+                        avgReturnDeltaPp: ar_delta,
+                    })
+                }
+            }
+        }
+    }
+
+    let enough = matched_count >= 5.0
+        && matched_paper_closes >= 10.0
+        && matched_live_closes >= 10.0
+        && matched_paper_priced >= 10.0
+        && matched_live_priced >= 10.0
+    let mean_wr = if n_wr > 0.0 { total_wr / n_wr } else { 0.0 }
+    let mean_ar = if n_ar > 0.0 { total_ar / n_ar } else { 0.0 }
+    let verdict = if !enough {
+        "insufficient_sample"
+    } else if mean_wr > 5.0 || mean_ar > 1.0 {
+        "drift"
+    } else {
+        "calibrated"
+    }
+    .Some(PaperDriftDoc {
+        paper,
+        live,
+        matchedPools: matched,
+        matchedPoolCount: matched_count,
+        windowDays: window_days.to_f64(),
+        verdict,
+        note: "Prototype Blood read-only drift summary; the TypeScript prism_paper_drift report remains authoritative.",
+    })
+}
+
+fn error_result(message: str) -> mcp.Tool.Result {
+    let out = "{\"ok\":false,\"error\":"
+    out.push(std.json.encode(message))
+    out.push("}")
+    mcp.Tool.Result.error(out)
+}
+
+fn ok_document(tool: str, document: str) -> mcp.Tool.Result {
+    let out = "{\"ok\":true,\"tool\":"
+    out.push(std.json.encode(tool))
+    out.push(",\"document\":")
+    out.push(std.text.trim_end(document))
+    out.push("}")
+    mcp.Tool.Result.text(out)
+}
+
+fn handle_call(allowed_dir: str, db_path: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock } {
+    if call.name == "prism_status" {
+        let doc = read_status(db_path) ?? { return error_result("prism_status: ledger unreadable") }
+        return mcp.Tool.Result.text(std.json.encode(doc))
+    }
+    if call.name == "prism_audit_pnl" {
+        let doc = ledger_audit.run_path(db_path) ?? {
+            return error_result("prism_audit_pnl: ledger unreadable")
+        }
+        return ok_document("prism_audit_pnl", doc)
+    }
+    if call.name == "prism_forensics" {
+        let doc = forensics_ledger.run_path(db_path) ?? {
+            return error_result("prism_forensics: ledger unreadable")
+        }
+        return ok_document("prism_forensics", doc)
+    }
+    if call.name == "prism_report" {
+        let doc = report_ledger.run_base(db_path, "", "") ?? {
+            return error_result("prism_report: ledger unreadable")
+        }
+        return ok_document("prism_report", doc)
+    }
+    if call.name == "prism_paper_drift" {
+        let args = call.decode<PaperDriftArgs>() catch {
+            _ => return error_result("prism_paper_drift: invalid arguments"),
+        }
+        let paper_path = confined_path(allowed_dir, args.paperDbPath) ?? {
+            return error_result("prism_paper_drift: paperDbPath must be inside the server ledger directory")
+        }
+        let live_path = match args.liveDbPath {
+            .Some(path) => confined_path(allowed_dir, path) ?? {
+                return error_result("prism_paper_drift: liveDbPath must be inside the server ledger directory")
+            },
+            .None => db_path.clone(),
+        }
+        let window_days = match args.windowDays {
+            .Some(value) => if value > 365 { 365 } else { value },
+            .None => 7,
+        }
+        let top = match args.top {
+            .Some(value) => if value < 1 { 1 } else if value > 50 { 50 } else { value },
+            .None => 10,
+        }
+        let doc = read_drift(paper_path, live_path, window_days, top, args.nowMs) ?? {
+            return error_result("prism_paper_drift: paper or live ledger unreadable")
+        }
+        return mcp.Tool.Result.text(std.json.encode(doc))
+    }
+    error_result("unknown tool")
+}
+
+fn serve_readonly(db_path: str) -> u8 needs { std.sys.Host } fails { mcp.Error, mcp.stdio.Error } {
+    let paper_schema = mcp.Schema.parse(
+        r#"{"type":"object","properties":{"paperDbPath":{"type":"string","minLength":1,"maxLength":4096},"liveDbPath":{"type":"string","minLength":1,"maxLength":4096},"windowDays":{"type":"integer","minimum":0,"maximum":365,"description":"Lookback window in days; 0 means all-time. Defaults to 7."},"top":{"type":"integer","minimum":1,"maximum":50,"description":"Maximum matched pools returned, ordered by paper close count. Defaults to 10."},"nowMs":{"type":"integer","minimum":0,"description":"Optional reference timestamp in epoch milliseconds; defaults to the current time."}},"required":["paperDbPath"]}"#,
+    )?
+    let tools: Vec<mcp.Tool> = Vec.new()
+    tools.push(mcp.Tool.with_annotations(
+        mcp.Tool.new(
+            "prism_status",
+            "Read-only ledger snapshot from SQLite via bsqlite: open and closed position counts, pending/approved proposals, realized PnL, recent audit activity. No writes, no wallet or secret access.",
+            mcp.Schema.empty_object(),
+        ),
+        mcp.Tool.Annotations { read_only_hint: .Some(true) },
+    ))
+    tools.push(mcp.Tool.with_annotations(
+        mcp.Tool.new(
+            "prism_audit_pnl",
+            "Read-only closed-position audit rows from SQLite via bsqlite: every leg the PnL audit needs (deposits, realized PnL, claim sums, exit kind, sweep fields).",
+            mcp.Schema.empty_object(),
+        ),
+        mcp.Tool.Annotations { read_only_hint: .Some(true) },
+    ))
+    tools.push(mcp.Tool.with_annotations(
+        mcp.Tool.new(
+            "prism_forensics",
+            "Read-only forensics ledger rows from SQLite via bsqlite: recent audit decisions and closed positions with provenance, quarantine and market-stage metadata.",
+            mcp.Schema.empty_object(),
+        ),
+        mcp.Tool.Annotations { read_only_hint: .Some(true) },
+    ))
+    tools.push(mcp.Tool.with_annotations(
+        mcp.Tool.new(
+            "prism_report",
+            "Read-only profitability report ledger tables from SQLite via bsqlite: closed and open positions, closed-position events, metadata and settlement/execution operations.",
+            mcp.Schema.empty_object(),
+        ),
+        mcp.Tool.Annotations { read_only_hint: .Some(true) },
+    ))
+    tools.push(mcp.Tool.with_annotations(
+        mcp.Tool.new(
+            "prism_paper_drift",
+            "Read-only paper-vs-live drift summary over two SQLite ledgers (both opened reader-only via bsqlite): matched-pool deltas, bounded verdict and window ending at the current time unless nowMs is supplied. Both paths must live in the server ledger directory. Advisory only.",
+            move paper_schema,
+        ),
+        mcp.Tool.Annotations { read_only_hint: .Some(true) },
+    ))
+
+    let allowed_dir = ledger_dir(db_path) ?? { return 1 }
+    let catalog = mcp.Catalog.new(tools: tools)?
+    let session = mcp.Session.new(
+        mcp.Session.Config.new("prism-blood-readonly", "0.1.0"),
+        move catalog,
+    )?
+    let runner = mcp.stdio.Runner.new()
+    while runner.next(mut session)? is .Some(event) {
+        match move event {
+            .CallTool(call) => {
+                let call_id = call.id
+                let result = handle_call(allowed_dir, db_path, call)
+                let _ = session.reply_tool(call_id, move result)
+            }
+            _ => (),
+        }
+    }
+    0
+}
+
+pub fn run_mcp(db_path: str) -> u8 needs { std.sys.Host } {
+    try {
+        serve_readonly(db_path)?
+    } catch {
+        mcp.Error { message, .. } => {
+            std.sys.Stdio.eprintln("prism-blood-kernels mcp: $message")
+            1
+        },
+        mcp.stdio.Error { message, .. } => {
+            std.sys.Stdio.eprintln("prism-blood-kernels mcp: $message")
+            1
+        },
+    }
+}

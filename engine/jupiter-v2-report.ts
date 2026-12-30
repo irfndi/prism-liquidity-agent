@@ -1,6 +1,10 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import {
+  readJupiterV2EvidenceKernel,
+  type JupiterV2EvidenceKernelDeps,
+} from "./blood-jupiter-v2-evidence-kernel.js";
+import {
   JUPITER_V2_SHADOW_EVIDENCE_MAX_ENTRIES,
   JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD,
   parseJupiterV2ShadowEvidence,
@@ -78,8 +82,24 @@ function isMissingDbOrTableError(error: Error): boolean {
  * Read the raw evidence JSON from the SQLite metadata table without creating
  * or migrating the database. Missing DB/table returns null; real SQLite read
  * errors propagate so the CLI can fail honestly instead of reporting empty.
+ * The Blood `jupiter-v2-evidence` kernel is primary; any kernel outage,
+ * bsqlite error or malformed document falls back to the TypeScript read below
+ * (logged at debug by the kernel client), which is also the parity oracle.
  */
-export function readJupiterV2ShadowEvidenceRaw(dbPath: string): string | null {
+export function readJupiterV2ShadowEvidenceRaw(
+  dbPath: string,
+  deps: JupiterV2EvidenceKernelDeps = {},
+): string | null {
+  const kernel = readJupiterV2EvidenceKernel(
+    dbPath,
+    JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD,
+    deps,
+  );
+  if (kernel !== null) return kernel.value;
+  return readJupiterV2ShadowEvidenceRawFallback(dbPath);
+}
+
+function readJupiterV2ShadowEvidenceRawFallback(dbPath: string): string | null {
   if (!existsSync(dbPath)) return null;
   let db: Database;
   try {

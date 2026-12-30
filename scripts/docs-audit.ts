@@ -1741,26 +1741,42 @@ function bloodAgentsCountViolations(agents: string, counts: BloodCounts): Violat
   return violations;
 }
 
+const BLOOD_LEDGER_ORIGINS: readonly string[] = [
+  "ledger-parity",
+  "ledger-audit",
+  "forensics-ledger",
+  "report-ledger",
+  "audit-replay-ledger",
+  "paper-drift-ledger",
+  "jupiter-v2-evidence",
+  "calibration-holdout-ledger",
+  "promotion-readiness-ledger",
+  "tax-export-ledger",
+  "harness-ledger-snapshot",
+  "strategy-scorecard-ledger",
+];
+
+function standaloneBloodSubcommands(kernels: string): string[] {
+  // `mcp` is a standalone stdio server dispatch in prism_main, not a FAMILIES entry.
+  return kernels.includes('args[0] == "mcp"') ? ["mcp"] : [];
+}
+
 function bloodCountViolations(): Violation[] {
   const migration = readFileSync("docs/blood-migration.md", "utf8");
   const parity = readFileSync("scripts/blood/parity.ts", "utf8");
+  const kernels = readFileSync("native/blood/prism_kernels.blood", "utf8");
   const kernelBody = /const FAMILIES = \[([\s\S]*?)\n\];/.exec(parity)?.[1] ?? "";
   const kernelCount = kernelBody
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0).length;
-  const subcommands = bloodSubcommands();
+  const familySubcommands = bloodSubcommands();
+  const subcommands = [...familySubcommands, ...standaloneBloodSubcommands(kernels)];
+  const ledgerOrigins = new Set(BLOOD_LEDGER_ORIGINS);
   const counts: BloodCounts = {
     kernelCount,
     frameCount:
-      subcommands.length -
-      kernelCount -
-      (subcommands.includes("ledger-parity") ? 1 : 0) -
-      (subcommands.includes("ledger-audit") ? 1 : 0) -
-      (subcommands.includes("forensics-ledger") ? 1 : 0) -
-      (subcommands.includes("report-ledger") ? 1 : 0) -
-      (subcommands.includes("audit-replay-ledger") ? 1 : 0) -
-      (subcommands.includes("paper-drift-ledger") ? 1 : 0),
+      familySubcommands.filter((subcommand) => !ledgerOrigins.has(subcommand)).length - kernelCount,
     subcommandCount: subcommands.length,
     testCount: (readFileSync("native/blood/kernel_tests.blood", "utf8").match(/\btest\s+"/g) ?? [])
       .length,

@@ -1,0 +1,152 @@
+// Read-only SQLite ledger read for the v1.0.0 graduation readiness gate
+// ("promotion-readiness-ledger" family).
+//
+// Opens the Prism ledger database reader-only with bsqlite and emits the schema
+// probes (`sqlite_master` table names, `PRAGMA user_version`,
+// MAX(_migrations.version)) plus the closed-position metadata rows the
+// readiness gate joins against its closed-position audit read. bsqlite has no
+// `PRAGMA quick_check` and its `integrity_check` admission walker refuses some
+// Prism ledger schema features, so the integrity probe stays in the TypeScript
+// fallback over bun:sqlite. Every
+// numeric cell is projected as printf('%!.17g', ...) text so IEEE-754 doubles
+// round-trip exactly through JS Number; text cells are CAST to TEXT.
+//
+// The TypeScript probes and meta read in `engine/promotion-readiness.ts` stay
+// the fallback on any kernel outage, bsqlite error or malformed document, and
+// the parity oracle is `scripts/blood/oracle-promotion-readiness-ledger.ts`
+// (same SQL over bun:sqlite). No writes, no schema change.
+namespace promotion_readiness_ledger
+
+@derive(std.Json)
+pub struct PositionMetaRow {
+    pub position_id: Option<str>,
+    pub opened_at: Option<str>,
+    pub closed_at: Option<str>,
+    pub position_pubkey: Option<str>,
+    pub deposited_usd: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub position_mode: Option<str>,
+}
+
+@derive(std.Json)
+pub struct SchemaDoc {
+    pub tables: Vec<str>,
+    pub schema_version: Option<str>,
+    pub user_version: Option<str>,
+    pub position_meta: Vec<PositionMetaRow>,
+}
+
+const TABLES_SQL: str = "SELECT CAST(name AS TEXT) AS name FROM sqlite_master WHERE type = 'table'"
+
+const SCHEMA_VERSION_SQL: str = "SELECT CASE WHEN MAX(version) IS NULL THEN NULL ELSE printf('%!.17g', MAX(version)) END AS v FROM _migrations"
+
+const USER_VERSION_SQL: str = "PRAGMA user_version"
+
+const POSITION_META_SQL: str = "SELECT
+  CAST(position_id AS TEXT) AS position_id,
+  CASE WHEN timestamp IS NULL THEN NULL ELSE printf('%!.17g', timestamp) END AS opened_at,
+  CASE WHEN closed_at IS NULL THEN NULL ELSE printf('%!.17g', closed_at) END AS closed_at,
+  CAST(position_pubkey AS TEXT) AS position_pubkey,
+  CASE WHEN deposited_usd IS NULL THEN NULL ELSE printf('%!.17g', deposited_usd) END AS deposited_usd,
+  CASE WHEN realized_pnl_usd IS NULL THEN NULL ELSE printf('%!.17g', realized_pnl_usd) END AS realized_pnl_usd,
+  CAST(position_mode AS TEXT) AS position_mode
+FROM positions
+WHERE closed_at IS NOT NULL
+ORDER BY closed_at ASC, position_id ASC"
+
+fn has_table(tables: Vec<str>, name: str) -> bool {
+    for i in 0..tables.len() {
+        if tables[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn read_rows(rs: bsqlite.RowSet) -> Vec<Vec<Option<str>>> {
+    let rows: Vec<Vec<Option<str>>> = Vec.new()
+    for i in 0..rs.rows.len() {
+        let row = rs.rows.get_view(i) ?? { continue }
+        let vals: Vec<Option<str>> = Vec.new()
+        for c in 0..row.vals.len() {
+            let cell = row.vals.get_view(c) ?? { vals.push(.None); continue }
+            vals.push(cell.as_str())
+        }
+        rows.push(move vals)
+    }
+    rows
+}
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let table_rs = db.query(TABLES_SQL) ?? { return .None }
+    let table_rows = read_rows(table_rs)
+    let tables: Vec<str> = Vec.new()
+    for i in 0..table_rows.len() {
+        let row = table_rows[i]
+        if row.len() > 0 && row[0] is .Some(name) {
+            tables.push(name.clone())
+        }
+    }
+
+    let schema_version: Option<str> = try {
+        let rs = db.query(SCHEMA_VERSION_SQL)?
+        if rs.rows.len() == 1 {
+            match rs.rows.get_view(0) {
+                .Some(row) => match row.vals.get_view(0) {
+                    .Some(cell) => cell.as_str(),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+        } else {
+            .None
+        }
+    } catch { _ => .None }
+
+    let user_version: Option<str> = try {
+        let rs = db.query(USER_VERSION_SQL)?
+        if rs.rows.len() == 1 {
+            match rs.rows.get_view(0) {
+                .Some(row) => match row.vals.get_view(0) {
+                    .Some(cell) => match cell.as_i64() {
+                        .Some(value) => .Some(std.text.show(value)),
+                        .None => .None,
+                    },
+                    .None => .None,
+                },
+                .None => .None,
+            }
+        } else {
+            .None
+        }
+    } catch { _ => .None }
+
+    let position_meta: Vec<PositionMetaRow> = Vec.new()
+    if has_table(tables, "positions") {
+        let meta_rs = db.query(POSITION_META_SQL) ?? { return .None }
+        let meta_rows = read_rows(meta_rs)
+        for i in 0..meta_rows.len() {
+            let row = meta_rows[i]
+            position_meta.push(PositionMetaRow {
+                position_id: row[0].clone(),
+                opened_at: row[1].clone(),
+                closed_at: row[2].clone(),
+                position_pubkey: row[3].clone(),
+                deposited_usd: row[4].clone(),
+                realized_pnl_usd: row[5].clone(),
+                position_mode: row[6].clone(),
+            })
+        }
+    }
+
+    let doc = SchemaDoc {
+        tables: tables,
+        schema_version: schema_version,
+        user_version: user_version,
+        position_meta: position_meta,
+    }
+    .Some(std.json.encode(doc))
+}

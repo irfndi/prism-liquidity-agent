@@ -1,0 +1,369 @@
+// Read-only SQLite ledger read for the tax & accounting export
+// ("tax-export-ledger" family).
+//
+// Opens the Prism ledger database reader-only with bsqlite, introspects each
+// ledger table with PRAGMA table_info (older schemas lack some columns; absent
+// columns are projected as NULL exactly like the TypeScript reader), and emits
+// the positions, position events, fee claims and settlement jobs the export
+// consumes. Every numeric cell is projected as printf('%!.17g', ...) text so
+// IEEE-754 doubles round-trip exactly through JS Number; text cells are CAST to
+// TEXT. A missing positions table fails the read so the caller takes the
+// TypeScript path and its "ledger database has no positions table" error.
+//
+// The TypeScript reader in `engine/tax-export-ledger.ts` stays the fallback on
+// any kernel outage, bsqlite error or malformed document, and the parity oracle
+// is `scripts/blood/oracle-tax-export-ledger.ts` (same SQL over bun:sqlite). No
+// writes, no schema change.
+namespace tax_export_ledger
+
+@derive(std.Json)
+pub struct PositionsRow {
+    pub position_id: Option<str>,
+    pub pool_address: Option<str>,
+    pub position_pubkey: Option<str>,
+    pub token_x_symbol: Option<str>,
+    pub token_y_symbol: Option<str>,
+    pub deposited_usd: Option<str>,
+    pub timestamp: Option<str>,
+    pub closed_at: Option<str>,
+    pub paper_exited_at: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub realized_pnl_sol: Option<str>,
+    pub entry_sol_price_usd: Option<str>,
+    pub entry_overhead_usd: Option<str>,
+    pub cumulative_fees_claimed_usd: Option<str>,
+    pub cumulative_rewards_claimed_usd: Option<str>,
+}
+
+@derive(std.Json)
+pub struct EventRow {
+    pub id: Option<str>,
+    pub pool_address: Option<str>,
+    pub position_pubkey: Option<str>,
+    pub position_id: Option<str>,
+    pub event: Option<str>,
+    pub value_usd: Option<str>,
+    pub fees_usd: Option<str>,
+    pub value_sol: Option<str>,
+    pub fees_sol: Option<str>,
+    pub sol_price_usd: Option<str>,
+    pub metadata: Option<str>,
+    pub created_at: Option<str>,
+}
+
+@derive(std.Json)
+pub struct FeeClaimRow {
+    pub id: Option<str>,
+    pub pool_address: Option<str>,
+    pub position_pubkey: Option<str>,
+    pub net_fees_usd: Option<str>,
+    pub sol_price_usd: Option<str>,
+    pub tx_signature: Option<str>,
+    pub fee_transfer_tx_signature: Option<str>,
+    pub created_at: Option<str>,
+}
+
+@derive(std.Json)
+pub struct SettlementJobRow {
+    pub id: Option<str>,
+    pub position_id: Option<str>,
+    pub pool_address: Option<str>,
+    pub status: Option<str>,
+    pub tx_signature: Option<str>,
+    pub output_usd: Option<str>,
+    pub execution_cost_usd: Option<str>,
+    pub finalized_at: Option<str>,
+    pub created_at: Option<str>,
+    pub updated_at: Option<str>,
+}
+
+@derive(std.Json)
+pub struct TaxExportLedgerDoc {
+    pub positions: Vec<PositionsRow>,
+    pub events: Vec<EventRow>,
+    pub fee_claims: Vec<FeeClaimRow>,
+    pub settlement_jobs: Vec<SettlementJobRow>,
+}
+
+fn col_exists(columns: Vec<str>, name: str) -> bool {
+    for i in 0..columns.len() {
+        if columns[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn text_col(alias: str, name: str, columns: Vec<str>) -> str {
+    if col_exists(columns, name) {
+        let out = ""
+        out.push("CAST(")
+        out.push(alias)
+        out.push(".")
+        out.push(name)
+        out.push(" AS TEXT) AS ")
+        out.push(name)
+        out
+    } else {
+        let out = "NULL AS "
+        out.push(name)
+        out
+    }
+}
+
+fn num_col(alias: str, name: str, columns: Vec<str>) -> str {
+    if col_exists(columns, name) {
+        let out = "CASE WHEN "
+        out.push(alias)
+        out.push(".")
+        out.push(name)
+        out.push(" IS NULL THEN NULL ELSE printf('%!.17g', ")
+        out.push(alias)
+        out.push(".")
+        out.push(name)
+        out.push(") END AS ")
+        out.push(name)
+        out
+    } else {
+        let out = "NULL AS "
+        out.push(name)
+        out
+    }
+}
+
+fn read_rows(rs: bsqlite.RowSet) -> Vec<Vec<Option<str>>> {
+    let rows: Vec<Vec<Option<str>>> = Vec.new()
+    for i in 0..rs.rows.len() {
+        let row = rs.rows.get_view(i) ?? { continue }
+        let vals: Vec<Option<str>> = Vec.new()
+        for c in 0..row.vals.len() {
+            let cell = row.vals.get_view(c) ?? { vals.push(.None); continue }
+            vals.push(cell.as_str())
+        }
+        rows.push(move vals)
+    }
+    rows
+}
+
+fn table_columns(rows: Vec<Vec<Option<str>>>) -> Vec<str> {
+    let columns: Vec<str> = Vec.new()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.len() > 1 && row[1] is .Some(name) {
+            if name.len() > 0 && !col_exists(columns, name) {
+                columns.push(name.clone())
+            }
+        }
+    }
+    columns
+}
+
+fn join_fields(fields: Vec<str>) -> str {
+    let sql = "SELECT "
+    for i in 0..fields.len() {
+        if i > 0 {
+            sql.push(", ")
+        }
+        sql.push(fields[i])
+    }
+    sql
+}
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let pos_info = db.query("PRAGMA table_info(positions)") ?? { return .None }
+    let pos_cols = table_columns(read_rows(pos_info))
+    if pos_cols.len() == 0 {
+        return .None
+    }
+
+    let pos_fields: Vec<str> = Vec.new()
+    if col_exists(pos_cols, "position_id") {
+        pos_fields.push(text_col("p", "position_id", pos_cols))
+    } else {
+        let id_field = "CAST(p.pool_address AS TEXT) AS "
+        id_field.push("position_id")
+        pos_fields.push(id_field)
+    }
+    if col_exists(pos_cols, "pool_address") {
+        pos_fields.push(text_col("p", "pool_address", pos_cols))
+    } else {
+        pos_fields.push("'' AS pool_address")
+    }
+    pos_fields.push(text_col("p", "position_pubkey", pos_cols))
+    pos_fields.push(text_col("p", "token_x_symbol", pos_cols))
+    pos_fields.push(text_col("p", "token_y_symbol", pos_cols))
+    pos_fields.push(num_col("p", "deposited_usd", pos_cols))
+    pos_fields.push(num_col("p", "timestamp", pos_cols))
+    pos_fields.push(num_col("p", "closed_at", pos_cols))
+    pos_fields.push(num_col("p", "paper_exited_at", pos_cols))
+    pos_fields.push(num_col("p", "realized_pnl_usd", pos_cols))
+    pos_fields.push(num_col("p", "realized_pnl_sol", pos_cols))
+    pos_fields.push(num_col("p", "entry_sol_price_usd", pos_cols))
+    pos_fields.push(num_col("p", "entry_overhead_usd", pos_cols))
+    pos_fields.push(num_col("p", "cumulative_fees_claimed_usd", pos_cols))
+    pos_fields.push(num_col("p", "cumulative_rewards_claimed_usd", pos_cols))
+    let pos_sql = join_fields(pos_fields)
+    pos_sql.push(" FROM positions p ")
+    if col_exists(pos_cols, "position_id") {
+        pos_sql.push("ORDER BY p.timestamp ASC, p.position_id ASC")
+    } else {
+        pos_sql.push("ORDER BY p.timestamp ASC, p.pool_address ASC")
+    }
+    let pos_rs = db.query(pos_sql) ?? { return .None }
+    let pos_rows = read_rows(pos_rs)
+    let positions: Vec<PositionsRow> = Vec.new()
+    for i in 0..pos_rows.len() {
+        let row = pos_rows[i]
+        positions.push(PositionsRow {
+            position_id: row[0].clone(),
+            pool_address: row[1].clone(),
+            position_pubkey: row[2].clone(),
+            token_x_symbol: row[3].clone(),
+            token_y_symbol: row[4].clone(),
+            deposited_usd: row[5].clone(),
+            timestamp: row[6].clone(),
+            closed_at: row[7].clone(),
+            paper_exited_at: row[8].clone(),
+            realized_pnl_usd: row[9].clone(),
+            realized_pnl_sol: row[10].clone(),
+            entry_sol_price_usd: row[11].clone(),
+            entry_overhead_usd: row[12].clone(),
+            cumulative_fees_claimed_usd: row[13].clone(),
+            cumulative_rewards_claimed_usd: row[14].clone(),
+        })
+    }
+
+    let events: Vec<EventRow> = Vec.new()
+    let event_info = db.query("PRAGMA table_info(position_events)") ?? { return .None }
+    let event_cols = table_columns(read_rows(event_info))
+    if event_cols.len() > 0 {
+        let event_fields: Vec<str> = Vec.new()
+        event_fields.push(text_col("e", "id", event_cols))
+        event_fields.push(text_col("e", "pool_address", event_cols))
+        event_fields.push(text_col("e", "position_pubkey", event_cols))
+        event_fields.push(text_col("e", "position_id", event_cols))
+        event_fields.push(text_col("e", "event", event_cols))
+        event_fields.push(num_col("e", "value_usd", event_cols))
+        event_fields.push(num_col("e", "fees_usd", event_cols))
+        event_fields.push(num_col("e", "value_sol", event_cols))
+        event_fields.push(num_col("e", "fees_sol", event_cols))
+        event_fields.push(num_col("e", "sol_price_usd", event_cols))
+        event_fields.push(text_col("e", "metadata", event_cols))
+        event_fields.push(num_col("e", "created_at", event_cols))
+        let event_sql = join_fields(event_fields)
+        event_sql.push(" FROM position_events e ")
+        if col_exists(event_cols, "id") {
+            event_sql.push("ORDER BY e.created_at ASC, e.id ASC")
+        } else {
+            event_sql.push("ORDER BY e.created_at ASC, e.rowid ASC")
+        }
+        let event_rs = db.query(event_sql) ?? { return .None }
+        let event_rows = read_rows(event_rs)
+        for i in 0..event_rows.len() {
+            let row = event_rows[i]
+            events.push(EventRow {
+                id: row[0].clone(),
+                pool_address: row[1].clone(),
+                position_pubkey: row[2].clone(),
+                position_id: row[3].clone(),
+                event: row[4].clone(),
+                value_usd: row[5].clone(),
+                fees_usd: row[6].clone(),
+                value_sol: row[7].clone(),
+                fees_sol: row[8].clone(),
+                sol_price_usd: row[9].clone(),
+                metadata: row[10].clone(),
+                created_at: row[11].clone(),
+            })
+        }
+    }
+
+    let fee_claims: Vec<FeeClaimRow> = Vec.new()
+    let claim_info = db.query("PRAGMA table_info(fee_claims)") ?? { return .None }
+    let claim_cols = table_columns(read_rows(claim_info))
+    if claim_cols.len() > 0 {
+        let claim_fields: Vec<str> = Vec.new()
+        claim_fields.push(text_col("f", "id", claim_cols))
+        claim_fields.push(text_col("f", "pool_address", claim_cols))
+        claim_fields.push(text_col("f", "position_pubkey", claim_cols))
+        claim_fields.push(num_col("f", "net_fees_usd", claim_cols))
+        claim_fields.push(num_col("f", "sol_price_usd", claim_cols))
+        claim_fields.push(text_col("f", "tx_signature", claim_cols))
+        claim_fields.push(text_col("f", "fee_transfer_tx_signature", claim_cols))
+        claim_fields.push(num_col("f", "created_at", claim_cols))
+        let claim_sql = join_fields(claim_fields)
+        claim_sql.push(" FROM fee_claims f ")
+        if col_exists(claim_cols, "id") {
+            claim_sql.push("ORDER BY f.created_at ASC, f.id ASC")
+        } else {
+            claim_sql.push("ORDER BY f.created_at ASC, f.rowid ASC")
+        }
+        let claim_rs = db.query(claim_sql) ?? { return .None }
+        let claim_rows = read_rows(claim_rs)
+        for i in 0..claim_rows.len() {
+            let row = claim_rows[i]
+            fee_claims.push(FeeClaimRow {
+                id: row[0].clone(),
+                pool_address: row[1].clone(),
+                position_pubkey: row[2].clone(),
+                net_fees_usd: row[3].clone(),
+                sol_price_usd: row[4].clone(),
+                tx_signature: row[5].clone(),
+                fee_transfer_tx_signature: row[6].clone(),
+                created_at: row[7].clone(),
+            })
+        }
+    }
+
+    let settlement_jobs: Vec<SettlementJobRow> = Vec.new()
+    let job_info = db.query("PRAGMA table_info(settlement_jobs)") ?? { return .None }
+    let job_cols = table_columns(read_rows(job_info))
+    if job_cols.len() > 0 {
+        let job_fields: Vec<str> = Vec.new()
+        job_fields.push(text_col("j", "id", job_cols))
+        job_fields.push(text_col("j", "position_id", job_cols))
+        job_fields.push(text_col("j", "pool_address", job_cols))
+        job_fields.push(text_col("j", "status", job_cols))
+        job_fields.push(text_col("j", "tx_signature", job_cols))
+        job_fields.push(num_col("j", "output_usd", job_cols))
+        job_fields.push(num_col("j", "execution_cost_usd", job_cols))
+        job_fields.push(num_col("j", "finalized_at", job_cols))
+        job_fields.push(num_col("j", "created_at", job_cols))
+        job_fields.push(num_col("j", "updated_at", job_cols))
+        let job_sql = join_fields(job_fields)
+        job_sql.push(" FROM settlement_jobs j ")
+        if col_exists(job_cols, "id") {
+            job_sql.push("ORDER BY j.created_at ASC, j.id ASC")
+        } else {
+            job_sql.push("ORDER BY j.created_at ASC, j.rowid ASC")
+        }
+        let job_rs = db.query(job_sql) ?? { return .None }
+        let job_rows = read_rows(job_rs)
+        for i in 0..job_rows.len() {
+            let row = job_rows[i]
+            settlement_jobs.push(SettlementJobRow {
+                id: row[0].clone(),
+                position_id: row[1].clone(),
+                pool_address: row[2].clone(),
+                status: row[3].clone(),
+                tx_signature: row[4].clone(),
+                output_usd: row[5].clone(),
+                execution_cost_usd: row[6].clone(),
+                finalized_at: row[7].clone(),
+                created_at: row[8].clone(),
+                updated_at: row[9].clone(),
+            })
+        }
+    }
+
+    let doc = TaxExportLedgerDoc {
+        positions: positions,
+        events: events,
+        fee_claims: fee_claims,
+        settlement_jobs: settlement_jobs,
+    }
+    .Some(std.json.encode(doc))
+}

@@ -20,11 +20,16 @@ import { readLedgerAuditDoc } from "../../scripts/blood/oracle-ledger-audit.js";
 import { readForensicsLedgerDoc } from "../../scripts/blood/oracle-forensics-ledger.js";
 import { readAuditReplayLedgerDoc } from "../../scripts/blood/oracle-audit-replay-ledger.js";
 import { readPaperDriftLedgerDoc } from "../../scripts/blood/oracle-paper-drift-ledger.js";
+import { readHarnessLedgerSnapshotDoc } from "../../scripts/blood/oracle-harness-ledger-snapshot.js";
 import {
   readReportLatestSnapshotsDoc,
   readReportLedgerDoc,
   readReportSnapshotsDoc,
 } from "../../scripts/blood/oracle-report-ledger.js";
+import { readJupiterV2EvidenceDoc } from "../../scripts/blood/oracle-jupiter-v2-evidence.js";
+import { readCalibrationHoldoutLedgerDoc } from "../../scripts/blood/oracle-calibration-holdout-ledger.js";
+import { readPromotionReadinessLedgerDoc } from "../../scripts/blood/oracle-promotion-readiness-ledger.js";
+import { readTaxExportLedgerDoc } from "../../scripts/blood/oracle-tax-export-ledger.js";
 import type { JsonValue } from "../../engine/types.js";
 import { oraclePrimaryKernelOutputText } from "../../scripts/blood/oracle-primary-kernels.js";
 import {
@@ -2167,6 +2172,16 @@ if (process.argv[2] === "paper-drift-ledger") {
   process.exit(0);
 }
 
+if (process.argv[2] === "harness-ledger-snapshot") {
+  const dbPath = process.argv[3];
+  const outputPath = process.argv[4];
+  if (dbPath === undefined || outputPath === undefined) process.exit(1);
+  // SAFETY: test-only shim; the harness position-ledger snapshot runs through
+  // the TS oracle over the same database the Blood binary opens reader-only.
+  writeFileSync(outputPath, JSON.stringify(readHarnessLedgerSnapshotDoc(dbPath)));
+  process.exit(0);
+}
+
 if (process.argv[2] === "report-ledger") {
   const dbPath = process.argv[3];
   const outputPath = process.argv[4];
@@ -2181,6 +2196,49 @@ if (process.argv[2] === "report-ledger") {
         ? readReportLatestSnapshotsDoc(dbPath, extra.slice(1))
         : readReportLedgerDoc(dbPath, extra[0] ?? "", extra[1] ?? "primary");
   writeFileSync(outputPath, JSON.stringify(doc));
+  process.exit(0);
+}
+
+if (process.argv[2] === "jupiter-v2-evidence") {
+  const dbPath = process.argv[3];
+  const outputPath = process.argv[4];
+  const key = process.argv[5] ?? "";
+  if (dbPath === undefined || outputPath === undefined) process.exit(1);
+  // SAFETY: test-only shim; the metadata read runs through the TS oracle over
+  // the same database the Blood binary opens reader-only.
+  const doc = readJupiterV2EvidenceDoc(dbPath, key);
+  if (doc === null) process.exit(1);
+  writeFileSync(outputPath, JSON.stringify(doc));
+  process.exit(0);
+}
+
+if (process.argv[2] === "calibration-holdout-ledger") {
+  const dbPath = process.argv[3];
+  const outputPath = process.argv[4];
+  if (dbPath === undefined || outputPath === undefined) process.exit(1);
+  // SAFETY: test-only shim; the holdout reads run through the TS oracle over
+  // the same database the Blood binary opens reader-only.
+  writeFileSync(outputPath, JSON.stringify(readCalibrationHoldoutLedgerDoc(dbPath)));
+  process.exit(0);
+}
+
+if (process.argv[2] === "promotion-readiness-ledger") {
+  const dbPath = process.argv[3];
+  const outputPath = process.argv[4];
+  if (dbPath === undefined || outputPath === undefined) process.exit(1);
+  // SAFETY: test-only shim; the probe/meta reads run through the TS oracle over
+  // the same database the Blood binary opens reader-only.
+  writeFileSync(outputPath, JSON.stringify(readPromotionReadinessLedgerDoc(dbPath)));
+  process.exit(0);
+}
+
+if (process.argv[2] === "tax-export-ledger") {
+  const dbPath = process.argv[3];
+  const outputPath = process.argv[4];
+  if (dbPath === undefined || outputPath === undefined) process.exit(1);
+  // SAFETY: test-only shim; the tax-export reads run through the TS oracle over
+  // the same database the Blood binary opens reader-only.
+  writeFileSync(outputPath, JSON.stringify(readTaxExportLedgerDoc(dbPath)));
   process.exit(0);
 }
 

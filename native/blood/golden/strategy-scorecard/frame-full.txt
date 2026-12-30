@@ -1,0 +1,47 @@
+Prism strategy scorecard (evidence only - no strategy knob or default changes)
+Live: /home/op/.prism/prism.db | Paper: /home/op/.prism/paper.db | Window: 30d
+diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket) and the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order)
+
+LIVE cohort - 5 closed (5 priced), 0 quarantined non-economic
+  BY ENTRY MARKET STAGE
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+growth                2      2  50.0%     $10.00     $5.00  5.00    $0.30    0.8%     2.0%   12.5%
+reversal              1      1   0.0%     -$4.00    -$4.00  0.00    $6.00    7.5%     0.4%   -5.0%
+thin                  1      1 100.0%      $1.00     $1.00   n/a    $0.90    7.5%     0.8%    8.3%
+unknown               1      1 100.0%      $3.00     $3.00   n/a      n/a     n/a     0.0%    6.7%
+  BY TICKET SIZE
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+<$15                  1      1 100.0%      $1.00     $1.00   n/a    $0.90    7.5%     0.8%    8.3%
+$25-40                1      1   0.0%     -$2.50    -$2.50  0.00    $0.20    0.7%     1.3%   -8.3%
+$40-60                2      2 100.0%     $15.50     $7.75   n/a    $0.40    0.8%     1.3%   16.3%
+$60+                  1      1   0.0%     -$4.00    -$4.00  0.00    $6.00    7.5%     0.4%   -5.0%
+  BY ENTRY OVERHEAD BURDEN
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+<=2%                  2      2  50.0%     $10.00     $5.00  5.00    $0.30    0.8%     2.0%   12.5%
+5-10%                 2      2  50.0%     -$3.00    -$1.50  0.25    $3.45    7.5%     0.4%   -3.3%
+unmeasured            1      1 100.0%      $3.00     $3.00   n/a      n/a     n/a     0.0%    6.7%
+  BY FEE REALIZATION ARM
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+auto_compound         1      1 100.0%     $12.50    $12.50   n/a    $0.40    0.8%     2.4%   25.0%
+accumulate_sol        1      1   0.0%     -$2.50    -$2.50  0.00    $0.20    0.7%     1.3%   -8.3%
+claim_to_wallet       1      1   0.0%     -$4.00    -$4.00  0.00    $6.00    7.5%     0.4%   -5.0%
+exit_sweep            1      1 100.0%      $1.00     $1.00   n/a    $0.90    7.5%     0.8%    8.3%
+unobserved            1      1 100.0%      $3.00     $3.00   n/a      n/a     n/a     0.0%    6.7%
+
+PAPER cohort - 2 closed (2 priced), 0 quarantined non-economic
+  BY ENTRY MARKET STAGE
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+growth                1      1   0.0%     -$1.00    -$1.00  0.00    $0.15    1.5%     0.5%  -10.0%
+thin                  1      1 100.0%      $0.50     $0.50   n/a    $0.10    0.4%     0.8%    2.0%
+  BY TICKET SIZE
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+<$15                  1      1   0.0%     -$1.00    -$1.00  0.00    $0.15    1.5%     0.5%  -10.0%
+$25-40                1      1 100.0%      $0.50     $0.50   n/a    $0.10    0.4%     0.8%    2.0%
+  BY ENTRY OVERHEAD BURDEN
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+<=2%                  2      2  50.0%     -$0.50    -$0.25  0.50    $0.13    0.7%     0.7%   -1.4%
+  BY FEE REALIZATION ARM
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+accumulate_quote      1      1 100.0%      $0.50     $0.50   n/a    $0.10    0.4%     0.8%    2.0%
+unobserved            1      1   0.0%     -$1.00    -$1.00  0.00    $0.15    1.5%     0.5%  -10.0%
+

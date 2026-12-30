@@ -86,16 +86,7 @@ import { strategyGuard } from "./parity-strategy-guard.js";
 import { systemOne } from "./parity-systemone.js";
 import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
-import {
-  LEDGER_FIXTURE_REL,
-  auditReplayLedgerParityDiffs,
-  paperDriftLedgerParityDiffs,
-  forensicsLedgerParityDiffs,
-  ledgerAuditParityDiffs,
-  ledgerParityPixtureDiffs,
-  reportLedgerParityDiffs,
-  reportSnapshotsParityDiffs,
-} from "./parity-ledger.js";
+import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1828,7 +1819,17 @@ const forensicsLedgerSelected = requested.length === 0 || requested.includes("fo
 const auditReplayLedgerSelected =
   requested.length === 0 || requested.includes("audit-replay-ledger");
 const paperDriftLedgerSelected = requested.length === 0 || requested.includes("paper-drift-ledger");
+const harnessLedgerSnapshotSelected =
+  requested.length === 0 || requested.includes("harness-ledger-snapshot");
 const reportLedgerSelected = requested.length === 0 || requested.includes("report-ledger");
+const jupiterV2EvidenceSelected =
+  requested.length === 0 || requested.includes("jupiter-v2-evidence");
+const calibrationHoldoutLedgerSelected =
+  requested.length === 0 || requested.includes("calibration-holdout-ledger");
+const promotionReadinessLedgerSelected =
+  requested.length === 0 || requested.includes("promotion-readiness-ledger");
+const taxExportLedgerSelected = requested.length === 0 || requested.includes("tax-export-ledger");
+const scorecardSel = requested.length === 0 || requested.includes("strategy-scorecard-ledger");
 if (
   selected.length === 0 &&
   selectedFrames.length === 0 &&
@@ -1838,7 +1839,13 @@ if (
   !forensicsLedgerSelected &&
   !reportLedgerSelected &&
   !auditReplayLedgerSelected &&
-  !paperDriftLedgerSelected
+  !jupiterV2EvidenceSelected &&
+  !calibrationHoldoutLedgerSelected &&
+  !promotionReadinessLedgerSelected &&
+  !taxExportLedgerSelected &&
+  !paperDriftLedgerSelected &&
+  !harnessLedgerSnapshotSelected &&
+  !scorecardSel
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
@@ -1878,49 +1885,22 @@ for (const family of selectedFrames)
 if (companionCardSelected) {
   ok = report("companion-card golden frames", companionCardFrameDiffs(bin)) && ok;
 }
-if (ledgerSelected) {
-  ok =
-    report(
-      "ledger-parity blood parity",
-      ledgerParityPixtureDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
-    ) && ok;
-}
-if (ledgerAuditSelected) {
-  ok =
-    report(
-      "ledger-audit blood parity",
-      ledgerAuditParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
-    ) && ok;
-}
-if (forensicsLedgerSelected) {
-  ok =
-    report(
-      "forensics-ledger blood parity",
-      forensicsLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
-    ) && ok;
-}
-if (auditReplayLedgerSelected) {
-  ok =
-    report(
-      "audit-replay-ledger blood parity",
-      auditReplayLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
-    ) && ok;
-}
-if (paperDriftLedgerSelected) {
-  ok =
-    report(
-      "paper-drift-ledger blood parity",
-      paperDriftLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
-    ) && ok;
-}
-if (reportLedgerSelected) {
-  const fixture = join(ROOT, LEDGER_FIXTURE_REL);
-  ok = report("report-ledger blood parity", reportLedgerParityDiffs(bin, fixture)) && ok;
-  ok =
-    report(
-      "report-ledger snapshots blood parity",
-      reportSnapshotsParityDiffs(bin, fixture, ["pool-a", "pool-b", "pool-e"], 0, 9999999999999),
-    ) && ok;
+const ledgerFixture = join(ROOT, LEDGER_FIXTURE_REL);
+for (const check of ledgerParityRuns(bin, ledgerFixture, {
+  ledger: ledgerSelected,
+  ledgerAudit: ledgerAuditSelected,
+  forensicsLedger: forensicsLedgerSelected,
+  auditReplayLedger: auditReplayLedgerSelected,
+  paperDriftLedger: paperDriftLedgerSelected,
+  harnessLedgerSnapshot: harnessLedgerSnapshotSelected,
+  reportLedger: reportLedgerSelected,
+  strategyScorecard: scorecardSel,
+  jupiterV2Evidence: jupiterV2EvidenceSelected,
+  calibrationHoldoutLedger: calibrationHoldoutLedgerSelected,
+  promotionReadinessLedger: promotionReadinessLedgerSelected,
+  taxExportLedger: taxExportLedgerSelected,
+})) {
+  ok = report(check.label, check.diffs) && ok;
 }
 
 if (ok) {
@@ -1933,7 +1913,13 @@ if (ok) {
     ...(forensicsLedgerSelected ? ["forensics-ledger"] : []),
     ...(auditReplayLedgerSelected ? ["audit-replay-ledger"] : []),
     ...(paperDriftLedgerSelected ? ["paper-drift-ledger"] : []),
+    ...(harnessLedgerSnapshotSelected ? ["harness-ledger-snapshot"] : []),
     ...(reportLedgerSelected ? ["report-ledger"] : []),
+    ...(jupiterV2EvidenceSelected ? ["jupiter-v2-evidence"] : []),
+    ...(calibrationHoldoutLedgerSelected ? ["calibration-holdout-ledger"] : []),
+    ...(promotionReadinessLedgerSelected ? ["promotion-readiness-ledger"] : []),
+    ...(taxExportLedgerSelected ? ["tax-export-ledger"] : []),
+    ...(scorecardSel ? ["strategy-scorecard-ledger"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);
