@@ -129,6 +129,22 @@ describe("edge guard routes", () => {
     expect(body.error).toContain("Rate limit exceeded");
   });
 
+  it("does not bucket service-binding traffic without a client IP together", async () => {
+    const limitedEnv = {
+      ...testEnv,
+      EDGE_RATE_LIMIT_MAX: "1",
+      EDGE_RATE_LIMIT_WINDOW_MS: "60000",
+    } as unknown as Env;
+    for (let i = 0; i < 3; i += 1) {
+      const response = await worker.fetch(
+        buildRequest("GET", "/v1/whoami"),
+        limitedEnv,
+        createExecutionContext(),
+      );
+      expect(response.status).toBe(401);
+    }
+  });
+
   it("serves repeat public stats GETs from the hot-GET cache", async () => {
     const cachedEnv = {
       ...testEnv,

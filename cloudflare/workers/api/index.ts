@@ -36,20 +36,25 @@ const app = new Hono<ApiHonoEnv>();
 const edgeRateLimiter = new FixedWindowRateLimiter();
 
 // Cheap in-isolate per-IP fixed window: sheds bot/retry storms with a fast 429
-// before auth, body parsing, or any D1/KV access.
+// before auth, body parsing, or any D1/KV access. Only external edge traffic
+// carries CF-Connecting-IP; service-binding calls from the Telegram worker have
+// no client IP and keep their own per-route limits instead of sharing one
+// "unknown" bucket across every Telegram user.
 app.use("*", async (c, next) => {
-  const limit = positiveIntFromEnv(c.env.EDGE_RATE_LIMIT_MAX, DEFAULT_EDGE_RATE_LIMIT_MAX);
-  const windowMs = positiveIntFromEnv(
-    c.env.EDGE_RATE_LIMIT_WINDOW_MS,
-    DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
-  );
-  const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
-  const decision = edgeRateLimiter.hit(`edge:${clientIp}`, limit, windowMs);
-  c.header("X-RateLimit-Limit", String(decision.limit));
-  c.header("X-RateLimit-Remaining", String(decision.remaining));
-  if (!decision.allowed) {
-    c.header("Retry-After", String(decision.retryAfterSeconds));
-    return c.json({ error: "Rate limit exceeded. Try again later." }, 429);
+  const clientIp = c.req.header("CF-Connecting-IP");
+  if (clientIp) {
+    const limit = positiveIntFromEnv(c.env.EDGE_RATE_LIMIT_MAX, DEFAULT_EDGE_RATE_LIMIT_MAX);
+    const windowMs = positiveIntFromEnv(
+      c.env.EDGE_RATE_LIMIT_WINDOW_MS,
+      DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
+    );
+    const decision = edgeRateLimiter.hit(`edge:${clientIp}`, limit, windowMs);
+    c.header("X-RateLimit-Limit", String(decision.limit));
+    c.header("X-RateLimit-Remaining", String(decision.remaining));
+    if (!decision.allowed) {
+      c.header("Retry-After", String(decision.retryAfterSeconds));
+      return c.json({ error: "Rate limit exceeded. Try again later." }, 429);
+    }
   }
   await next();
 });
