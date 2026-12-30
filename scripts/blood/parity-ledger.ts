@@ -41,6 +41,13 @@ import {
   type PaperDriftLedgerDoc,
 } from "./oracle-paper-drift-ledger.js";
 import {
+  canonicalStrategyScorecardLedgerDocument,
+  readStrategyScorecardLedgerDoc,
+  strategyScorecardLedgerDocSchema,
+  type StrategyScorecardLedgerDoc,
+} from "./oracle-strategy-scorecard-ledger.js";
+
+import {
   canonicalReportLedgerDocument,
   canonicalReportSnapshotsDocument,
   readReportLatestSnapshotsDoc,
@@ -179,6 +186,39 @@ export function forensicsLedgerParityDiffs(bin: string, dbPath: string): Diff[] 
   });
   const docText = readFileSync(out, "utf8");
   return forensicsLedgerDiffs(docText, readForensicsLedgerDoc(dbPath));
+}
+
+/** Compare a Blood strategy-scorecard-ledger document against the TS oracle document. */
+export function strategyScorecardLedgerDiffs(
+  docText: string,
+  want: StrategyScorecardLedgerDoc,
+): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = strategyScorecardLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the strategy-scorecard-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalStrategyScorecardLedgerDocument(parsed.data);
+  const wantText = canonicalStrategyScorecardLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood strategy-scorecard-ledger subcommand over a database and diff it against the TS oracle. */
+export function strategyScorecardLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-strategy-scorecard-ledger-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["strategy-scorecard-ledger", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return strategyScorecardLedgerDiffs(docText, readStrategyScorecardLedgerDoc(dbPath));
 }
 
 /** Compare a Blood audit-replay-ledger document against the TS oracle document. */

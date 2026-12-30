@@ -1,0 +1,282 @@
+// The `prism forensics --strategy-scorecard` text report, rendered by Blood.
+//
+// Pure function of the strategy scorecard JSON document (`cli/forensics.ts`):
+// closed live and paper cohorts sliced by entry market stage, ticket-size and
+// overhead buckets, and the observed fee-realization arm. No clock, no DB, no
+// RPC here — the payload is the whole input.
+namespace strategy_scorecard
+
+@derive(std.Json)
+pub struct ScorecardRow {
+    pub key: str,
+    pub label: str,
+    pub closes: f64,
+    pub pricedCloses: f64,
+    pub wins: f64,
+    pub losses: f64,
+    pub winRatePct: Option<f64>,
+    pub netPnlUsd: Option<f64>,
+    pub expectancyUsd: Option<f64>,
+    pub profitFactor: Option<f64>,
+    pub totalDepositedUsd: f64,
+    pub claimedFeesUsd: f64,
+    pub grossFeeYieldOnDeployedPct: Option<f64>,
+    pub avgEntryOverheadUsd: Option<f64>,
+    pub overheadRatePct: Option<f64>,
+    pub netAfterCostPnlPct: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct Cohort {
+    pub cohort: str,
+    pub closedTrades: f64,
+    pub pricedCloses: f64,
+    pub quarantinedCloses: f64,
+    pub quarantinedByReason: shared_types.QuarantineCounts,
+    pub byMarketStage: Vec<ScorecardRow>,
+    pub byTicketBucket: Vec<ScorecardRow>,
+    pub byOverheadBucket: Vec<ScorecardRow>,
+    pub byFeeRealizationArm: Vec<ScorecardRow>,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub generatedAt: f64,
+    pub windowMs: f64,
+    pub live: Cohort,
+    pub paper: Option<Cohort>,
+    pub liveDbPath: str,
+    pub paperDbPath: Option<str>,
+    pub note: str,
+}
+
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let has_exp = try { text.find("e")?; true } catch { NotFound { .. } => false }
+    if has_exp {
+        return text
+    }
+    let has_cap_exp = try { text.find("E")?; true } catch { NotFound { .. } => false }
+    if has_cap_exp {
+        return text
+    }
+    let scale: u64 = if digits == 0 {
+        1
+    } else if digits == 1 {
+        10
+    } else if digits == 2 {
+        100
+    } else {
+        1000
+    }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        let threshold = scale / 10
+        while threshold > 1 {
+            if out_frac < threshold {
+                out.push("0")
+            }
+            threshold = threshold / 10
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+fn usd_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if v != v {
+            return "n/a"
+        }
+        let out = if v < 0.0 { "-$" } else { "$" }
+        out.push(fixed_abs(if v < 0.0 { 0.0 - v } else { v }, 2))
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn pct_pts(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        let out = fixed(v, 1)
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn ratio_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        fixed(v, 2)
+    } else {
+        "n/a"
+    }
+}
+
+fn clip_cell(value: str, width: u64) -> str {
+    if value.len() > width {
+        let out = ""
+        out.push(value[0..width - 1])
+        out.push("~")
+        out
+    } else {
+        value.clone()
+    }
+}
+
+fn cell_left(value: str, width: u64) -> str {
+    let out = clip_cell(value, width)
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn cell_right(value: str, width: u64) -> str {
+    let clipped = clip_cell(value, width)
+    let out = ""
+    let pad = width - clipped.len()
+    let mut_len = 0
+    while mut_len < pad {
+        out.push(" ")
+        mut_len = mut_len + 1
+    }
+    out.push(clipped)
+    out
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+fn row_line(row: ScorecardRow) -> str {
+    let line = cell_left(row.label, 16)
+    line.push(cell_right(int_text(row.closes), 7))
+    line.push(cell_right(int_text(row.pricedCloses), 7))
+    line.push(cell_right(pct_pts(row.winRatePct), 7))
+    line.push(cell_right(usd_text(row.netPnlUsd), 11))
+    line.push(cell_right(usd_text(row.expectancyUsd), 10))
+    line.push(cell_right(ratio_text(row.profitFactor), 6))
+    line.push(cell_right(usd_text(row.avgEntryOverheadUsd), 9))
+    line.push(cell_right(pct_pts(row.overheadRatePct), 8))
+    line.push(cell_right(pct_pts(row.grossFeeYieldOnDeployedPct), 9))
+    line.push(cell_right(pct_pts(row.netAfterCostPnlPct), 8))
+    line
+}
+
+fn bucket_lines(mut out: str, title: str, rows: Vec<ScorecardRow>) {
+    push_line(mut out, title)
+    let head = cell_left("BUCKET", 16)
+    head.push(cell_right("CLOSES", 7))
+    head.push(cell_right("PRICED", 7))
+    head.push(cell_right("WIN", 7))
+    head.push(cell_right("NET", 11))
+    head.push(cell_right("EXPECT", 10))
+    head.push(cell_right("PF", 6))
+    head.push(cell_right("AVG OVH", 9))
+    head.push(cell_right("OVH%", 8))
+    head.push(cell_right("FEE YLD", 9))
+    head.push(cell_right("NET%", 8))
+    push_line(mut out, head)
+    let printed: u64 = 0
+    for i in 0..rows.len() {
+        if rows[i].closes > 0.0 {
+            push_line(mut out, row_line(rows[i]))
+            printed = printed + 1
+        }
+    }
+    if printed == 0 {
+        push_line(mut out, "  (no closed positions in this cohort)")
+    }
+}
+
+fn cohort_lines(mut out: str, c: Cohort, label: str) {
+    let head = label.clone()
+    head.push(" cohort - ")
+    head.push(int_text(c.closedTrades))
+    head.push(" closed (")
+    head.push(int_text(c.pricedCloses))
+    head.push(" priced), ")
+    head.push(int_text(c.quarantinedCloses))
+    head.push(" quarantined non-economic")
+    push_line(mut out, head)
+    bucket_lines(mut out, "  BY ENTRY MARKET STAGE", c.byMarketStage)
+    bucket_lines(mut out, "  BY TICKET SIZE", c.byTicketBucket)
+    bucket_lines(mut out, "  BY ENTRY OVERHEAD BURDEN", c.byOverheadBucket)
+    bucket_lines(mut out, "  BY FEE REALIZATION ARM", c.byFeeRealizationArm)
+    push_line(mut out, "")
+}
+
+pub fn render(r: Report) -> str {
+    let out = ""
+    push_line(mut out, "Prism strategy scorecard (evidence only - no strategy knob or default changes)")
+    let paths = "Live: "
+    paths.push(r.liveDbPath)
+    paths.push(" | Paper: ")
+    if r.paperDbPath is .Some(p) {
+        paths.push(p)
+    } else {
+        paths.push("none")
+    }
+    paths.push(" | Window: ")
+    if r.windowMs > 0.0 {
+        paths.push(int_text(r.windowMs / 86400000.0))
+        paths.push("d")
+    } else {
+        paths.push("all history")
+    }
+    push_line(mut out, paths)
+    push_line(mut out, r.note)
+    push_line(mut out, "")
+    cohort_lines(mut out, r.live, "LIVE")
+    if r.paper is .Some(paper) {
+        cohort_lines(mut out, paper, "PAPER")
+    } else {
+        push_line(mut out, "PAPER cohort - none (no paper ledger path supplied)")
+    }
+    let result = ""
+    result.push(out[0..out.len() - 1])
+    result
+}
+
+pub fn run(text: str) -> Option<str> {
+    let report = try {
+        std.json.decode<Report>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(report))
+}

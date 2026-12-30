@@ -52,6 +52,13 @@ export const FRAME_FAMILIES: ReadonlyArray<FrameFamily> = [
     fixtures: ["full", "empty"],
   },
   {
+    id: "strategy-scorecard",
+    subcommand: "strategy-scorecard",
+    dir: join(PACKAGE_DIR, "golden/strategy-scorecard"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "empty"],
+  },
+  {
     id: "audit-replay",
     subcommand: "audit-replay",
     dir: join(PACKAGE_DIR, "golden/audit-replay"),

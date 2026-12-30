@@ -93,6 +93,7 @@ import {
   paperDriftLedgerParityDiffs,
   forensicsLedgerParityDiffs,
   jupiterV2EvidenceParityDiffs,
+  strategyScorecardLedgerParityDiffs,
   ledgerAuditParityDiffs,
   ledgerParityPixtureDiffs,
   promotionReadinessLedgerParityDiffs,
@@ -1841,6 +1842,7 @@ const calibrationHoldoutLedgerSelected =
 const promotionReadinessLedgerSelected =
   requested.length === 0 || requested.includes("promotion-readiness-ledger");
 const taxExportLedgerSelected = requested.length === 0 || requested.includes("tax-export-ledger");
+const scorecardSel = requested.length === 0 || requested.includes("strategy-scorecard-ledger");
 if (
   selected.length === 0 &&
   selectedFrames.length === 0 &&
@@ -1854,7 +1856,8 @@ if (
   !calibrationHoldoutLedgerSelected &&
   !promotionReadinessLedgerSelected &&
   !taxExportLedgerSelected &&
-  !paperDriftLedgerSelected
+  !paperDriftLedgerSelected &&
+  !scorecardSel
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
@@ -1929,8 +1932,9 @@ if (paperDriftLedgerSelected) {
       paperDriftLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
     ) && ok;
 }
-if (reportLedgerSelected) {
+if (reportLedgerSelected || scorecardSel) {
   const fixture = join(ROOT, LEDGER_FIXTURE_REL);
+  ok = report("scorecard-ledger parity", strategyScorecardLedgerParityDiffs(bin, fixture)) && ok;
   ok = report("report-ledger blood parity", reportLedgerParityDiffs(bin, fixture)) && ok;
   ok =
     report(
@@ -1986,6 +1990,7 @@ if (ok) {
     ...(calibrationHoldoutLedgerSelected ? ["calibration-holdout-ledger"] : []),
     ...(promotionReadinessLedgerSelected ? ["promotion-readiness-ledger"] : []),
     ...(taxExportLedgerSelected ? ["tax-export-ledger"] : []),
+    ...(scorecardSel ? ["strategy-scorecard-ledger"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);

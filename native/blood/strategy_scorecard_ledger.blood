@@ -1,0 +1,163 @@
+// Read-only SQLite ledger read for the `prism forensics --strategy-scorecard`
+// report ("strategy-scorecard-ledger" family).
+//
+// Opens the Prism ledger database with bsqlite (reader only) and emits every
+// closed `positions` row with the cohort fields the strategy scorecard slices:
+// deposited USD, entry overhead, claimed fees, realized PnL, the ENTER event
+// market stage, quarantine metadata and the fee-realization event counts per
+// position (COMPOUND, SOL/quote accumulation, periodic claims, exit sweeps).
+// Every numeric cell is projected as text with printf('%!.17g', ...) so the
+// transport document round-trips IEEE-754 doubles exactly through JS Number.
+//
+// The TypeScript read in `cli/forensics.ts` stays the fallback on any kernel
+// outage, bsqlite error or malformed document, and the parity oracle is
+// `scripts/blood/oracle-strategy-scorecard-ledger.ts` (same SQL over bun:sqlite).
+// No writes, no schema change.
+namespace strategy_scorecard_ledger
+
+@derive(std.Json)
+pub struct PositionRow {
+    pub position_id: str,
+    pub pool_address: Option<str>,
+    pub timestamp: Option<str>,
+    pub closed_at: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub deposited_usd: Option<str>,
+    pub entry_overhead_usd: Option<str>,
+    pub cumulative_fees_claimed_usd: Option<str>,
+    pub token_x_symbol: Option<str>,
+    pub token_y_symbol: Option<str>,
+    pub position_mode: Option<str>,
+    pub market_stage: Option<str>,
+    pub provenance_kind: Option<str>,
+    pub empty_reap: Option<str>,
+    pub entry_fill_verified: Option<str>,
+    pub repaired_flag: Option<str>,
+    pub compound_events: Option<str>,
+    pub sol_conversion_events: Option<str>,
+    pub quote_conversion_events: Option<str>,
+    pub periodic_claim_events: Option<str>,
+    pub exit_sweep_events: Option<str>,
+}
+
+@derive(std.Json)
+pub struct StrategyScorecardLedgerDoc {
+    pub positions: Vec<PositionRow>,
+}
+
+const POSITIONS_SQL: str = "SELECT
+  p.position_id,
+  p.pool_address,
+  CASE WHEN p.timestamp IS NULL THEN NULL ELSE printf('%!.17g', p.timestamp) END AS timestamp,
+  CASE WHEN COALESCE(p.closed_at, p.paper_exited_at) IS NULL THEN NULL ELSE printf('%!.17g', COALESCE(p.closed_at, p.paper_exited_at)) END AS closed_at,
+  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%!.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
+  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%!.17g', p.deposited_usd) END AS deposited_usd,
+  CASE WHEN p.entry_overhead_usd IS NULL THEN NULL ELSE printf('%!.17g', p.entry_overhead_usd) END AS entry_overhead_usd,
+  CASE WHEN p.cumulative_fees_claimed_usd IS NULL THEN NULL ELSE printf('%!.17g', p.cumulative_fees_claimed_usd) END AS cumulative_fees_claimed_usd,
+  p.token_x_symbol,
+  p.token_y_symbol,
+  p.position_mode,
+  (SELECT json_extract(e.metadata, '$.marketStage')
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+    ORDER BY e.created_at, e.rowid LIMIT 1) AS market_stage,
+  (SELECT COALESCE(json_extract(e.metadata, '$.kind'), json_extract(e2.metadata, '$.kind'))
+     FROM position_events e
+     LEFT JOIN position_events e2
+       ON e2.position_id = e.position_id AND e2.event = 'ENTER'
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at, e.rowid LIMIT 1) AS provenance_kind,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.emptyReap') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.emptyReap')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at, e.rowid LIMIT 1) AS empty_reap,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.fillVerified') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.fillVerified')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+    ORDER BY e.created_at, e.rowid LIMIT 1) AS entry_fill_verified,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.chainLedgerRepaired') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.chainLedgerRepaired')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at, e.rowid LIMIT 1) AS repaired_flag,
+  (SELECT printf('%!.17g', COUNT(*))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'COMPOUND') AS compound_events,
+  (SELECT printf('%!.17g', COUNT(*))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'fee_accumulation'
+      AND COALESCE(json_extract(e.metadata, '$.destination'), '') <> 'accumulate-quote') AS sol_conversion_events,
+  (SELECT printf('%!.17g', COUNT(*))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'fee_accumulation'
+      AND json_extract(e.metadata, '$.destination') = 'accumulate-quote') AS quote_conversion_events,
+  (SELECT printf('%!.17g', COUNT(*))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND (json_extract(e.metadata, '$.kind') IS NULL OR json_extract(e.metadata, '$.kind') = 'periodic_claim')) AS periodic_claim_events,
+  (SELECT printf('%!.17g', COUNT(*))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS exit_sweep_events
+FROM positions p
+WHERE p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL
+ORDER BY p.rowid ASC"
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let position_rs = db.query(POSITIONS_SQL) ?? { return .None }
+    let positions: Vec<PositionRow> = Vec.new()
+    for i in 0..position_rs.rows.len() {
+        let row = position_rs.rows.get_view(i) ?? { continue }
+        let p0 = row.vals.get_view(0) ?? { continue }
+        let p1 = row.vals.get_view(1) ?? { continue }
+        let p2 = row.vals.get_view(2) ?? { continue }
+        let p3 = row.vals.get_view(3) ?? { continue }
+        let p4 = row.vals.get_view(4) ?? { continue }
+        let p5 = row.vals.get_view(5) ?? { continue }
+        let p6 = row.vals.get_view(6) ?? { continue }
+        let p7 = row.vals.get_view(7) ?? { continue }
+        let p8 = row.vals.get_view(8) ?? { continue }
+        let p9 = row.vals.get_view(9) ?? { continue }
+        let p10 = row.vals.get_view(10) ?? { continue }
+        let p11 = row.vals.get_view(11) ?? { continue }
+        let p12 = row.vals.get_view(12) ?? { continue }
+        let p13 = row.vals.get_view(13) ?? { continue }
+        let p14 = row.vals.get_view(14) ?? { continue }
+        let p15 = row.vals.get_view(15) ?? { continue }
+        let p16 = row.vals.get_view(16) ?? { continue }
+        let p17 = row.vals.get_view(17) ?? { continue }
+        let p18 = row.vals.get_view(18) ?? { continue }
+        let p19 = row.vals.get_view(19) ?? { continue }
+        let p20 = row.vals.get_view(20) ?? { continue }
+        positions.push(PositionRow {
+            position_id: p0.as_str() ?? "",
+            pool_address: p1.as_str(),
+            timestamp: p2.as_str(),
+            closed_at: p3.as_str(),
+            realized_pnl_usd: p4.as_str(),
+            deposited_usd: p5.as_str(),
+            entry_overhead_usd: p6.as_str(),
+            cumulative_fees_claimed_usd: p7.as_str(),
+            token_x_symbol: p8.as_str(),
+            token_y_symbol: p9.as_str(),
+            position_mode: p10.as_str(),
+            market_stage: p11.as_str(),
+            provenance_kind: p12.as_str(),
+            empty_reap: p13.as_str(),
+            entry_fill_verified: p14.as_str(),
+            repaired_flag: p15.as_str(),
+            compound_events: p16.as_str(),
+            sol_conversion_events: p17.as_str(),
+            quote_conversion_events: p18.as_str(),
+            periodic_claim_events: p19.as_str(),
+            exit_sweep_events: p20.as_str(),
+        })
+    }
+
+    let doc = StrategyScorecardLedgerDoc { positions: positions }
+    .Some(std.json.encode(doc))
+}

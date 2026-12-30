@@ -1,0 +1,354 @@
+/**
+ * Strategy scorecard (pure, read-only evidence) for closed live and paper
+ * cohorts. Breaks the closed ledger down by the three research dimensions:
+ *
+ * - entry `marketStage` stamped on the ENTER event metadata (#574),
+ * - ticket-size and entry-overhead burden buckets (#590),
+ * - observed fee-realization arm derived from `position_events` (#594).
+ *
+ * Diagnostic evidence only: nothing here feeds a live strategy knob, config
+ * default or sizing decision. Quarantined non-economic closes are excluded
+ * (counted separately) exactly like the market-stage attribution report.
+ */
+
+import { computeFeeEfficiency } from "./book-economics.js";
+import {
+  classifyLedgerRow,
+  emptyQuarantineByReason,
+  type QuarantineReason,
+} from "./ledger-classification.js";
+import type { MarketStage } from "./market-stage.js";
+import { hasMeasuredEntryOverhead } from "./pnl.js";
+
+export type StrategyScorecardCohort = "live" | "paper";
+
+type FeeRealizationArm =
+  | "auto_compound"
+  | "accumulate_sol"
+  | "accumulate_quote"
+  | "claim_to_wallet"
+  | "exit_sweep"
+  | "unobserved";
+
+interface ScorecardFeeEventCounts {
+  readonly compoundEvents: number;
+  readonly solConversionEvents: number;
+  readonly quoteConversionEvents: number;
+  readonly periodicClaimEvents: number;
+  readonly exitSweepEvents: number;
+}
+
+export interface StrategyScorecardPosition {
+  readonly marketStage: string | null | undefined;
+  readonly realizedPnlUsd: number | null;
+  readonly depositedUsd: number | null;
+  readonly entryOverheadUsd: number | null;
+  readonly cumulativeFeesClaimedUsd: number | null;
+  readonly feeEvents?: ScorecardFeeEventCounts | null | undefined;
+  readonly provenanceKind?: string | null | undefined;
+  readonly emptyReap?: boolean | null | undefined;
+  readonly entryFillVerified?: boolean | null | undefined;
+  readonly repaired?: boolean | null | undefined;
+}
+
+interface StrategyScorecardRow {
+  readonly key: string;
+  readonly label: string;
+  readonly closes: number;
+  readonly pricedCloses: number;
+  readonly wins: number;
+  readonly losses: number;
+  readonly winRatePct: number | null;
+  readonly netPnlUsd: number | null;
+  readonly expectancyUsd: number | null;
+  readonly profitFactor: number | null;
+  readonly totalDepositedUsd: number;
+  readonly claimedFeesUsd: number;
+  readonly grossFeeYieldOnDeployedPct: number | null;
+  readonly avgEntryOverheadUsd: number | null;
+  readonly overheadRatePct: number | null;
+  readonly netAfterCostPnlPct: number | null;
+}
+
+export interface StrategyScorecardCohortReport {
+  readonly cohort: StrategyScorecardCohort;
+  readonly closedTrades: number;
+  readonly pricedCloses: number;
+  readonly quarantinedCloses: number;
+  readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
+  readonly byMarketStage: ReadonlyArray<StrategyScorecardRow>;
+  readonly byTicketBucket: ReadonlyArray<StrategyScorecardRow>;
+  readonly byOverheadBucket: ReadonlyArray<StrategyScorecardRow>;
+  readonly byFeeRealizationArm: ReadonlyArray<StrategyScorecardRow>;
+}
+
+export interface StrategyScorecardReport {
+  readonly generatedAt: number;
+  readonly windowMs: number;
+  readonly live: StrategyScorecardCohortReport;
+  readonly paper: StrategyScorecardCohortReport | null;
+  readonly liveDbPath: string;
+  readonly paperDbPath: string | null;
+  readonly note: string;
+}
+
+interface BucketDefinition {
+  readonly key: string;
+  readonly label: string;
+}
+
+const MARKET_STAGE_ORDER: ReadonlyArray<MarketStage> = [
+  "growth",
+  "reversal",
+  "crash",
+  "thin",
+  "unknown",
+];
+
+const TICKET_BUCKETS: ReadonlyArray<BucketDefinition> = [
+  { key: "dust", label: "<$15" },
+  { key: "small", label: "$15-25" },
+  { key: "mid", label: "$25-40" },
+  { key: "large", label: "$40-60" },
+  { key: "whale", label: "$60+" },
+  { key: "unknown", label: "unknown" },
+];
+
+const OVERHEAD_BUCKETS: ReadonlyArray<BucketDefinition> = [
+  { key: "under-2pct", label: "<=2%" },
+  { key: "2-5pct", label: "2-5%" },
+  { key: "5-10pct", label: "5-10%" },
+  { key: "over-10pct", label: ">10%" },
+  { key: "unmeasured", label: "unmeasured" },
+];
+
+const FEE_ARM_BUCKETS: ReadonlyArray<BucketDefinition> = [
+  { key: "auto_compound", label: "auto_compound" },
+  { key: "accumulate_sol", label: "accumulate_sol" },
+  { key: "accumulate_quote", label: "accumulate_quote" },
+  { key: "claim_to_wallet", label: "claim_to_wallet" },
+  { key: "exit_sweep", label: "exit_sweep" },
+  { key: "unobserved", label: "unobserved" },
+];
+
+export const STRATEGY_SCORECARD_NOTE =
+  "diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket) and the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order)";
+
+function normalizeStage(value: string | null | undefined): MarketStage {
+  const normalized = value?.trim().toLowerCase();
+  if (
+    normalized === "growth" ||
+    normalized === "reversal" ||
+    normalized === "crash" ||
+    normalized === "thin"
+  ) {
+    return normalized;
+  }
+  return "unknown";
+}
+
+function finiteOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? value : null;
+}
+
+function ticketBucketKey(depositedUsd: number | null | undefined): string {
+  const deposit = finiteOrNull(depositedUsd);
+  if (deposit === null || deposit <= 0) return "unknown";
+  if (deposit < 15) return "dust";
+  if (deposit < 25) return "small";
+  if (deposit < 40) return "mid";
+  if (deposit < 60) return "large";
+  return "whale";
+}
+
+function overheadRate(
+  entryOverheadUsd: number | null | undefined,
+  depositedUsd: number | null | undefined,
+): number | null {
+  if (!hasMeasuredEntryOverhead(entryOverheadUsd)) return null;
+  const deposit = finiteOrNull(depositedUsd);
+  if (deposit === null || deposit <= 0) return null;
+  return (entryOverheadUsd! / deposit) * 100;
+}
+
+function overheadBucketKey(row: StrategyScorecardPosition): string {
+  const rate = overheadRate(row.entryOverheadUsd, row.depositedUsd);
+  if (rate === null) return "unmeasured";
+  if (rate <= 2) return "under-2pct";
+  if (rate <= 5) return "2-5pct";
+  if (rate <= 10) return "5-10pct";
+  return "over-10pct";
+}
+
+/** Classify the observed fee-realization disposition for one closed position. */
+function classifyFeeRealizationArm(
+  counts: ScorecardFeeEventCounts | null | undefined,
+): FeeRealizationArm {
+  if (counts == null) return "unobserved";
+  if (counts.compoundEvents > 0) return "auto_compound";
+  if (counts.solConversionEvents > 0) return "accumulate_sol";
+  if (counts.quoteConversionEvents > 0) return "accumulate_quote";
+  if (counts.periodicClaimEvents > 0) return "claim_to_wallet";
+  if (counts.exitSweepEvents > 0) return "exit_sweep";
+  return "unobserved";
+}
+
+interface RowAccumulator {
+  closes: number;
+  pricedCloses: number;
+  wins: number;
+  losses: number;
+  netPnlUsd: number;
+  grossProfitUsd: number;
+  grossLossUsd: number;
+  totalDepositedUsd: number;
+  claimedFeesUsd: number;
+  measuredOverheadUsd: number;
+  measuredOverheadCount: number;
+  measuredOverheadRateUsd: number;
+  measuredOverheadDepositsUsd: number;
+}
+
+function emptyAccumulator(): RowAccumulator {
+  return {
+    closes: 0,
+    pricedCloses: 0,
+    wins: 0,
+    losses: 0,
+    netPnlUsd: 0,
+    grossProfitUsd: 0,
+    grossLossUsd: 0,
+    totalDepositedUsd: 0,
+    claimedFeesUsd: 0,
+    measuredOverheadUsd: 0,
+    measuredOverheadCount: 0,
+    measuredOverheadRateUsd: 0,
+    measuredOverheadDepositsUsd: 0,
+  };
+}
+
+function applyRealized(acc: RowAccumulator, realized: number | null): void {
+  if (realized === null) return;
+  acc.pricedCloses += 1;
+  acc.netPnlUsd += realized;
+  if (realized > 0) {
+    acc.wins += 1;
+    acc.grossProfitUsd += realized;
+  } else if (realized < 0) {
+    acc.losses += 1;
+    acc.grossLossUsd += Math.abs(realized);
+  }
+}
+
+function applyRow(acc: RowAccumulator, row: StrategyScorecardPosition): void {
+  acc.closes += 1;
+  const deposited = finiteOrNull(row.depositedUsd);
+  if (deposited !== null && deposited > 0) acc.totalDepositedUsd += deposited;
+  const fees = finiteOrNull(row.cumulativeFeesClaimedUsd);
+  if (fees !== null && fees > 0) acc.claimedFeesUsd += fees;
+  if (hasMeasuredEntryOverhead(row.entryOverheadUsd)) {
+    acc.measuredOverheadUsd += row.entryOverheadUsd!;
+    acc.measuredOverheadCount += 1;
+    if (deposited !== null && deposited > 0) {
+      acc.measuredOverheadRateUsd += row.entryOverheadUsd!;
+      acc.measuredOverheadDepositsUsd += deposited;
+    }
+  }
+  applyRealized(acc, finiteOrNull(row.realizedPnlUsd));
+}
+
+function toRow(definition: BucketDefinition, acc: RowAccumulator): StrategyScorecardRow {
+  const efficiency = computeFeeEfficiency({
+    deployedCapitalUsd: acc.totalDepositedUsd,
+    claimedFeesUsd: acc.claimedFeesUsd,
+    netAfterCostPnlUsd: acc.pricedCloses > 0 ? acc.netPnlUsd : null,
+  });
+  return {
+    key: definition.key,
+    label: definition.label,
+    closes: acc.closes,
+    pricedCloses: acc.pricedCloses,
+    wins: acc.wins,
+    losses: acc.losses,
+    winRatePct: acc.pricedCloses > 0 ? (acc.wins / acc.pricedCloses) * 100 : null,
+    netPnlUsd: acc.pricedCloses > 0 ? acc.netPnlUsd : null,
+    expectancyUsd: acc.pricedCloses > 0 ? acc.netPnlUsd / acc.pricedCloses : null,
+    profitFactor: acc.grossLossUsd > 0 ? acc.grossProfitUsd / acc.grossLossUsd : null,
+    totalDepositedUsd: acc.totalDepositedUsd,
+    claimedFeesUsd: acc.claimedFeesUsd,
+    grossFeeYieldOnDeployedPct: efficiency.grossFeeYieldOnDeployedPct,
+    avgEntryOverheadUsd:
+      acc.measuredOverheadCount > 0 ? acc.measuredOverheadUsd / acc.measuredOverheadCount : null,
+    overheadRatePct:
+      acc.measuredOverheadDepositsUsd > 0
+        ? (acc.measuredOverheadRateUsd / acc.measuredOverheadDepositsUsd) * 100
+        : null,
+    netAfterCostPnlPct: efficiency.netAfterCostPnlPct,
+  };
+}
+
+function summarizeBuckets(
+  definitions: ReadonlyArray<BucketDefinition>,
+  rows: ReadonlyArray<StrategyScorecardPosition>,
+  keyOf: (row: StrategyScorecardPosition) => string,
+): StrategyScorecardRow[] {
+  const accumulators = new Map<string, RowAccumulator>(
+    definitions.map((definition) => [definition.key, emptyAccumulator()]),
+  );
+  const fallback = definitions[definitions.length - 1]!;
+  for (const row of rows) {
+    const key = keyOf(row);
+    const acc = accumulators.get(key) ?? accumulators.get(fallback.key)!;
+    applyRow(acc, row);
+  }
+  return definitions.map((definition) =>
+    toRow(definition, accumulators.get(definition.key) ?? emptyAccumulator()),
+  );
+}
+
+function marketStageDefinitions(): ReadonlyArray<BucketDefinition> {
+  return MARKET_STAGE_ORDER.map((stage) => ({ key: stage, label: stage }));
+}
+
+export function buildStrategyScorecardCohort(
+  cohort: StrategyScorecardCohort,
+  allCloses: ReadonlyArray<StrategyScorecardPosition>,
+): StrategyScorecardCohortReport {
+  const quarantinedByReason = emptyQuarantineByReason();
+  let quarantinedCloses = 0;
+  const rows: StrategyScorecardPosition[] = [];
+  for (const close of allCloses) {
+    const classification = classifyLedgerRow({
+      depositedUsd: close.depositedUsd,
+      realizedPnlUsd: close.realizedPnlUsd,
+      provenanceKind: close.provenanceKind,
+      emptyReap: close.emptyReap,
+      entryFillVerified: close.entryFillVerified,
+      repaired: close.repaired,
+    });
+    if (!classification.economic && classification.quarantineReason !== null) {
+      quarantinedCloses += 1;
+      quarantinedByReason[classification.quarantineReason] += 1;
+      continue;
+    }
+    rows.push(close);
+  }
+  const pricedCloses = rows.filter((row) => finiteOrNull(row.realizedPnlUsd) !== null).length;
+  return {
+    cohort,
+    closedTrades: rows.length,
+    pricedCloses,
+    quarantinedCloses,
+    quarantinedByReason,
+    byMarketStage: summarizeBuckets(marketStageDefinitions(), rows, (row) =>
+      normalizeStage(row.marketStage),
+    ),
+    byTicketBucket: summarizeBuckets(TICKET_BUCKETS, rows, (row) =>
+      ticketBucketKey(row.depositedUsd),
+    ),
+    byOverheadBucket: summarizeBuckets(OVERHEAD_BUCKETS, rows, overheadBucketKey),
+    byFeeRealizationArm: summarizeBuckets(FEE_ARM_BUCKETS, rows, (row) =>
+      classifyFeeRealizationArm(row.feeEvents),
+    ),
+  };
+}

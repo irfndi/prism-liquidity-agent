@@ -375,6 +375,18 @@ from the report document; `--json` emits the document unchanged and needs no
 Blood binary. With no binary, or one that cannot render, the text mode exits 1
 with an actionable message pointing at `--json`.
 
+`--strategy-scorecard [paperDbPath] [--live-db <path>]` emits a read-only
+closed-cohort scorecard (JSON with `--json`, otherwise the Blood
+`strategy_scorecard_frame.blood` text frame) slicing closed live and optional
+paper cohorts by entry market stage (#574), ticket-size and measured
+entry-overhead buckets (#590), and the fee-realization arm observed in
+`position_events` (#594: compound / accumulate-sol / accumulate-quote /
+periodic claim / exit-sweep). It is evidence only: no strategy knob or config
+default changes. The live ledger is `--db` (or `--live-db`); the paper ledger
+is the optional `--strategy-scorecard <path>` value or the `--paper-db` alias.
+A bare `--strategy-scorecard` reads the live ledger only, and it cannot be
+combined with `--reconcile` or `--paper-drift`.
+
 `--paper-drift [paperDbOrDir] --live-db <path>` instead compares a
 paper/shadow profile ledger against a live profile ledger on matched pools
 (see `docs/chaos-paper-drift.md` for metric definitions, verdict thresholds and
@@ -394,6 +406,8 @@ prism forensics --json
 prism forensics --paper-drift ./paper.db --live-db ./live.db
 prism forensics --paper-drift --paper-db ./paper.db --live-db ./live.db
 prism forensics --paper-drift ~/.config/prism-canary-paper --db ./live.db --json
+prism forensics --strategy-scorecard --db ./live.db --paper-db ./paper.db
+prism forensics --strategy-scorecard --json --db ./live.db
 ```
 
 ### `prism audit-replay`
