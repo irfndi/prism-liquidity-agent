@@ -4001,3 +4001,39 @@ reaping, clean EOF shutdown), health checks and crash recovery (reject pending r
 replay or fail closed), structured logging (lifecycle events, bounded stderr tail,
 redaction), binary resolution/update, config validation, and the capability decision —
 `tls.Disabled` for plaintext-only sidecars until Blood TLS/crypto is audited.
+
+## DI sidecar supervisor — opt-in production path (default-off)
+
+`engine/blood-sidecar-supervisor.ts` turns the #1298 spike into an opt-in
+supervisor wired through `BloodKernelWorker`. It stays default-off behind
+`PRISM_BLOOD_SIDECAR_SUPERVISOR` (`1`/`true`/`on`): with the flag unset the
+existing worker spawn path is untouched, and the NDJSON protocol is unchanged.
+When enabled the supervisor owns secret custody (only allowlisted env keys are
+injected — `PATH`, locale, loader paths plus `PRISM_BLOOD_SIDECAR_PASS_ENV`
+names — secrets never go through argv and their values are redacted from stderr
+tails/log lines), process lifecycle (spawn with a bounded readiness wait,
+EOF-driven close, parent-exit orphan reaping, binary fingerprint re-resolution),
+bounded restart with exponential backoff plus a circuit breaker, pending-request
+rejection on crash/timeout/protocol error, structured JSON lifecycle logs with a
+supervisor correlation id, config validation, and fail-closed capability
+selection (`tls.Disabled` only until Blood TLS/crypto is audited).
+
+Tuning keys: `PRISM_BLOOD_SIDECAR_REQUEST_TIMEOUT_MS` (2000),
+`PRISM_BLOOD_SIDECAR_RESTART_BACKOFF_MS` (100),
+`PRISM_BLOOD_SIDECAR_MAX_RESTART_BACKOFF_MS` (5000),
+`PRISM_BLOOD_SIDECAR_MAX_RESTARTS` (5), `PRISM_BLOOD_SIDECAR_CIRCUIT_RESET_MS`
+(30000), `PRISM_BLOOD_SIDECAR_MAX_STDERR_BYTES` (2048),
+`PRISM_BLOOD_SIDECAR_MAX_PENDING_REQUESTS` (64),
+`PRISM_BLOOD_SIDECAR_SHUTDOWN_GRACE_MS` (500),
+`PRISM_BLOOD_SIDECAR_PASS_ENV` (empty) and `PRISM_BLOOD_SIDECAR_TLS` (only
+`disabled` is accepted). Invalid values are reported as redacted config issues
+and fall back to the defaults.
+
+Canary A/B plan (not run in this slice): on one paper canary box flip
+`PRISM_BLOOD_KERNEL_WORKER=1 PRISM_BLOOD_SIDECAR_SUPERVISOR=1`, run the shadow
+comparison against the TypeScript oracles for a 3–4h paper soak, and assert
+`/v1/capabilities` shows zero mismatches plus the supervisor's
+`blood_sidecar_spawn`/`blood_sidecar_exit`/`blood_sidecar_restart_scheduled`
+events with a stable correlation id. Compare p95 kernel latency and sidecar RSS
+against the same box with only `PRISM_BLOOD_KERNEL_WORKER=1`. Rollback is
+unsetting the supervisor flag (no protocol or binary change is required).

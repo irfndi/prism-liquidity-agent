@@ -18,8 +18,29 @@ import type { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { bloodBinaryPath } from "./blood-binary-path.js";
+import {
+  BloodKernelWorkerError,
+  workerBatchResponseSchema,
+  workerResponseSchema,
+  type BloodKernelBatchItem,
+  type BloodKernelBatchOutcome,
+  type BloodKernelWorkerErrorCode,
+  type WorkerBatchResponse,
+  type WorkerResponse,
+} from "./blood-kernel-protocol.js";
+import {
+  bloodSidecarSupervisorEnabled,
+  BloodSidecarSupervisor,
+} from "./blood-sidecar-supervisor.js";
 import { createLogger } from "./logger.js";
 import type { JsonValue } from "./types.js";
+
+export {
+  BloodKernelWorkerError,
+  type BloodKernelBatchItem,
+  type BloodKernelBatchOutcome,
+  type BloodKernelWorkerErrorCode,
+} from "./blood-kernel-protocol.js";
 
 const logger = createLogger("BloodKernelWorker");
 
@@ -30,79 +51,6 @@ const DEFAULT_MAX_STDERR_BYTES = 2_048;
 const DEFAULT_MISMATCH_LOG_INTERVAL_MS = 60_000;
 const SHADOW_LATENCY_RING_SIZE = 1_024;
 const FAMILY_LATENCY_RING_SIZE = 256;
-
-export type BloodKernelWorkerErrorCode =
-  | "disabled"
-  | "unavailable"
-  | "timeout"
-  | "worker_crashed"
-  | "protocol_error"
-  | "kernel_error";
-
-export class BloodKernelWorkerError extends Error {
-  readonly code: BloodKernelWorkerErrorCode;
-  readonly family: string;
-  readonly workerCode: string | null;
-
-  constructor(
-    code: BloodKernelWorkerErrorCode,
-    family: string,
-    message: string,
-    workerCode: string | null = null,
-  ) {
-    super(message);
-    this.name = "BloodKernelWorkerError";
-    this.code = code;
-    this.family = family;
-    this.workerCode = workerCode;
-  }
-}
-
-const workerErrorSchema = z.object({
-  code: z.string(),
-  message: z.string(),
-});
-
-const workerResponseSchema = z.object({
-  id: z.string().nullable(),
-  family: z.string(),
-  ok: z.boolean(),
-  result: z.string().optional(),
-  error: workerErrorSchema.optional(),
-});
-
-const workerBatchItemSchema = z.object({
-  family: z.string(),
-  ok: z.boolean(),
-  result: z.string().optional(),
-  error: workerErrorSchema.optional(),
-});
-
-const workerBatchResponseSchema = z.object({
-  id: z.string().nullable(),
-  ok: z.boolean(),
-  results: z.array(workerBatchItemSchema),
-  count: z.number().optional(),
-  error: workerErrorSchema.optional(),
-});
-
-type WorkerResponse = z.infer<typeof workerResponseSchema>;
-type WorkerBatchResponse = z.infer<typeof workerBatchResponseSchema>;
-
-/** One item of a batch request; `args` is the family's fixture document. */
-export interface BloodKernelBatchItem {
-  readonly family: string;
-  readonly args: JsonValue;
-}
-
-/** Per-item outcome of a batch request, in the order the items were sent. */
-export type BloodKernelBatchOutcome =
-  | { readonly family: string; readonly ok: true; readonly result: string }
-  | {
-      readonly family: string;
-      readonly ok: false;
-      readonly error: { readonly code: string; readonly message: string };
-    };
 
 type PendingOutcome =
   | { readonly kind: "single"; readonly raw: string }
@@ -158,6 +106,7 @@ export class BloodKernelWorker {
   private readonly requestTimeoutMs: number;
   private readonly maxStderrBytes: number;
   private readonly onStderr: ((tail: string) => void) | undefined;
+  private readonly supervisor: BloodSidecarSupervisor | null;
 
   private child: ChildProcessWithoutNullStreams | null = null;
   private stdoutBuffer = "";
@@ -175,19 +124,29 @@ export class BloodKernelWorker {
     this.requestTimeoutMs = positiveDuration(options.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
     this.maxStderrBytes = positiveDuration(options.maxStderrBytes, DEFAULT_MAX_STDERR_BYTES);
     this.onStderr = options.onStderr;
+    this.supervisor = bloodSidecarSupervisorEnabled(env)
+      ? new BloodSidecarSupervisor({
+          binary: this.binary,
+          env,
+          requestTimeoutMs: this.requestTimeoutMs,
+          maxStderrBytes: this.maxStderrBytes,
+          onStderr: this.onStderr,
+        })
+      : null;
   }
 
   /** OS pid of the live worker, or null when none is running. */
   get activePid(): number | null {
-    return this.child?.pid ?? null;
+    return this.supervisor === null ? (this.child?.pid ?? null) : this.supervisor.activePid;
   }
 
   /** Number of times a previously exited worker was replaced. */
   get restarts(): number {
-    return this.restartCount;
+    return this.supervisor === null ? this.restartCount : this.supervisor.restarts;
   }
 
   get isRunning(): boolean {
+    if (this.supervisor !== null) return this.supervisor.isRunning;
     return this.child !== null && this.child.exitCode === null;
   }
 
@@ -198,6 +157,7 @@ export class BloodKernelWorker {
    * error.
    */
   request(family: string, args: JsonValue): Promise<string> {
+    if (this.supervisor !== null) return this.supervisor.request(family, args);
     const payload = JSON.stringify({ family, args: JSON.stringify(args) });
     return this.send(family, "single", payload).then((outcome) => {
       if (outcome.kind !== "single") {
@@ -217,6 +177,9 @@ export class BloodKernelWorker {
    * failing the rest of the batch.
    */
   requestBatch(items: readonly BloodKernelBatchItem[]): Promise<BloodKernelBatchOutcome[]> {
+    if (this.supervisor !== null) {
+      return this.supervisor.requestBatch(items).then((outcomes) => [...outcomes]);
+    }
     const batch = items.map((item) => ({
       family: item.family,
       args: JSON.stringify(item.args),
@@ -283,6 +246,10 @@ export class BloodKernelWorker {
   /** Stop the worker and fail any pending requests. */
   close(): void {
     this.closed = true;
+    if (this.supervisor !== null) {
+      this.supervisor.close();
+      return;
+    }
     this.failAll("unavailable", "Blood kernel worker was closed");
     this.killChild();
   }
