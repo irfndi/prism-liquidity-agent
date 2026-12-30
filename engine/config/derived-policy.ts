@@ -474,10 +474,13 @@ export function deriveExitImpactMaxPct(input: {
     floorPct,
     finiteOrDefault(input.ceilingPct, EXIT_IMPACT_FEE_CAPTURE_CEILING_PCT),
   );
-  const staticFallback =
-    Number.isFinite(input.staticFallbackPct) && input.staticFallbackPct >= 0
+  // Non-finite values (the documented "gate disabled" ceiling) stay verbatim
+  // instead of being clamped into a strict cap; negative values fall back.
+  const staticFallback = Number.isFinite(input.staticFallbackPct)
+    ? input.staticFallbackPct >= 0
       ? input.staticFallbackPct
-      : floorPct;
+      : floorPct
+    : input.staticFallbackPct;
   const capture = input.expectedRemainingHoldFeeCapturePct;
   if (capture === null || capture === undefined || !Number.isFinite(capture) || capture < 0) {
     return {

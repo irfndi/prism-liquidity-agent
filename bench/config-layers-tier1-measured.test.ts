@@ -212,6 +212,14 @@ describe("T1-13 expected-fee-capture EXIT_IMPACT_MAX_PCT", () => {
     expect(derived.value).toBe(0.05);
   });
 
+  it("preserves the explicit infinite ceiling (gate disabled) when fees are unmeasured", () => {
+    const derived = deriveExitImpactMaxPct({
+      expectedRemainingHoldFeeCapturePct: null,
+      staticFallbackPct: Number.POSITIVE_INFINITY,
+    });
+    expect(derived.value).toBe(Number.POSITIVE_INFINITY);
+  });
+
   it("bounds the measured capture to the configured floor and ceiling", () => {
     const mid = deriveExitImpactMaxPct({
       expectedRemainingHoldFeeCapturePct: 0.036,
