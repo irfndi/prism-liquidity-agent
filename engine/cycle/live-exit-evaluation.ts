@@ -13,6 +13,7 @@ import { taggedExitReason } from "../exit-reason.js";
 import { isFeeDecayNormalLane, measureFeeDecayFees1h } from "../fee-decay-exit.js";
 import { closeCostKnobsFromConfig } from "../close-costs.js";
 import { evaluateFeeIlExit, evaluateYieldRegressionExit } from "./decide-pool.js";
+import { evaluateYieldRegressionDecisionKernel } from "./decide-guards-kernels.js";
 import { evaluateLaunchFeeIlExit, evaluateLiveFeeIlExit } from "./fee-il-live-kernels.js";
 import { evaluateLiveVolumeAuthExit } from "./blood-volume-auth-exit.js";
 import { evaluateLiveTrailingStopExit } from "./capital-exit-kernels.js";
@@ -1412,9 +1413,13 @@ export function installExitEvaluationHelpers(rt: LiveProgramRuntime, frame: Live
           entryAprPct = rt.readFiniteLaneNumber(baseline.entryAprPct);
         }
       }
-      const verdict = evaluateYieldRegressionExit(
-        liveExitContextFor(pos, { entryAprPct: entryAprPct }),
+      const yieldContext = liveExitContextFor(pos, { entryAprPct: entryAprPct });
+      const yieldKernel = yield* failOpenPromise(
+        "live-exit.yield-regression-blood",
+        () => evaluateYieldRegressionDecisionKernel(yieldContext, { pool: frame.poolAddress }),
+        () => ({ fires: false, suppressedByHoldBias: false }),
       );
+      const verdict = evaluateYieldRegressionExit(yieldContext, yieldKernel);
       if (!verdict.fires) return null;
       if (verdict.suppressedByHoldBias) {
         // Hold-bias: APR decay alone doesn't sell an in-range position

@@ -7234,6 +7234,64 @@ theorem intermediate_spend_cumulative_boundary :
     (intermediate_spend_allowed (2000) (500) (1500) = true ∧
       intermediate_spend_allowed (2000) (500) (1501) = false) := by decide
 
+/-! ## Quantized decision-core guards (`decide-guards` family) -/
+
+theorem hold_bias_exact_90pct :
+    hold_bias_in_range_non_underwater true false true 900 1000 = true := by decide
+
+theorem hold_bias_below_90pct :
+    hold_bias_in_range_non_underwater true false true 899 1000 = false := by decide
+
+theorem hold_bias_out_of_range :
+    hold_bias_in_range_non_underwater true true true 1000 1000 = false := by decide
+
+theorem yield_regression_code_fire :
+    yield_regression_code true false true false false true 18300 50000 500000 900 1000 = 1 := by decide
+
+theorem yield_regression_code_suppressed :
+    yield_regression_code true false true true false true 18300 50000 500000 1000 1000 = 2 := by decide
+
+theorem yield_regression_code_hold_at_threshold :
+    yield_regression_code true false true false false true 25000 50000 500000 900 1000 = 0 := by decide
+
+theorem trailing_confirm_requires_cycles :
+    trailing_confirm_fires false true 1 2 = false := by decide
+
+theorem trailing_confirm_confirmed :
+    trailing_confirm_fires false true 2 2 = true := by decide
+
+theorem hot_window_halt_wins :
+    hot_window_exit_code true true true true true 90000 60000 = 1 := by decide
+
+theorem hot_window_timebox_at_limit :
+    hot_window_exit_code true false false true true 60000 60000 = 3 := by decide
+
+theorem loss_cap_exact_floor :
+    loss_cap_breached true 1000000000 650000000 0 0 3500 = true := by decide
+
+theorem loss_cap_better_than_floor :
+    loss_cap_breached true 1000000000 650000001 0 0 3500 = false := by decide
+
+theorem il_dominance_exceeds :
+    il_dominance_fires true true true 1000000000 850000000 50000000 2000000 5000000 = true := by decide
+
+theorem il_dominance_equals_factor :
+    il_dominance_fires true true true 1000000000 850000000 75000000 2000000 5000000 = false := by decide
+
+theorem exit_ladder_loss_cap_first :
+    exit_ladder_code true true true true true true true true = 1 := by decide
+
+theorem exit_ladder_trailing_last :
+    exit_ladder_code false false false false false false false true = 8 := by decide
+
+theorem exit_ladder_confidence_fee_il :
+    exit_ladder_confidence_ppm 6 = 750000 := by decide
+
+theorem pre_candidate_ta_first :
+    pre_candidate_reject_code true true true = 1 := by decide
+
+theorem pre_candidate_fee_il_last :
+    pre_candidate_reject_code false false true = 3 := by decide
 /-! ## Scoring / calibration / models golden integer kernels
 
 Concrete boundary pins mirrored by `native/blood/scoring_kernels.blood` and

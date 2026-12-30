@@ -28,6 +28,7 @@ import {
   type TrailingExitGateVerdict,
 } from "./decide-pool.js";
 import type { QuantizedPoolContext } from "./quantized-pool-context.js";
+import { nextTrailingBreachCountKernel } from "./decide-guards-kernels.js";
 
 const logger = createLogger("CapitalExitKernels");
 
@@ -79,7 +80,11 @@ export function evaluateLiveTrailingStopExit(
   deps: BloodEntryBatchDeps = {},
 ): Effect.Effect<TrailingExitGateVerdict> {
   const input = trailingDrawdownGuardInput(context);
-  if (input === null) return Effect.succeed(evaluateTrailingStopExit(context, { breached: false }));
+  const position = context.position;
+  const previous = position?.trailingBreachCount ?? 0;
+  if (input === null) {
+    return Effect.succeed(evaluateTrailingStopExit(context, { breached: false, breachCount: 0 }));
+  }
   const request = capitalExitRequest(
     "trailing-drawdown",
     [
@@ -99,13 +104,37 @@ export function evaluateLiveTrailingStopExit(
     () => runBloodEntryBatch([request], { ...deps, pool: poolAddress }),
     () => null,
   ).pipe(
-    Effect.map((batch) => {
-      const decisionRow = batch === null ? undefined : request.read(batch)["trailing-drawdown"];
-      const breached = decisionRow?.trailingFires ?? false;
+    Effect.flatMap((batch) => {
       if (batch === null) {
         logger.warn("Blood capital trailing-drawdown kernel unavailable — failing safe");
+        return Effect.succeed(
+          evaluateTrailingStopExit(context, { breached: false, breachCount: 0 }),
+        );
       }
-      return evaluateTrailingStopExit(context, { breached });
+      const decisionRow = request.read(batch)["trailing-drawdown"];
+      const breached = decisionRow?.trailingFires ?? false;
+      return failOpenPromise(
+        "cycle.trailing-breach-count-blood",
+        () =>
+          nextTrailingBreachCountKernel(
+            {
+              isLaunch: position?.positionMode === "launch",
+              breached,
+              previous,
+            },
+            { worker: deps.worker, env: deps.env, pool: poolAddress },
+          ),
+        () => null,
+      ).pipe(
+        Effect.map((breachCount) =>
+          evaluateTrailingStopExit(
+            context,
+            breachCount === null
+              ? { breached: false, breachCount: breached ? previous : 0 }
+              : { breached, breachCount },
+          ),
+        ),
+      );
     }),
   );
 }
