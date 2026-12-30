@@ -6,7 +6,7 @@
  * Blood opens the ledger database reader-only through `bsqlite` and returns
  * every closed position (live `closed_at` or paper `paper_exited_at`) with the
  * columns the replay calibration needs plus the first EXIT event's value and
- * metadata. Numeric cells travel as `printf('%.17g', ...)` text so the
+ * metadata. Numeric cells travel as `printf('%!.17g', ...)` text so the
  * IEEE-754 doubles round-trip exactly. The trailing-window filter runs in the
  * caller over these rows. Any failure (missing binary, bsqlite error/timeout,
  * malformed or non-finite document) returns null so the caller takes the
