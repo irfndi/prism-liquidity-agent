@@ -235,25 +235,7 @@ export function loadStorageAndLanesSection(
       true,
     );
 
-    // ── Bid-ask flip-up / bonus-stage / TP re-arm lanes ─────────────────────
-    const bidaskFlipEnabled = yield* validatedBoolean("BIDASK_FLIP_ENABLED", false);
-    const bidaskFlipHalfWidthBins = Math.floor(
-      yield* validatedNumber("BIDASK_FLIP_HALF_WIDTH_BINS", 0, 0, 100),
-    );
-    const bidaskFlipGapBins = Math.floor(yield* validatedNumber("BIDASK_FLIP_GAP_BINS", 1, 1, 50));
-    const bidaskFlipMinFeeDensity = yield* validatedNumber("BIDASK_FLIP_MIN_FEE_DENSITY", 0, 0, 1);
-    const bidaskFlipMaxDrawdown24hPct = yield* validatedNumber(
-      "BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT",
-      0,
-      0.25,
-      1,
-    );
-    const bidaskFlipCooldownMs = yield* validatedNumber(
-      "BIDASK_FLIP_COOLDOWN_MS",
-      0,
-      1_800_000,
-      86_400_000,
-    );
+    // ── Bonus-stage / TP re-arm lanes ───────────────────────────────────────
     const bonusStageEnabled = yield* validatedBoolean("BONUS_STAGE_ENABLED", false);
     const bonusStageMaxHoldMs = yield* validatedNumber(
       "BONUS_STAGE_MAX_HOLD_MS",
@@ -310,12 +292,6 @@ export function loadStorageAndLanesSection(
         hotWindowSolBidTopOffsetPct,
         hotWindowSolBidRunawayPct,
         hotWindowSolBidExitOnBelowRange,
-        bidaskFlipEnabled,
-        bidaskFlipHalfWidthBins,
-        bidaskFlipGapBins,
-        bidaskFlipMinFeeDensity,
-        bidaskFlipMaxDrawdown24hPct,
-        bidaskFlipCooldownMs,
         bonusStageEnabled,
         bonusStageMaxHoldMs,
         bonusStageInvalidationStopPct,

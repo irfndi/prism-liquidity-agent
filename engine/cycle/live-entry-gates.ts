@@ -10,6 +10,7 @@ import {
   selectLatestClosedPnl,
   utcDayStart,
 } from "../churn-guard.js";
+import { resolveMarketStagePosture } from "../market-stage-policy.js";
 import {
   checkUtcSessionWindow,
   formatUtcClock,
@@ -673,7 +674,20 @@ export function createEntryGateHelpers(
   function checkEnterChurnGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
     const baseCap = rt.config.churnMaxEntriesPerPoolPerDay;
-    const winCap = rt.config.churnWinMaxEntriesPerPoolPerDay ?? 0;
+    const configuredWinCap = rt.config.churnWinMaxEntriesPerPoolPerDay ?? 0;
+    // Market-stage posture A/B: the elevated win-aware churn ceiling is
+    // eligible only in a confirmed growth regime (disabled posture keeps
+    // legacy behavior byte-identical).
+    const posture =
+      rt.config.marketStagePostureEnabled === true
+        ? resolveMarketStagePosture({
+            enabled: true,
+            stage: rt.marketStageResult.stage,
+            thinFeeFloorMult: rt.config.marketStageThinFeeFloorMult,
+            thinSizeMult: rt.config.marketStageThinSizeMult,
+          })
+        : null;
+    const winCap = posture !== null && !posture.winChurnEligible ? baseCap : configuredWinCap;
     if (rt.launchScanPools.has(frame.poolAddress) || baseCap <= 0) {
       return Effect.succeed(false);
     }

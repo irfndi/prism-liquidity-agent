@@ -334,6 +334,10 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     // new ENTERs (like the herding gate); thin raises the market fee-APR floor
     // and scales ENTER size down. EXIT/REBALANCE/cooldowns/risk gates untouched.
     const marketStagePolicyEnabled = yield* validatedBoolean("MARKET_STAGE_POLICY_ENABLED", false);
+    const marketStagePostureEnabled = yield* validatedBoolean(
+      "MARKET_STAGE_POSTURE_ENABLED",
+      false,
+    );
     const marketStageThinFeeFloorMult = yield* validatedNumber(
       "MARKET_STAGE_THIN_FEE_FLOOR_MULT",
       MIN_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
@@ -665,6 +669,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     // threshold and hold floor are operator-tunable. The exit is always
     // profit-only (known non-negative projected P&L); losses are left to the
     // loss-side capital-protection gates.
+    const waveRidingExitEnabled = yield* validatedBoolean("WAVE_RIDING_EXIT_ENABLED", false);
     const taExhaustionEnabled = yield* validatedBoolean("TA_EXHAUSTION_ENABLED", true);
     const taExhaustionRsiThreshold = yield* validatedNumber(
       "TA_EXHAUSTION_RSI_THRESHOLD",
@@ -872,6 +877,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       runnerAprOutlierEnabled,
       runnerAprOutlierPercentile,
       marketStagePolicyEnabled,
+      marketStagePostureEnabled,
       marketStageThinFeeFloorMult,
       marketStageThinSizeMult,
       flashVolumeTriggerEnabled,
@@ -924,6 +930,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       trailingTpDropPct,
       thesisBreakMcapDropPct,
       thesisBreakMinHoldMin,
+      waveRidingExitEnabled,
       taExhaustionEnabled,
       taExhaustionRsiThreshold,
       taExhaustionMinHoldMs,

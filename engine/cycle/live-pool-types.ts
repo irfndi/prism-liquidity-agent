@@ -3,7 +3,6 @@
  */
 
 import type { BloodEntryKernelDecisions } from "./blood-entry-decisions.js";
-import type { BidaskFlipFacts } from "../bidask-flip.js";
 import type { OorSide } from "../entry-range-guard.js";
 import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { DynamicFeeRegimeVerdict } from "./dynamic-fee-regime.js";
@@ -14,7 +13,6 @@ import type {
   LifecycleExit,
   PoolStateExitContext,
   RunnerNetBleed,
-  SupportRangeTaContext,
 } from "./live-program-model.js";
 import type { SiblingGuardVerdict } from "./sibling-guard.js";
 import type { PositionRecord } from "../db-service.js";
@@ -24,7 +22,6 @@ import type { ChaseUpPlan } from "../runner-chase-relist.js";
 import type { MeteoraPoolStats, RiskResult } from "../services.js";
 import type { PairRoutePool } from "../sibling-pool.js";
 import type { LaneId } from "../strategy-service.js";
-import type { SupportRangePlan } from "../support-range.js";
 import type { AdvisoryConsult, AdvisoryJudgments } from "./advisory-plugin.js";
 import type { QuantizedPoolContext, QuantizedPoolFacts } from "./quantized-pool-context.js";
 import type { TaEntryDip, TaSignal } from "../ta-signals.js";
@@ -298,11 +295,11 @@ export interface LivePoolFrame {
     tpTargetLifecycle: LifecycleExit | null,
     ilDominance: IlDominanceSignal | null,
     suppressEconomicExit?: boolean,
-    supportRangeLifecycle?: LifecycleExit | null,
   ) => Effect.Effect<AgentDecision | null, Error>;
   checkVolumeAuthExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   economicExitMature: (pos: PositionRecord) => Effect.Effect<boolean, never>;
   checkFeeDecayExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
+  checkWaveRidingExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, never>;
   checkFeeDeathExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkFeeIlExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkYieldRegressionExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
@@ -322,7 +319,6 @@ export interface LivePoolFrame {
     tpTargetLifecycle: LifecycleExit | null,
     ilDominance: IlDominanceSignal | null,
     bonusStage?: BonusStageVerdict | null,
-    supportRangeLifecycle?: LifecycleExit | null,
   ) => Effect.Effect<AgentDecision | null, Error>;
   alertW15Signals: () => Effect.Effect<void, never>;
   poolPositions: PositionRecord[];
@@ -356,13 +352,6 @@ export interface LivePoolFrame {
     fifteenMinSignal: GeckoOhlcvSignals | null,
   ) => BonusStageSupportContext;
   loadBonusStageSupport: () => Effect.Effect<BonusStageSupportContext, never>;
-  supportRangeTaCache: SupportRangeTaContext | null;
-  loadSupportRangeTaContext: () => Effect.Effect<SupportRangeTaContext, never>;
-  resolveSupportRangePlanForPool: () => Effect.Effect<SupportRangePlan | null, never>;
-  resolveSupportRangeLifecycleExitForPosition: (
-    pos: PositionRecord,
-    currentPrice?: number,
-  ) => Effect.Effect<LifecycleExit | null, never>;
   clearBonusStageMetadata: (metaKey: string) => Effect.Effect<void, never>;
   clearBonusStageIfStored: (metaKey: string) => Effect.Effect<void, never>;
   updateBonusStageMetadata: (
@@ -469,22 +458,9 @@ export interface LivePoolFrame {
     pos: PositionRecord,
     isRunnerPosition: boolean,
   ) => Effect.Effect<AgentDecision | null, never>;
-  buildBidaskFlipFacts: (
-    pos: PositionRecord,
-    bonusStage: BonusStageVerdict | null,
-  ) => BidaskFlipFacts;
-  bidaskFlipDecision: (
-    pos: PositionRecord,
-    bonusStage: BonusStageVerdict | null,
-  ) => AgentDecision | null;
-  maybeBidaskFlip: (
-    pos: PositionRecord,
-    bonusStage: BonusStageVerdict | null,
-  ) => Effect.Effect<AgentDecision | null, never>;
   maybeRunnerRepositionOrFlip: (
     pos: PositionRecord,
     isRunnerPosition: boolean,
-    bonusStage: BonusStageVerdict | null,
   ) => Effect.Effect<AgentDecision | null, never>;
   maybePhase2GenericRebalance: (
     pos: PositionRecord,

@@ -122,19 +122,6 @@ export interface AppConfigRuntime {
    *  false holds a below-range dip through the timebox/daily halt/loss cap
    *  (the empirical LAMPORT recovery case). */
   readonly hotWindowSolBidExitOnBelowRange?: boolean;
-  /** Bid-ask flip-up lane: on an OOR-below bid-ask position, withdraw the token
-   *  bag and re-list bid-ask asks above market. Default false. */
-  readonly bidaskFlipEnabled?: boolean;
-  /** Override half-width (bins) for the flip range; 0 = resolved range half-width. */
-  readonly bidaskFlipHalfWidthBins?: number;
-  /** Bins cleared above the active bin for the flip ask ladder. Default 1. */
-  readonly bidaskFlipGapBins?: number;
-  /** Minimum measured fee density per day (fees24h/tvl) required to flip; 0 = off. */
-  readonly bidaskFlipMinFeeDensity?: number;
-  /** Block flips when known ~24h price change is at/below −this fraction; 0 = off. */
-  readonly bidaskFlipMaxDrawdown24hPct?: number;
-  /** Minimum time between flips on a position (ms). Default 30 min. */
-  readonly bidaskFlipCooldownMs?: number;
   /** Bonus-stage lane: hold the token side on an OOR-below bid-ask position
    *  touching supertrend/support, with a time-box + invalidation stop. */
   readonly bonusStageEnabled?: boolean;

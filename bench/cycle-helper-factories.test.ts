@@ -21,11 +21,7 @@ import { createPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.
 import { createPostCycleHelpers } from "../engine/cycle/post-cycle-maintenance.js";
 import { createScanUniverseHelpers } from "../engine/cycle/scan-universe.js";
 import { createStartupHelpers } from "../engine/cycle/startup-and-hydration.js";
-import {
-  bidaskFlipHalfWidth,
-  isStaleRead,
-  parsePositiveMetaNumber,
-} from "../engine/cycle/pool-frame-helpers.js";
+import { isStaleRead, parsePositiveMetaNumber } from "../engine/cycle/pool-frame-helpers.js";
 import { entryFloorUsd } from "../engine/cycle/runtime-capital.js";
 import {
   configThresholdsFrom,
@@ -69,6 +65,7 @@ const EXIT_KEYS = [
   "checkVolumeAuthExit",
   "economicExitMature",
   "checkFeeDecayExit",
+  "checkWaveRidingExit",
   "checkFeeDeathExit",
   "checkFeeIlExit",
   "checkYieldRegressionExit",
@@ -100,9 +97,6 @@ const REBALANCE_KEYS = [
   "maybeRedistributePosition",
   "maybeRunnerReposition",
   "maybeRunnerRepositionUnlessStale",
-  "buildBidaskFlipFacts",
-  "bidaskFlipDecision",
-  "maybeBidaskFlip",
   "maybeRunnerRepositionOrFlip",
   "maybePhase2GenericRebalance",
   "decidePhase2Position",
@@ -118,9 +112,6 @@ const POOL_SIGNALS_KEYS = [
   "loadIntradaySignals",
   "assembleBonusStageSupport",
   "loadBonusStageSupport",
-  "loadSupportRangeTaContext",
-  "resolveSupportRangePlanForPool",
-  "resolveSupportRangeLifecycleExitForPosition",
   "clearBonusStageMetadata",
   "clearBonusStageIfStored",
   "updateBonusStageMetadata",
@@ -330,20 +321,10 @@ describe("cycle helper factories (#889 slice 4)", () => {
     expect(frame.computeIlDominance(pos)).toBeNull();
   });
 
-  it("createRebalanceEvaluationHelpers exposes the helper set and bidaskFlipHalfWidth resolves its width", () => {
+  it("createRebalanceEvaluationHelpers exposes the helper set", () => {
     const frame = {} as LivePoolFrame;
-    const helpers = createRebalanceEvaluationHelpers(
-      minimalRuntime({ maxRebalanceRangeBins: 200, bidaskFlipHalfWidthBins: 0 }),
-      frame,
-    );
+    const helpers = createRebalanceEvaluationHelpers(minimalRuntime({}), frame);
     expect(Object.keys(helpers).sort()).toEqual([...REBALANCE_KEYS].sort());
-    expect(bidaskFlipHalfWidth({ config: minimalRuntime({}).config, rangeHalfWidth: 12 })).toBe(12);
-    expect(
-      bidaskFlipHalfWidth({
-        config: minimalRuntime({ maxRebalanceRangeBins: 200, bidaskFlipHalfWidthBins: 4 }).config,
-        rangeHalfWidth: 12,
-      }),
-    ).toBe(4);
   });
 
   it("createPoolSignalsHelpers exposes the exact helper set without adding frame keys", () => {

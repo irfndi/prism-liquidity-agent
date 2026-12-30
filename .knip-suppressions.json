@@ -627,15 +627,6 @@
         "ADAPTIVE_RANGE_MAX_MULTIPLIER": {}
       }
     },
-    "engine/support-range.ts": {
-      "exports": {
-        "SUPPORT_RANGE_DEFAULT_LOWER_PCT": {},
-        "SUPPORT_RANGE_EXTENDED_LOWER_PCT": {}
-      },
-      "types": {
-        "SupportRangeReason": {}
-      }
-    },
     "engine/swap-output.ts": {
       "types": {
         "ConfirmedSwapBalanceMeta": {},

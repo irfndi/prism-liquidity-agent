@@ -3,11 +3,7 @@
  * program.ts. Type-only leaf: no runtime imports, no cycle edges.
  */
 
-import type {
-  BonusStageTimeframe,
-  BonusStageVerdict,
-  evaluateBonusStageSupport,
-} from "../bonus-stage.js";
+import type { BonusStageVerdict, evaluateBonusStageSupport } from "../bonus-stage.js";
 import type { PositionRecord } from "../db-service.js";
 import type { AdapterApi, MeteoraPoolStats } from "../services.js";
 import type { TaSignal } from "../ta-signals.js";
@@ -148,11 +144,6 @@ export interface BonusStageSupportContext {
   readonly daily: TaSignal | null;
 }
 
-export interface SupportRangeTaContext {
-  readonly dailySignal: TaSignal | null;
-  readonly timeframes: ReadonlyArray<BonusStageTimeframe>;
-}
-
 export interface RunnerNetBleed {
   readonly bleed: boolean;
   readonly reason: string;
@@ -167,7 +158,6 @@ export interface PoolStateExitContext {
   readonly ilDominance: IlDominanceSignal | null;
   readonly faLifecycle: LifecycleExit | null;
   readonly tpTargetLifecycle: LifecycleExit | null;
-  readonly supportRangeLifecycle: LifecycleExit | null;
   readonly bonusStage: BonusStageVerdict | null;
 }
 

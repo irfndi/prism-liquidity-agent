@@ -288,14 +288,13 @@ function loadAndValidateProfile(
 /**
  * Config lanes the engine refuses to load outside paper trading
  * (engine/config-service.ts dies on SOL_BID_RESEARCH_ENABLED /
- * SUPPORT_RANGE_ENABLED / HEDGE_SHADOW_ENABLED with PAPER_TRADING=false).
+ * HEDGE_SHADOW_ENABLED with PAPER_TRADING=false).
  * Checked by VALUE here so an arbitrarily named user-owned local profile
  * fails at install time with a clear message instead of killing the next
  * engine start.
  */
 export const PAPER_ONLY_PROFILE_KEYS: ReadonlyArray<string> = [
   "SOL_BID_RESEARCH_ENABLED",
-  "SUPPORT_RANGE_ENABLED",
   "HEDGE_SHADOW_ENABLED",
 ];
 
@@ -499,7 +498,7 @@ Format rules:
   them by path (e.g. prism config profile ~/my-profiles/mine.toml).
   DRAFT / "NOT installed" profiles require --force.
   paper-* profiles, and profiles enabling paper-only lanes
-  (SOL_BID_RESEARCH_ENABLED / SUPPORT_RANGE_ENABLED / HEDGE_SHADOW_ENABLED),
+  (SOL_BID_RESEARCH_ENABLED / HEDGE_SHADOW_ENABLED),
   refuse to install while PAPER_TRADING=false.
 Optional lanes are enabled by their config keys in your own profile; see
 docs/environment.md for the key reference.`,

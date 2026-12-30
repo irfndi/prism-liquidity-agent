@@ -24,7 +24,6 @@ import { belowEnterMinTicketEffect } from "./entry-min-ticket.js";
 import { resolveRunnerSlotClaim, runnerSlotClaimFor } from "./runner-slot-claim.js";
 import {
   applyNormalEntryRangeFields,
-  expectedProfitRangeHalfWidth,
   normalEntryRangeReasonSuffix,
   resolveNormalEntrySingleSidedSide,
 } from "../paper-ledger.js";
@@ -57,7 +56,6 @@ import {
   tokenRiskScreeningEnabled,
 } from "./program-policy.js";
 import * as Effect from "effect/Effect";
-import type { SupportRangePlan } from "../support-range.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
@@ -164,17 +162,14 @@ export function runNormalLaneStage(
         );
     }
 
-    function normalEntryExpectedHalfWidth(supportRangePlan: SupportRangePlan | null): number {
+    function normalEntryExpectedHalfWidth(): number {
       if (belowSpotBidAskPlan !== null) {
         return Math.max(0, (belowSpotBidAskPlan.bandBins - 1) / 2);
       }
-      return expectedProfitRangeHalfWidth(supportRangePlan, frame.rangeHalfWidth);
+      return frame.rangeHalfWidth;
     }
 
-    function normalEntryCandidateRange(
-      supportRangePlan: SupportRangePlan | null,
-      expectedProfitHalfWidthBins: number,
-    ) {
+    function normalEntryCandidateRange(expectedProfitHalfWidthBins: number) {
       if (belowSpotBidAskPlan !== null) {
         return {
           lowerBinId: belowSpotBidAskPlan.lowerBinId,
@@ -183,8 +178,8 @@ export function runNormalLaneStage(
       }
       const symmetricHalfWidth = Math.round(expectedProfitHalfWidthBins);
       return {
-        lowerBinId: supportRangePlan?.lowerBinId ?? frame.pool.activeBinId - symmetricHalfWidth,
-        upperBinId: supportRangePlan?.upperBinId ?? frame.pool.activeBinId + symmetricHalfWidth,
+        lowerBinId: frame.pool.activeBinId - symmetricHalfWidth,
+        upperBinId: frame.pool.activeBinId + symmetricHalfWidth,
       };
     }
 
@@ -195,16 +190,14 @@ export function runNormalLaneStage(
       readonly halved: boolean;
       readonly stress: number;
       readonly tpLadder: ReturnType<typeof resolveNormalEnterTpLadder>;
-      readonly supportRangePlan: SupportRangePlan | null;
     }): Promise<void> {
-      const supportRangePlan = args.supportRangePlan;
       const baseReasoning = args.halved
         ? `Strong pool: Fee/IL ${frame.feeIlRatio.toFixed(2)}, auth ${frame.volumeAuth.toFixed(2)}, TVL ${frame.pool.tvlUsd.toFixed(0)} [systemOne-stress-halve stress=${args.stress.toFixed(2)}]`
         : `Strong pool: Fee/IL ${frame.feeIlRatio.toFixed(2)}, auth ${frame.volumeAuth.toFixed(2)}, TVL ${frame.pool.tvlUsd.toFixed(0)}`;
       const rangeSuffix =
         belowSpotBidAskPlan !== null
           ? normalBelowSpotBidAskReasonSuffix(belowSpotBidAskPlan)
-          : normalEntryRangeReasonSuffix(supportRangePlan, frame.poolTaDip, tpRearmPlan);
+          : normalEntryRangeReasonSuffix(frame.poolTaDip, tpRearmPlan);
       const reasoning = baseReasoning + rangeSuffix;
       const decision: AgentDecision = {
         action: "ENTER",
@@ -244,7 +237,7 @@ export function runNormalLaneStage(
         decision.entryDipOffsetBins = -belowSpotBidAskPlan.dipOffsetBins;
         decision.entryBelowSpotBidAsk = belowSpotBidAskPlan;
       } else {
-        applyNormalEntryRangeFields(decision, supportRangePlan, frame.poolTaDip, tpRearmPlan);
+        applyNormalEntryRangeFields(decision, frame.poolTaDip, tpRearmPlan);
       }
       frame.rawDecisions.push(decision);
     }
@@ -365,18 +358,14 @@ export function runNormalLaneStage(
             valuedBins: null,
           };
         }
-        const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
-        const expectedProfitHalfWidthBins = normalEntryExpectedHalfWidth(supportRangePlan);
+        const expectedProfitHalfWidthBins = normalEntryExpectedHalfWidth();
         const candidateTimeInRangePct = resolveEmpiricalTimeInRangePct(
           rt,
           frame.recentBins,
           expectedProfitHalfWidthBins,
         );
         const valuedBins = yield* resolveFrameValuedBins(rt, frame);
-        const candidateRange = normalEntryCandidateRange(
-          supportRangePlan,
-          expectedProfitHalfWidthBins,
-        );
+        const candidateRange = normalEntryCandidateRange(expectedProfitHalfWidthBins);
         const candidateShareEstimate = rangeActiveShare({
           positionSizeUsd: sizeUsd,
           poolTvlUsd: frame.pool.tvlUsd,
@@ -921,24 +910,16 @@ export function runNormalLaneStage(
           });
         }
         if (yield* checkNormalEnterTokenRisk()) return true;
-        // Resolve the support-range geometry BEFORE expected-profit so
-        // that gate prices the range that will actually be submitted
-        // (wider/anchored bands dilute fee share and change churn math);
-        // null plan keeps the symmetric rangeHalfWidth fallback. The
-        // deliberate below-spot BidAsk plan takes precedence when enabled.
-        const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
-        const effectiveSupportRangePlan = belowSpotBidAskPlan === null ? supportRangePlan : null;
         // The deposit shape execution will force, resolved from the SAME
         // precedence the decision fields use: below-spot BidAsk wins, then
-        // the support-range band (two-sided), then the TA dip (which owns
-        // the shape — a support-spot dip with no forced leg is two-sided),
-        // then the TP-rearm dip when no TA dip exists. The economic gates
-        // price THAT shape's loss cap.
+        // the TA dip (which owns the shape — a support-spot dip with no
+        // forced leg is two-sided), then the TP-rearm dip when no TA dip
+        // exists. The economic gates price THAT shape's loss cap.
         const normalEntrySingleSidedSide =
           belowSpotBidAskPlan !== null
             ? belowSpotBidAskPlan.forceSingleSided
-            : resolveNormalEntrySingleSidedSide(supportRangePlan, frame.poolTaDip, tpRearmPlan);
-        const expectedProfitHalfWidthBins = normalEntryExpectedHalfWidth(supportRangePlan);
+            : resolveNormalEntrySingleSidedSide(frame.poolTaDip, tpRearmPlan);
+        const expectedProfitHalfWidthBins = normalEntryExpectedHalfWidth();
         if (belowSpotBidAskPlan !== null) {
           logger.info("[below-spot-bidask] normal-lane entry plan", {
             pool: frame.poolAddress,
@@ -947,21 +928,6 @@ export function runNormalLaneStage(
             bandBins: belowSpotBidAskPlan.bandBins,
             dipOffsetBins: belowSpotBidAskPlan.dipOffsetBins,
             dipOffsetPct: belowSpotBidAskPlan.dipOffsetPct,
-          });
-        } else if (supportRangePlan !== null) {
-          logger.info("[support-range] resolved asymmetric entry range", {
-            pool: frame.poolAddress,
-            lowerBinId: supportRangePlan.lowerBinId,
-            upperBinId: supportRangePlan.upperBinId,
-            reason: supportRangePlan.reason,
-            targetLowerPct: supportRangePlan.targetLowerPct,
-            actualLowerDropPct: supportRangePlan.actualLowerDropPct,
-            actualUpperRisePct: supportRangePlan.actualUpperRisePct,
-            supportLevel: supportRangePlan.supportLevel,
-            supportSource: supportRangePlan.supportSource,
-            extendedPeak: supportRangePlan.extendedPeak,
-            widthClamped: supportRangePlan.widthClamped,
-            allocation: supportRangePlan.allocation,
           });
         }
         // Geometric total-width gate (MIN_RANGE_HALF_WIDTH_PCT): the
@@ -1035,7 +1001,6 @@ export function runNormalLaneStage(
               halved: enterSize.halved,
               stress: enterSize.stress,
               tpLadder,
-              supportRangePlan: effectiveSupportRangePlan,
             }),
           () => undefined,
         );

@@ -828,10 +828,6 @@ export interface AgentDecision {
   tpLadderJson?: string | undefined;
   /** Invalidation stop price for FA positions. */
   invalidationStopPrice?: number | undefined;
-  /** Normal-lane support-anchored asymmetric range plan (SUPPORT_RANGE_ENABLED).
-   *  Carries the explicit bin bounds, support anchor and 50:50 allocation
-   *  target recorded on ENTER + used for support-invalidation/timebox exits. */
-  entrySupportRange?: SupportRangePlan | undefined;
 }
 
 // ─── Agent Proposals ───────────────────────────────────────────────────────────
@@ -1049,40 +1045,6 @@ export type JsonValue =
   | null
   | readonly JsonValue[]
   | { readonly [key: string]: JsonValue };
-
-// ─── Support range ──────────────────────────────────────────────────────────
-
-/**
- * Why the support-anchored range was (not) widened. Lives here rather than in
- * support-range.ts so the shared `AgentDecision.entrySupportRange` record type
- * has no import edge back into the strategy module (that type-only edge formed
- * a cycle through ta-exhaustion.ts).
- */
-export type SupportRangeReason =
-  | "default"
-  | "support"
-  | "support-far-below"
-  | "support-far-capped"
-  | "extended-peak";
-
-/** Resolved asymmetric range plan persisted on the ENTER decision/position. */
-export interface SupportRangePlan {
-  readonly lowerBinId: number;
-  readonly upperBinId: number;
-  readonly lowerBins: number;
-  readonly upperBins: number;
-  readonly widthBins: number;
-  readonly targetLowerPct: number;
-  readonly actualLowerDropPct: number;
-  readonly actualUpperRisePct: number;
-  readonly supportLevel: number | null;
-  readonly supportSource: string | null;
-  readonly widened: boolean;
-  readonly extendedPeak: boolean;
-  readonly widthClamped: boolean;
-  readonly reason: SupportRangeReason;
-  readonly allocation: { readonly basePct: number; readonly quotePct: number };
-}
 
 // ─── Revenue ────────────────────────────────────────────────────────────────
 

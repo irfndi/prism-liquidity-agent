@@ -341,6 +341,12 @@ export interface AppConfigCore {
   readonly runnerAprOutlierPercentile?: number;
   /** Market-stage ENTER posture policy (Issue #574 Slice 3). Default false. */
   readonly marketStagePolicyEnabled?: boolean;
+  /** Paper-first market-stage posture A/B (crash enter-halt, thin tighten,
+   *  growth full + win-churn eligible, EXIT sovereign). Default false. */
+  readonly marketStagePostureEnabled?: boolean;
+  /** Opt-in wave-riding exit state machine (ratcheting profit floor + fee/volume
+   *  exhaustion + max hold; hard loss cap and emergency exits stay sovereign). */
+  readonly waveRidingExitEnabled?: boolean;
   /** Thin-stage multiplier on the market entry fee-APR floor (default 2, clamped 1–10). */
   readonly marketStageThinFeeFloorMult?: number;
   /** Thin-stage ENTER size multiplier (default 0.5, clamped 0.05–1). */

@@ -1,0 +1,9 @@
+Prism venue paper scorecard (evidence only - no live strategy changes)
+DB: /home/op/.prism/prism.db | DAMM: none
+diagnostic evidence only: no strategy knob or default is derived; unpriced closes (realized_pnl_usd NULL/non-finite) are counted but never zero-filled; monetary and ratio metrics are priced-only (null when there are no priced closes, never $0.00); feeRetentionPct = 100 * netPnlUsd / grossFeesUsd (grossFeesUsd is null when any priced close lacks a measured fee); maxDrawdownPct = realized peak-to-trough drawdown / total deposited of priced closes (null when any priced close lacks a positive deposit); avgHoldMin averages closed (closedAt - openedAt) over closed rows with known timestamps; promotionReady is null without priced closes and otherwise requires >= 20 priced closes with no unpriced closes, netPnlUsd > 0, profitFactor >= 1.1 (or unbounded), and maxDrawdownPct <= 20%
+
+VENUE                    CLOSES PRICED   WIN%        NET      FEES FEERET%     PF  MAXDD% AVGHOLD READY
+Meteora DLMM Classic          0      0    n/a        n/a       n/a     n/a    n/a     n/a     n/a   n/a
+Meteora DLMM Pro Paper        0      0    n/a        n/a       n/a     n/a    n/a     n/a     n/a   n/a
+Raydium CLMM Paper            0      0    n/a        n/a       n/a     n/a    n/a     n/a     n/a   n/a
+Orca Whirlpool Paper          0      0    n/a        n/a       n/a     n/a    n/a     n/a     n/a   n/a

@@ -10,7 +10,9 @@
  *
  * Recorder DB inputs fail closed on fee inputs unless the capture actually
  * recorded them:
- * - `bars.fees_usd` (per-bar measured fee USD), or
+ * - `bars.fees_usd`: the recorder's measured trailing-hour fee USD, attributed
+ *   to the just-closed bar only when observed within its post-close alignment
+ *   window (a near-close reading, not the bar's exact own fee), or
  * - `pools.fee_rate_ppm` (recorded base fee rate in ppm, finite in
  *   `[0, 1_000_000]`, applied to recorded bar volume).
  * Without either, every candidate snapshot is rejected `fees-unknown` rather

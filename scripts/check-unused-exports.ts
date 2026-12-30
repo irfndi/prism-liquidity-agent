@@ -96,10 +96,6 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "engine/early-token-gates.ts",
     "pure fail-closed 8-gate early-token discovery filter + default config/summary formatter (Issue #554 Slice 1; standalone parity/test surface awaiting discovery wiring)",
   ],
-  [
-    "engine/wave-riding-exit.ts",
-    "pure deterministic wave-riding exit state machine + default config/state factory (Issue #554 Slice 1; standalone parity/test surface awaiting exit wiring)",
-  ],
   ["engine/run-engine.ts", "engine entry point (loads config + runs the loop)"],
   ["engine/services.ts", "service/type barrel — the Effect Context hub"],
   ["engine/types.ts", "shared type barrel"],

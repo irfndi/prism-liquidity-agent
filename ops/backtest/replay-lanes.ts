@@ -5,8 +5,8 @@
  * take-profit target and its TP re-arm, `TAKE_PROFIT_ENABLED` /
  * `TP_REARM_ENABLED`), the opt-in hot-window lanes (including the
  * single-sided SOL bid geometry/exit verdict wired through the `StrategyLane`
- * dispatch), the bid-ask flip-up REBALANCE (`BIDASK_FLIP_ENABLED`), the
- * paper-only SOL deep-bid research launch lane (`SOL_BID_RESEARCH_ENABLED`)
+ * dispatch), the paper-only SOL deep-bid research launch lane
+ * (`SOL_BID_RESEARCH_ENABLED`)
  * and the normal-lane below-spot one-sided BidAsk entry with its resting-bid
  * lifecycle (`NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED`).
  * Loading live AppConfig defaults (B4) must not silently ignore an opt-in
@@ -31,7 +31,6 @@ export interface UnmodeledReplayLane {
   readonly envVar: string;
   readonly field:
     | "fallenAngelEnabled"
-    | "supportRangeEnabled"
     | "bonusStageEnabled"
     | "marketScanRotationEnabled"
     | "normalLaneRotationEnabled";
@@ -50,14 +49,6 @@ export const UNMODELED_REPLAY_LANES: ReadonlyArray<UnmodeledReplayLane> = [
     blocker: "external-signal",
     reason:
       "needs external discovery signals (GeckoTerminal OHLCV drawdown/volatility + RugCheck report) absent from snapshots, plus the FA entry ladder/invalidation lifecycle",
-  },
-  {
-    envVar: "SUPPORT_RANGE_ENABLED",
-    field: "supportRangeEnabled",
-    label: "support-range",
-    blocker: "external-signal",
-    reason:
-      "needs the external GeckoTerminal daily TA signal plus the 1h/15m OHLCV supertrend timeframes (`loadTaSignal` + `loadIntradaySignals`) and the persisted support-range metadata (`supportRangeMetaKey`) for the lifecycle exit; snapshots carry tick closes only, no OHLCV bars",
   },
   {
     envVar: "BONUS_STAGE_ENABLED",

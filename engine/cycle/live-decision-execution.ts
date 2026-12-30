@@ -18,7 +18,6 @@ import { probeExitImpactQuote, resolveExitImpactProbe } from "../exit-impact.js"
 import { hotWindowDayKey } from "../hot-window.js";
 import { DecisionExecPool, resolveDecisionExecPool } from "../paper-ledger.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
-import { supportRangeBoundsUsable, supportRangeMaxWidthBins } from "../support-range.js";
 import { AgentDecision, EntrySingleSidedSide } from "../types.js";
 import {
   MAX_CANDIDATE_CACHE_ENTRIES,
@@ -454,22 +453,6 @@ export function createDecisionExecutionHelpers(
         const side = decision.entrySingleSidedSide;
         return side === "x" || side === "y" ? side : undefined;
       }
-      function resolveSupportRangeEntryBounds(): {
-        lowerBinId: number;
-        upperBinId: number;
-      } | null {
-        const plan = decision.entrySupportRange;
-        if (plan === undefined || decision.positionMode !== undefined) return null;
-        if (rt.config.supportRangeEnabled !== true) return null;
-        const usable = supportRangeBoundsUsable(
-          plan,
-          frame.pool.activeBinId,
-          supportRangeMaxWidthBins(rt.config.maxRebalanceRangeBins),
-        );
-        if (!usable) return null;
-        return { lowerBinId: plan.lowerBinId, upperBinId: plan.upperBinId };
-      }
-
       // Dip fields for dispatch: runner geometry (Heart Attack dip band /
       // sell ladder / paper SOL deep-bid research band) wins; a non-runner
       // entry keeps the decision's own dip offset/side. An infeasible
@@ -519,21 +502,6 @@ export function createDecisionExecutionHelpers(
           runnerResult?.ok === true ? runnerResult.geometry : null,
           runnerResult?.ok === false ? runnerResult.reason : null,
         );
-        const supportRangeBounds = resolveSupportRangeEntryBounds();
-        if (supportRangeBounds !== null) {
-          return {
-            autonomousCandidateId,
-            entryDipOffsetBins: 0,
-            entrySingleSidedSide: undefined,
-            launchRunner: false,
-            effectiveEntryHalfWidth: runnerDerived.effectiveEntryHalfWidth,
-            entryRangeBounds: supportRangeBounds,
-            // An explicit support range is the sanctioned shape for this
-            // decision: the runner band geometry is overridden, so its
-            // infeasibility does not block the entry.
-            infeasibleReason: null,
-          };
-        }
         return { autonomousCandidateId, launchRunner: runnerLaunchEntry, ...runnerDerived };
       }
 

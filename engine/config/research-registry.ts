@@ -384,6 +384,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "MARKET_SCAN_UNIVERSE_SORT",
       "MARKET_SCAN_VERIFIED_EXEMPT_MIN_TVL_USD",
       "MARKET_STAGE_POLICY_ENABLED",
+      "MARKET_STAGE_POSTURE_ENABLED",
       "MARKET_STAGE_THIN_FEE_FLOOR_MULT",
       "MARKET_STAGE_THIN_SIZE_MULT",
       "NORMAL_BIDASK_MAX_HOLD_HOURS",
@@ -432,11 +433,6 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
     "Strategy, exits and research lanes",
     "strategy-exits-and-research-lanes",
     [
-      "BIDASK_FLIP_ENABLED",
-      "BIDASK_FLIP_GAP_BINS",
-      "BIDASK_FLIP_HALF_WIDTH_BINS",
-      "BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT",
-      "BIDASK_FLIP_MIN_FEE_DENSITY",
       "BIN_CROWDING_ENABLED",
       "BIN_CROWDING_HORIZON_BINS",
       "BIN_CROWDING_MAX_CONTESTED_BINS",
@@ -525,13 +521,6 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "SOL_BID_RESEARCH_DEPTH_PCT",
       "SOL_BID_RESEARCH_ENABLED",
       "SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT",
-      "SUPPORT_RANGE_ATH_EXTREME_PROXIMITY",
-      "SUPPORT_RANGE_DEFAULT_LOWER_PCT",
-      "SUPPORT_RANGE_ENABLED",
-      "SUPPORT_RANGE_EXTENDED_LOWER_PCT",
-      "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
-      "SUPPORT_RANGE_MAX_HOLD_MS",
-      "SUPPORT_RANGE_UPPER_PCT",
       "TAKE_PROFIT_MIN_NET_USD",
       "TA_ATH_BIDASK_THRESHOLD",
       "TA_EXHAUSTION_ENABLED",
@@ -564,6 +553,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "VOLATILITY_EXIT_STDDEV",
       "VOLATILITY_LOOKBACK_SNAPSHOTS",
       "VOLATILITY_WIDE_HALF_WIDTH_BINS",
+      "WAVE_RIDING_EXIT_ENABLED",
       "WEIGHTED_ENTRY_SCORE_THRESHOLD",
       "WIN_REENTRY_COOLDOWN_MS",
       "WIN_REENTRY_MIN_NET_USD",
@@ -623,8 +613,6 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
 
 const PAPER_ONLY_PATTERNS: readonly RegExp[] = [
   /^SOL_BID_RESEARCH_/,
-  /^SUPPORT_RANGE_/,
-  /^BIDASK_FLIP_/,
   /^BONUS_STAGE_/,
   /^HEDGE_SHADOW_/,
   /^TA_/,
@@ -638,13 +626,13 @@ const PAPER_ONLY_PATTERNS: readonly RegExp[] = [
   /^RAYDIUM_PAPER_/,
   /^ORCA_PAPER_/,
   /^DLMM_PRO_PAPER_/,
+  /^MARKET_STAGE_POSTURE_/,
+  /^WAVE_RIDING_/,
   /^SYSTEMONE_/,
 ];
 
 const MARCH_REVIEW_PATTERNS: readonly RegExp[] = [
   /^SOL_BID_RESEARCH_/,
-  /^SUPPORT_RANGE_/,
-  /^BIDASK_FLIP_/,
   /^BONUS_STAGE_/,
   /^HEDGE_SHADOW_/,
   /^MARKET_SCAN_ROTATION_/,
@@ -654,6 +642,123 @@ const MARCH_REVIEW_PATTERNS: readonly RegExp[] = [
   /^ORCA_PAPER_/,
   /^DLMM_PRO_PAPER_/,
 ];
+
+type ResearchLaneClassification = "ACTIVE-TRIAL" | "PROVEN" | "RETIRE-CANDIDATE";
+
+export interface ResearchLaneAudit {
+  readonly lane: string;
+  readonly patterns: readonly RegExp[];
+  readonly classification: ResearchLaneClassification;
+  /** True once the lane and its flags were removed from the shipped surface. */
+  readonly retired?: boolean;
+  readonly evidence: string;
+}
+
+/**
+ * Lane-level classification of every Tier 2 research lane against the real
+ * paper/live evidence (2026-12-31). Flags of a paper-only lane must belong to
+ * one audit entry; `bun run docs:audit` enforces that coverage.
+ */
+const RESEARCH_LANE_AUDITS: readonly ResearchLaneAudit[] = [
+  {
+    lane: "SOL deep-bid research",
+    patterns: [/^SOL_BID_RESEARCH_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Paper-only launch lane; canary paper soaked 276 sol-bid kernel calls with 0 mismatches/0 fallbacks (PRIS-156); no calibrated PnL cohort yet.",
+  },
+  {
+    lane: "Bonus-stage hold",
+    patterns: [/^BONUS_STAGE_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Paper-only token-side hold gated on external intraday supertrend/support; default off, no failure cohort in the audit evidence.",
+  },
+  {
+    lane: "Hedge shadow",
+    patterns: [/^HEDGE_SHADOW_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Paper-only, money-neutral attribution overlay with no live execution path; no failure cohort in the audit evidence.",
+  },
+  {
+    lane: "Market-stage posture A/B",
+    patterns: [/^MARKET_STAGE_POSTURE_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-first posture layer over the existing market-stage verdicts (crash enter-halt, thin tighten, growth full + win-churn eligible); no live/paper PnL cohort yet.",
+  },
+  {
+    lane: "Wave-riding exit",
+    patterns: [/^WAVE_RIDING_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-first wave-riding exit state machine (ratcheting profit floor, measured fee/volume exhaustion, max hold); no live/paper PnL cohort yet.",
+  },
+  {
+    lane: "TA exhaustion and momentum gates",
+    patterns: [/^TA_/, /^ENTRY_MOMENTUM_/, /^WEIGHTED_ENTRY_SCORE_THRESHOLD$/],
+    classification: "PROVEN",
+    evidence:
+      "Default-on production entry/exit gates (TA_GATE_ENABLED=true, TA_EXHAUSTION_ENABLED=true) exercised through live/canary v0.31.2 with 0 Blood mismatches and no negative cohort in the audit evidence.",
+  },
+  {
+    lane: "Market runner rotation",
+    patterns: [/^MARKET_SCAN_ROTATION_/, /^NORMAL_LANE_ROTATION_/, /^RUNNER_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Opt-in runner lane; canary paper soaked 138 runner-guards calls with 0 mismatches (PRIS-156); rotation remains unmodeled in replay.",
+  },
+  {
+    lane: "Holder cluster and bin crowding screens",
+    patterns: [/^HOLDER_CLUSTER_/, /^BIN_CROWDING_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Opt-in screening gates, default off; no live/paper PnL cohort establishing an edge yet.",
+  },
+  {
+    lane: "Per-venue paper lanes",
+    patterns: [/^RAYDIUM_PAPER_/, /^ORCA_PAPER_/, /^DLMM_PRO_PAPER_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Paper-only venue books; canary paper dlmmProPaper 25 closed / 8 wins and classic 47 closed / 25 wins at the 2026-12-30 20:50Z snapshot (PRIS-WATCH), no live promotion.",
+  },
+  {
+    lane: "System One stress and shadow switches",
+    patterns: [/^SYSTEMONE_/],
+    classification: "ACTIVE-TRIAL",
+    evidence: "Opt-in advisory plugin host; default off and no PnL evidence for promotion.",
+  },
+  {
+    lane: "Bid-ask flip",
+    patterns: [/^BIDASK_FLIP_/],
+    classification: "RETIRE-CANDIDATE",
+    retired: true,
+    evidence:
+      "Real paper-flip cohort -80%; lane module and live/replay wiring removed and BIDASK_FLIP_* keys retired in this PR.",
+  },
+  {
+    lane: "Support-anchored range",
+    patterns: [/^SUPPORT_RANGE_/],
+    classification: "RETIRE-CANDIDATE",
+    retired: true,
+    evidence:
+      "Real support-range cohort -94.6% fee retention; lane wiring removed and SUPPORT_RANGE_* keys retired in this PR (Lean oracle kept under scripts/blood).",
+  },
+  {
+    lane: "Launch lane",
+    patterns: [/^LAUNCH_/],
+    classification: "RETIRE-CANDIDATE",
+    evidence:
+      "Live launch cohort 27.8% win rate; still a Tier 0/live lane, so deletion is deferred to a separate operator-approved change.",
+  },
+];
+
+export function researchLaneAuditFor(key: string): ResearchLaneAudit | null {
+  return (
+    RESEARCH_LANE_AUDITS.find((lane) => lane.patterns.some((pattern) => pattern.test(key))) ?? null
+  );
+}
 
 function isPaperOnlyResearchKey(key: string): boolean {
   return PAPER_ONLY_PATTERNS.some((pattern) => pattern.test(key));

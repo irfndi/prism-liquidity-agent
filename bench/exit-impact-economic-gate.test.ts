@@ -294,7 +294,6 @@ describe("measured exit-impact wired into [entry-net-gate] (launch/runner)", () 
       cycleId: "cycle-expected-profit",
       poolAddress: LAUNCH_POOL,
       cycleBinArray: undefined,
-      resolveSupportRangePlanForPool: () => Effect.succeed(null),
     } as unknown as LivePoolFrame;
 
     const staticVerdict = await Effect.runPromise(

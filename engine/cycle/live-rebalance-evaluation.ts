@@ -5,7 +5,6 @@
  */
 
 import { feesMeasuredOf } from "../fee-known-replay.js";
-import { evaluateBidaskFlip } from "../bidask-flip.js";
 import { setBoundedMap } from "../bounded-collections.js";
 import { SOL_MINT } from "../constants.js";
 import { PositionRecord } from "../db-service.js";
@@ -58,13 +57,7 @@ import {
 } from "../strategy-service.js";
 import { AgentDecision } from "../types.js";
 import { binVolatilityPriceBps, DEFAULT_VOLATILITY_EXIT_PRICE_BPS } from "../volatility-units.js";
-import {
-  booleanOrNull,
-  logger,
-  numberOrDefault,
-  numberOrNull,
-  stringOrNull,
-} from "./cycle-support.js";
+import { logger, numberOrDefault } from "./cycle-support.js";
 import { resolveRunnerBandGeometry } from "./entry-geometry.js";
 import { resolveFrameValuedBins } from "./active-band-depth.js";
 import { evaluateUpwardRebalanceOverextensionGate } from "./upward-rebalance-overextension.js";
@@ -85,7 +78,6 @@ import {
   makerUnwindTracker,
 } from "./live-maker-unwind-wiring.js";
 import {
-  bidaskFlipHalfWidth,
   bonusStageForPosition,
   bonusStageHoldDecision,
   chaseRunnerEligible,
@@ -116,17 +108,13 @@ async function volatilityExitLabels(
 }
 import { estimatePaperRebalanceBenefit } from "./paper-economics.js";
 import {
-  bonusStageIsActive,
   computePositionSignedNetDailyPct,
   positionRangeChangedOrOpenedAt,
   rebalanceDailyFeesUsd,
   rebalanceFloorSatisfied,
-  resolveFeeDensityPerDay,
   resolvePositionSharePct,
 } from "./program-policy.js";
 import * as Effect from "effect/Effect";
-import type { BidaskFlipFacts } from "../bidask-flip.js";
-import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { ChaseUpPlan } from "../runner-chase-relist.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { RunnerNetBleed } from "./live-program-model.js";
@@ -191,9 +179,6 @@ type RebalanceEvaluationHelpers = Pick<
   | "maybeRedistributePosition"
   | "maybeRunnerReposition"
   | "maybeRunnerRepositionUnlessStale"
-  | "buildBidaskFlipFacts"
-  | "bidaskFlipDecision"
-  | "maybeBidaskFlip"
   | "maybeRunnerRepositionOrFlip"
   | "maybePhase2GenericRebalance"
   | "decidePhase2Position"
@@ -1211,83 +1196,11 @@ export function createRebalanceEvaluationHelpers(
       ? Effect.succeed(null)
       : frame.maybeRunnerReposition(pos, isRunnerPosition);
   }
-  function buildBidaskFlipFacts(
-    pos: PositionRecord,
-    bonusStage: BonusStageVerdict | null,
-  ): BidaskFlipFacts {
-    return {
-      enabled: true,
-      entryDistribution: stringOrNull(pos.entryDistribution),
-      positionMode: stringOrNull(pos.positionMode),
-      launchRunner: booleanOrNull(pos.launchRunner),
-      paperTrading: rt.config.paperTrading,
-      positionPubKey: pos.positionPubKey,
-      staleRead: isStaleRead(frame, pos),
-      activeBinId: frame.pool.activeBinId,
-      lowerBinId: pos.lowerBinId,
-      upperBinId: pos.upperBinId,
-      timeSinceRebalanceMs: Date.now() - positionRangeChangedOrOpenedAt(pos),
-      cooldownMs: numberOrDefault(rt.config.bidaskFlipCooldownMs, 1_800_000),
-      feeDensityPerDay: resolveFeeDensityPerDay(
-        frame.pool.statsSource,
-        frame.pool.tvlUsd,
-        frame.pool.fees24hUsd,
-      ),
-      minFeeDensityPerDay: numberOrDefault(rt.config.bidaskFlipMinFeeDensity, 0),
-      known24hPriceChangePct: numberOrNull(frame.known24hPriceChangePct),
-      maxDrawdown24hPct: numberOrDefault(rt.config.bidaskFlipMaxDrawdown24hPct, 0.25),
-      bonusStageActive: bonusStageIsActive(bonusStage),
-      halfWidthBins: bidaskFlipHalfWidth({
-        config: rt.config,
-        rangeHalfWidth: frame.rangeHalfWidth,
-      }),
-      gapBins: numberOrDefault(rt.config.bidaskFlipGapBins, 1),
-    };
-  }
-  function bidaskFlipDecision(
-    pos: PositionRecord,
-    bonusStage: BonusStageVerdict | null,
-  ): AgentDecision | null {
-    const decision = evaluateBidaskFlip(frame.buildBidaskFlipFacts(pos, bonusStage));
-    if (!decision.flip || decision.range === null) return null;
-    return {
-      action: "REBALANCE",
-      poolAddress: frame.poolAddress,
-      positionId: pos.positionId,
-      confidence: 0.9,
-      reasoning: decision.reason,
-      rebalanceParams: {
-        newLowerBinId: decision.range.newLowerBinId,
-        newUpperBinId: decision.range.newUpperBinId,
-        slippageBps: numberOrDefault(rt.config.maxSwapSlippageBps, 50),
-        allowOutsideActiveBin: true,
-        strategySpec: "bidask",
-      },
-    } as const;
-  }
-  /**
-   * Bid-ask flip-up: an OOR-below bid-ask position holding the base token
-   * is re-listed as a bid-ask ask ladder ABOVE market (a REBALANCE with
-   * allowOutsideActiveBin). Runs after every EXIT gate and is suppressed
-   * while the bonus stage owns the token-side hold.
-   */
-  function maybeBidaskFlip(
-    pos: PositionRecord,
-    bonusStage: BonusStageVerdict | null,
-  ): Effect.Effect<AgentDecision | null, never> {
-    if (rt.config.bidaskFlipEnabled !== true) return Effect.succeed(null);
-    return Effect.succeed(frame.bidaskFlipDecision(pos, bonusStage));
-  }
   function maybeRunnerRepositionOrFlip(
     pos: PositionRecord,
     isRunnerPosition: boolean,
-    bonusStage: BonusStageVerdict | null,
   ): Effect.Effect<AgentDecision | null, never> {
-    return Effect.gen(function* () {
-      const runnerReposition = yield* frame.maybeRunnerRepositionUnlessStale(pos, isRunnerPosition);
-      if (runnerReposition) return runnerReposition;
-      return yield* frame.maybeBidaskFlip(pos, bonusStage);
-    });
+    return frame.maybeRunnerRepositionUnlessStale(pos, isRunnerPosition);
   }
   function maybePhase2GenericRebalance(
     pos: PositionRecord,
@@ -1420,11 +1333,7 @@ export function createRebalanceEvaluationHelpers(
       // Runner chase-up / relist-above then bid-ask flip-up (flag-gated):
       // reposition lanes run AFTER every exit gate above and are blocked
       // while the mark is stale (capacity-style re-qualifies on recovery).
-      const reposition = yield* frame.maybeRunnerRepositionOrFlip(
-        pos,
-        isRunnerPosition,
-        bonusStage,
-      );
+      const reposition = yield* frame.maybeRunnerRepositionOrFlip(pos, isRunnerPosition);
       if (reposition) return reposition;
       // Redistribution (in-range) before range-moving rebalance:
       // while price is still inside the range, fixing the distribution
@@ -1504,9 +1413,6 @@ export function createRebalanceEvaluationHelpers(
     maybeRedistributePosition,
     maybeRunnerReposition,
     maybeRunnerRepositionUnlessStale,
-    buildBidaskFlipFacts,
-    bidaskFlipDecision,
-    maybeBidaskFlip,
     maybeRunnerRepositionOrFlip,
     maybePhase2GenericRebalance,
     decidePhase2Position,
