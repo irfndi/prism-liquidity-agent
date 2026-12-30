@@ -1,0 +1,214 @@
+// Read-only SQLite ledger read for `prism audit-pnl` / `prism audit-ledger`
+// ("ledger-audit" family).
+//
+// Opens the Prism ledger database with bsqlite (reader only) and emits the
+// closed positions with every leg the PnL audit needs: position columns, the
+// first EXIT/ENTER event metadata via json_extract, and the per-position
+// CLAIM group sums. Every numeric cell is projected as text with
+// printf('%.17g', ...) so the transport document round-trips IEEE-754 doubles
+// exactly through JS Number and never depends on float formatting.
+//
+// The TypeScript implementation in `engine/pnl-audit.ts` stays the fallback on
+// any kernel outage, bsqlite error or malformed document, and the parity
+// oracle is `scripts/blood/oracle-ledger-audit.ts` (same SQL over bun:sqlite).
+// No writes, no schema change.
+namespace ledger_audit
+
+@derive(std.Json)
+pub struct AuditRow {
+    pub position_id: str,
+    pub closed_at: Option<str>,
+    pub position_pubkey: Option<str>,
+    pub deposited_usd: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub entry_overhead_usd: Option<str>,
+    pub realized_pnl_sol: Option<str>,
+    pub entry_sol_price_usd: Option<str>,
+    pub cumulative_fees_claimed_usd: Option<str>,
+    pub cumulative_rewards_claimed_usd: Option<str>,
+    pub cumulative_fees_claimed_sol: Option<str>,
+    pub cumulative_rewards_claimed_sol: Option<str>,
+    pub withdrawn_usd: Option<str>,
+    pub gross_withdrawn_usd: Option<str>,
+    pub modeled_costs_usd: Option<str>,
+    pub exit_sol_price_usd: Option<str>,
+    pub actualized_to_usd: Option<str>,
+    pub actualized_to_sol: Option<str>,
+    pub entry_fill_verified: Option<str>,
+    pub exit_kind: Option<str>,
+    pub enter_kind: Option<str>,
+    pub empty_reap: Option<str>,
+    pub repaired_flag: Option<str>,
+    pub sweep_fee_usd: Option<str>,
+    pub sweep_fees_sol: Option<str>,
+    pub sweep_fees_sol_missing: Option<str>,
+    pub swept_reward_usd: Option<str>,
+    pub sweep_reward_sol: Option<str>,
+    pub sweep_reward_sol_missing: Option<str>,
+}
+
+@derive(std.Json)
+pub struct AuditDoc {
+    pub rows: Vec<AuditRow>,
+}
+
+const ROWS_SQL: str = "SELECT
+  p.position_id,
+  CASE WHEN p.closed_at IS NULL THEN NULL ELSE printf('%.17g', p.closed_at) END AS closed_at,
+  p.position_pubkey,
+  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%.17g', p.deposited_usd) END AS deposited_usd,
+  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
+  CASE WHEN p.entry_overhead_usd IS NULL THEN NULL ELSE printf('%.17g', p.entry_overhead_usd) END AS entry_overhead_usd,
+  CASE WHEN p.realized_pnl_sol IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_sol) END AS realized_pnl_sol,
+  CASE WHEN p.entry_sol_price_usd IS NULL THEN NULL ELSE printf('%.17g', p.entry_sol_price_usd) END AS entry_sol_price_usd,
+  CASE WHEN p.cumulative_fees_claimed_usd IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_fees_claimed_usd) END AS cumulative_fees_claimed_usd,
+  CASE WHEN p.cumulative_rewards_claimed_usd IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_rewards_claimed_usd) END AS cumulative_rewards_claimed_usd,
+  CASE WHEN p.cumulative_fees_claimed_sol IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_fees_claimed_sol) END AS cumulative_fees_claimed_sol,
+  CASE WHEN p.cumulative_rewards_claimed_sol IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_rewards_claimed_sol) END AS cumulative_rewards_claimed_sol,
+  (SELECT CASE WHEN e.value_usd IS NULL THEN NULL ELSE printf('%.17g', e.value_usd) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS withdrawn_usd,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.grossWithdrawnUsd') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.grossWithdrawnUsd')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS gross_withdrawn_usd,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.modeledCostsUsd') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.modeledCostsUsd')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS modeled_costs_usd,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.exitSolPriceUsd') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.exitSolPriceUsd')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS exit_sol_price_usd,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.settlementActualized.to') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.settlementActualized.to')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS actualized_to_usd,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.settlementActualized.toSol') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.settlementActualized.toSol')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS actualized_to_sol,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.fillVerified') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.fillVerified')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+    ORDER BY e.created_at LIMIT 1) AS entry_fill_verified,
+  (SELECT json_extract(e.metadata, '$.kind')
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS exit_kind,
+  (SELECT json_extract(e.metadata, '$.kind')
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+    ORDER BY e.created_at LIMIT 1) AS enter_kind,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.emptyReap') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.emptyReap')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS empty_reap,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.chainLedgerRepaired') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.chainLedgerRepaired')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS repaired_flag,
+  (SELECT printf('%.17g', COALESCE(SUM(e.fees_usd), 0))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fee_usd,
+  (SELECT printf('%.17g', COALESCE(SUM(e.fees_sol), 0))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS sweep_fees_sol,
+  (SELECT printf('%.17g', COUNT(*))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep'
+      AND e.fees_sol IS NULL) AS sweep_fees_sol_missing,
+  (SELECT printf('%.17g', COALESCE(SUM(e.value_usd), 0))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward') AS swept_reward_usd,
+  (SELECT printf('%.17g', COALESCE(SUM(e.value_sol), 0))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward') AS sweep_reward_sol,
+  (SELECT printf('%.17g', COUNT(*))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep_reward'
+      AND e.value_sol IS NULL) AS sweep_reward_sol_missing
+FROM positions p
+WHERE p.closed_at IS NOT NULL
+ORDER BY p.rowid ASC"
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let rs = db.query(ROWS_SQL) ?? { return .None }
+    let rows: Vec<AuditRow> = Vec.new()
+    for i in 0..rs.rows.len() {
+        let row = rs.rows.get_view(i) ?? { continue }
+        let v0 = row.vals.get_view(0) ?? { continue }
+        let v1 = row.vals.get_view(1) ?? { continue }
+        let v2 = row.vals.get_view(2) ?? { continue }
+        let v3 = row.vals.get_view(3) ?? { continue }
+        let v4 = row.vals.get_view(4) ?? { continue }
+        let v5 = row.vals.get_view(5) ?? { continue }
+        let v6 = row.vals.get_view(6) ?? { continue }
+        let v7 = row.vals.get_view(7) ?? { continue }
+        let v8 = row.vals.get_view(8) ?? { continue }
+        let v9 = row.vals.get_view(9) ?? { continue }
+        let v10 = row.vals.get_view(10) ?? { continue }
+        let v11 = row.vals.get_view(11) ?? { continue }
+        let v12 = row.vals.get_view(12) ?? { continue }
+        let v13 = row.vals.get_view(13) ?? { continue }
+        let v14 = row.vals.get_view(14) ?? { continue }
+        let v15 = row.vals.get_view(15) ?? { continue }
+        let v16 = row.vals.get_view(16) ?? { continue }
+        let v17 = row.vals.get_view(17) ?? { continue }
+        let v18 = row.vals.get_view(18) ?? { continue }
+        let v19 = row.vals.get_view(19) ?? { continue }
+        let v20 = row.vals.get_view(20) ?? { continue }
+        let v21 = row.vals.get_view(21) ?? { continue }
+        let v22 = row.vals.get_view(22) ?? { continue }
+        let v23 = row.vals.get_view(23) ?? { continue }
+        let v24 = row.vals.get_view(24) ?? { continue }
+        let v25 = row.vals.get_view(25) ?? { continue }
+        let v26 = row.vals.get_view(26) ?? { continue }
+        let v27 = row.vals.get_view(27) ?? { continue }
+        let v28 = row.vals.get_view(28) ?? { continue }
+        rows.push(AuditRow {
+            position_id: v0.as_str() ?? "",
+            closed_at: v1.as_str(),
+            position_pubkey: v2.as_str(),
+            deposited_usd: v3.as_str(),
+            realized_pnl_usd: v4.as_str(),
+            entry_overhead_usd: v5.as_str(),
+            realized_pnl_sol: v6.as_str(),
+            entry_sol_price_usd: v7.as_str(),
+            cumulative_fees_claimed_usd: v8.as_str(),
+            cumulative_rewards_claimed_usd: v9.as_str(),
+            cumulative_fees_claimed_sol: v10.as_str(),
+            cumulative_rewards_claimed_sol: v11.as_str(),
+            withdrawn_usd: v12.as_str(),
+            gross_withdrawn_usd: v13.as_str(),
+            modeled_costs_usd: v14.as_str(),
+            exit_sol_price_usd: v15.as_str(),
+            actualized_to_usd: v16.as_str(),
+            actualized_to_sol: v17.as_str(),
+            entry_fill_verified: v18.as_str(),
+            exit_kind: v19.as_str(),
+            enter_kind: v20.as_str(),
+            empty_reap: v21.as_str(),
+            repaired_flag: v22.as_str(),
+            sweep_fee_usd: v23.as_str(),
+            sweep_fees_sol: v24.as_str(),
+            sweep_fees_sol_missing: v25.as_str(),
+            swept_reward_usd: v26.as_str(),
+            sweep_reward_sol: v27.as_str(),
+            sweep_reward_sol_missing: v28.as_str(),
+        })
+    }
+
+    let doc = AuditDoc { rows: rows }
+    .Some(std.json.encode(doc))
+}

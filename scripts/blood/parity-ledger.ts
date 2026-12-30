@@ -16,6 +16,12 @@ import {
   readLedgerParity,
   type LedgerParityDoc,
 } from "./oracle-ledger-parity.js";
+import {
+  canonicalLedgerAuditDocument,
+  ledgerAuditDocSchema,
+  readLedgerAuditDoc,
+  type LedgerAuditDoc,
+} from "./oracle-ledger-audit.js";
 
 export const LEDGER_FIXTURE_REL = "bench/fixtures/ledger-parity-fixture.sqlite";
 
@@ -48,4 +54,46 @@ export function ledgerParityPixtureDiffs(bin: string, dbPath: string): Diff[] {
   const docText = readFileSync(out, "utf8");
   const want = readLedgerParity(dbPath);
   return ledgerParityDiffs(docText, want);
+}
+
+/** Compare a Blood ledger-audit document against the TS oracle document. */
+export function ledgerAuditDiffs(docText: string, want: LedgerAuditDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = ledgerAuditDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the ledger-audit schema: ${parsed.error.message}`];
+  }
+  const got: LedgerAuditDoc = parsed.data;
+  const diffs: Diff[] = [];
+  if (got.rows.length !== want.rows.length) {
+    diffs.push(`row count: blood ${got.rows.length} ts ${want.rows.length}`);
+  }
+  const shared = Math.min(got.rows.length, want.rows.length);
+  for (let i = 0; i < shared; i += 1) {
+    const gotRow = got.rows[i];
+    const wantRow = want.rows[i];
+    if (gotRow === undefined || wantRow === undefined) continue;
+    const gotText = canonicalLedgerAuditDocument({ rows: [gotRow] });
+    const wantText = canonicalLedgerAuditDocument({ rows: [wantRow] });
+    if (gotText !== wantText) diffs.push(`row ${i}: blood ${gotText} ts ${wantText}`);
+  }
+  return diffs;
+}
+
+/** Run the Blood ledger-audit subcommand over a database and diff it against the TS oracle. */
+export function ledgerAuditParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-ledger-audit-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["ledger-audit", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return ledgerAuditDiffs(docText, readLedgerAuditDoc(dbPath));
 }

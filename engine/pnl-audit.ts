@@ -29,6 +29,11 @@
  */
 import type { Database } from "bun:sqlite";
 import {
+  readLedgerAuditRowsKernel,
+  type LedgerAuditDbRow,
+  type LedgerAuditKernelDeps,
+} from "./blood-ledger-audit-kernel.js";
+import {
   classifyLedgerRow,
   summarizeQuarantine,
   type LedgerQuarantineSummary,
@@ -676,6 +681,25 @@ function queryClosedPositions(
 /** Read every closed position with the legs the audit needs (EXIT event joined). */
 export function readClosedPositions(db: Database): AuditRow[] {
   return queryClosedPositions(db, "p.closed_at IS NOT NULL", []);
+}
+
+/**
+ * Read every closed position for the audit: the Blood `ledger-audit` query
+ * (read-only `bsqlite`, `native/blood/ledger_audit.blood`) is primary; any
+ * kernel outage, bsqlite error or malformed document falls back to the
+ * TypeScript query above (logged at debug by the kernel client), which is also
+ * the parity oracle. The Blood SQL projects every column unconditionally, so a
+ * pre-migration database that its query refuses lands on the TS schema-aware
+ * read.
+ */
+export function readClosedPositionsPrimary(
+  db: Database,
+  dbPath: string,
+  deps: LedgerAuditKernelDeps = {},
+): AuditRow[] {
+  const kernelRows: readonly LedgerAuditDbRow[] | null = readLedgerAuditRowsKernel(dbPath, deps);
+  if (kernelRows !== null) return kernelRows.map(rowToAuditRow);
+  return readClosedPositions(db);
 }
 
 /**

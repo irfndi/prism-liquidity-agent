@@ -6,7 +6,7 @@ import {
   applyRentBackfill,
   auditRows,
   overheadNullRate,
-  readClosedPositions,
+  readClosedPositionsPrimary,
   type PnlAudit,
 } from "../engine/pnl-audit.js";
 import {
@@ -209,7 +209,7 @@ export function registerPnlAuditCommand(program: Command): void {
         const db = new Database(args.dbPath, { readonly: !writable });
         try {
           const overheadRepair = await maybeRepairOverhead(args, db);
-          const rows = readClosedPositions(db);
+          const rows = readClosedPositionsPrimary(db, args.dbPath);
           const audit = auditRows(rows);
           const applied = args.apply ? applyRentBackfill(db, audit.rentBackfill) : 0;
           const rate = overheadNullRate(rows, { sinceMs: Date.now() - SEVEN_DAYS_MS });
