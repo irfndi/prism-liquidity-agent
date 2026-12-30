@@ -10,7 +10,9 @@ callers stay in place), the `analytics` family retains its TypeScript oracle twi
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
 `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
 `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`,
-`launch-exit`, `decide-guards`, `scoring` and `range-stats`
+`launch-exit`, `decide-guards`, `scoring`, `range-stats` and `config-layers`
+(the config-loader TOML + `.env` document normalization, with the TS loader as
+its fallback and parity oracle)
 are Blood primary.
 Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
@@ -40,7 +42,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 51 kernel families (all 51 Blood primary), 14 frame families, 65 subcommands (+ `serve`), 368 named Blood tests, 18,631 fixture rows. The 51st family is the opt-in `config-layers` config-loader parity prototype (see `scripts/blood/oracle-config-layers.ts`); it is a layer-normalization prototype with no runtime caller, not a ported engine kernel. The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
+**Current measured totals:** 51 kernel families (all 51 Blood primary), 14 frame families, 65 subcommands (+ `serve`), 368 named Blood tests, 18,632 fixture rows. The 51st family is `config-layers`, the primary path for the config loader's TOML + `.env` document normalization (`engine/blood-config-layers-kernel.ts` → `engine/config-document.ts`; synchronous via the frame runner, since config loading runs before the Effect layers); the TS loader stays as the fallback on outage and the parity oracle (`scripts/blood/oracle-config-layers.ts`). The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
 
 **Blood-primary kernel families (51, no TypeScript twin except `analytics`, `scoring` and `range-stats` which keep their TS oracle twins as fail-safe fallbacks):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -51,14 +53,57 @@ integer kernels go TS → Lean → Blood only.
 through the persistent worker regardless of the opt-in flags; `scoring` and `range-stats`
 (like `analytics`) keep retained TypeScript oracles and fall back to them when the kernel
 is unavailable or an input is off the integer grid, while every other family has no TS
-fallback. `bun run blood:probe` covers all 50 runtime kernel families (`config-layers` is the offline config-loader prototype), with one representative
+fallback. `bun run blood:probe` covers all 50 async-worker runtime kernel families (`config-layers` is the synchronous config-loader document normalization, verified by `verify:blood` and `bench/config-document.test.ts`), with one representative
 fixture per family dispatched through its production wiring path (including the batch-17
 shared-entry additions and the batch-18 through batch-27 families, which are primary
 through the shared primary path).
 
+### `config-layers` — config-loader document normalization (TS fallback + oracle)
+
+`engine/config-toml.ts` (`parseConfigTomlText`, `parseDotEnvText`) and the file-layer
+loader in `cli/lib/config-layers.ts` call the Blood `config-layers` kernel as the
+primary path for the TOML + `.env` parse and normalization that happens before the
+TypeScript zod/AppConfig validation. The kernel is invoked synchronously through the
+shared frame runner because the config loader runs at process boot, before the async
+worker: `engine/blood-config-layers-kernel.ts` resolves the binary via
+`bloodBinaryPath` (`PRISM_BLOOD_BIN` → bundled lib → PATH → `native/blood/.out`),
+runs one document (or a batch), and zod-validates the result. Any outage — missing
+binary, timeout, malformed output, count/name mismatch — falls back to the TS loader
+implementation, which is also the parity oracle (`scripts/blood/oracle-config-layers.ts`
+imports `engine/config-document.ts` `normalizeConfigLayersDocumentTs`, built on the real
+`engine/config-toml.ts` functions). `bench/config-document.test.ts` asserts that the TS
+fallback and the Blood primary path emit byte-identical documents for every fixture.
+
+Typed AppConfig validation, defaults, derived Tier 1 policy, the prism.toml / preset /
+DB precedence layers and the full runtime redaction path stay TS.
+
+Adapters that make the Blood output match the TS loader document byte-for-byte:
+
+- **dotenv `#`-in-value** — Blood's `config.dotenv` keeps `#` inside unquoted values
+  (`URL=https://host/path#frag`, `HASH=#only`) while Bun's `util.parseEnv` treats `#`
+  as a comment start; the kernel strips unquoted `#` comments before parsing.
+- **dotenv escapes** — `config.dotenv` unescapes `\t`, `\"` and `\\` in double-quoted
+  values, while Bun `util.parseEnv` unescapes only `\n`/`\r` and keeps the rest
+  literal; the kernel doubles the other escaped pairs before parsing.
+- **f64 formatting** — Blood prints integral floats and positive exponents differently
+  from JS (`100.0` vs `100`, `1e21` vs `1e21`); `js_float_string` matches JS
+  `String(number)` on all normal values.
+- **parse-error wording** — the kernel emits a boolean `toml_parse_error` flag; the TS
+  parser keeps the detailed error message and the loader takes the TS wording on parse
+  failure.
+
+Known divergences kept outside the gate fixture (documented, not hidden):
+
+- **`-0.0`** formats as `-0` in Blood vs `0` in JS.
+- **TOML integers above the JS safe-integer range** (e.g. `9007199254740993`): Blood
+  parses the exact `i64`, while Bun's TOML rejects the file with `toml_parse_error`.
+  Blood is more permissive than the TS parser on that edge.
+
 **Fixture-covered but unwired kernel families (0).** Every runtime kernel family has a
-production call site (`config-layers` is the offline config-loader parity prototype with no runtime caller); `scoring` and `range-stats` were wired on 2026-12-30 (see their
-wiring notes below) with their TS twins retained as parity oracles and fail-safe fallback.
+production call site; `config-layers` was wired on 2026-12-30 as the primary config
+document normalization with its TS fallback/parity oracle, and `scoring` and
+`range-stats` were wired on 2026-12-30 (see their wiring notes below) with their TS
+twins retained as parity oracles and fail-safe fallback.
 
 **Unwired subkernels inside primary families.** These fixture-covered kernels or
 output columns are not consumed by any production call site.

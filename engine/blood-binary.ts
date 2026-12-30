@@ -35,7 +35,11 @@ export function bloodFrameText(
     const input = join(dir, "input.json");
     const output = join(dir, "frame.txt");
     writeFileSync(input, payloadJson);
-    execFileSync(binary, [subcommand, input, output], { timeout: 5_000, stdio: "pipe" });
+    execFileSync(binary, [subcommand, input, output], {
+      timeout: 5_000,
+      stdio: "pipe",
+      input: "",
+    });
     const frame = readFileSync(output, "utf8");
     return frame.length > 0 ? frame : null;
   } catch {

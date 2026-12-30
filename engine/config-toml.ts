@@ -13,6 +13,7 @@ import {
 } from "./config/fields.js";
 import type { JsonValue } from "./types.js";
 import { createLogger } from "./logger.js";
+import { runConfigLayersKernelCases } from "./blood-config-layers-kernel.js";
 const log = createLogger("config-toml");
 
 /**
@@ -209,14 +210,38 @@ export function flattenLegacyConfigYaml(value: unknown): ConfigTomlLayer {
   return { values, warnings, parseError: null };
 }
 
-/** Parse TOML text (Bun.TOML) and flatten; parse failure = parseError + warning. */
-export function parseConfigTomlText(text: string): ConfigTomlLayer {
+/**
+ * TS oracle/fallback for `parseConfigTomlText` (Bun.TOML) and flatten;
+ * parse failure = parseError + warning. Also the parity oracle twin for the
+ * Blood `config-layers` kernel — never calls Blood.
+ */
+export function parseConfigTomlTextTs(text: string): ConfigTomlLayer {
   try {
     return flattenConfigToml(Bun.TOML.parse(text));
   } catch (err) {
     const message = `config.toml parse failed: ${err instanceof Error ? err.message : String(err)}`;
     return { values: new Map(), warnings: [message], parseError: message };
   }
+}
+
+/**
+ * Parse TOML text and flatten. Blood-primary through the `config-layers`
+ * kernel; falls back to the TS parser when the kernel binary is unavailable
+ * or fails. Parse-failure wording keeps the TS diagnostic (the kernel emits a
+ * boolean parse-error flag), so existing warning text is byte-identical.
+ */
+export function parseConfigTomlText(text: string): ConfigTomlLayer {
+  const docs = runConfigLayersKernelCases([
+    { name: "config.toml", configToml: text, dotenv: null, env: [] },
+  ]);
+  const doc = docs?.[0];
+  if (doc !== undefined && !doc.toml_parse_error) {
+    const values = new Map(Object.entries(doc.toml));
+    const admissionWarnings = new Set(admitConfigTomlValues(values).warnings);
+    const warnings = doc.warnings.filter((warning) => !admissionWarnings.has(warning));
+    return { values, warnings, parseError: null };
+  }
+  return parseConfigTomlTextTs(text);
 }
 
 /** Parse legacy YAML text (Bun.YAML) and flatten; migration inventory only. */
@@ -528,7 +553,7 @@ function parseDotEnvLine(line: string, out: Map<string, string>): void {
  * as the literal text and numeric validation would fall back to `0.65`. The
  * simple line parser is only the runtime-shortfall fallback.
  */
-export function parseDotEnvText(text: string): Map<string, string> {
+export function parseDotEnvTextTs(text: string): Map<string, string> {
   const out = new Map<string, string>();
   try {
     // SAFETY: parseEnv is the runtime's .env parser; a missing implementation
@@ -548,6 +573,21 @@ export function parseDotEnvText(text: string): Map<string, string> {
   }
   for (const line of text.split("\n")) parseDotEnvLine(line, out);
   return out;
+}
+
+/**
+ * `.env` parser for the runtime loader and source attribution. Blood-primary
+ * through the `config-layers` kernel (whose dotenv adapter preserves the
+ * runtime parser's `#`-in-value and escape semantics); falls back to the TS
+ * runtime parser when the kernel is unavailable.
+ */
+export function parseDotEnvText(text: string): Map<string, string> {
+  const docs = runConfigLayersKernelCases([
+    { name: ".env", configToml: null, dotenv: text, env: [] },
+  ]);
+  const doc = docs?.[0];
+  if (doc !== undefined) return new Map(Object.entries(doc.dotenv));
+  return parseDotEnvTextTs(text);
 }
 
 const PATH_API_KEY_RE = /(api[-_]?key\s*\/)[^/?#\s"'<>]+/gi;
