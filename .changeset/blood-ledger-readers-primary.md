@@ -1,0 +1,5 @@
+---
+"prism-liquidity-agent": minor
+---
+
+Make the remaining read-only SQLite ledger readers Blood primary through four read-only `bsqlite` subcommands: `jupiter-v2-evidence` (the `prism jupiter-v2 report` shadow-evidence metadata read), `calibration-holdout-ledger` (the calibration holdout closed-position, verdict and signal-snapshot reads), `promotion-readiness-ledger` (the graduation readiness schema probes and closed-position metadata, with the `ledger-audit` kernel supplying the audit rows) and `tax-export-ledger` (the `prism export --tax` positions, events, fee-claim and settlement-job reads, with `PRAGMA table_info` schema awareness). Numeric cells travel as lossless `printf('%!.17g', ...)` text, every read path stays read-only and leaves the ledger untouched, and the TypeScript readers stay as the fallback on kernel outage or malformed output and as the parity oracles. The readiness integrity probe stays in TypeScript because bsqlite has no `PRAGMA quick_check` and its `integrity_check` admission walker refuses some Prism ledger schema features. Adds parity/fallback regression suites and updates the Blood registry and counts (74 subcommands).

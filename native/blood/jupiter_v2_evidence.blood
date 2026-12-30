@@ -1,0 +1,39 @@
+// Read-only SQLite ledger read for the Jupiter Swap V2 shadow evidence report
+// ("jupiter-v2-evidence" family).
+//
+// Opens the Prism ledger database reader-only with bsqlite and reads the raw
+// shadow-evidence JSON string stored under one metadata key. The value is
+// projected as CAST(value AS TEXT) so a non-text cell still travels as text.
+// A missing database, missing `metadata` table or unreadable key fails the
+// query, returns no document and lets the TypeScript read in
+// `engine/jupiter-v2-report.ts` stay the fallback and parity oracle
+// (`scripts/blood/oracle-jupiter-v2-evidence.ts`). No writes, no schema change.
+namespace jupiter_v2_evidence
+
+@derive(std.Json)
+pub struct EvidenceDoc {
+    pub value: Option<str>,
+}
+
+const EVIDENCE_SQL: str = "SELECT CAST(value AS TEXT) AS value FROM metadata WHERE key = ?"
+
+pub fn run_path(path: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(key)]
+    let rs = db.query_params(EVIDENCE_SQL, params.view_of()) ?? { return .None }
+    let value: Option<str> = if rs.rows.len() > 0 {
+        match rs.rows.get_view(0) {
+            .Some(row) => match row.vals.get_view(0) {
+                .Some(cell) => cell.as_str(),
+                .None => .None,
+            },
+            .None => .None,
+        }
+    } else {
+        .None
+    }
+    let doc = EvidenceDoc { value: value }
+    .Some(std.json.encode(doc))
+}

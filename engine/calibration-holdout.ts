@@ -25,6 +25,10 @@
 
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import {
+  readCalibrationHoldoutLedgerKernel,
+  type CalibrationHoldoutLedgerKernelDeps,
+} from "./blood-calibration-holdout-ledger-kernel.js";
 import type { JsonValue } from "./types.js";
 
 export const HOLDOUT_QUESTIONS = [
@@ -898,7 +902,7 @@ function emptySource(
 }
 
 interface PositionDbRow {
-  readonly position_id: string;
+  readonly position_id: string | null;
   readonly opened_at: number | null;
   readonly closed_at: number | null;
   readonly realized_pnl_usd: number | null;
@@ -908,27 +912,27 @@ interface PositionDbRow {
 }
 
 interface VerdictDbRow {
-  readonly id: number;
-  readonly timestamp: number;
+  readonly id: number | null;
+  readonly timestamp: number | null;
   readonly position_id: string | null;
-  readonly provider: string;
-  readonly model: string;
-  readonly contract_version: string;
+  readonly provider: string | null;
+  readonly model: string | null;
+  readonly contract_version: string | null;
   readonly judgments_json: string | null;
   readonly stress_score: number | null;
 }
 
 interface SignalDbRow {
-  readonly id: number;
-  readonly timestamp: number;
+  readonly id: number | null;
+  readonly timestamp: number | null;
   readonly outcome_recorded_at: number | null;
   readonly outcome_pnl_usd: number | null;
-  readonly action: string;
-  readonly confidence: number;
-  readonly fee_il_ratio: number;
-  readonly volume_authenticity: number;
-  readonly bin_utilization: number;
-  readonly tvl_usd: number;
+  readonly action: string | null;
+  readonly confidence: number | null;
+  readonly fee_il_ratio: number | null;
+  readonly volume_authenticity: number | null;
+  readonly bin_utilization: number | null;
+  readonly tvl_usd: number | null;
   readonly fee_il_known: number | null;
   readonly volume_auth_known: number | null;
   readonly bin_util_known: number | null;
@@ -939,18 +943,7 @@ function toFiniteOrNull(value: number | null | undefined): number | null {
   return value !== null && value !== undefined && Number.isFinite(value) ? Number(value) : null;
 }
 
-function readClosedPositions(db: Database): readonly HoldoutPositionRow[] {
-  // SAFETY: the SELECT projects exactly the PositionDbRow columns.
-  const rows = db
-    .query(
-      `SELECT position_id, timestamp AS opened_at,
-              COALESCE(closed_at, paper_exited_at) AS closed_at,
-              realized_pnl_usd, deposited_usd, position_mode, position_pubkey
-       FROM positions
-       WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
-       ORDER BY COALESCE(closed_at, paper_exited_at) ASC, position_id ASC`,
-    )
-    .all() as readonly PositionDbRow[];
+function mapClosedPositions(rows: readonly PositionDbRow[]): readonly HoldoutPositionRow[] {
   const out: HoldoutPositionRow[] = [];
   for (const row of rows) {
     const closedAt = toFiniteOrNull(row.closed_at);
@@ -969,17 +962,22 @@ function readClosedPositions(db: Database): readonly HoldoutPositionRow[] {
   return out;
 }
 
-function readVerdicts(db: Database): readonly HoldoutVerdictRow[] {
-  // SAFETY: the SELECT projects exactly the VerdictDbRow columns.
+function readClosedPositions(db: Database): readonly HoldoutPositionRow[] {
+  // SAFETY: the SELECT projects exactly the PositionDbRow columns.
   const rows = db
     .query(
-      `SELECT id, timestamp, position_id, provider, model, contract_version,
-              judgments_json, stress_score
-       FROM systemone_verdicts
-       WHERE failure IS NULL AND position_id IS NOT NULL
-       ORDER BY id ASC`,
+      `SELECT position_id, timestamp AS opened_at,
+              COALESCE(closed_at, paper_exited_at) AS closed_at,
+              realized_pnl_usd, deposited_usd, position_mode, position_pubkey
+       FROM positions
+       WHERE (closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)
+       ORDER BY COALESCE(closed_at, paper_exited_at) ASC, position_id ASC`,
     )
-    .all() as readonly VerdictDbRow[];
+    .all() as readonly PositionDbRow[];
+  return mapClosedPositions(rows);
+}
+
+function mapVerdicts(rows: readonly VerdictDbRow[]): readonly HoldoutVerdictRow[] {
   return rows.map((row) => ({
     id: Number(row.id),
     timestamp: Number(row.timestamp),
@@ -992,18 +990,21 @@ function readVerdicts(db: Database): readonly HoldoutVerdictRow[] {
   }));
 }
 
-function readSignalSnapshots(db: Database): readonly HoldoutSignalSnapshotRow[] {
-  // SAFETY: the SELECT projects exactly the SignalDbRow columns.
+function readVerdicts(db: Database): readonly HoldoutVerdictRow[] {
+  // SAFETY: the SELECT projects exactly the VerdictDbRow columns.
   const rows = db
     .query(
-      `SELECT id, timestamp, outcome_recorded_at, outcome_pnl_usd, action, confidence,
-              fee_il_ratio, volume_authenticity, bin_utilization, tvl_usd,
-              fee_il_known, volume_auth_known, bin_util_known, position_mode
-       FROM signal_snapshots
-       WHERE outcome_pnl_usd IS NOT NULL AND outcome_recorded_at IS NOT NULL
-       ORDER BY timestamp ASC, id ASC`,
+      `SELECT id, timestamp, position_id, provider, model, contract_version,
+              judgments_json, stress_score
+       FROM systemone_verdicts
+       WHERE failure IS NULL AND position_id IS NOT NULL
+       ORDER BY id ASC`,
     )
-    .all() as readonly SignalDbRow[];
+    .all() as readonly VerdictDbRow[];
+  return mapVerdicts(rows);
+}
+
+function mapSignalSnapshots(rows: readonly SignalDbRow[]): readonly HoldoutSignalSnapshotRow[] {
   const out: HoldoutSignalSnapshotRow[] = [];
   for (const row of rows) {
     const timestamp = toFiniteOrNull(row.timestamp);
@@ -1030,7 +1031,41 @@ function readSignalSnapshots(db: Database): readonly HoldoutSignalSnapshotRow[] 
   return out;
 }
 
-export function loadCalibrationHoldoutSource(dbPath: string): HoldoutSource {
+function readSignalSnapshots(db: Database): readonly HoldoutSignalSnapshotRow[] {
+  // SAFETY: the SELECT projects exactly the SignalDbRow columns.
+  const rows = db
+    .query(
+      `SELECT id, timestamp, outcome_recorded_at, outcome_pnl_usd, action, confidence,
+              fee_il_ratio, volume_authenticity, bin_utilization, tvl_usd,
+              fee_il_known, volume_auth_known, bin_util_known, position_mode
+       FROM signal_snapshots
+       WHERE outcome_pnl_usd IS NOT NULL AND outcome_recorded_at IS NOT NULL
+       ORDER BY timestamp ASC, id ASC`,
+    )
+    .all() as readonly SignalDbRow[];
+  return mapSignalSnapshots(rows);
+}
+
+export function loadCalibrationHoldoutSource(
+  dbPath: string,
+  deps: CalibrationHoldoutLedgerKernelDeps = {},
+): HoldoutSource {
+  const kernel = readCalibrationHoldoutLedgerKernel(dbPath, deps);
+  if (kernel !== null) {
+    const present = new Set(kernel.tables);
+    const missingTables = REQUIRED_HOLDOUT_TABLES.filter((table) => !present.has(table));
+    if (missingTables.length > 0) {
+      return emptySource(false, `missing tables: ${missingTables.join(", ")}`, missingTables);
+    }
+    return {
+      readable: true,
+      reason: null,
+      missingTables: [],
+      closedPositions: mapClosedPositions(kernel.positions),
+      verdicts: mapVerdicts(kernel.verdicts),
+      signalSnapshots: mapSignalSnapshots(kernel.signalSnapshots),
+    };
+  }
   if (!existsSync(dbPath)) return emptySource(false, "database not found", []);
   let db: Database;
   try {

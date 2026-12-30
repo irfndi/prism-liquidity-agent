@@ -51,6 +51,30 @@ import {
   type ReportLedgerDoc,
   type ReportSnapshotsDoc,
 } from "./oracle-report-ledger.js";
+import {
+  canonicalJupiterV2EvidenceDocument,
+  jupiterV2EvidenceDocSchema,
+  readJupiterV2EvidenceDoc,
+  type JupiterV2EvidenceDoc,
+} from "./oracle-jupiter-v2-evidence.js";
+import {
+  calibrationHoldoutLedgerDocSchema,
+  canonicalCalibrationHoldoutLedgerDocument,
+  readCalibrationHoldoutLedgerDoc,
+  type CalibrationHoldoutLedgerDoc,
+} from "./oracle-calibration-holdout-ledger.js";
+import {
+  canonicalPromotionReadinessLedgerDocument,
+  promotionReadinessLedgerDocSchema,
+  readPromotionReadinessLedgerDoc,
+  type PromotionReadinessLedgerDoc,
+} from "./oracle-promotion-readiness-ledger.js";
+import {
+  canonicalTaxExportLedgerDocument,
+  readTaxExportLedgerDoc,
+  taxExportLedgerDocSchema,
+  type TaxExportLedgerDoc,
+} from "./oracle-tax-export-ledger.js";
 
 export const LEDGER_FIXTURE_REL = "bench/fixtures/ledger-parity-fixture.sqlite";
 
@@ -185,6 +209,134 @@ export function auditReplayLedgerParityDiffs(bin: string, dbPath: string): Diff[
   });
   const docText = readFileSync(out, "utf8");
   return auditReplayLedgerDiffs(docText, readAuditReplayLedgerDoc(dbPath));
+}
+
+/** Compare a Blood jupiter-v2-evidence document against the TS oracle document. */
+export function jupiterV2EvidenceDiffs(docText: string, want: JupiterV2EvidenceDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = jupiterV2EvidenceDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the jupiter-v2-evidence schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalJupiterV2EvidenceDocument(parsed.data);
+  const wantText = canonicalJupiterV2EvidenceDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood jupiter-v2-evidence subcommand over a database and diff it against the TS oracle. */
+export function jupiterV2EvidenceParityDiffs(bin: string, dbPath: string, key: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-jupiter-v2-evidence-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["jupiter-v2-evidence", dbPath, out, key], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  const want = readJupiterV2EvidenceDoc(dbPath, key);
+  if (want === null) return [`ts oracle failed to read ${dbPath}`];
+  return jupiterV2EvidenceDiffs(docText, want);
+}
+
+/** Compare a Blood calibration-holdout-ledger document against the TS oracle document. */
+export function calibrationHoldoutLedgerDiffs(
+  docText: string,
+  want: CalibrationHoldoutLedgerDoc,
+): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = calibrationHoldoutLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the calibration-holdout-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalCalibrationHoldoutLedgerDocument(parsed.data);
+  const wantText = canonicalCalibrationHoldoutLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood calibration-holdout-ledger subcommand over a database and diff it against the TS oracle. */
+export function calibrationHoldoutLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-calibration-holdout-ledger-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["calibration-holdout-ledger", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return calibrationHoldoutLedgerDiffs(docText, readCalibrationHoldoutLedgerDoc(dbPath));
+}
+
+/** Compare a Blood promotion-readiness-ledger document against the TS oracle document. */
+export function promotionReadinessLedgerDiffs(
+  docText: string,
+  want: PromotionReadinessLedgerDoc,
+): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = promotionReadinessLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the promotion-readiness-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalPromotionReadinessLedgerDocument(parsed.data);
+  const wantText = canonicalPromotionReadinessLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood promotion-readiness-ledger subcommand over a database and diff it against the TS oracle. */
+export function promotionReadinessLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-promotion-readiness-ledger-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["promotion-readiness-ledger", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return promotionReadinessLedgerDiffs(docText, readPromotionReadinessLedgerDoc(dbPath));
+}
+
+/** Compare a Blood tax-export-ledger document against the TS oracle document. */
+export function taxExportLedgerDiffs(docText: string, want: TaxExportLedgerDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = taxExportLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the tax-export-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalTaxExportLedgerDocument(parsed.data);
+  const wantText = canonicalTaxExportLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood tax-export-ledger subcommand over a database and diff it against the TS oracle. */
+export function taxExportLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-tax-export-ledger-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["tax-export-ledger", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return taxExportLedgerDiffs(docText, readTaxExportLedgerDoc(dbPath));
 }
 
 /** Compare a Blood paper-drift-ledger document against the TS oracle document. */
