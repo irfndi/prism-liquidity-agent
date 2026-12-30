@@ -150,8 +150,8 @@ jobs:
         # from the same origin as the artifact, so it would accept a silently
         # re-uploaded release. The digest here is the reviewed one.
         env:
-          BLOOD_PIN: 0.0.27
-          BLOOD_SHA256: cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a
+          BLOOD_PIN: 0.0.28
+          BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
           BLOOD_INSTALL_SHA256: 29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251
         run: |
           set -euo pipefail
