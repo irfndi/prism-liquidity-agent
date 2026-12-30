@@ -17,6 +17,9 @@ id = "78d7fb5d3fab494dbc8f2940e524f22d"
 [vars]
 ENVIRONMENT = "test"
 API_BASE_URL = "https://prism-api.irfndi.workers.dev"
+# Keep shared test traffic out of the per-IP guard/cache unless a test overrides.
+EDGE_RATE_LIMIT_MAX = "100000"
+EDGE_CACHE_TTL_MS = "0"
 
 # E2EE relay Durable Object (same class name as the production binding).
 [[durable_objects.bindings]]

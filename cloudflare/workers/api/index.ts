@@ -9,6 +9,12 @@ import {
   rateLimitHit,
   type WaitUntilContext,
 } from "./lib/core";
+import {
+  DEFAULT_EDGE_RATE_LIMIT_MAX,
+  DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
+  FixedWindowRateLimiter,
+  positiveIntFromEnv,
+} from "./lib/edge-guard";
 import { registerAlertRoutes } from "./routes/alerts";
 import { registerAuthRoutes } from "./routes/auth";
 import { registerFeedbackRoutes } from "./routes/feedback";
@@ -27,6 +33,26 @@ export type { Env };
 export type { ApiHonoEnv } from "./env";
 
 const app = new Hono<ApiHonoEnv>();
+const edgeRateLimiter = new FixedWindowRateLimiter();
+
+// Cheap in-isolate per-IP fixed window: sheds bot/retry storms with a fast 429
+// before auth, body parsing, or any D1/KV access.
+app.use("*", async (c, next) => {
+  const limit = positiveIntFromEnv(c.env.EDGE_RATE_LIMIT_MAX, DEFAULT_EDGE_RATE_LIMIT_MAX);
+  const windowMs = positiveIntFromEnv(
+    c.env.EDGE_RATE_LIMIT_WINDOW_MS,
+    DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
+  );
+  const clientIp = c.req.header("CF-Connecting-IP") || "unknown";
+  const decision = edgeRateLimiter.hit(`edge:${clientIp}`, limit, windowMs);
+  c.header("X-RateLimit-Limit", String(decision.limit));
+  c.header("X-RateLimit-Remaining", String(decision.remaining));
+  if (!decision.allowed) {
+    c.header("Retry-After", String(decision.retryAfterSeconds));
+    return c.json({ error: "Rate limit exceeded. Try again later." }, 429);
+  }
+  await next();
+});
 
 // Retired billing/referral/custody routes (#896 Phase 0 / #892) are gone:
 // answer 404 regardless of auth instead of reviving a legacy surface.
