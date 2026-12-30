@@ -117,10 +117,22 @@ const probeRows = (cases) =>
       chunks,
     };
   });
+const txPriorityRows = (cases) =>
+  cases.map((c) => {
+    const cu = BigInt(c.cu_limit ?? 0);
+    const maxFee = BigInt(c.max_fee ?? 0);
+    const requested = BigInt(c.requested ?? 0);
+    const maxAllowed = cu > 0n ? (maxFee * 1000000n) / cu : 0n;
+    let micro = requested < maxAllowed ? requested : maxAllowed;
+    if (micro < 0n) micro = 0n;
+    const lamports = (cu * micro) / 1000000n;
+    return { name: c.name, micro_lamports: Number(micro), lamports: Number(lamports) };
+  });
 const rowsFor = (family, args) => {
   if (family === "shortfall") return shortfallRows(args.cases ?? []);
   if (family === "ops-market-guards") return opsRows(args);
   if (family === "probe") return probeRows(args.cases ?? []);
+  if (family === "tx-priority") return txPriorityRows(args.cases ?? []);
   throw new Error("unsupported fake blood family: " + family);
 };
 const reply = (line) => {

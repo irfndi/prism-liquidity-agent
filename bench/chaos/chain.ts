@@ -50,6 +50,11 @@ interface ChainBroadcast {
   readonly detail?: Readonly<Record<string, string>>;
 }
 
+interface ExitBroadcastDetail {
+  recentBlockhash: string;
+  [key: string]: string;
+}
+
 export interface ChainPendingFees {
   feeX: number;
   feeY: number;
@@ -82,6 +87,7 @@ interface ChainFaultLogEntry {
     | "presence-rpc-429"
     | "presence-rpc-timeout";
   readonly operation: "exit" | "getAllWalletPositions" | "getPositionAccountExists";
+  readonly blockhash?: string;
 }
 
 interface ChainFaultUsage {
@@ -242,7 +248,11 @@ export function createChaosAdapter(statePath: string): AdapterApi {
     const nextFailure = failures?.[used];
     if (nextFailure === undefined) return null;
     faultUsage().exitFailures += 1;
-    logFault({ kind: nextFailure, operation: "exit" });
+    logFault({
+      kind: nextFailure,
+      operation: "exit",
+      ...(nextFailure === "stale-blockhash" ? { blockhash: "stale-blockhash" } : undefined),
+    });
     persist();
     return nextFailure;
   };
@@ -383,17 +393,15 @@ export function createChaosAdapter(statePath: string): AdapterApi {
         state.positions = state.positions.filter(
           (position) => position.positionPubKey !== CHAOS_POSITION_PK,
         );
-        const detail: Record<string, string> = {};
+        const detail: ExitBroadcastDetail = {
+          recentBlockhash: `fresh-blockhash-${state.counters.exit}`,
+        };
         if (effectivePriorityFee !== null && spike !== undefined) {
           detail.priorityFeeMicroLamports = String(effectivePriorityFee);
           detail.priorityFeeSpikeMicroLamports = String(spike);
           detail.activeBinId = String(state.activeBinId ?? 5000);
         }
-        state.broadcasts.push({
-          kind: "exit",
-          signature,
-          ...(Object.keys(detail).length > 0 ? { detail } : undefined),
-        });
+        state.broadcasts.push({ kind: "exit", signature, detail });
         persist();
         return {
           txSignature: signature,
