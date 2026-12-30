@@ -26,6 +26,7 @@ import {
 import { runPositionCloseHooks } from "./close-hooks.js";
 import { createLogger } from "../logger.js";
 import { venueById } from "../venue.js";
+import { swapShortfallPctFromExitMetadata } from "../config/derived-samples.js";
 const log = createLogger("db/positions");
 
 const PrepFeeReceiptSchema = Schema.Struct({
@@ -82,6 +83,34 @@ function readPrepReceiptFees(metadata: string): number[] {
     if (feeUsd != null && Number.isFinite(feeUsd) && feeUsd > 0) fees.push(feeUsd);
   }
   return fees;
+}
+
+/** T1-12: confirmed exit swap-shortfall fractions over recent settled receipts. */
+function readExitSwapShortfallSamples(db: Database, limit: number) {
+  const exitRows = queryAll<{ metadata: string | null; deposited_usd: number | null }>(
+    db,
+    `SELECT e.metadata AS metadata, p.deposited_usd AS deposited_usd
+         FROM position_events e
+         LEFT JOIN positions p ON p.position_id = e.position_id
+        WHERE e.event = 'EXIT' AND e.metadata IS NOT NULL
+          AND (e.metadata LIKE '%SwapCostUsd%' OR e.metadata LIKE '%ShortfallBps%')
+        ORDER BY e.created_at DESC
+        LIMIT ?`,
+    limit,
+  );
+  const swapShortfallPctSamples: number[] = [];
+  let unpricedSwapShortfalls = 0;
+  for (const row of exitRows) {
+    if (row.metadata === null) continue;
+    const deposited = row.deposited_usd !== null ? Number(row.deposited_usd) : null;
+    const sample = swapShortfallPctFromExitMetadata(row.metadata, deposited);
+    if (sample === null) {
+      unpricedSwapShortfalls++;
+      continue;
+    }
+    swapShortfallPctSamples.push(sample);
+  }
+  return { swapShortfallPctSamples, unpricedSwapShortfalls };
 }
 
 type PositionStore = Pick<
@@ -723,11 +752,17 @@ export function createPositionStore(db: Database): PositionStore {
             prepTxFeesLamports.push(lamports);
           }
         }
+        const { swapShortfallPctSamples, unpricedSwapShortfalls } = readExitSwapShortfallSamples(
+          db,
+          limit,
+        );
         return {
           entryOverheadsLamports,
           prepTxFeesLamports,
           unpricedEntryOverheads,
           unpricedPrepFees,
+          swapShortfallPctSamples,
+          unpricedSwapShortfalls,
         };
       }),
 

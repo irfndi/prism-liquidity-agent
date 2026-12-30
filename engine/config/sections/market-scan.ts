@@ -38,6 +38,19 @@ function warnIfChurnWinCeilingInert(baseCap: number, winCap: number): void {
   );
 }
 
+function tierStopFlagsFor(
+  trailingStopExplicit: boolean,
+  maxLossPctExplicit: boolean,
+  maxLossPct: number,
+) {
+  if (trailingStopExplicit && maxLossPctExplicit) {
+    return { trailingStopPctExplicit: true, maxLossPct };
+  }
+  if (trailingStopExplicit) return { trailingStopPctExplicit: true };
+  if (maxLossPctExplicit) return { maxLossPct };
+  return {};
+}
+
 export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs: number) {
   const { validatedNumber, validatedBoolean, configKeyProvided, validatedEnum } = helpers;
   return Effect.gen(function* () {
@@ -829,6 +842,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const fields = {
       stopLossPct,
       trailingStopPct,
+      ...tierStopFlagsFor(trailingStopExplicit, maxLossPctExplicit, maxLossPct),
       trailingStopConfirmMs,
       trailingStopConfirmCycles,
       oorGracePeriodMs,

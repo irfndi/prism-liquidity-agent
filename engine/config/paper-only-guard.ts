@@ -23,7 +23,6 @@ interface PaperOnlyArmedSwitch {
 function booleanSwitch(
   key: string,
   field:
-    | "bidaskFlipEnabled"
     | "binCrowdingEnabled"
     | "bonusStageEnabled"
     | "dlmmProPaperEnabled"
@@ -39,7 +38,6 @@ function booleanSwitch(
     | "runnerRelistAboveEnabled"
     | "runnerSellLadderEnabled"
     | "solBidResearchEnabled"
-    | "supportRangeEnabled"
     | "systemOneEnabled"
     | "systemOneStressHalveEnabled"
     | "taExhaustionEnabled"
@@ -55,7 +53,6 @@ function booleanSwitch(
 
 /** Every paper-only Tier 2 key that is an activation switch (boolean). */
 const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
-  booleanSwitch("BIDASK_FLIP_ENABLED", "bidaskFlipEnabled"),
   booleanSwitch("BIN_CROWDING_ENABLED", "binCrowdingEnabled"),
   booleanSwitch("BONUS_STAGE_ENABLED", "bonusStageEnabled"),
   booleanSwitch("DLMM_PRO_PAPER_ENABLED", "dlmmProPaperEnabled"),
@@ -71,7 +68,6 @@ const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
   booleanSwitch("RUNNER_RELIST_ABOVE_ENABLED", "runnerRelistAboveEnabled"),
   booleanSwitch("RUNNER_SELL_LADDER_ENABLED", "runnerSellLadderEnabled"),
   booleanSwitch("SOL_BID_RESEARCH_ENABLED", "solBidResearchEnabled"),
-  booleanSwitch("SUPPORT_RANGE_ENABLED", "supportRangeEnabled"),
   booleanSwitch("SYSTEMONE_ENABLED", "systemOneEnabled"),
   booleanSwitch("SYSTEMONE_STRESS_HALVE_ENABLED", "systemOneStressHalveEnabled"),
   booleanSwitch("TA_EXHAUSTION_ENABLED", "taExhaustionEnabled"),

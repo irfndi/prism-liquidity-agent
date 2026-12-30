@@ -27,6 +27,7 @@ import { evaluateCompoundYieldGate, type CompoundYieldGate } from "../compound-y
 import { closeCostKnobsFromConfig } from "../close-costs.js";
 import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "../hold-policy.js";
 import { positionRangeChangedOrOpenedAt } from "./program-policy.js";
+import { deriveReceiptSwapCostPct, TIER1_SWAP_COST_BOUNDS } from "../config/derived-policy.js";
 import { createLogger } from "../logger.js";
 import * as Effect from "effect/Effect";
 import { failOpenPromise } from "../promise-seam.js";
@@ -51,6 +52,7 @@ interface SolCostSamples {
   readonly prepTxFeeLamports: readonly number[];
   readonly unpricedEntryOverheads: number;
   readonly unpricedPrepFees: number;
+  readonly swapShortfallPctSamples: readonly number[];
 }
 
 const EMPTY_SAMPLES: SolCostSamples = {
@@ -58,6 +60,7 @@ const EMPTY_SAMPLES: SolCostSamples = {
   prepTxFeeLamports: [],
   unpricedEntryOverheads: 0,
   unpricedPrepFees: 0,
+  swapShortfallPctSamples: [],
 };
 
 /**
@@ -111,6 +114,7 @@ function readSolCostSamples(rt: LiveProgramRuntime): Effect.Effect<SolCostSample
       prepTxFeeLamports: samples.prepTxFeesLamports,
       unpricedEntryOverheads: samples.unpricedEntryOverheads,
       unpricedPrepFees: samples.unpricedPrepFees,
+      swapShortfallPctSamples: samples.swapShortfallPctSamples ?? [],
     })),
     Effect.catch(() => Effect.succeed(EMPTY_SAMPLES)),
   );
@@ -188,7 +192,16 @@ export function refreshDerivedMoney(rt: LiveProgramRuntime): Effect.Effect<void,
       solMinEntry: reserves.minEntry,
       solGasReserve: reserves.gasReserve,
     };
-    rt.derivedMoneySnapshot = snapshot;
+    const tier1SwapCost =
+      rt.config.tier0Active === true
+        ? deriveReceiptSwapCostPct({
+            shortfallPctSamples: samples.swapShortfallPctSamples,
+            ...TIER1_SWAP_COST_BOUNDS.RUNNER_SWAP_COST_PCT,
+          })
+        : undefined;
+    const snapshotWithTier1: DerivedMoneySnapshot =
+      tier1SwapCost === undefined ? snapshot : { ...snapshot, tier1SwapCost };
+    rt.derivedMoneySnapshot = snapshotWithTier1;
     rt.solMinEntryLamports = BigInt(Math.max(0, Math.round(reserves.minEntry.value)));
     rt.solGasReserveLamports = BigInt(Math.max(0, Math.round(reserves.gasReserve.value)));
   }).pipe(Effect.catchCause(() => Effect.void));

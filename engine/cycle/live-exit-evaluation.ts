@@ -78,6 +78,8 @@ import {
   type MakerUnwindWiringVerdict,
 } from "./live-maker-unwind-wiring.js";
 import { evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
+import { deriveVolatilityScaledTrailingStopPct } from "../config/derived-policy.js";
+import { DEFAULT_VOLATILITY_EXIT_PRICE_BPS, priceBpsFromStddevBins } from "../volatility-units.js";
 import { isStaleRead } from "./pool-frame-helpers.js";
 import { createLiveTaProjection } from "./live-ta-projection.js";
 import { createLaunchExitHelpers } from "./live-exit-launch.js";
@@ -174,6 +176,25 @@ export function createExitEvaluationHelpers(
     maybeScaleInRunner,
   } = createLaunchExitHelpers(rt, frame);
   /**
+   * Effective trailing stop for this pool-cycle. Tier 0 profiles (T1-14) scale
+   * the envelope-derived trailing stop by measured pool volatility relative to
+   * `VOLATILITY_EXIT_PRICE_BPS`; unknown volatility keeps the static 2/3 ×
+   * `max_loss_pct` fallback and an explicit `TRAILING_STOP_PCT` always wins.
+   * Non-Tier-0 profiles keep the loaded value byte-for-byte.
+   */
+  function exitTrailingStopPct(): number {
+    if (rt.config.tier0Active !== true) return rt.config.trailingStopPct;
+    const volatilityPriceBps = priceBpsFromStddevBins(frame.volatilityStddev, frame.pool.binStep);
+    return deriveVolatilityScaledTrailingStopPct({
+      maxLossPct: rt.config.maxLossPct ?? null,
+      staticFallbackPct: rt.config.trailingStopPct,
+      explicitTrailingStopPct:
+        rt.config.trailingStopPctExplicit === true ? rt.config.trailingStopPct : null,
+      volatilityPriceBps,
+      referenceVolatilityBps: rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
+    }).value;
+  }
+  /**
    * Quantized exit policy for a position's lane (evolved lane volume-auth
    * threshold + the live exit config knobs). Built once per exit evaluation
    * and fed to the unified pure exit verdicts (#889 Slice 1).
@@ -184,7 +205,7 @@ export function createExitEvaluationHelpers(
       ilProtectionEnabled: rt.config.ilProtectionEnabled === true,
       volumeAuthThreshold: thresholdsFor(rt, pos).volumeAuthThreshold,
       entryVolumeAuthMin: rt.config.entryVolumeAuthMin,
-      trailingStopPct: rt.config.trailingStopPct,
+      trailingStopPct: exitTrailingStopPct(),
       trailingStopConfirmCycles: rt.config.trailingStopConfirmCycles,
       maxPositionLossPct: resolveEffectiveMaxPositionLossPct(rt.config, pos),
       closeCosts: closeCostKnobsFromConfig(rt.config),

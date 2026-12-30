@@ -18,6 +18,10 @@ import { normalizeBlizzApiUrl, resolveBlizzAssessPeriodDays } from "../../blizz-
 
 const logger = createLogger("ConfigService");
 
+function exitImpactFlagsFor(explicit: boolean) {
+  return explicit ? { exitImpactMaxPctExplicit: true } : {};
+}
+
 export function loadStrategySection(
   helpers: ConfigLoadHelpers,
   paperTrading: boolean,
@@ -308,6 +312,7 @@ export function loadStrategySection(
       false,
     );
     const exitImpactMaxPct = yield* validatedNumber("EXIT_IMPACT_MAX_PCT", 0, 0.05, 1);
+    const exitImpactMaxPctExplicit = yield* configKeyProvided("EXIT_IMPACT_MAX_PCT");
     const solMinEntryLamports = yield* validatedNumber(
       "SOL_MIN_ENTRY_LAMPORTS",
       0,
@@ -815,6 +820,7 @@ export function loadStrategySection(
       exitImpactEnabled,
       exitImpactNormalLaneEnabled,
       exitImpactMaxPct,
+      ...exitImpactFlagsFor(exitImpactMaxPctExplicit),
       solMinEntryLamports,
       solGasReserveLamports,
       solWrapBufferLamports,

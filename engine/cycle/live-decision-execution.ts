@@ -15,6 +15,9 @@ import {
 import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
 import { probeExitImpactQuote, resolveExitImpactProbe } from "../exit-impact.js";
+import { deriveExitImpactMaxPct } from "../config/derived-policy.js";
+import { feesMeasuredOf } from "../fee-known-replay.js";
+import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import { hotWindowDayKey } from "../hot-window.js";
 import { DecisionExecPool, resolveDecisionExecPool } from "../paper-ledger.js";
 import { solBidResearchActive } from "../sol-bid-research.js";
@@ -591,6 +594,32 @@ export function createDecisionExecutionHelpers(
       // submitted); impact above EXIT_IMPACT_MAX_PCT skips the entry
       // capacity-style (audited, no failure/backoff). Unavailable
       // quotes fail OPEN with a warn + reasoning audit note.
+      /**
+       * T1-13: for Tier 0 profiles with unset `EXIT_IMPACT_MAX_PCT`, derive the
+       * cap from the pool's measured expected remaining hold fee capture
+       * (bounded floor/ceiling). Unmeasured pool fees keep the static fallback.
+       */
+      function exitImpactMaxPctDerivation() {
+        const fallback = rt.config.exitImpactMaxPct ?? 0.05;
+        if (
+          rt.config.tier0Active !== true ||
+          rt.config.exitImpactMaxPctExplicit === true ||
+          !feesMeasuredOf(frame.metrics) ||
+          !Number.isFinite(frame.poolFeeAprPct)
+        ) {
+          return deriveExitImpactMaxPct({
+            expectedRemainingHoldFeeCapturePct: null,
+            staticFallbackPct: fallback,
+          });
+        }
+        const holdingDays = resolveExpectedProfitHoldingDays(rt.config);
+        const expectedCapturePct = (Math.max(0, frame.poolFeeAprPct) / 100) * (holdingDays / 365);
+        return deriveExitImpactMaxPct({
+          expectedRemainingHoldFeeCapturePct: expectedCapturePct,
+          staticFallbackPct: fallback,
+        });
+      }
+
       function checkExitImpactGate(): Effect.Effect<{ done: boolean }, never> {
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return { done: false };
@@ -609,6 +638,10 @@ export function createDecisionExecutionHelpers(
             majorMints: new Set([SOL_MINT, ...(rt.config.stablecoinMints ?? [])]),
           });
           if (probe === null) return { done: false };
+          const maxPctDerivation = exitImpactMaxPctDerivation();
+          if (maxPctDerivation.binding === "derived") {
+            decision.reasoning += ` [exit-impact cap ${maxPctDerivation.value} ${maxPctDerivation.rule} derived: ${maxPctDerivation.detail}]`;
+          }
           const outcome = yield* probeExitImpactQuote(
             {
               quoteSwap: rt.adapter.quoteSwap,
@@ -616,7 +649,7 @@ export function createDecisionExecutionHelpers(
               maxSwapSlippageBps: rt.config.maxSwapSlippageBps,
             },
             probe,
-            rt.config.exitImpactMaxPct,
+            maxPctDerivation.value,
           );
           if (outcome.status === "unavailable") {
             logger.warn("[exit-impact] probe unavailable — proceeding fail-open", {
@@ -632,11 +665,7 @@ export function createDecisionExecutionHelpers(
             // finalized ticket; reject when it turns expected net negative.
             return { done: yield* checkMeasuredExitImpactEconomics(outcome.impactPct) };
           }
-          const reason = exitImpactExceededReason(
-            outcome,
-            probe,
-            rt.config.exitImpactMaxPct ?? 0.05,
-          );
+          const reason = exitImpactExceededReason(outcome, probe, maxPctDerivation.value);
           yield* rt.audit
             .recordDecision({
               timestamp: Date.now(),

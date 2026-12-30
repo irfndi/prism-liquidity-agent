@@ -17,6 +17,7 @@
  */
 
 import { economicExitRoundTripCostUsd, type CloseCostKnobs } from "./hold-policy.js";
+import type { ReceiptSwapCostDerivation } from "./config/derived-policy.js";
 
 /** Sentinel pool address for the per-cycle `[derived-money]` audit row. Never a
  *  real base58 pool, so per-pool attribution and rejection counts skip it. */
@@ -414,6 +415,9 @@ export interface DerivedMoneySnapshot {
   readonly rebalanceInterval: DerivedNumber;
   readonly solMinEntry: DerivedNumber;
   readonly solGasReserve: DerivedNumber;
+  /** T1-12 measured receipt-shortfall swap-cost derivation (present when a
+   *  Tier 0 profile is active; legacy snapshots omit it). */
+  readonly tier1SwapCost?: ReceiptSwapCostDerivation | undefined;
 }
 
 /** Human labels, exhaustive by type: a new binding has to be added here. */
@@ -437,6 +441,11 @@ function bindingText(n: DerivedNumber): string {
  * refusal names what was missing. A derived number is never silent.
  */
 export function formatDerivedMoneyAuditRow(snapshot: DerivedMoneySnapshot): string {
+  const swapCost =
+    snapshot.tier1SwapCost === undefined
+      ? ""
+      : `; T1-12 swap cost ${snapshot.tier1SwapCost.value}` +
+        ` (${snapshot.tier1SwapCost.binding} — ${snapshot.tier1SwapCost.detail})`;
   return (
     `[derived-money] claim interval ${Math.round(snapshot.claimInterval.value)}ms` +
     ` (${bindingText(snapshot.claimInterval)} — ${snapshot.claimInterval.detail});` +
@@ -446,6 +455,7 @@ export function formatDerivedMoneyAuditRow(snapshot: DerivedMoneySnapshot): stri
     ` (${bindingText(snapshot.rebalanceInterval)} — ${snapshot.rebalanceInterval.detail});` +
     ` SOL reserves entry ${snapshot.solMinEntry.value} / gas ${snapshot.solGasReserve.value} lamports` +
     ` (entry ${bindingText(snapshot.solMinEntry)} — ${snapshot.solMinEntry.detail};` +
-    ` gas ${bindingText(snapshot.solGasReserve)} — ${snapshot.solGasReserve.detail})`
+    ` gas ${bindingText(snapshot.solGasReserve)} — ${snapshot.solGasReserve.detail})` +
+    swapCost
   );
 }
