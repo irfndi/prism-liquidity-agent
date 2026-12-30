@@ -257,7 +257,7 @@ export function isExitRotationBlocked(
   return checkRotationArm(deps, decision).pipe(Effect.map((armValid) => !armValid));
 }
 
-/** Pure read-side token-block gate (`findBlockedToken` in startup-and-hydration.ts):
+/** Pure read-side token-block gate (`findBlockedToken` in token-block-stage.ts):
  *  a `token_block` / `token_rug_block` metadata row blocks ENTER iff its mint is
  *  NOT a base leg (SOL or an allowlisted stablecoin) and the row is present with
  *  an unexpired expiry timestamp (strict `nowMs < expiresMs`). Base legs are

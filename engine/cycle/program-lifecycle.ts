@@ -22,6 +22,7 @@ import { checkForAutoUpdate } from "../update-check.js";
 import { logger } from "./cycle-support.js";
 import { CYCLE_HEALTH_METADATA_KEY } from "../cycle-health.js";
 import { runHeartbeatWatch } from "./heartbeat-watch.js";
+import { removeShutdownListeners } from "./shutdown-stage.js";
 import { reconcilePositions } from "./position-reconcile.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
@@ -420,7 +421,7 @@ export function runLiveProgramLifecycle(
       Effect.ensuring(
         Effect.gen(function* () {
           yield* Fiber.interrupt(heartbeatWatchFiber);
-          rt.removeShutdownListeners();
+          removeShutdownListeners(rt);
         }),
       ),
     );

@@ -59,6 +59,7 @@ import {
   applyEmptyReapBaselineOutcome,
   correctDailyBaselineForEmptyReap,
 } from "./daily-baseline-stage.js";
+import { applyExecutionOutcome, recordExecutionOutcomeState } from "./execution-outcome-stage.js";
 
 interface ExitImpactExceededView {
   readonly impactPct: number | null;
@@ -905,7 +906,7 @@ export function createDecisionExecutionHelpers(
       if (decision.action !== "HOLD" && !executionSkipped) {
         if (executed) {
           frame.cycle.poolsExecuted++;
-          rt.recordExecutionOutcome(true);
+          applyExecutionOutcome(rt, recordExecutionOutcomeState(rt, true));
           if (decision.action === "ENTER") rt.sessionEntriesExecuted++;
           else if (decision.action === "EXIT") rt.sessionExitsExecuted++;
         } else if (
@@ -924,7 +925,7 @@ export function createDecisionExecutionHelpers(
           !isCapacityExecutionFailure(decision.action, rt.solFundedEntryMode, executionError)
         ) {
           frame.cycle.poolsFailed++;
-          rt.recordExecutionOutcome(false);
+          applyExecutionOutcome(rt, recordExecutionOutcomeState(rt, false));
           // Token-level execution-failure breaker (Robinhood rule 12): a
           // genuine live EXIT failure means the route OUT of this pool's
           // legs is broken — block new deployment into ANY pool holding

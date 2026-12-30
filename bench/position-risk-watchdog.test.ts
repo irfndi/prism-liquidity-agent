@@ -1219,7 +1219,7 @@ async function observeLifecycle(options: {
     refreshPoolsToScan: async () => {},
     maybeScheduleTxHistoryBackfill: () => Effect.void,
     claimAllFees: () => Effect.void,
-    removeShutdownListeners: () => {},
+    shutdownSignalBinding: null,
     runHeldPositionRiskPoll: () =>
       Effect.gen(function* () {
         observed.polls += 1;

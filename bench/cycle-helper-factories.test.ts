@@ -178,20 +178,7 @@ const POOL_SUPPORT_KEYS = [
   "processDecisionTail",
 ] as const;
 
-const STARTUP_KEYS = [
-  "derivedMoney",
-  "derivedMoneySnapshot",
-  "handleShutdownSignal",
-  "onSigint",
-  "onSigterm",
-  "removeShutdownListeners",
-  "recordExecutionOutcome",
-  "findBlockedToken",
-  "readRouteProbeCache",
-  "pruneRouteProbeCache",
-  "writeRouteProbeCache",
-  "pushBinHistory",
-] as const;
+const STARTUP_KEYS = ["derivedMoney", "derivedMoneySnapshot"] as const;
 
 const SCAN_UNIVERSE_KEYS = [
   "runnerDispatchDeps",

@@ -7,6 +7,7 @@
 import type { DailyBaselineSeedContributions, DailyEquityBaseline } from "../autonomous-runtime.js";
 import type { AppConfig } from "../config-service.js";
 import type { AdvisoryConsult } from "./advisory-plugin.js";
+import type { ShutdownSignalBinding } from "./shutdown-stage.js";
 import type { AutonomousExecutionContext } from "./execution-context.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { evaluateHolderClusterGate } from "./holder-cluster-gate.js";
@@ -213,10 +214,7 @@ export interface LiveProgramRuntime {
   raydiumPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   orcaPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   dlmmProPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
-  handleShutdownSignal: (signal: string) => void;
-  onSigint: () => void;
-  onSigterm: () => void;
-  removeShutdownListeners: () => void;
+  shutdownSignalBinding: ShutdownSignalBinding | null;
   positionRangeStatsCache: Map<string, PositionRangeStats>;
   entryFailureBackoff: Map<string, EntryFailureBackoff>;
   /** In-process falling-knife trip memory for `[falling-knife-gate]` hysteresis. */
@@ -350,14 +348,6 @@ export interface LiveProgramRuntime {
    *  neither of which may price realized PnL (issue #620). */
   liveCycleSolPriceUsd: number | null;
   solFundedEntryMode: boolean;
-  recordExecutionOutcome: (executed: boolean) => void;
-  findBlockedToken: (pool: { readonly tokenX: string; readonly tokenY: string }) => Effect.Effect<
-    {
-      mint: string;
-      kind: "execution-failure" | "rug";
-    } | null,
-    never
-  >;
   lastSnapshotPruneAt: number;
   lastHeartbeatAtMs: number;
   HEARTBEAT_MIN_INTERVAL_MS: number;
@@ -382,10 +372,6 @@ export interface LiveProgramRuntime {
   /** Monotonic selection sequence per mint; oldest-selected mints probe first. */
   routeProbeLastSelectedSequence: Map<string, number>;
   routeProbeSelectionSequence: number;
-  readRouteProbeCache: (key: string) => boolean | null;
-  pruneRouteProbeCache: () => void;
-  writeRouteProbeCache: (key: string, available: boolean) => void;
-  pushBinHistory: (poolAddress: string, activeBinId: number) => void;
   PAPER_DAYS_KEY: string;
   PAPER_DAYS_LAST_KEY: string;
   tickPaperDays: Effect.Effect<number, never, never>;
