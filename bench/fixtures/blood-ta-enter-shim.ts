@@ -13,7 +13,9 @@
  * and batch NDJSON lines, and rejects every other family (those stay behind the
  * opt-in worker flag in tests).
  */
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { normalizeConfigLayersDocumentTs } from "../../engine/config-document.js";
 import type { JsonValue } from "../../engine/types.js";
 import { oraclePrimaryKernelOutputText } from "../../scripts/blood/oracle-primary-kernels.js";
 import {
@@ -2107,6 +2109,27 @@ function answer(family: string, rawArgs: string | undefined): ServeResult {
       };
     }
   }
+}
+
+interface ShimConfigLayersCase {
+  name: string;
+  config_toml: string | null;
+  dotenv: string | null;
+  env: Array<{ key: string; value: string }>;
+}
+
+if (process.argv[2] === "config-layers") {
+  const inputPath = process.argv[3];
+  const outputPath = process.argv[4];
+  if (inputPath === undefined || outputPath === undefined) process.exit(1);
+  // SAFETY: the kernel client writes a case file matching the config-layers
+  // fixture shape; each produced document is the TS oracle result.
+  const parsed = JSON.parse(readFileSync(inputPath, "utf8")) as {
+    cases: ShimConfigLayersCase[];
+  };
+  const docs = parsed.cases.map((c) => normalizeConfigLayersDocumentTs(c));
+  writeFileSync(outputPath, JSON.stringify({ cases: docs }));
+  process.exit(0);
 }
 
 const rl = createInterface({ input: process.stdin });
