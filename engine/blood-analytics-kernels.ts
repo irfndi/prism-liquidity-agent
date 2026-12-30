@@ -39,7 +39,7 @@ export interface AnalyticsKernelDeps {
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
-function holdBucketFromCode(code: number | undefined): AnalyticsHoldBucket {
+function holdBucketFromCode(code: number): AnalyticsHoldBucket {
   switch (code) {
     case 0:
       return "<1h";
@@ -49,13 +49,17 @@ function holdBucketFromCode(code: number | undefined): AnalyticsHoldBucket {
       return "6-48h";
     case 3:
       return ">48h";
-    default:
+    case 4:
       return "unknown";
+    default:
+      throw new Error(`[${FAMILY}] Blood hold_bucket returned an out-of-domain code ${code}`);
   }
 }
 
-function ledgerFromCode(code: number | undefined): LedgerClassification {
+function ledgerFromCode(code: number): LedgerClassification {
   switch (code) {
+    case 0:
+      return { economic: true, quarantineReason: null };
     case 1:
       return { economic: false, quarantineReason: "empty_reap" };
     case 2:
@@ -65,19 +69,33 @@ function ledgerFromCode(code: number | undefined): LedgerClassification {
     case 4:
       return { economic: false, quarantineReason: "zero_deposit" };
     default:
-      return { economic: true, quarantineReason: null };
+      throw new Error(`[${FAMILY}] Blood ledger_classify returned an out-of-domain code ${code}`);
   }
 }
 
-const outputRowSchema = z.object({
-  family: z.string(),
-  name: z.string(),
-  bucket: z.number().int().optional(),
-  code: z.number().int().optional(),
-  pick: z.number().int().optional(),
-  maxWinStreak: z.number().int().optional(),
-  currentWinStreak: z.number().int().optional(),
-});
+const outputRowSchema = z.discriminatedUnion("family", [
+  z.object({
+    family: z.literal("hold_bucket"),
+    name: z.string(),
+    bucket: z.number().int().min(0).max(4),
+  }),
+  z.object({
+    family: z.literal("ledger_classify"),
+    name: z.string(),
+    code: z.number().int().min(0).max(4),
+  }),
+  z.object({
+    family: z.literal("attribution_enter"),
+    name: z.string(),
+    pick: z.number().int(),
+  }),
+  z.object({
+    family: z.literal("win_streak"),
+    name: z.string(),
+    maxWinStreak: z.number().int().min(0),
+    currentWinStreak: z.number().int().min(0),
+  }),
+]);
 
 type OutputRow = z.infer<typeof outputRowSchema>;
 
@@ -88,8 +106,34 @@ interface AnalyticsArgs {
   readonly win_streak?: JsonValue;
 }
 
+function indexKernelRows(
+  rows: ReadonlyArray<OutputRow>,
+  expectedKeys: ReadonlyArray<string>,
+): Map<string, OutputRow> {
+  const byKey = new Map<string, OutputRow>();
+  for (const row of rows) {
+    const key = `${row.family}|${row.name}`;
+    if (byKey.has(key)) {
+      throw new Error(`Blood ${FAMILY} kernel returned a duplicate verdict for ${key}`);
+    }
+    byKey.set(key, row);
+  }
+  for (const key of expectedKeys) {
+    if (!byKey.has(key)) {
+      throw new Error(`Blood ${FAMILY} kernel omitted the verdict for ${key}`);
+    }
+  }
+  if (byKey.size !== expectedKeys.length) {
+    throw new Error(
+      `Blood ${FAMILY} kernel returned ${byKey.size} verdicts for ${expectedKeys.length} requested rows`,
+    );
+  }
+  return byKey;
+}
+
 async function dispatchRows(
   args: AnalyticsArgs,
+  expectedKeys: ReadonlyArray<string>,
   deps: AnalyticsKernelDeps,
 ): Promise<Map<string, OutputRow>> {
   const payload: JsonValue = {
@@ -103,9 +147,7 @@ async function dispatchRows(
       [{ family: FAMILY, args: payload, schema: z.array(outputRowSchema) }] as const,
       { worker: deps.worker, env: deps.env },
     );
-    const byKey = new Map<string, OutputRow>();
-    for (const row of rows) byKey.set(`${row.family}|${row.name}`, row);
-    return byKey;
+    return indexKernelRows(rows, expectedKeys);
   } catch (error) {
     const code = error instanceof BloodKernelWorkerError ? error.code : "worker_crashed";
     const message = error instanceof Error ? error.message : String(error);
@@ -132,10 +174,15 @@ export async function holdBucketBatch(
       expected: 0,
     };
   });
-  const verdicts = await dispatchRows({ hold_bucket: rows }, deps);
-  return holds.map((_, index) =>
-    holdBucketFromCode(verdicts?.get(`hold_bucket|hold-${index}`)?.bucket),
-  );
+  const keys = holds.map((_, index) => `hold_bucket|hold-${index}`);
+  const verdicts = await dispatchRows({ hold_bucket: rows }, keys, deps);
+  return keys.map((key) => {
+    const row = verdicts.get(key);
+    if (row?.family !== "hold_bucket") {
+      throw new Error(`[${FAMILY}] Blood analytics kernel returned a malformed hold_bucket row`);
+    }
+    return holdBucketFromCode(row.bucket);
+  });
 }
 
 /**
@@ -159,10 +206,17 @@ export async function classifyLedgerRowsKernel(
     realized_known: input.realizedPnlUsd != null && Number.isFinite(input.realizedPnlUsd),
     expected: 0,
   }));
-  const verdicts = await dispatchRows({ ledger_classify: rows }, deps);
-  return inputs.map((_, index) =>
-    ledgerFromCode(verdicts?.get(`ledger_classify|ledger-${index}`)?.code),
-  );
+  const keys = inputs.map((_, index) => `ledger_classify|ledger-${index}`);
+  const verdicts = await dispatchRows({ ledger_classify: rows }, keys, deps);
+  return keys.map((key) => {
+    const row = verdicts.get(key);
+    if (row?.family !== "ledger_classify") {
+      throw new Error(
+        `[${FAMILY}] Blood analytics kernel returned a malformed ledger_classify row`,
+      );
+    }
+    return ledgerFromCode(row.code);
+  });
 }
 
 export interface AttributionEnterQuery {
@@ -183,6 +237,7 @@ export async function attributionEnterIndexBatch(
   if (queries.length === 0) return [];
   const rowIndex = new Map<number, number>();
   const rows: JsonValue[] = [];
+  const keys: string[] = [];
   queries.forEach((query, index) => {
     if (
       !Number.isSafeInteger(query.openedAtMs) ||
@@ -195,8 +250,10 @@ export async function attributionEnterIndexBatch(
       return;
     }
     rowIndex.set(index, rows.length);
+    const name = `attr-${rows.length}`;
+    keys.push(`attribution_enter|${name}`);
     rows.push({
-      name: `attr-${rows.length}`,
+      name,
       ts_desc: [...query.tsDesc],
       opened_at_ms: query.openedAtMs,
       lookback_ms: query.lookbackMs,
@@ -204,11 +261,17 @@ export async function attributionEnterIndexBatch(
       expected: 0,
     });
   });
-  const verdicts = await dispatchRows({ attribution_enter: rows }, deps);
+  const verdicts = await dispatchRows({ attribution_enter: rows }, keys, deps);
   return queries.map((_, index) => {
     const row = rowIndex.get(index);
     if (row === undefined) return -1;
-    return verdicts.get(`attribution_enter|attr-${row}`)?.pick ?? -1;
+    const verdict = verdicts.get(`attribution_enter|attr-${row}`);
+    if (verdict?.family !== "attribution_enter") {
+      throw new Error(
+        `[${FAMILY}] Blood analytics kernel returned a malformed attribution_enter row`,
+      );
+    }
+    return verdict.pick;
   });
 }
 
@@ -225,10 +288,13 @@ export async function winStreakKernel(
       expected_current: 0,
     },
   ];
-  const verdicts = await dispatchRows({ win_streak: rows }, deps);
-  const got = verdicts?.get("win_streak|streak-0");
+  const verdicts = await dispatchRows({ win_streak: rows }, ["win_streak|streak-0"], deps);
+  const got = verdicts.get("win_streak|streak-0");
+  if (got?.family !== "win_streak") {
+    throw new Error(`[${FAMILY}] Blood analytics kernel returned a malformed win_streak row`);
+  }
   return {
-    maxWinStreak: got?.maxWinStreak ?? 0,
-    currentWinStreak: got?.currentWinStreak ?? 0,
+    maxWinStreak: got.maxWinStreak,
+    currentWinStreak: got.currentWinStreak,
   };
 }

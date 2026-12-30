@@ -7,7 +7,28 @@ import {
   holdBucketBatch,
   winStreakKernel,
 } from "../engine/blood-analytics-kernels.js";
+import {
+  BloodKernelWorker,
+  type BloodKernelBatchItem,
+  type BloodKernelBatchOutcome,
+} from "../engine/blood-kernels-worker.js";
 import { buildHoldBucketReportKernelPrimary } from "../engine/hold-buckets.js";
+
+class ScriptedWorker extends BloodKernelWorker {
+  constructor(
+    private readonly responder: (
+      items: readonly BloodKernelBatchItem[],
+    ) => BloodKernelBatchOutcome[],
+  ) {
+    super({ binary: null });
+  }
+
+  override requestBatch(
+    items: readonly BloodKernelBatchItem[],
+  ): Promise<BloodKernelBatchOutcome[]> {
+    return Promise.resolve(this.responder(items));
+  }
+}
 
 const FLAGS_OFF_ENV = {
   ...process.env,
@@ -99,6 +120,35 @@ describe("analytics Blood primary", () => {
       { env: MISSING_BIN_ENV },
     );
     expect(report.rows[0]?.bucket).toBe("1-6h");
+  });
+
+  it("rejects incomplete or out-of-domain kernel results instead of inventing report values", async () => {
+    const emptyWorker = new ScriptedWorker(() => [{ family: "analytics", ok: true, result: "[]" }]);
+    await expect(
+      classifyLedgerRowsKernel([{ emptyReap: true }], { worker: emptyWorker }),
+    ).rejects.toThrow(/omitted the verdict for ledger_classify\|ledger-0/);
+
+    const missingFieldsWorker = new ScriptedWorker(() => [
+      {
+        family: "analytics",
+        ok: true,
+        result: JSON.stringify([{ family: "win_streak", name: "streak-0", maxWinStreak: 0 }]),
+      },
+    ]);
+    await expect(winStreakKernel([true, true], { worker: missingFieldsWorker })).rejects.toThrow(
+      /analytics kernel unavailable/,
+    );
+
+    const outOfDomainWorker = new ScriptedWorker(() => [
+      {
+        family: "analytics",
+        ok: true,
+        result: JSON.stringify([{ family: "ledger_classify", name: "ledger-0", code: 99 }]),
+      },
+    ]);
+    await expect(
+      classifyLedgerRowsKernel([{ emptyReap: true }], { worker: outOfDomainWorker }),
+    ).rejects.toThrow(/analytics kernel unavailable/);
   });
 
   it("keeps out-of-domain operands on the fail-safe values without dispatch", async () => {
