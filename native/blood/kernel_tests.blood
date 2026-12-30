@@ -6776,3 +6776,166 @@ test "analytics malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// Derived capital policy laws: `derive_capital_policy_*` in
+// native/lean/PrismFormal/Laws.lean.
+
+fn cap_policy_case(
+    enabled: bool,
+    equity_micro: i64,
+    per_position_bps: i64,
+    deployed_bps: i64,
+    static_max_positions: i64,
+    static_ceiling_micro: i64,
+    fixed_overhead_micro: i64,
+    overhead_multiple_bps: i64,
+    prep_slippage_bps: i64,
+    overhead_known: bool,
+    static_min_ticket_floor_micro: i64,
+) -> capital_policy_kernels.CapitalPolicyCase {
+    capital_policy_kernels.CapitalPolicyCase {
+        name: "law",
+        enabled: enabled,
+        equity_micro: equity_micro,
+        per_position_bps: per_position_bps,
+        deployed_bps: deployed_bps,
+        static_max_positions: static_max_positions,
+        static_ceiling_micro: static_ceiling_micro,
+        fixed_overhead_micro: fixed_overhead_micro,
+        overhead_multiple_bps: overhead_multiple_bps,
+        prep_slippage_bps: prep_slippage_bps,
+        overhead_known: overhead_known,
+        static_min_ticket_floor_micro: static_min_ticket_floor_micro,
+        expected_status: 0,
+        expected_binding: 0,
+        expected_refusal: 0,
+        expected_min_ticket_floor_micro: 0,
+        expected_ticket_micro: 0,
+        expected_deployed_ceiling_micro: 0,
+        expected_max_positions: 0,
+    }
+}
+
+fn cap_policy_base() -> capital_policy_kernels.CapitalPolicyCase {
+    cap_policy_case(
+        true,
+        100_000_000,
+        2_500,
+        8_000,
+        12,
+        500_000_000,
+        29_000_000,
+        20_000,
+        50,
+        true,
+        0,
+    )
+}
+
+test "capital-policy disabled is off" {
+    let c = cap_policy_case(false, -1, 0, 20_000, 0, 0, -1, -1, -1, false, -1)
+    assert capital_policy_kernels.status_code(c) == 0
+    assert capital_policy_kernels.binding_code(c) == 0
+}
+
+test "capital-policy refuses unknown overhead" {
+    let c = cap_policy_base()
+    c.overhead_known = false
+    assert capital_policy_kernels.status_code(c) == 2
+    assert capital_policy_kernels.refusal_code(c) == 1
+}
+
+test "capital-policy refuses nonpositive equity" {
+    let c = cap_policy_base()
+    c.equity_micro = 0
+    assert capital_policy_kernels.status_code(c) == 2
+    assert capital_policy_kernels.refusal_code(c) == 2
+}
+
+test "capital-policy refuses nonpositive overhead" {
+    let c = cap_policy_base()
+    c.fixed_overhead_micro = 0
+    assert capital_policy_kernels.status_code(c) == 2
+    assert capital_policy_kernels.refusal_code(c) == 3
+}
+
+test "capital-policy refuses invalid prep slippage" {
+    let c = cap_policy_base()
+    c.prep_slippage_bps = 10_000
+    assert capital_policy_kernels.status_code(c) == 2
+    assert capital_policy_kernels.refusal_code(c) == 5
+}
+
+test "capital-policy refuses invalid percentages" {
+    let c = cap_policy_base()
+    c.per_position_bps = 9_000
+    c.deployed_bps = 8_000
+    assert capital_policy_kernels.status_code(c) == 2
+    assert capital_policy_kernels.refusal_code(c) == 6
+}
+
+test "capital-policy refuses negative static floor" {
+    let c = cap_policy_base()
+    c.static_min_ticket_floor_micro = -1
+    assert capital_policy_kernels.status_code(c) == 2
+    assert capital_policy_kernels.refusal_code(c) == 8
+}
+
+test "capital-policy refuses ceiling below floor" {
+    let c = cap_policy_base()
+    c.static_ceiling_micro = 20_000_000
+    assert capital_policy_kernels.status_code(c) == 2
+    assert capital_policy_kernels.refusal_code(c) == 9
+}
+
+test "capital-policy base floor binds and ceils the overhead floor" {
+    let c = cap_policy_base()
+    assert capital_policy_kernels.status_code(c) == 1
+    assert capital_policy_kernels.binding_code(c) == 2
+    assert capital_policy_kernels.min_ticket_floor_micro(c) == 58_291_458
+    assert capital_policy_kernels.ticket_clamped_micro(c) == 58_291_458
+    assert capital_policy_kernels.deployed_ceiling_micro(c) == 80_000_000
+    assert capital_policy_kernels.max_positions_clamped(c) == 1
+}
+
+test "capital-policy static floor dominates the overhead floor" {
+    let c = cap_policy_base()
+    c.equity_micro = 1_000_000_000
+    c.per_position_bps = 500
+    c.static_min_ticket_floor_micro = 100_000_000
+    assert capital_policy_kernels.min_ticket_floor_micro(c) == 100_000_000
+    assert capital_policy_kernels.ticket_clamped_micro(c) == 100_000_000
+    assert capital_policy_kernels.binding_code(c) == 2
+}
+
+test "capital-policy ceiling binding caps the ticket" {
+    let c = cap_policy_base()
+    c.equity_micro = 5_000_000_000
+    assert capital_policy_kernels.binding_code(c) == 3
+    assert capital_policy_kernels.ticket_clamped_micro(c) == 500_000_000
+    assert capital_policy_kernels.max_positions_clamped(c) == 8
+}
+
+test "capital-policy refuses deployed below ticket" {
+    let c = cap_policy_base()
+    c.equity_micro = 100_000_000
+    c.per_position_bps = 100
+    c.deployed_bps = 200
+    assert capital_policy_kernels.status_code(c) == 2
+    assert capital_policy_kernels.refusal_code(c) == 10
+}
+
+test "capital-policy ticket never leaves the floor/ceiling bounds" {
+    for equity in 1..200 {
+        let c = cap_policy_base()
+        c.equity_micro = equity.to_i64() * 5_000_000
+        if capital_policy_kernels.status_code(c) == 1 {
+            let ticket = capital_policy_kernels.ticket_clamped_micro(c)
+            assert ticket >= capital_policy_kernels.min_ticket_floor_micro(c)
+            assert ticket <= c.static_ceiling_micro.to_u64()
+            let max_positions = capital_policy_kernels.max_positions_clamped(c)
+            assert max_positions >= 1
+            assert max_positions <= c.static_max_positions.to_u64()
+        }
+    }
+}

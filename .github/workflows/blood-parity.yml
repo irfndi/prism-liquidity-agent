@@ -28,6 +28,12 @@ on:
       - "engine/blood-rebalance-force-kernels.ts"
       - "engine/bounded-collections.ts"
       - "engine/capital-exit-guards.ts"
+      - "engine/capital-policy.ts"
+      - "engine/capital-policy-integer.ts"
+      - "engine/capital-policy-kernels.ts"
+      - "engine/blood-kernel-probe.ts"
+      - "native/blood/capital_policy_kernels.blood"
+      - "native/blood/kernel_tests.blood"
       - "engine/config-history.ts"
       - "engine/config/cycle-units.ts"
       - "engine/fee-capture.ts"
@@ -187,6 +193,7 @@ jobs:
           bun run scripts/blood/gen-market-gate-fixtures.ts
           bun run scripts/blood/gen-exit-impact-fixtures.ts
           bun run scripts/blood/gen-capital-fixtures.ts
+          bun run scripts/blood/gen-capital-policy-fixtures.ts
           bun run scripts/blood/gen-epoch-fixtures.ts
           bun run scripts/blood/gen-fee-il-fixtures.ts
           bun run scripts/blood/gen-entry-band-fixtures.ts

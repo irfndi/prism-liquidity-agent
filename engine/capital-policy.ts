@@ -24,14 +24,24 @@
  * `fixed x multiple / (1 - prepSlippagePct)`, so the fixed term never has to be
  * evaluated at a size it would itself determine.
  *
- * Pure and kernelisable: no imports, no I/O, no Effect, arithmetic in one
- * place, so a Lean/TLA+ twin can pin monotonicity (`equity` up never lowers
- * `ticket` or `deployedCeiling`) without re-deriving the formula.
+ * Pure and kernelisable: no I/O, no Effect, arithmetic in one place, so a
+ * Lean/TLA+ twin can pin monotonicity (`equity` up never lowers `ticket` or
+ * `deployedCeiling`) without re-deriving the formula. The integer micro-USD
+ * projection helpers at the bottom feed the Blood `capital-policy` kernel
+ * (`engine/capital-policy-kernels.ts`) while this float derivation stays the
+ * synchronous source of truth for every existing caller.
  *
  * Degenerate inputs fail closed LOUDLY. Zero or negative equity, an unmeasured
  * overhead component, or a ticket the static ceiling holds below the overhead
  * floor all produce `status: "refused"` with a reason — never a tiny trade.
  */
+
+import type {
+  CapitalPolicyIntegerBinding,
+  CapitalPolicyIntegerInput,
+  CapitalPolicyIntegerRefusalCode,
+  CapitalPolicyIntegerResult,
+} from "./capital-policy-integer.js";
 
 /**
  * Sentinel pool address for the per-cycle `[capital-policy]` audit row. Never
@@ -730,4 +740,190 @@ export function resolvePolicyEntryCeilingUsd(input: {
   const ticketUsd = input.policy.ticketUsd;
   if (ticketUsd == null || !Number.isFinite(ticketUsd) || ticketUsd <= 0) return percentage;
   return ticketUsd;
+}
+
+// ─── Integer micro-USD / bps kernel projection (Blood `capital-policy`) ─────
+
+function exactMicro(value: number | null | undefined): bigint | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  const scaled = value * 1_000_000;
+  const rounded = Math.round(scaled);
+  if (!Number.isSafeInteger(rounded)) return null;
+  if (Math.abs(scaled - rounded) > 1e-6) return null;
+  return BigInt(rounded);
+}
+
+function exactBps(value: number | null | undefined): bigint | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  const scaled = value * 10_000;
+  const rounded = Math.round(scaled);
+  if (!Number.isSafeInteger(rounded)) return null;
+  if (Math.abs(scaled - rounded) > 1e-6) return null;
+  return BigInt(rounded);
+}
+
+function microToUsd(micro: bigint): number {
+  return Number(micro) / 1_000_000;
+}
+
+const INTEGER_BINDING_BY_CODE: Record<0 | 1 | 2 | 3, CapitalPolicyBinding | null> = {
+  0: null,
+  1: "per-position-pct",
+  2: "min-ticket-floor",
+  3: "static-ticket-ceiling",
+};
+
+const INTEGER_REFUSAL_FLOAT_CODE: Record<CapitalPolicyIntegerRefusalCode, string> = {
+  "overhead-unknown": "overhead-unmeasured",
+  "equity-invalid": "equity-unmeasured",
+  "overhead-invalid": "overhead-unmeasured",
+  "overhead-multiple-invalid": "overhead-multiple-invalid",
+  "prep-slippage-invalid": "prep-slippage-invalid",
+  "percentages-invalid": "percentages-invalid",
+  "static-clamps-invalid": "static-clamps-unmeasured",
+  "static-floor-invalid": "static-floor-invalid",
+  "ceiling-below-floor": "ticket-below-overhead-floor",
+  "deployed-below-ticket": "deployed-below-ticket",
+};
+
+function integerRefusalReason(code: CapitalPolicyIntegerRefusalCode): string {
+  if (code === "ceiling-below-floor") {
+    return "static ticket ceiling is below the derived overhead/static floor; raise the ceiling or lower the multiple";
+  }
+  if (code === "deployed-below-ticket") {
+    return "deployed ceiling cannot fund one ticket";
+  }
+  if (code === "percentages-invalid") {
+    return "capital policy is enabled but needs BOTH usable percentages (0 < pct <= 1)";
+  }
+  if (code === "prep-slippage-invalid") {
+    return "capital policy needs a prep slippage fraction in [0, 1)";
+  }
+  return `capital policy refused by the integer kernel (${code})`;
+}
+
+interface ProjectedMoney {
+  readonly equityMicro: bigint;
+  readonly ceilingMicro: bigint;
+  readonly fixedOverheadMicro: bigint;
+  readonly staticFloorMicro: bigint;
+}
+
+interface ProjectedBps {
+  readonly perPositionBps: bigint;
+  readonly deployedBps: bigint;
+  readonly overheadMultipleBps: bigint;
+  readonly prepSlippageBps: bigint;
+}
+
+function projectMoneyOperands(
+  input: CapitalPolicyInput,
+  policy: CapitalPolicy,
+): ProjectedMoney | null {
+  const equityMicro = exactMicro(policy.equityUsd);
+  const ceilingMicro = exactMicro(input.staticTicketCeilingUsd);
+  const fixedOverheadMicro = exactMicro(policy.fixedOverheadUsd);
+  const staticFloorMicro = exactMicro(nonNegativeFinite(input.staticMinTicketUsd) ?? 0);
+  if (
+    equityMicro === null ||
+    ceilingMicro === null ||
+    fixedOverheadMicro === null ||
+    staticFloorMicro === null
+  ) {
+    return null;
+  }
+  return { equityMicro, ceilingMicro, fixedOverheadMicro, staticFloorMicro };
+}
+
+function projectBpsOperands(policy: CapitalPolicy): ProjectedBps | null {
+  const perPositionBps = exactBps(policy.perPositionPct);
+  const deployedBps = exactBps(policy.deployedPct);
+  const overheadMultipleBps = exactBps(policy.overheadMultiple);
+  const prepSlippageBps = exactBps(policy.prepSlippagePct);
+  if (
+    perPositionBps === null ||
+    deployedBps === null ||
+    overheadMultipleBps === null ||
+    prepSlippageBps === null
+  ) {
+    return null;
+  }
+  return { perPositionBps, deployedBps, overheadMultipleBps, prepSlippageBps };
+}
+
+function projectedMaxPositions(value: number | null | undefined): bigint | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  const floored = Math.floor(value);
+  if (!Number.isSafeInteger(floored) || floored < 1) return null;
+  return BigInt(floored);
+}
+
+/**
+ * Float-edge projection of a DERIVED float policy onto the integer
+ * micro-USD / basis-point kernel grid. Returns `null` when any operand is not
+ * exactly representable on the grid — the caller then keeps the TypeScript
+ * float result untouched.
+ */
+export function capitalPolicyIntegerInput(
+  input: CapitalPolicyInput,
+  policy: CapitalPolicy,
+): CapitalPolicyIntegerInput | null {
+  if (policy.status !== "derived") return null;
+  const money = projectMoneyOperands(input, policy);
+  if (money === null) return null;
+  const bps = projectBpsOperands(policy);
+  if (bps === null) return null;
+  const staticMaxPositions = projectedMaxPositions(input.staticMaxPositions);
+  if (staticMaxPositions === null) return null;
+  return {
+    enabled: policy.enabled,
+    equityMicro: money.equityMicro,
+    perPositionBps: bps.perPositionBps,
+    deployedBps: bps.deployedBps,
+    staticMaxPositions,
+    staticCeilingMicro: money.ceilingMicro,
+    fixedOverheadMicro: money.fixedOverheadMicro,
+    overheadMultipleBps: bps.overheadMultipleBps,
+    prepSlippageBps: bps.prepSlippageBps,
+    overheadKnown: true,
+    staticMinTicketFloorMicro: money.staticFloorMicro,
+  };
+}
+
+/**
+ * Integer-kernel result projected back to the `CapitalPolicy` contract with
+ * the EXACT fail-closed refusal-code names and binding names the float path
+ * uses (`status`, `binding`, `refusalCode`). Metadata fields come from the
+ * already-validated float policy; money/count outputs come from the kernel.
+ */
+export function capitalPolicyFromInteger(
+  basePolicy: CapitalPolicy,
+  result: CapitalPolicyIntegerResult,
+): CapitalPolicy {
+  if (result.status === "off") return basePolicy;
+  const meta = {
+    enabled: basePolicy.enabled,
+    equityUsd: basePolicy.equityUsd,
+    perPositionPct: basePolicy.perPositionPct,
+    deployedPct: basePolicy.deployedPct,
+    overheadMultiple: basePolicy.overheadMultiple,
+    fixedOverheadUsd: basePolicy.fixedOverheadUsd,
+    prepSlippagePct: basePolicy.prepSlippagePct,
+  };
+  if (result.status === "refused") {
+    const code = result.refusalCode ?? "deployed-below-ticket";
+    return refusal(meta, INTEGER_REFUSAL_FLOAT_CODE[code], integerRefusalReason(code));
+  }
+  const binding: CapitalPolicyIntegerBinding | null = INTEGER_BINDING_BY_CODE[result.bindingCode];
+  return {
+    status: "derived",
+    ...meta,
+    ticketUsd: microToUsd(result.ticketMicro),
+    deployedCeilingUsd: microToUsd(result.deployedCeilingMicro),
+    maxPositions: Number(result.maxPositions),
+    minTicketUsd: microToUsd(result.minTicketFloorMicro),
+    binding,
+    refusalCode: null,
+    reason: null,
+  };
 }

@@ -50,6 +50,7 @@ import {
   screenToken2022MintsKernel,
   versionPolicyBlocksActionKernel,
 } from "./blood-policy-kernels.js";
+import { deriveCapitalPolicyKernel } from "./capital-policy-kernels.js";
 import { evaluatePoolScoreKernel } from "./blood-pool-score-kernels.js";
 import { buildSystemOneReportKernel } from "./systemone-report-kernel.js";
 import { evaluateSettlementProbePlanKernel } from "./blood-probe-kernels.js";
@@ -106,6 +107,7 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "version-policy",
   "token2022",
   "capital",
+  "capital-policy",
   "tvl-threshold",
   "clmm-paper",
   "fee-decay",
@@ -480,6 +482,22 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
           options: { allowTransferFeeTokens: false },
         },
       ],
+      deps,
+    );
+  },
+  "capital-policy": async (deps) => {
+    await deriveCapitalPolicyKernel(
+      {
+        enabled: true,
+        equityUsd: 5_000,
+        perPositionPct: 0.25,
+        deployedPct: 0.8,
+        overhead: { rentUsd: 9, entryTxUsd: 10, wrapUsd: 10, prepSlippagePct: 0.005 },
+        overheadMultiple: 2,
+        staticMinTicketUsd: 10,
+        staticTicketCeilingUsd: 500,
+        staticMaxPositions: 12,
+      },
       deps,
     );
   },

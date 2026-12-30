@@ -16,6 +16,7 @@
 //   prism-blood-kernels wallet-reserve CASES.json OUT.json
 //   prism-blood-kernels market-gate  CASES.json OUT.json
 //   prism-blood-kernels capital    CASES.json OUT.json
+//   prism-blood-kernels capital-policy CASES.json OUT.json
 //   prism-blood-kernels epoch      CASES.json OUT.json
 //   prism-blood-kernels exit-impact CASES.json OUT.json
 //   prism-blood-kernels fee-il     CASES.json OUT.json
@@ -93,7 +94,7 @@
 // unchanged — no math here.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 81] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "config-layers", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats", "analytics", "ledger-parity", "ledger-audit", "forensics-ledger", "report-ledger", "audit-replay-ledger", "jupiter-v2-evidence", "calibration-holdout-ledger", "promotion-readiness-ledger", "tax-export-ledger", "paper-drift-ledger", "strategy-scorecard", "strategy-scorecard-ledger", "harness-ledger-snapshot", "venue-scorecard", "venue-scorecard-ledger", "venue-scorecard-damm-ledger"]
+pub const FAMILIES: [str; 82] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "config-layers", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats", "analytics", "capital-policy", "ledger-parity", "ledger-audit", "forensics-ledger", "report-ledger", "audit-replay-ledger", "jupiter-v2-evidence", "calibration-holdout-ledger", "promotion-readiness-ledger", "tax-export-ledger", "paper-drift-ledger", "strategy-scorecard", "strategy-scorecard-ledger", "harness-ledger-snapshot", "venue-scorecard", "venue-scorecard-ledger", "venue-scorecard-damm-ledger"]
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
         pool_score_kernels.run(text)
@@ -123,6 +124,8 @@ fn run_family(family: str, text: str) -> Option<str> {
         market_gate_kernels.run(text)
     } else if family == "capital" {
         capital_kernels.run(text)
+    } else if family == "capital-policy" {
+        capital_policy_kernels.run(text)
     } else if family == "epoch" {
         epoch_kernels.run(text)
     } else if family == "exit-impact" {

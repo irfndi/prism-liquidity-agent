@@ -1,0 +1,240 @@
+// Derived capital policy (AX-CAP) integer micro-USD kernel (`capital-policy`).
+//
+// Three oracles must agree:
+// - TS oracle: `deriveCapitalPolicyInteger` in `engine/capital-policy-integer.ts`
+// - Lean twin: `derive_capital_policy` in `native/lean/PrismFormal/Kernels.lean`
+// - this file
+//
+// Domain: USD operands are signed integer micro-USD (1 unit = 1e-6 USD),
+// percentages are signed integer basis points (10000 = 100%). Degenerate input
+// refuses fail-closed with status 2 and zeroed outputs — never a dust ticket.
+//
+//   overheadFloor        = ceil(fixedOverheadMicro * overheadMultipleBps / (10000 - prepSlippageBps))
+//   minTicketFloorMicro  = max(staticMinTicketFloorMicro, overheadFloor)
+//   rawTicketMicro       = floor(equityMicro * perPositionBps / 10000)
+//   ticketMicro          = clamp(rawTicketMicro, minTicketFloorMicro, staticCeilingMicro)
+//   deployedCeilingMicro = floor(equityMicro * deployedBps / 10000)
+//   maxPositions         = clamp(floor(deployedCeilingMicro / ticketMicro), 1, staticMaxPositions)
+//
+// Status codes: 0 = off, 1 = derived, 2 = refused. Binding codes: 0 = none,
+// 1 = per-position-pct, 2 = min-ticket-floor, 3 = static-ticket-ceiling.
+// Refusal codes: 0 = none, 1 overhead-unknown, 2 equity-invalid,
+// 3 overhead-invalid, 4 overhead-multiple-invalid, 5 prep-slippage-invalid,
+// 6 percentages-invalid, 7 static-clamps-invalid, 8 static-floor-invalid,
+// 9 ceiling-below-floor, 10 deployed-below-ticket.
+namespace capital_policy_kernels
+
+@derive(std.Json)
+pub struct CapitalPolicyCase {
+    pub name: str,
+    pub enabled: bool,
+    pub equity_micro: i64,
+    pub per_position_bps: i64,
+    pub deployed_bps: i64,
+    pub static_max_positions: i64,
+    pub static_ceiling_micro: i64,
+    pub fixed_overhead_micro: i64,
+    pub overhead_multiple_bps: i64,
+    pub prep_slippage_bps: i64,
+    pub overhead_known: bool,
+    pub static_min_ticket_floor_micro: i64,
+    pub expected_status: i64,
+    pub expected_binding: i64,
+    pub expected_refusal: i64,
+    pub expected_min_ticket_floor_micro: i64,
+    pub expected_ticket_micro: i64,
+    pub expected_deployed_ceiling_micro: i64,
+    pub expected_max_positions: i64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<CapitalPolicyCase>,
+}
+
+/// First failing input-validation leg (base inputs, then percentage/clamp
+/// limits), matching `deriveCapitalPolicyInteger` ordering exactly.
+fn invalid_input_code(c: CapitalPolicyCase) -> u64 {
+    if !c.overhead_known {
+        1
+    } else if c.equity_micro <= 0 {
+        2
+    } else if c.fixed_overhead_micro <= 0 {
+        3
+    } else if c.overhead_multiple_bps <= 0 {
+        4
+    } else if c.prep_slippage_bps < 0 || c.prep_slippage_bps >= 10000 {
+        5
+    } else if c.per_position_bps <= 0 || c.per_position_bps > 10000
+        || c.deployed_bps <= 0 || c.deployed_bps > 10000
+        || c.per_position_bps > c.deployed_bps {
+        6
+    } else if c.static_max_positions < 1 || c.static_ceiling_micro <= 0 {
+        7
+    } else if c.static_min_ticket_floor_micro < 0 {
+        8
+    } else {
+        0
+    }
+}
+
+/// Ceiling-division overhead floor: `ceil(fixed * multiple / (10000 - prep))`.
+pub fn overhead_floor_micro(c: CapitalPolicyCase) -> u64 {
+    let numerator: u64 = (c.fixed_overhead_micro * c.overhead_multiple_bps).to_u64()
+    let denominator: u64 = (10000 - c.prep_slippage_bps).to_u64()
+    (numerator + denominator - 1) / denominator
+}
+
+/// Effective minimum ticket floor: `max(static floor, overhead floor)`.
+pub fn min_ticket_floor_micro(c: CapitalPolicyCase) -> u64 {
+    let overhead = overhead_floor_micro(c)
+    let static_floor = c.static_min_ticket_floor_micro.to_u64()
+    if static_floor > overhead { static_floor } else { overhead }
+}
+
+pub fn raw_ticket_micro(c: CapitalPolicyCase) -> u64 {
+    let equity = c.equity_micro.to_u64()
+    let per_position = c.per_position_bps.to_u64()
+    (equity * per_position) / 10000
+}
+
+pub fn deployed_ceiling_micro(c: CapitalPolicyCase) -> u64 {
+    let equity = c.equity_micro.to_u64()
+    let deployed = c.deployed_bps.to_u64()
+    (equity * deployed) / 10000
+}
+
+pub fn ticket_clamped_micro(c: CapitalPolicyCase) -> u64 {
+    let raw = raw_ticket_micro(c)
+    let floor = min_ticket_floor_micro(c)
+    let ceiling = c.static_ceiling_micro.to_u64()
+    if raw < floor {
+        floor
+    } else if raw > ceiling {
+        ceiling
+    } else {
+        raw
+    }
+}
+
+pub fn max_positions_clamped(c: CapitalPolicyCase) -> u64 {
+    let deployed = deployed_ceiling_micro(c)
+    let ticket = ticket_clamped_micro(c)
+    let raw = deployed / ticket
+    let cap = c.static_max_positions.to_u64()
+    if raw < 1 {
+        1
+    } else if raw > cap {
+        cap
+    } else {
+        raw
+    }
+}
+
+pub fn is_derived(c: CapitalPolicyCase) -> bool {
+    if invalid_input_code(c) != 0 {
+        return false
+    }
+    let floor = min_ticket_floor_micro(c)
+    if c.static_ceiling_micro.to_u64() < floor {
+        return false
+    }
+    let ticket = ticket_clamped_micro(c)
+    deployed_ceiling_micro(c) >= ticket
+}
+
+/// Wire refusal code: 0 unless refused (off returns 0 too).
+pub fn refusal_code(c: CapitalPolicyCase) -> u64 {
+    let invalid = invalid_input_code(c)
+    if invalid != 0 {
+        return invalid
+    }
+    let floor = min_ticket_floor_micro(c)
+    if c.static_ceiling_micro.to_u64() < floor {
+        return 9
+    }
+    if deployed_ceiling_micro(c) < ticket_clamped_micro(c) {
+        return 10
+    }
+    0
+}
+
+pub fn status_code(c: CapitalPolicyCase) -> u64 {
+    if !c.enabled {
+        0
+    } else if is_derived(c) {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn binding_code(c: CapitalPolicyCase) -> u64 {
+    if status_code(c) != 1 {
+        return 0
+    }
+    let raw = raw_ticket_micro(c)
+    let floor = min_ticket_floor_micro(c)
+    let ceiling = c.static_ceiling_micro.to_u64()
+    if raw < floor {
+        2
+    } else if raw > ceiling {
+        3
+    } else {
+        1
+    }
+}
+
+fn out_floor(c: CapitalPolicyCase) -> u64 {
+    if status_code(c) == 1 { min_ticket_floor_micro(c) } else { 0 }
+}
+
+fn out_ticket(c: CapitalPolicyCase) -> u64 {
+    if status_code(c) == 1 { ticket_clamped_micro(c) } else { 0 }
+}
+
+fn out_deployed(c: CapitalPolicyCase) -> u64 {
+    if status_code(c) == 1 { deployed_ceiling_micro(c) } else { 0 }
+}
+
+fn out_max_positions(c: CapitalPolicyCase) -> u64 {
+    if status_code(c) == 1 { max_positions_clamped(c) } else { 0 }
+}
+
+fn emit_row(c: CapitalPolicyCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"status\":")
+    out.push_u64(status_code(c))
+    out.push_str(",\"binding\":")
+    out.push_u64(binding_code(c))
+    out.push_str(",\"refusal\":")
+    out.push_u64(if status_code(c) == 2 { refusal_code(c) } else { 0 })
+    out.push_str(",\"min_ticket_floor_micro\":")
+    out.push_u64(out_floor(c))
+    out.push_str(",\"ticket_micro\":")
+    out.push_u64(out_ticket(c))
+    out.push_str(",\"deployed_ceiling_micro\":")
+    out.push_u64(out_deployed(c))
+    out.push_str(",\"max_positions\":")
+    out.push_u64(out_max_positions(c))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
