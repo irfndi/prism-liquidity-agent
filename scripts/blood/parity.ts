@@ -60,6 +60,7 @@ import { smallPredicates } from "./parity-small-predicates.js";
 import { decideGuards } from "./parity-decide-guards.js";
 import { rebalanceForce } from "./parity-rebalance-force.js";
 import { configUnits } from "./parity-config-units.js";
+import { configLayers } from "./parity-config-layers.js";
 import { scoring } from "./parity-scoring.js";
 import { marketStage } from "./parity-market-stage.js";
 import { policyGuards } from "./parity-policy-guards.js";
@@ -1742,6 +1743,7 @@ const FAMILIES = [
   opsMarketGuards,
   rebalanceForce,
   configUnits,
+  configLayers,
   marketStage,
   fallingKnife,
   normalBidAsk,
