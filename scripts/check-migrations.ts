@@ -164,18 +164,48 @@ const DESTRUCTIVE_SQL_PATTERNS: ReadonlyArray<{ readonly kind: string; readonly 
   { kind: "ALTER COLUMN", re: /\bALTER\s+TABLE\b[^;]*\bALTER\s+COLUMN\b/i },
 ];
 
-/** Migration versions removed on the `-` side of a unified diff, code only. */
-function parseRemovedMigrationVersions(diff: string): number[] {
-  const removed: number[] = [];
+interface DiffMigrationDeclaration {
+  readonly version: number;
+  readonly name: string | null;
+}
+
+/** Migration version/name declarations on one side of a unified diff. */
+function parseDiffMigrationDeclarations(diff: string, sign: "+" | "-"): DiffMigrationDeclaration[] {
+  const declarations: DiffMigrationDeclaration[] = [];
+  const header = sign.repeat(3);
+  let pendingVersion: number | null = null;
   for (const line of diff.split("\n")) {
-    if (!line.startsWith("-") || line.startsWith("---")) continue;
-    const code = codeOnly(line.slice(1));
-    for (const match of code.matchAll(INLINE_VERSION)) {
-      const rawVersion = match[1];
-      if (rawVersion !== undefined) removed.push(Number(rawVersion));
+    if (!line.startsWith(sign) || line.startsWith(header)) continue;
+    const raw = line.slice(1);
+    const code = codeOnly(raw);
+    const versions = [...code.matchAll(INLINE_VERSION)];
+    const lastVersion = versions[versions.length - 1]?.[1];
+    if (lastVersion !== undefined) pendingVersion = Number(lastVersion);
+    if (pendingVersion === null) continue;
+    const name = /\bname:\s*"([^"]+)"/.exec(raw)?.[1];
+    if (name !== undefined) {
+      declarations.push({ version: pendingVersion, name });
+      pendingVersion = null;
     }
   }
-  return removed;
+  return declarations;
+}
+
+/**
+ * Versions added by this branch's diff that are not simply moved declarations:
+ * a version is exempt only when the identical version AND name were removed
+ * elsewhere in the same diff (a file move/re-home). A different migration
+ * claiming the same number still collides.
+ */
+export function migrationVersionsAddedOutsideMoves(diff: string): number[] {
+  const removed = new Set(
+    parseDiffMigrationDeclarations(diff, "-")
+      .filter((entry) => entry.name !== null)
+      .map((entry) => `${entry.version}:${entry.name}`),
+  );
+  return parseDiffMigrationDeclarations(diff, "+")
+    .filter((entry) => entry.name === null || !removed.has(`${entry.version}:${entry.name}`))
+    .map((entry) => entry.version);
 }
 
 interface SqlStringLiteral {
@@ -417,8 +447,7 @@ function baseVersionErrors(repoRoot: string): string[] {
   if (diff === undefined) {
     return ["could not diff migration files against origin/main"];
   }
-  const removed = new Set(parseRemovedMigrationVersions(diff));
-  const added = parseAddedMigrationVersions(diff).filter((version) => !removed.has(version));
+  const added = migrationVersionsAddedOutsideMoves(diff);
   const maxVersion = Number(baseMax);
   return findAddedVersionCollisions(maxVersion, added).map(
     (version) =>

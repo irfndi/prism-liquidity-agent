@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   findAddedVersionCollisions,
+  migrationVersionsAddedOutsideMoves,
   parseAddedMigrationVersions,
   parseCurrentMigrationVersions,
   parseMaxSupportedDbMigrationVersion,
@@ -54,6 +55,28 @@ describe("migration version collisions", () => {
       '+    name: "version: 100",',
     ].join("\n");
     expect(parseAddedMigrationVersions(diff)).toEqual([58, 59]);
+  });
+
+  it("exempts moved migrations but not an unrelated migration reusing the same version", () => {
+    const moved = [
+      "--- a/engine/db.ts",
+      "+++ b/engine/db/migrations/v001.ts",
+      "-    version: 5,",
+      '-    name: "pool_cooldowns",',
+      "+    version: 5,",
+      '+    name: "pool_cooldowns",',
+    ].join("\n");
+    expect(migrationVersionsAddedOutsideMoves(moved)).toEqual([]);
+
+    const collision = [
+      "--- a/engine/db/migrations/main.ts",
+      "+++ b/engine/db/migrations/branch.ts",
+      "-    version: 65,",
+      '-    name: "main_migration",',
+      "+    version: 65,",
+      '+    name: "branch_migration",',
+    ].join("\n");
+    expect(migrationVersionsAddedOutsideMoves(collision)).toEqual([65]);
   });
 });
 
