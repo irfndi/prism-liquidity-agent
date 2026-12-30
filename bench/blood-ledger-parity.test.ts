@@ -1,7 +1,9 @@
 // Read-only SQLite ledger parity prototype: Blood `ledger-parity` agrees with
 // the TypeScript oracle over the committed synthetic fixture. Skips (like the
 // other Blood tests) when no kernel binary is available.
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -21,6 +23,23 @@ describe.skipIf(!available)("Blood read-only ledger parity", () => {
     if (binPath === null) return;
     const diffs = ledgerParityPixtureDiffs(binPath, FIXTURE);
     expect(diffs).toEqual([]);
+  });
+
+  it("rejects an output path that aliases the input database", () => {
+    if (binPath === null) return;
+    const dir = mkdtempSync(join(tmpdir(), "blood-ledger-alias-"));
+    const input = join(dir, "ledger.sqlite");
+    copyFileSync(FIXTURE, input);
+    const original = readFileSync(input);
+    const hardLink = join(dir, "hard-link.sqlite");
+    linkSync(input, hardLink);
+    const symlinkToHardLink = join(dir, "out.json");
+    symlinkSync(hardLink, symlinkToHardLink);
+    for (const out of [input, hardLink, symlinkToHardLink]) {
+      const result = spawnSync(binPath, ["ledger-parity", input, out], { encoding: "utf8" });
+      expect(result.status).toBe(2);
+      expect(readFileSync(input).equals(original)).toBe(true);
+    }
   });
 
   it("reads the expected closed-position and drift aggregates from the fixture", () => {

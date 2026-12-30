@@ -229,8 +229,8 @@ fn ledger_output_aliases_input(input: str, output: str) -> bool needs { std.sys.
     if resolved_input == resolved_output {
         return true
     }
-    let left: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(input)?) } catch { _ => .None }
-    let right: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(output)?) } catch { _ => .None }
+    let left: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(resolved_input)?) } catch { _ => .None }
+    let right: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(resolved_output)?) } catch { _ => .None }
     if left is .Some(a) && right is .Some(b) {
         if a.file_id() is .Some(ida) && b.file_id() is .Some(idb) {
             return ida == idb
