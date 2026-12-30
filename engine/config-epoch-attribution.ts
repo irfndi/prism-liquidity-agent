@@ -3,10 +3,13 @@
  * `config_history:` metadata journals (no duplicate journal, no startup write).
  *
  * Deploy epochs come from `deploy_epoch:` markers. Config epochs are derived
- * from APPLIED `config_history:` events (`appliedAt !== null`), sorted by
- * `appliedAt ASC, id ASC`; consecutive events carrying the same `configHash`
- * fold into one epoch anchored at the first applied event (the event that
- * introduced the config change and owns its exact `{ key, from, to }[]` diff).
+ * from APPLIED `config_history:` events (`appliedAt !== null`), sorted in
+ * creation order (`timestamp ASC, id ASC`); a backward pass drops any event
+ * superseded by a newer-created applied event (`appliedAt >= minLaterAppliedAt`,
+ * covering hot-reloads that landed before a restart stamped an older pending
+ * edit). Consecutive survivors carrying the same `configHash` fold into one
+ * epoch anchored at the first survivor, and each later epoch's `{ key, from,
+ * to }[]` diff is computed against the previous effective epoch's snapshot.
  *
  * Attribution is diagnostic only and read-only: closed positions are assigned
  * to the deploy/config epoch active at CLOSE time over half-open windows
@@ -112,23 +115,64 @@ interface AppliedConfigEvent {
 }
 
 function compareAppliedConfigEvents(left: AppliedConfigEvent, right: AppliedConfigEvent): number {
-  return left.appliedAt === right.appliedAt
+  return left.event.timestamp === right.event.timestamp
     ? left.event.id.localeCompare(right.event.id)
-    : left.appliedAt - right.appliedAt;
+    : left.event.timestamp - right.event.timestamp;
 }
 
-function deriveConfigEpochs(events: ReadonlyArray<ConfigHistoryEvent>): DerivedConfigEpoch[] {
+function diffSanitizedSnapshots(
+  previous: Readonly<Record<string, string>>,
+  next: Readonly<Record<string, string>>,
+): ConfigEpochChange[] {
+  const keys = new Set<string>([...Object.keys(previous), ...Object.keys(next)]);
+  const changes: ConfigEpochChange[] = [];
+  for (const key of [...keys].sort()) {
+    const from = previous[key] ?? null;
+    const to = next[key] ?? null;
+    if (from === to) continue;
+    changes.push({ key, from, to });
+  }
+  return sanitizeConfigChanges(changes);
+}
+
+function collectAppliedConfigEvents(
+  events: ReadonlyArray<ConfigHistoryEvent>,
+): AppliedConfigEvent[] {
   const applied: AppliedConfigEvent[] = [];
   for (const event of events) {
     if (event.appliedAt === null || !isValidTimestamp(event.appliedAt)) continue;
+    if (!isValidTimestamp(event.timestamp)) continue;
     applied.push({ event, appliedAt: event.appliedAt });
   }
   applied.sort(compareAppliedConfigEvents);
+  return applied;
+}
+
+function dropSupersededAppliedConfigEvents(
+  sorted: ReadonlyArray<AppliedConfigEvent>,
+): AppliedConfigEvent[] {
+  const survivors: AppliedConfigEvent[] = [];
+  let minLaterAppliedAt = Number.POSITIVE_INFINITY;
+  for (let index = sorted.length - 1; index >= 0; index -= 1) {
+    const entry = sorted[index];
+    if (entry === undefined) continue;
+    if (entry.appliedAt >= minLaterAppliedAt) continue;
+    survivors.push(entry);
+    minLaterAppliedAt = entry.appliedAt;
+  }
+  survivors.reverse();
+  return survivors;
+}
+
+function deriveConfigEpochs(events: ReadonlyArray<ConfigHistoryEvent>): DerivedConfigEpoch[] {
+  const survivors = dropSupersededAppliedConfigEvents(collectAppliedConfigEvents(events));
   const epochs: DerivedConfigEpoch[] = [];
   let lastHash: string | null = null;
-  for (const entry of applied) {
+  for (const entry of survivors) {
     if (entry.event.configHash === lastHash) continue;
     lastHash = entry.event.configHash;
+    const snapshot = sanitizeConfigSnapshot(entry.event.snapshot);
+    const previous = epochs.at(-1);
     epochs.push({
       epochId: entry.event.id,
       startedAtMs: entry.appliedAt,
@@ -136,8 +180,11 @@ function deriveConfigEpochs(events: ReadonlyArray<ConfigHistoryEvent>): DerivedC
       source: entry.event.source,
       label: entry.event.label === null ? null : scrubText(entry.event.label),
       configHash: entry.event.configHash,
-      changes: sanitizeConfigChanges(entry.event.changes),
-      snapshot: sanitizeConfigSnapshot(entry.event.snapshot),
+      changes:
+        previous === undefined
+          ? sanitizeConfigChanges(entry.event.changes)
+          : diffSanitizedSnapshots(previous.snapshot, snapshot),
+      snapshot,
     });
   }
   return epochs;

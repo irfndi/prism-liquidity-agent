@@ -317,6 +317,177 @@ describe("config epoch derivation from config_history", () => {
     expect(text).toContain('label "manual"');
   });
 
+  it("drops a pending snapshot superseded by a hot-reload applied before the restart", () => {
+    const hA = "a".repeat(64);
+    const hB = "b".repeat(64);
+    const hC = "c".repeat(64);
+    const t1 = T0 + HOUR;
+    const t2 = T0 + 2 * HOUR;
+    const t3 = T0 + 3 * HOUR;
+    const events: ConfigHistoryEvent[] = [
+      configHistoryEvent({
+        id: "baseline-a",
+        timestamp: T0,
+        appliedAt: T0,
+        configHash: hA,
+        source: "baseline",
+        changes: [{ key: "SCAN_INTERVAL_MS", from: null, to: "60000" }],
+        snapshot: { SCAN_INTERVAL_MS: "60000" },
+      }),
+      configHistoryEvent({
+        id: "pending-b",
+        timestamp: t1,
+        appliedAt: t3,
+        configHash: hB,
+        source: "config-set",
+        changes: [{ key: "SCAN_INTERVAL_MS", from: "60000", to: "45000" }],
+        snapshot: { SCAN_INTERVAL_MS: "45000" },
+      }),
+      configHistoryEvent({
+        id: "hot-c",
+        timestamp: t2,
+        appliedAt: t2,
+        configHash: hC,
+        source: "hot-reload",
+        changes: [{ key: "SCAN_INTERVAL_MS", from: "60000", to: "30000" }],
+        snapshot: { SCAN_INTERVAL_MS: "30000" },
+      }),
+    ];
+
+    const report = buildEpochAttributionReport({
+      kind: "rows",
+      deployEpochs: [],
+      configHistoryEvents: events,
+      positions: [
+        {
+          positionId: "post-restart",
+          poolAddress: "PoolA111",
+          closedAtMs: t3 + 1000,
+          realizedPnlUsd: 3,
+          cumulativeFeesClaimedUsd: 1,
+        },
+      ],
+      auditRows: [],
+      generatedAtMs: NOW,
+    });
+
+    expect(report.configEpochs.map((epoch) => epoch.epochId)).toEqual(["baseline-a", "hot-c"]);
+    expect(report.configEpochs.some((epoch) => epoch.epochId === "pending-b")).toBe(false);
+    const activeEpoch = report.configEpochs[1];
+    expect(activeEpoch?.startedAtMs).toBe(t2);
+    expect(activeEpoch?.closedCount).toBe(1);
+    expect(activeEpoch?.netPnlUsd).toBeCloseTo(3, 8);
+  });
+
+  it("collapses multiple pending edits applied on one restart into one epoch with the full diff", () => {
+    const hA = "a".repeat(64);
+    const hB = "b".repeat(64);
+    const hC = "c".repeat(64);
+    const t1 = T0 + HOUR;
+    const t2 = T0 + 2 * HOUR;
+    const t3 = T0 + 3 * HOUR;
+    const events: ConfigHistoryEvent[] = [
+      configHistoryEvent({
+        id: "baseline-a",
+        timestamp: T0,
+        appliedAt: T0,
+        configHash: hA,
+        source: "baseline",
+        changes: [
+          { key: "MIN_POOL_TVL_USD", from: null, to: "1000" },
+          { key: "SCAN_INTERVAL_MS", from: null, to: "60000" },
+        ],
+        snapshot: { MIN_POOL_TVL_USD: "1000", SCAN_INTERVAL_MS: "60000" },
+      }),
+      configHistoryEvent({
+        id: "edit-b",
+        timestamp: t1,
+        appliedAt: t3,
+        configHash: hB,
+        source: "config-set",
+        changes: [{ key: "SCAN_INTERVAL_MS", from: "60000", to: "30000" }],
+        snapshot: { MIN_POOL_TVL_USD: "1000", SCAN_INTERVAL_MS: "30000" },
+      }),
+      configHistoryEvent({
+        id: "edit-c",
+        timestamp: t2,
+        appliedAt: t3,
+        configHash: hC,
+        source: "config-set",
+        changes: [{ key: "MIN_POOL_TVL_USD", from: "1000", to: "2500" }],
+        snapshot: { MIN_POOL_TVL_USD: "2500", SCAN_INTERVAL_MS: "30000" },
+      }),
+    ];
+
+    const report = buildEpochAttributionReport({
+      kind: "rows",
+      deployEpochs: [],
+      configHistoryEvents: events,
+      positions: [],
+      auditRows: [],
+      generatedAtMs: NOW,
+    });
+
+    expect(report.configEpochs.map((epoch) => epoch.epochId)).toEqual(["baseline-a", "edit-c"]);
+    expect(report.configEpochs.map((epoch) => epoch.startedAtMs)).toEqual([T0, t3]);
+    expect(report.configEpochs.map((epoch) => epoch.endedAtMs)).toEqual([t3, null]);
+    expect(report.configEpochs[1]?.changes).toEqual([
+      { key: "MIN_POOL_TVL_USD", from: "1000", to: "2500" },
+      { key: "SCAN_INTERVAL_MS", from: "60000", to: "30000" },
+    ]);
+  });
+
+  it("folds an edit and revert to the original configHash before a single restart", () => {
+    const hA = "a".repeat(64);
+    const hB = "b".repeat(64);
+    const t1 = T0 + HOUR;
+    const t2 = T0 + 2 * HOUR;
+    const t3 = T0 + 3 * HOUR;
+    const originalSnapshot = { MIN_POOL_TVL_USD: "1000" };
+    const events: ConfigHistoryEvent[] = [
+      configHistoryEvent({
+        id: "baseline-a",
+        timestamp: T0,
+        appliedAt: T0,
+        configHash: hA,
+        source: "baseline",
+        changes: [{ key: "MIN_POOL_TVL_USD", from: null, to: "1000" }],
+        snapshot: originalSnapshot,
+      }),
+      configHistoryEvent({
+        id: "edit-b",
+        timestamp: t1,
+        appliedAt: t3,
+        configHash: hB,
+        source: "config-set",
+        changes: [{ key: "MIN_POOL_TVL_USD", from: "1000", to: "2500" }],
+        snapshot: { MIN_POOL_TVL_USD: "2500" },
+      }),
+      configHistoryEvent({
+        id: "revert-a2",
+        timestamp: t2,
+        appliedAt: t3,
+        configHash: hA,
+        source: "config-set",
+        changes: [{ key: "MIN_POOL_TVL_USD", from: "2500", to: "1000" }],
+        snapshot: originalSnapshot,
+      }),
+    ];
+
+    const report = buildEpochAttributionReport({
+      kind: "rows",
+      deployEpochs: [],
+      configHistoryEvents: events,
+      positions: [],
+      auditRows: [],
+      generatedAtMs: NOW,
+    });
+
+    expect(report.configEpochs).toHaveLength(1);
+    expect(report.configEpochs[0]?.epochId).toBe("baseline-a");
+    expect(report.configEpochs[0]?.startedAtMs).toBe(T0);
+  });
+
   // oxlint-disable-next-line complexity -- assertion bundle over scrubbed changes, snapshot, label and sqlite read.
   it("re-scrubs config_history changes, snapshot values, and labels on read and strips secret/env-only keys", () => {
     const secretValues = {
