@@ -43,6 +43,7 @@ import {
   isSendRpcFailoverError,
 } from "../engine/adapter-retry.js";
 import { AdapterLive } from "../engine/adapter-service.js";
+import { takeRpcDegradation } from "../engine/cycle-health.js";
 import { AdapterService, DbService, type AdapterApi, type MemoryApi } from "../engine/services.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive, type PositionRecord } from "../engine/db-service.js";
@@ -792,6 +793,47 @@ describe("sticky-primary RPC pool failover + quarantine", () => {
       }),
     );
     expect(singleCalls).toBe(4);
+  });
+
+  it("rotates on the first 429 instead of letting web3.js serially retry the throttled leg", async () => {
+    takeRpcDegradation();
+    const requestedUrls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      requestedUrls.push(url);
+      if (url === PRIMARY) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: "1",
+            error: { code: 429, message: "Too many requests for a specific RPC call" },
+          }),
+          { status: 429, statusText: "Too Many Requests" },
+        );
+      }
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: "1", result: { context: { slot: 1 }, value: null } }),
+        { status: 200 },
+      );
+    });
+    try {
+      const layer = makeRpcAdapterLayer();
+      const pubkey = Keypair.generate().publicKey.toBase58();
+      const exists = await runAdapter(layer, (adapter) =>
+        adapter.getPositionAccountExists!(pubkey),
+      );
+      expect(exists).toBe(false);
+      expect(requestedUrls).toEqual([PRIMARY, FALLBACK]);
+      expect(takeRpcDegradation()).toMatchObject({
+        rpc429s: 1,
+        failovers: 1,
+        degraded: true,
+      });
+    } finally {
+      restore();
+      takeRpcDegradation();
+      vi.restoreAllMocks();
+    }
   });
 
   it("learns JSON-RPC batch rejection only from protocol errors, not local slice validation", () => {
