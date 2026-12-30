@@ -158,9 +158,58 @@ function deriveCycleCapitalPolicy(rt: LiveProgramRuntime, equityUsd: number): Ca
   });
 }
 
-export function installStartupHelpers(rt: LiveProgramRuntime): void {
+type StartupHelpers = Pick<
+  LiveProgramRuntime,
+  | "entryFloorUsd"
+  | "derivedMoney"
+  | "derivedMoneySnapshot"
+  | "refreshDerivedMoney"
+  | "derivedHoldingDays"
+  | "expectedProfitMinNetUsdFor"
+  | "capitalPolicyFor"
+  | "currentEquityUsd"
+  | "capitalPolicyForCycle"
+  | "effectiveMaxOpenPositions"
+  | "capitalMinTicketUsd"
+  | "minEntrySizeUsdFor"
+  | "maxEntrySizeUsdFor"
+  | "percentageEntryCeilingPctFor"
+  | "launchPositionMaxSizeUsdFor"
+  | "runnerMaxSizeUsdFor"
+  | "handleShutdownSignal"
+  | "onSigint"
+  | "onSigterm"
+  | "removeShutdownListeners"
+  | "coldStartInRangePrior"
+  | "resolveEmpiricalTimeInRangePct"
+  | "resolvePositionRealizedTimeInRangePct"
+  | "correctDailyBaselineForEmptyReap"
+  | "recordExecutionOutcome"
+  | "findBlockedToken"
+  | "readRouteProbeCache"
+  | "pruneRouteProbeCache"
+  | "writeRouteProbeCache"
+  | "pushBinHistory"
+  | "todayIso"
+  | "configThresholdsFrom"
+  | "evolveLaneThresholds"
+  | "evolveLaneSignalWeights"
+  | "flushPendingDailyBaselineWrite"
+  | "queueDailyBaselinePersist"
+  | "buildDailySeedContributions"
+  | "solBaselineAfterEmptyReapCorrection"
+  | "laneIdOf"
+  | "prospectiveLaneFor"
+  | "refreshThresholdsAfterReload"
+  | "thresholdsFor"
+  | "readFiniteLaneNumber"
+  | "parseLaneThresholdsJson"
+  | "parseSignalWeightsJson"
+>;
+
+export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
   // Read per call: a SIGHUP hot reload may change these at a cycle boundary.
-  rt.entryFloorUsd = () => rt.config.entrySizeFloorUsd;
+  const entryFloorUsd = () => rt.config.entrySizeFloorUsd;
   // AX-DERIVE: the ENTER floor is one modeled round trip on the candidate
   // ticket (read live, like every other config accessor here), so a SIGHUP
   // reload moves it at the next call. Read per call, never memoized: the
@@ -174,7 +223,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     harvestMaxCostPct: rt.config.harvestMaxCostPct,
     harvestTxCostUsdEst: rt.config.harvestTxCostUsdEst,
   });
-  rt.derivedMoney = {
+  const derivedMoney = {
     costs: closeCostKnobsFromConfig(rt.config),
     gateFloorUsd: staticGateFloorUsd,
     holdingDays: 0,
@@ -185,7 +234,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     detail: `static ${value}`,
     reason,
   });
-  rt.derivedMoneySnapshot = {
+  const derivedMoneySnapshot = {
     claimInterval: seedStatic(
       rt.config.feeClaimIntervalMs,
       "not refreshed yet — the configured cadence stands",
@@ -201,11 +250,14 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     solMinEntry: seedStatic(rt.config.solMinEntryLamports ?? 0, "not refreshed yet"),
     solGasReserve: seedStatic(rt.config.solGasReserveLamports ?? 0, "not refreshed yet"),
   };
-  rt.refreshDerivedMoney = () => refreshDerivedMoney(rt);
+  const refreshDerivedMoneyHelper = () => refreshDerivedMoney(rt);
   // ONE holding-days identity: the ENTER gate and the audit row must price the
   // same window, so both call `resolveExpectedProfitHoldingDays`.
-  rt.derivedHoldingDays = () => resolveExpectedProfitHoldingDays(rt.config);
-  rt.expectedProfitMinNetUsdFor = (input) =>
+  const derivedHoldingDays = () => resolveExpectedProfitHoldingDays(rt.config);
+  const expectedProfitMinNetUsdFor = (input: {
+    readonly sizeUsd: number;
+    readonly holdingDays: number;
+  }) =>
     deriveExpectedProfitMinNetUsd({
       positionSizeUsd: input.sizeUsd,
       holdingDays: input.holdingDays,
@@ -220,7 +272,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // price lands, and pins stale tickets across a reload. The derivation is a
   // handful of arithmetic operations, so recomputing is the cheap correct
   // answer.
-  rt.capitalPolicyFor = (equityUsd: number): CapitalPolicy =>
+  const capitalPolicyFor = (equityUsd: number): CapitalPolicy =>
     deriveCycleCapitalPolicy(rt, equityUsd);
   /** Equity for the slot gates: cash ledger + open marks, exactly as the risk
    *  gates compute their portfolio value. */
@@ -228,17 +280,16 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     (rt.config.paperTrading
       ? Math.max(rt.paperCashUsd, 0) + rt.paperRentLockedUsd
       : rt.lastWalletBalanceUsd) + openExposureUsd(rt.trackedPositions.values());
-  rt.currentEquityUsd = currentEquityUsd;
-  rt.capitalPolicyForCycle = (): CapitalPolicy => rt.capitalPolicyFor(currentEquityUsd());
-  rt.effectiveMaxOpenPositions = (): number =>
+  const capitalPolicyForCycle = (): CapitalPolicy => rt.capitalPolicyFor(currentEquityUsd());
+  const effectiveMaxOpenPositions = (): number =>
     rt.capitalPolicyForCycle().maxPositions ?? rt.config.maxOpenPositions;
-  rt.capitalMinTicketUsd = (): number => rt.capitalPolicyForCycle().minTicketUsd ?? 0;
+  const capitalMinTicketUsd = (): number => rt.capitalPolicyForCycle().minTicketUsd ?? 0;
   // AX-X min ticket (0/absent = off): finalized sizes below this are skipped,
   // never raised. The static floor can be raised dynamically by a percentage
   // of current equity; the dust floor still wins. Effective floor also bounds
   // SOL-budget resizes below. AX-CAP raises it again to the measured-overhead
   // floor when the derived policy is live (a clamp: never lowers the floor).
-  rt.minEntrySizeUsdFor = (equityUsd: number): number =>
+  const minEntrySizeUsdFor = (equityUsd: number): number =>
     Math.max(
       effectiveMinEntrySizeUsd(
         rt.entryFloorUsd(),
@@ -255,7 +306,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // static percentage ceiling is a fixed fraction that falls below that floor on
   // a small book and then refuses every entry. Off/refused keeps the percentage
   // ceiling exactly as before.
-  rt.maxEntrySizeUsdFor = async (equityUsd: number): Promise<number> =>
+  const maxEntrySizeUsdFor = async (equityUsd: number): Promise<number> =>
     resolvePolicyEntryCeilingUsd({
       policy: rt.capitalPolicyFor(equityUsd),
       percentageCeilingUsd: await maxEntrySizeUsdKernel({
@@ -272,7 +323,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // policy ticket down to 5 % of equity ($6.35) and the capital-policy gate then
   // refused that size as below its own floor, refusing every ENTER for the whole
   // arm (HOME-363: 0 entries in 22 minutes).
-  rt.percentageEntryCeilingPctFor = (equityUsd: number): number | undefined =>
+  const percentageEntryCeilingPctFor = (equityUsd: number): number | undefined =>
     rt.capitalPolicyFor(equityUsd).status === "derived" ? undefined : rt.config.maxEntrySizePct;
   // AX-CAP stage 2: lane ceilings get the same treatment as the ticket — a
   // fraction of equity where configured. They stay the operator's deliberate
@@ -290,19 +341,19 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // The `?? default` terms are the exact fallbacks each lane used at its own
   // call site before, kept here so an unset optional key still means "the
   // documented default" and never "a zero cap".
-  rt.launchPositionMaxSizeUsdFor = (equityUsd: number): Promise<number> =>
+  const launchPositionMaxSizeUsdFor = (equityUsd: number): Promise<number> =>
     laneCeiling(
       equityUsd,
       rt.config.launchPositionMaxSizeUsd ?? 100,
       rt.config.launchPositionMaxSizePct,
     );
-  rt.runnerMaxSizeUsdFor = (equityUsd: number): Promise<number> =>
+  const runnerMaxSizeUsdFor = (equityUsd: number): Promise<number> =>
     laneCeiling(
       equityUsd,
       rt.config.marketScanMintAuthorityRunnerMaxSizeUsd ?? 25,
       rt.config.marketScanMintAuthorityRunnerMaxSizePct,
     );
-  rt.handleShutdownSignal = (signal: string): void => {
+  const handleShutdownSignal = (signal: string): void => {
     rt.shutdownSignalCount += 1;
     if (rt.shutdownStarted) {
       logger.warn("Second shutdown signal — forcing immediate exit", {
@@ -374,19 +425,19 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       }),
     );
   };
-  rt.onSigint = (): void => rt.handleShutdownSignal("SIGINT");
-  rt.onSigterm = (): void => rt.handleShutdownSignal("SIGTERM");
-  rt.removeShutdownListeners = (): void => {
+  const onSigint = (): void => rt.handleShutdownSignal("SIGINT");
+  const onSigterm = (): void => rt.handleShutdownSignal("SIGTERM");
+  const removeShutdownListeners = (): void => {
     process.off("SIGINT", rt.onSigint);
     process.off("SIGTERM", rt.onSigterm);
   };
-  rt.coldStartInRangePrior = (): number => {
+  const coldStartInRangePrior = (): number => {
     const configured = rt.config.expectedProfitColdStartInRangePct;
     return configured !== undefined && Number.isFinite(configured)
       ? configured
       : DEFAULT_COLD_START_IN_RANGE_PCT;
   };
-  rt.resolveEmpiricalTimeInRangePct = (
+  const resolveEmpiricalTimeInRangePct = (
     activeBinSeries: ReadonlyArray<number>,
     halfWidthBins: number,
   ): number =>
@@ -395,7 +446,9 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       halfWidthBins,
       coldStartPrior: rt.coldStartInRangePrior(),
     }).timeInRangePct;
-  rt.resolvePositionRealizedTimeInRangePct = async (positionId: string): Promise<number | null> => {
+  const resolvePositionRealizedTimeInRangePct = async (
+    positionId: string,
+  ): Promise<number | null> => {
     const resolved = await resolvePositionRealizedTimeInRangePrimary(
       {
         scanIntervalMs: rt.config.scanIntervalMs,
@@ -482,7 +535,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // to the previous mark + seed-instant timestamp guard. Metadata persistence
   // failures retain the absolute in-memory snapshot and retry later without
   // reapplying the subtraction.
-  rt.correctDailyBaselineForEmptyReap = (input: {
+  const correctDailyBaselineForEmptyReap = (input: {
     readonly markUsd: number;
     readonly positionTimestampMs: number;
     readonly positionId: string;
@@ -540,7 +593,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       rt.dailyBaselineEquityUsd = corrected.equityUsd;
       yield* rt.queueDailyBaselinePersist(null);
     });
-  rt.recordExecutionOutcome = (executed: boolean): void => {
+  const recordExecutionOutcome = (executed: boolean): void => {
     rt.consecutiveExecutionFailures = executed ? 0 : rt.consecutiveExecutionFailures + 1;
     if (!executed) rt.executionFailuresThisCycle++;
   };
@@ -556,7 +609,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
   // READ as well as write: a stale/legacy token_block or token_rug_block row
   // on USDC/USDT/PYUSD/SOL (e.g. written under STABLECOIN_MINTS="" before the
   // operator restored defaults) must never freeze every pool holding it.
-  rt.findBlockedToken = (pool: {
+  const findBlockedToken = (pool: {
     readonly tokenX: string;
     readonly tokenY: string;
   }): Effect.Effect<{ mint: string; kind: "execution-failure" | "rug" } | null, never> =>
@@ -597,14 +650,14 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       }
       return null;
     });
-  rt.readRouteProbeCache = (key: string): boolean | null => {
+  const readRouteProbeCache = (key: string): boolean | null => {
     const entry = rt.routeProbeResults.get(key);
     if (entry === undefined) return null;
     if (entry.expiresAt > Date.now()) return entry.available;
     rt.routeProbeResults.delete(key);
     return null;
   };
-  rt.pruneRouteProbeCache = (): void => {
+  const pruneRouteProbeCache = (): void => {
     // Discovery keeps finding new mints; without a sweep, expired entries for
     // old mints would accumulate for the process lifetime.
     const now = Date.now();
@@ -612,7 +665,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       if (entry.expiresAt <= now) rt.routeProbeResults.delete(key);
     }
   };
-  rt.writeRouteProbeCache = (key: string, available: boolean): void => {
+  const writeRouteProbeCache = (key: string, available: boolean): void => {
     // Positive routes cache for the full scan TTL; negative results cache for
     // the shorter bounded negative TTL. Callers only write definitive verdicts
     // here — transient quote failures skip the cache so healthy mints recover
@@ -620,7 +673,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     const ttlMs = available ? rt.routeProbeCacheTtlMs : rt.routeProbeNegativeTtlMs;
     setBoundedMap(rt.routeProbeResults, key, { available, expiresAt: Date.now() + ttlMs }, 5000);
   };
-  rt.pushBinHistory = (poolAddress: string, activeBinId: number): void => {
+  const pushBinHistory = (poolAddress: string, activeBinId: number): void => {
     const now = Date.now();
     const arr = rt.binHistory.get(poolAddress) ?? [];
     // A long gap between successful pool-state reads (RPC 429 outage) must
@@ -634,8 +687,8 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     setBoundedMap(rt.binHistory, poolAddress, arr, MAX_TRACKED_POOL_STATE);
     setBoundedMap(rt.binHistoryLastPushAt, poolAddress, now, MAX_TRACKED_POOL_STATE);
   };
-  rt.todayIso = (): string => new Date().toISOString().slice(0, 10);
-  rt.configThresholdsFrom = (): EvolvableThresholds => ({
+  const todayIso = (): string => new Date().toISOString().slice(0, 10);
+  const configThresholdsFrom = (): EvolvableThresholds => ({
     minFeeIlRatio: rt.config.minFeeIlRatio,
     volumeAuthThreshold: rt.config.volumeAuthThreshold,
     minBinUtilization: rt.config.minBinUtilization,
@@ -700,7 +753,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     return clampEvolvedThresholds({ minFeeIlRatio, volumeAuthThreshold, minBinUtilization });
   }
   /** Per-lane evolution pass over the same outcome window as the global one. */
-  rt.evolveLaneThresholds = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
+  const evolveLaneThresholds = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
     Effect.gen(function* () {
       for (const lane of LANE_IDS) {
         const laneOutcomes = outcomes.filter((o) => rt.laneIdOf(o.positionMode) === lane);
@@ -748,7 +801,7 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
     }
     return { feeIlRatio, volumeAuthenticity, binUtilization, tvlUsd, tvlVelocity, updatedAt };
   }
-  rt.evolveLaneSignalWeights = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
+  const evolveLaneSignalWeights = (outcomes: ReadonlyArray<LaneOutcomeRecord>) =>
     Effect.gen(function* () {
       for (const lane of LANE_IDS) {
         const laneOutcomes = outcomes.filter((o) => rt.laneIdOf(o.positionMode) === lane);
@@ -767,17 +820,53 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
           .pipe(Effect.catch(() => Effect.void));
       }
     });
-  rt.flushPendingDailyBaselineWrite = flushPendingDailyBaselineWrite;
-  rt.queueDailyBaselinePersist = queueDailyBaselinePersist;
-  rt.buildDailySeedContributions = buildDailySeedContributions;
-  rt.solBaselineAfterEmptyReapCorrection = solBaselineAfterEmptyReapCorrection;
-  rt.laneIdOf = laneIdOf;
-  rt.prospectiveLaneFor = prospectiveLaneFor;
-  rt.refreshThresholdsAfterReload = refreshThresholdsAfterReload;
-  rt.thresholdsFor = thresholdsFor;
-  rt.readFiniteLaneNumber = readFiniteLaneNumber;
-  rt.parseLaneThresholdsJson = parseLaneThresholdsJson;
-  rt.parseSignalWeightsJson = parseSignalWeightsJson;
+  return {
+    entryFloorUsd,
+    derivedMoney,
+    derivedMoneySnapshot,
+    refreshDerivedMoney: refreshDerivedMoneyHelper,
+    derivedHoldingDays,
+    expectedProfitMinNetUsdFor,
+    capitalPolicyFor,
+    currentEquityUsd,
+    capitalPolicyForCycle,
+    effectiveMaxOpenPositions,
+    capitalMinTicketUsd,
+    minEntrySizeUsdFor,
+    maxEntrySizeUsdFor,
+    percentageEntryCeilingPctFor,
+    launchPositionMaxSizeUsdFor,
+    runnerMaxSizeUsdFor,
+    handleShutdownSignal,
+    onSigint,
+    onSigterm,
+    removeShutdownListeners,
+    coldStartInRangePrior,
+    resolveEmpiricalTimeInRangePct,
+    resolvePositionRealizedTimeInRangePct,
+    correctDailyBaselineForEmptyReap,
+    recordExecutionOutcome,
+    findBlockedToken,
+    readRouteProbeCache,
+    pruneRouteProbeCache,
+    writeRouteProbeCache,
+    pushBinHistory,
+    todayIso,
+    configThresholdsFrom,
+    evolveLaneThresholds,
+    evolveLaneSignalWeights,
+    flushPendingDailyBaselineWrite,
+    queueDailyBaselinePersist,
+    buildDailySeedContributions,
+    solBaselineAfterEmptyReapCorrection,
+    laneIdOf,
+    prospectiveLaneFor,
+    refreshThresholdsAfterReload,
+    thresholdsFor,
+    readFiniteLaneNumber,
+    parseLaneThresholdsJson,
+    parseSignalWeightsJson,
+  };
 }
 
 function logThresholdOverrides(

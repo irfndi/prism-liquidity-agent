@@ -106,7 +106,45 @@ import {
  * read-only Raydium/Orca side-lane wiring extracted from program.ts.
  */
 
-export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
+type ScanUniverseHelpers = Pick<
+  LiveProgramRuntime,
+  | "runnerDispatchDeps"
+  | "harvestDispatchDeps"
+  | "liveCostDispatchDeps"
+  | "rugDispatchDeps"
+  | "paperCostDispatchDeps"
+  | "runnerAdmittedPoolSet"
+  | "rebuildPoolsToScan"
+  | "refreshPoolsToScan"
+  | "refreshAutonomousCandidates"
+  | "refreshFallenAngelCandidates"
+  | "refreshMarketUniverse"
+  | "refreshLaunchScan"
+  | "refreshRaydiumRadar"
+  | "refreshRaydiumPaperLane"
+  | "scheduleRaydiumPaperRefresh"
+  | "refreshOrcaPaperLane"
+  | "scheduleOrcaPaperRefresh"
+  | "refreshDlmmProPaperLane"
+  | "scheduleDlmmProPaperRefresh"
+  | "rejectCandidatesForPool"
+  | "loadUniverseSafetyExclusions"
+  | "recordUniverseSafetyExclusion"
+  | "clearUniverseSafetyExclusion"
+  | "pruneClosedPaperFeeAccruals"
+  | "shouldKeepLastUniverse"
+  | "resolveRaydiumPaperObservations"
+  | "persistRaydiumPaperRows"
+  | "logRaydiumPaperChanges"
+  | "resolveOrcaPaperObservations"
+  | "persistOrcaPaperRows"
+  | "logOrcaPaperChanges"
+  | "resolveDlmmProPaperObservations"
+  | "persistDlmmProPaperRows"
+  | "logDlmmProPaperChanges"
+>;
+
+export function createScanUniverseHelpers(rt: LiveProgramRuntime): ScanUniverseHelpers {
   /**
    * Persist `rejected` on this pool's candidate for a safety verdict that no
    * configuration can rehabilitate.
@@ -277,7 +315,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   // Dispatch-deps builders for the in-slot ENTER tail: the executor wiring
   // (entry APR, rotation arm, runner floor, harvest values) must not drift
   // between lanes. exactOptionalPropertyTypes-safe.
-  rt.runnerDispatchDeps = (poolAddress: string) => {
+  const runnerDispatchDeps = (poolAddress: string) => {
     // Yield-regression baseline must be MEASURED: a modeled (gecko) entry
     // APR off the generic binStep model can overstate the true rate ~4x, so
     // the first datapi print would tautologically read <50% of baseline and
@@ -295,7 +333,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         : undefined),
     };
   };
-  rt.harvestDispatchDeps = () => ({
+  const harvestDispatchDeps = () => ({
     harvestGate: {
       harvestMinNetUsd: rt.config.harvestMinNetUsd,
       harvestMaxCostPct: rt.config.harvestMaxCostPct,
@@ -305,7 +343,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   // Live close costs (liveCloseCostsUsd): the exit-swap cost and the per-claim
   // tx cost the live ledger previously never debited. Spread into every
   // executeLive dispatch so paper and live price a close the same way.
-  rt.liveCostDispatchDeps = () => ({
+  const liveCostDispatchDeps = () => ({
     runnerSwapCostPct: rt.config.runnerSwapCostPct,
     feeCaptureHarvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
     marketStage: rt.marketStageResult.stage,
@@ -315,7 +353,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       ? { cycleSolPriceUsd: rt.liveCycleSolPriceUsd }
       : undefined),
   });
-  rt.rugDispatchDeps = () => ({
+  const rugDispatchDeps = () => ({
     rugExitLossPct: rt.config.rugExitLossPct,
     rugTokenBlockMs: rt.config.rugTokenBlockMs,
     stablecoinMints: rt.config.stablecoinMints,
@@ -327,7 +365,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   // behavior-identical).
   // Paper close-time cost wiring (paperCloseCostsUsd): the same cost knobs the
   // expected-profit ENTER gate assumes, so the ledger and the gate agree.
-  rt.paperCostDispatchDeps = () => {
+  const paperCostDispatchDeps = () => {
     const hedgeShadow = shadowHedgeExecConfigFromConfig(rt.config);
     // W3-FIDELITY: live cycle SOL price when enabled; walletless paper falls back to fixture.
     const dynamicPaperSolPriceUsd = effectiveSolPriceUsd(
@@ -364,12 +402,12 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       },
     };
   };
-  rt.runnerAdmittedPoolSet = (): ReadonlySet<string> => rt.runnerAdmittedPoolsCache;
+  const runnerAdmittedPoolSet = (): ReadonlySet<string> => rt.runnerAdmittedPoolsCache;
   // Rebuild the active scan set via the pure buildActiveScanSet helper
   // (engine/scan-set.ts): watchlist snapshot + market top-K + eligible candidates
   // + fallen-angel/launch pools + every held pool, discovered candidates ranked
   // by the Blood-primary pool score from the already-fetched rows (zero extra RPC).
-  rt.rebuildPoolsToScan = async (): Promise<void> => {
+  const rebuildPoolsToScan = async (): Promise<void> => {
     const heldPools = new Set<string>();
     for (const pos of rt.trackedPositions.values()) heldPools.add(pos.poolAddress);
     const scanPoolScores = await computeScanSetPoolScores(
@@ -413,11 +451,11 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       refreshedLaunchPools: rt.launchRankedByAddress,
     });
   };
-  rt.refreshPoolsToScan = async (reconcileResult: PositionReconcileResult): Promise<void> => {
+  const refreshPoolsToScan = async (reconcileResult: PositionReconcileResult): Promise<void> => {
     rt.unresolvedPoolAddresses = new Set(reconcileResult.unresolvedPoolAddresses);
     await rt.rebuildPoolsToScan();
   };
-  rt.refreshAutonomousCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
+  const refreshAutonomousCandidates = (scanOrdinal: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.config.autonomousTokenMode === "off") return;
       // Market-scan mode replaces the rotating single-page discovery with the
@@ -612,7 +650,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   // fallenAngelMinTvlUsd) and feeds qualified pools into poolsToScan. RugCheck
   // reports use a bounded TTL cache; the gecko OHLCV fetch is shared with the
   // main stats path and bounded by the discovery page size.
-  rt.refreshFallenAngelCandidates = (_scanOrdinal: number): Effect.Effect<void, never> =>
+  const refreshFallenAngelCandidates = (_scanOrdinal: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.config.fallenAngelEnabled !== true || !shouldDiscoverPools(rt.config)) return;
       const refreshNow = Date.now();
@@ -740,7 +778,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     rt.truncatedUniverseFetches = 0;
     return false;
   }
-  rt.refreshMarketUniverse = (now: number): Effect.Effect<void, never> =>
+  const refreshMarketUniverse = (now: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.config.marketScanEnabled !== true) return;
       if (rt.adapter.discoverPoolsTopPages === undefined) {
@@ -820,7 +858,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
           .join(", "),
       });
     });
-  rt.refreshLaunchScan = (now: number): Effect.Effect<void, never> =>
+  const refreshLaunchScan = (now: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.config.launchScanEnabled !== true) return;
       if (rt.adapter.discoverHotPools === undefined) {
@@ -920,7 +958,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         }),
       });
     });
-  rt.refreshRaydiumRadar = (now: number): Effect.Effect<void, never> =>
+  const refreshRaydiumRadar = (now: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.config.raydiumRadarEnabled !== true) return;
       if (rt.raydiumMarketOption._tag !== "Some") {
@@ -1098,7 +1136,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       };
     });
   }
-  rt.refreshRaydiumPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
+  const refreshRaydiumPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.raydiumMarketOption._tag !== "Some") return;
       // Capture the reset generation BEFORE reading the book / awaiting market
@@ -1151,7 +1189,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         rt.logRaydiumPaperChanges(changes, persisted.savedRows, existingPositions);
       }
     });
-  rt.scheduleRaydiumPaperRefresh = (now: number): Effect.Effect<void, never> =>
+  const scheduleRaydiumPaperRefresh = (now: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.config.raydiumPaperEnabled !== true) return;
       if (rt.raydiumPaperRefreshInFlight) return;
@@ -1323,7 +1361,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       };
     });
   }
-  rt.refreshOrcaPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
+  const refreshOrcaPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.orcaMarketOption._tag !== "Some") return;
       // Capture the reset generation BEFORE reading the book / awaiting market
@@ -1376,7 +1414,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         rt.logOrcaPaperChanges(changes, persisted.savedRows, existingPositions);
       }
     });
-  rt.scheduleOrcaPaperRefresh = (now: number): Effect.Effect<void, never> =>
+  const scheduleOrcaPaperRefresh = (now: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.config.orcaPaperEnabled !== true) return;
       if (rt.orcaPaperRefreshInFlight) return;
@@ -1556,7 +1594,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       };
     });
   }
-  rt.refreshDlmmProPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
+  const refreshDlmmProPaperLane = (now: number, intervalMs: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.dlmmProMarketOption._tag !== "Some") return;
       // Capture the reset generation BEFORE reading the book / awaiting market
@@ -1610,7 +1648,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
         rt.logDlmmProPaperChanges(changes, persisted.savedRows, existingPositions);
       }
     });
-  rt.scheduleDlmmProPaperRefresh = (now: number): Effect.Effect<void, never> =>
+  const scheduleDlmmProPaperRefresh = (now: number): Effect.Effect<void, never> =>
     Effect.gen(function* () {
       if (rt.config.dlmmProPaperEnabled !== true) return;
       if (rt.dlmmProPaperRefreshInFlight) return;
@@ -1637,21 +1675,42 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
       );
       rt.dlmmProPaperRefreshTaskFiber = yield* Effect.forkDetach(refresh);
     });
-  rt.rejectCandidatesForPool = rejectCandidatesForPool;
-  rt.loadUniverseSafetyExclusions = loadUniverseSafetyExclusions;
-  rt.recordUniverseSafetyExclusion = recordUniverseSafetyExclusion;
-  rt.clearUniverseSafetyExclusion = clearUniverseSafetyExclusion;
-  rt.pruneClosedPaperFeeAccruals = pruneClosedPaperFeeAccruals;
-  rt.shouldKeepLastUniverse = shouldKeepLastUniverse;
-  rt.resolveRaydiumPaperObservations = resolveRaydiumPaperObservations;
-  rt.persistRaydiumPaperRows = persistRaydiumPaperRows;
-  rt.logRaydiumPaperChanges = logRaydiumPaperChanges;
-  rt.resolveOrcaPaperObservations = resolveOrcaPaperObservations;
-  rt.persistOrcaPaperRows = persistOrcaPaperRows;
-  rt.logOrcaPaperChanges = logOrcaPaperChanges;
-  rt.resolveDlmmProPaperObservations = resolveDlmmProPaperObservations;
-  rt.persistDlmmProPaperRows = persistDlmmProPaperRows;
-  rt.logDlmmProPaperChanges = logDlmmProPaperChanges;
+  return {
+    runnerDispatchDeps,
+    harvestDispatchDeps,
+    liveCostDispatchDeps,
+    rugDispatchDeps,
+    paperCostDispatchDeps,
+    runnerAdmittedPoolSet,
+    rebuildPoolsToScan,
+    refreshPoolsToScan,
+    refreshAutonomousCandidates,
+    refreshFallenAngelCandidates,
+    refreshMarketUniverse,
+    refreshLaunchScan,
+    refreshRaydiumRadar,
+    refreshRaydiumPaperLane,
+    scheduleRaydiumPaperRefresh,
+    refreshOrcaPaperLane,
+    scheduleOrcaPaperRefresh,
+    refreshDlmmProPaperLane,
+    scheduleDlmmProPaperRefresh,
+    rejectCandidatesForPool,
+    loadUniverseSafetyExclusions,
+    recordUniverseSafetyExclusion,
+    clearUniverseSafetyExclusion,
+    pruneClosedPaperFeeAccruals,
+    shouldKeepLastUniverse,
+    resolveRaydiumPaperObservations,
+    persistRaydiumPaperRows,
+    logRaydiumPaperChanges,
+    resolveOrcaPaperObservations,
+    persistOrcaPaperRows,
+    logOrcaPaperChanges,
+    resolveDlmmProPaperObservations,
+    persistDlmmProPaperRows,
+    logDlmmProPaperChanges,
+  };
 }
 
 export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<void, Error> {

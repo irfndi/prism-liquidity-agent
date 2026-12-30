@@ -62,16 +62,17 @@ function withDiagnosticPersistenceBatch<A, E, R>(
   );
 }
 
-export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
+type PostCycleHelpers = ReturnType<typeof createPostCycleAgentStateHelpers> &
+  ReturnType<typeof createPostCycleGuardHelpers> &
+  ReturnType<typeof createPostCycleWalletHelpers> &
+  ReturnType<typeof createPostCycleScanTailHelpers> &
+  ReturnType<typeof createPostCyclePrefetchHelpers> &
+  Pick<LiveProgramRuntime, "runScanCycle">;
+
+export function createPostCycleHelpers(rt: LiveProgramRuntime): PostCycleHelpers {
   let lastEpochRegressionCheckCycle = Number.NEGATIVE_INFINITY;
 
-  Object.assign(rt, createPostCycleAgentStateHelpers(rt));
-  Object.assign(rt, createPostCycleGuardHelpers(rt));
-  Object.assign(rt, createPostCycleWalletHelpers(rt));
-  Object.assign(rt, createPostCycleScanTailHelpers(rt));
-  Object.assign(rt, createPostCyclePrefetchHelpers(rt));
-
-  rt.runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
+  const runScanCycle = (): Effect.Effect<void, never, EntryPrepService> => {
     const cycleId = randomUUID();
     let completedCycle: AgentCycle | null = null;
     let cycleCompleted = false;
@@ -272,5 +273,13 @@ export function installPostCycleHelpers(rt: LiveProgramRuntime): void {
         ),
       ),
     );
+  };
+  return {
+    ...createPostCycleAgentStateHelpers(rt),
+    ...createPostCycleGuardHelpers(rt),
+    ...createPostCycleWalletHelpers(rt),
+    ...createPostCycleScanTailHelpers(rt),
+    ...createPostCyclePrefetchHelpers(rt),
+    runScanCycle,
   };
 }

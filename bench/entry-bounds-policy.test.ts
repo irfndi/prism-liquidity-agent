@@ -18,15 +18,15 @@
  *   - both fall back to the static values with the policy off.
  */
 import { describe, expect, it } from "vitest";
-import { installStartupHelpers } from "../engine/cycle/startup-and-hydration.js";
+import { createStartupHelpers } from "../engine/cycle/startup-and-hydration.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 
-/** The smallest config surface `installStartupHelpers` reads at install time. */
+/** The smallest config surface `createStartupHelpers` reads at construction time. */
 function stubRuntime(config: Partial<AppConfig>): LiveProgramRuntime {
-  // SAFETY: `installStartupHelpers` only ASSIGNS closures onto the runtime and
+  // SAFETY: `createStartupHelpers` only returns closures over the runtime and
   // reads `config` fields lazily inside them, so a partial config plus the two
-  // ledger fields the closures close over is the whole install-time surface.
+  // ledger fields the closures close over is the whole construction surface.
   const stubbed = {
     config: {
       paperTrading: true,
@@ -51,7 +51,7 @@ function stubRuntime(config: Partial<AppConfig>): LiveProgramRuntime {
     entrySolPriceUsd: 0,
     liveCycleSolPriceUsd: 58.65,
   };
-  // SAFETY: the install path only assigns closures onto this object and reads
+  // SAFETY: the factory only returns closures over this object and reads
   // `config` lazily inside them, so the partial above is the whole surface.
   return stubbed as LiveProgramRuntime;
 }
@@ -63,7 +63,7 @@ describe("runtime entry bounds — a live policy owns the ticket", () => {
       capitalPerPositionPct: 0.05,
       capitalDeployedPct: 0.8,
     });
-    installStartupHelpers(rt);
+    Object.assign(rt, createStartupHelpers(rt));
     // fixed overhead 0.145 SOL x $58.65 = $8.50; floor = 8.50 x 2 / 0.995.
     expect(await rt.maxEntrySizeUsdFor(127)).toBeCloseTo(17.09, 2);
     expect(rt.minEntrySizeUsdFor(127)).toBeCloseTo(17.09, 2);
@@ -77,7 +77,7 @@ describe("runtime entry bounds — a live policy owns the ticket", () => {
       capitalPerPositionPct: 0.05,
       capitalDeployedPct: 0.8,
     });
-    installStartupHelpers(rt);
+    Object.assign(rt, createStartupHelpers(rt));
     // The finalized-decision clamp reads this; 5% of $127 ($6.35) would undo the
     // ticket the sizing path just produced.
     expect(rt.percentageEntryCeilingPctFor(127)).toBeUndefined();
@@ -85,7 +85,7 @@ describe("runtime entry bounds — a live policy owns the ticket", () => {
 
   it("keeps the percentage ceiling and the static bounds with the policy off", async () => {
     const rt = stubRuntime({ capitalPolicyEnabled: false });
-    installStartupHelpers(rt);
+    Object.assign(rt, createStartupHelpers(rt));
     expect(await rt.maxEntrySizeUsdFor(127)).toBeCloseTo(6.35, 2);
     expect(rt.percentageEntryCeilingPctFor(127)).toBe(0.05);
   });

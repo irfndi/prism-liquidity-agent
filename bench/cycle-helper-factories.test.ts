@@ -1,21 +1,26 @@
 // oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/require-safety-comment-for-type-assertion -- test-side synthetic runtime/frame stubs: the factories read only the config fields each case supplies.
 /**
  * Typed value-out factories for the per-pool cycle helper bundles
- * (issue #889 slices 4 and 5). Each former install*Helpers(rt, frame) mutator
+ * (issue #889 slices 4, 5 and 6). Each former install*Helpers(rt, frame) mutator
  * now returns a `Pick<LivePoolFrame, …>` (or `Pick<LiveProgramRuntime, …>` for
- * the runtime-side bundles) that the caller Object.assigns onto the frame;
- * the factory itself must not mutate the frame and must expose exactly the
- * helper set the frame contract expects.
+ * the runtime-side bundles) that the caller Object.assigns onto the runtime;
+ * the factory itself must not mutate its receiver and must expose exactly the
+ * helper set the contract expects.
  */
 import { describe, it, expect } from "vitest";
 import * as Effect from "effect/Effect";
+import { createClaimFeesHelpers } from "../engine/cycle/live-claim-fees.js";
 import { createDecisionRiskHelpers } from "../engine/cycle/live-decision-risk.js";
 import { createEntryGateHelpers } from "../engine/cycle/live-entry-gates.js";
 import { createExitEvaluationHelpers } from "../engine/cycle/live-exit-evaluation.js";
 import { createRebalanceEvaluationHelpers } from "../engine/cycle/live-rebalance-evaluation.js";
+import { createPoolScreeningHelpers } from "../engine/cycle/live-pool-screening.js";
 import { createPoolSignalsHelpers } from "../engine/cycle/live-pool-signals.js";
 import { createPoolSupportHelpers } from "../engine/cycle/live-pool-support.js";
 import { createPoolValuationHelpers } from "../engine/cycle/live-pool-valuation.js";
+import { createPostCycleHelpers } from "../engine/cycle/post-cycle-maintenance.js";
+import { createScanUniverseHelpers } from "../engine/cycle/scan-universe.js";
+import { createStartupHelpers } from "../engine/cycle/startup-and-hydration.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { PositionRecord } from "../engine/db-service.js";
@@ -178,6 +183,162 @@ const POOL_SUPPORT_KEYS = [
   "processDecisionTail",
 ] as const;
 
+const STARTUP_KEYS = [
+  "entryFloorUsd",
+  "derivedMoney",
+  "derivedMoneySnapshot",
+  "refreshDerivedMoney",
+  "derivedHoldingDays",
+  "expectedProfitMinNetUsdFor",
+  "capitalPolicyFor",
+  "currentEquityUsd",
+  "capitalPolicyForCycle",
+  "effectiveMaxOpenPositions",
+  "capitalMinTicketUsd",
+  "minEntrySizeUsdFor",
+  "maxEntrySizeUsdFor",
+  "percentageEntryCeilingPctFor",
+  "launchPositionMaxSizeUsdFor",
+  "runnerMaxSizeUsdFor",
+  "handleShutdownSignal",
+  "onSigint",
+  "onSigterm",
+  "removeShutdownListeners",
+  "coldStartInRangePrior",
+  "resolveEmpiricalTimeInRangePct",
+  "resolvePositionRealizedTimeInRangePct",
+  "correctDailyBaselineForEmptyReap",
+  "recordExecutionOutcome",
+  "findBlockedToken",
+  "readRouteProbeCache",
+  "pruneRouteProbeCache",
+  "writeRouteProbeCache",
+  "pushBinHistory",
+  "todayIso",
+  "configThresholdsFrom",
+  "evolveLaneThresholds",
+  "evolveLaneSignalWeights",
+  "flushPendingDailyBaselineWrite",
+  "queueDailyBaselinePersist",
+  "buildDailySeedContributions",
+  "solBaselineAfterEmptyReapCorrection",
+  "laneIdOf",
+  "prospectiveLaneFor",
+  "refreshThresholdsAfterReload",
+  "thresholdsFor",
+  "readFiniteLaneNumber",
+  "parseLaneThresholdsJson",
+  "parseSignalWeightsJson",
+] as const;
+
+const SCAN_UNIVERSE_KEYS = [
+  "runnerDispatchDeps",
+  "harvestDispatchDeps",
+  "liveCostDispatchDeps",
+  "rugDispatchDeps",
+  "paperCostDispatchDeps",
+  "runnerAdmittedPoolSet",
+  "rebuildPoolsToScan",
+  "refreshPoolsToScan",
+  "refreshAutonomousCandidates",
+  "refreshFallenAngelCandidates",
+  "refreshMarketUniverse",
+  "refreshLaunchScan",
+  "refreshRaydiumRadar",
+  "refreshRaydiumPaperLane",
+  "scheduleRaydiumPaperRefresh",
+  "refreshOrcaPaperLane",
+  "scheduleOrcaPaperRefresh",
+  "refreshDlmmProPaperLane",
+  "scheduleDlmmProPaperRefresh",
+  "rejectCandidatesForPool",
+  "loadUniverseSafetyExclusions",
+  "recordUniverseSafetyExclusion",
+  "clearUniverseSafetyExclusion",
+  "pruneClosedPaperFeeAccruals",
+  "shouldKeepLastUniverse",
+  "resolveRaydiumPaperObservations",
+  "persistRaydiumPaperRows",
+  "logRaydiumPaperChanges",
+  "resolveOrcaPaperObservations",
+  "persistOrcaPaperRows",
+  "logOrcaPaperChanges",
+  "resolveDlmmProPaperObservations",
+  "persistDlmmProPaperRows",
+  "logDlmmProPaperChanges",
+] as const;
+
+const POOL_SCREENING_KEYS = [
+  "findPendingProposal",
+  "parseAprObsRing",
+  "runnerAprMaxGapMs",
+  "recordRunnerAprObservation",
+  "trackRunnerApr",
+  "shouldPreserveCachedBlacklist",
+  "readDatapiObservation",
+  "resolveDatapiStats",
+  "lowestEnabledLaneTvlFloorUsd",
+  "resolveSecondaryPoolStats",
+  "prefetchColdPathCachesForCycle",
+  "secondaryFeeRateForPool",
+  "resolvePoolStats",
+  "capturePoolSnapshot",
+  "classifyFreezeTrust",
+  "screenPoolSafety",
+  "screenHolderClusters",
+  "recordHolderClusterRejection",
+  "screenFreezeAuthority",
+  "classifyFreezeLegs",
+  "describeFreezeLegs",
+  "resolveUnknownFreezeLegs",
+  "gatePoolQuality",
+] as const;
+
+const POST_CYCLE_KEYS = [
+  "refreshAgentState",
+  "persistCycleHealth",
+  "pruneSystemOneReservationsIfSupported",
+  "runDueSnapshotRetention",
+  "persistSystemOneGateStateIfReady",
+  "reserveSystemOneBudget",
+  "discardSystemOneBudgetReservation",
+  "flushSystemOneBatchQueue",
+  "logPendingSystemOneFailure",
+  "persistAndLinkFlushedVerdict",
+  "logFlushedSystemOneSuccess",
+  "readClosedLedgerForCycle",
+  "assessCycleHerding",
+  "evaluateCycleRealizedPnlHalt",
+  "runPoolPnlKillSwitch",
+  "runCycleSettlementPhase",
+  "maybeReclaimEmptyAtaRent",
+  "resolveCycleExecutionFailuresPause",
+  "resolveCycleCoreDataPause",
+  "expectsPoolsToScan",
+  "accountCoreDataAvailability",
+  "solEquityTracksEnabled",
+  "effectiveSolPriceForEquity",
+  "readLiveSolPriceForEquity",
+  "readCoherentLiveWalletValuation",
+  "markWalletValuationMeasured",
+  "markWalletValuationUnmeasured",
+  "readLiveCycleWalletValuation",
+  "reconcileCycleWalletBalance",
+  "applyRefreshedWalletValuation",
+  "reconcileCycleWallet",
+  "refreshCycleSolBudget",
+  "logWalletComposition",
+  "decidePoolsInCycle",
+  "finalizeScanCycle",
+  "appendPoolLegMints",
+  "collectMarketRiskMints",
+  "collectLaunchRiskMints",
+  "collectHeldPoolRiskMints",
+  "forkScanSetTokenRiskPrefetch",
+  "prefetchDatapiDetailsForCycle",
+  "runScanCycle",
+] as const;
+
 function minimalRuntime(config: Partial<LiveProgramRuntime["config"]>): LiveProgramRuntime {
   return { config } as unknown as LiveProgramRuntime;
 }
@@ -322,5 +483,51 @@ describe("cycle helper factories (#889 slice 4)", () => {
     const decision = { action: "HOLD" } as unknown as AgentDecision;
     const tail = rt.resolveTailPosition(new Map(), decision, "pool-1");
     expect(tail).toEqual({ pos: undefined, hasOpenPosition: false });
+  });
+
+  it("createClaimFeesHelpers exposes claimAllFees without mutating the runtime", () => {
+    const rt = minimalRuntime({});
+    const helpers = createClaimFeesHelpers(rt);
+    expect(Object.keys(helpers).sort()).toEqual(["claimAllFees"]);
+    expect(helpers.claimAllFees).toBeTypeOf("function");
+    expect(Object.keys(rt)).toEqual(["config"]);
+  });
+
+  it("createPoolScreeningHelpers exposes the exact helper set without mutating the runtime", () => {
+    const rt = minimalRuntime({});
+    const helpers = createPoolScreeningHelpers(rt);
+    expect(Object.keys(helpers).sort()).toEqual([...POOL_SCREENING_KEYS].sort());
+    for (const value of Object.values(helpers)) expect(value).toBeTypeOf("function");
+    expect(Object.keys(rt)).toEqual(["config"]);
+    expect(helpers.findPendingProposal([], "pool-1", 1000, 0)).toBeUndefined();
+    expect(helpers.parseAprObsRing(null)).toEqual([]);
+  });
+
+  it("createScanUniverseHelpers exposes the exact helper set without mutating the runtime", () => {
+    const rt = minimalRuntime({});
+    const helpers = createScanUniverseHelpers(rt);
+    expect(Object.keys(helpers).sort()).toEqual([...SCAN_UNIVERSE_KEYS].sort());
+    for (const value of Object.values(helpers)) expect(value).toBeTypeOf("function");
+    expect(Object.keys(rt)).toEqual(["config"]);
+  });
+
+  it("createPostCycleHelpers merges the post-cycle bundles without mutating the runtime", () => {
+    const rt = minimalRuntime({});
+    const helpers = createPostCycleHelpers(rt);
+    expect(Object.keys(helpers).sort()).toEqual([...POST_CYCLE_KEYS].sort());
+    for (const value of Object.values(helpers)) expect(value).toBeTypeOf("function");
+    expect(Object.keys(rt)).toEqual(["config"]);
+  });
+
+  it("createStartupHelpers exposes the runtime surface without mutating the runtime", () => {
+    const rt = minimalRuntime({ entrySizeFloorUsd: 42 });
+    const helpers = createStartupHelpers(rt);
+    expect(Object.keys(helpers).sort()).toEqual([...STARTUP_KEYS].sort());
+    expect(Object.keys(rt)).toEqual(["config"]);
+    expect(helpers.derivedMoney).toBeTypeOf("object");
+    expect(helpers.derivedMoneySnapshot).toBeTypeOf("object");
+    Object.assign(rt, helpers);
+    expect(rt.entryFloorUsd()).toBe(42);
+    expect(rt.todayIso()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 });
