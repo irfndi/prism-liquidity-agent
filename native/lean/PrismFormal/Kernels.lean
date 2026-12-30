@@ -3628,3 +3628,138 @@ def systemone_drift_bucket (has : Bool) (bins : Int) : Nat :=
   if !has then 0
   else if bins ≤ -20 then 1 else if bins ≤ -8 then 2 else if bins < -3 then 3
   else if bins ≤ 3 then 4 else if bins < 8 then 5 else if bins ≤ 20 then 6 else 7
+
+
+/-! ## Derived capital policy (AX-CAP, `engine/capital-policy.ts` / `engine/capital-policy-integer.ts`)
+
+Integer micro-USD / basis-point twin of `deriveCapitalPolicy`:
+
+  overheadFloor        = ceil(fixedOverheadMicro × overheadMultipleBps / (10000 − prepSlippageBps))
+  minTicketFloorMicro  = max(staticMinTicketFloorMicro, overheadFloor)
+  rawTicketMicro       = floor(equityMicro × perPositionBps / 10000)
+  ticketMicro          = clamp(rawTicketMicro, minTicketFloorMicro, staticCeilingMicro)
+  deployedCeilingMicro = floor(equityMicro × deployedBps / 10000)
+  maxPositions         = clamp(floor(deployedCeilingMicro / ticketMicro), 1, staticMaxPositions)
+
+Status codes: 0 = off, 1 = derived, 2 = refused. Binding codes: 0 = none,
+1 = per-position-pct, 2 = min-ticket-floor, 3 = static-ticket-ceiling.
+Degenerate inputs fail closed (`status = 2`, zeroed outputs) — never a dust
+ticket. The floor uses ceiling division so the overhead floor never
+under-protects by one micro-USD; the static minimum ticket floor is a lower
+bound (`>= 0`, negative refuses) and can only raise the floor, never lower it. -/
+
+structure CapitalPolicyResult where
+  status : Nat
+  binding : Nat
+  minTicketFloorMicro : Int
+  ticketMicro : Int
+  deployedCeilingMicro : Int
+  maxPositions : Int
+  deriving DecidableEq, Repr
+
+def capital_policy_off : CapitalPolicyResult :=
+  { status := 0, binding := 0, minTicketFloorMicro := 0, ticketMicro := 0,
+    deployedCeilingMicro := 0, maxPositions := 0 }
+
+def capital_policy_refused : CapitalPolicyResult :=
+  { status := 2, binding := 0, minTicketFloorMicro := 0, ticketMicro := 0,
+    deployedCeilingMicro := 0, maxPositions := 0 }
+
+/-- Overhead-only ticket floor: `ceil(fixed × multiple / (10000 − prep))`. -/
+def cap_overhead_floor
+    (fixed_overhead_micro overhead_multiple_bps prep_slippage_bps : Nat) : Nat :=
+  ceil_div (fixed_overhead_micro * overhead_multiple_bps) (10000 - prep_slippage_bps)
+
+/-- Effective minimum ticket floor: `max(static floor, overhead floor)`. The
+static minimum is a lower bound, never a reduction. -/
+def cap_min_ticket_floor
+    (fixed_overhead_micro overhead_multiple_bps prep_slippage_bps
+      static_floor : Nat) : Nat :=
+  max static_floor
+    (cap_overhead_floor fixed_overhead_micro overhead_multiple_bps prep_slippage_bps)
+
+def cap_ticket_raw (equity_micro per_position_bps : Nat) : Nat :=
+  (equity_micro * per_position_bps) / 10000
+
+def cap_deployed_ceiling (equity_micro deployed_bps : Nat) : Nat :=
+  (equity_micro * deployed_bps) / 10000
+
+def cap_ticket_clamped (raw_ticket floor ceiling : Nat) : Nat :=
+  min (max raw_ticket floor) ceiling
+
+def cap_max_positions_clamped (deployed ticket static_max_positions : Nat) : Nat :=
+  min (max (deployed / ticket) 1) static_max_positions
+
+def capital_policy_valid_inputs
+    (equity_micro per_position_bps deployed_bps static_max_positions
+      static_ceiling_micro fixed_overhead_micro overhead_multiple_bps
+      prep_slippage_bps static_min_ticket_floor_micro : Int)
+    (overhead_known : Bool) : Bool :=
+  overhead_known && decide (0 < equity_micro) && decide (0 < fixed_overhead_micro) &&
+    decide (0 < overhead_multiple_bps) && decide (0 ≤ prep_slippage_bps) &&
+    decide (prep_slippage_bps < 10000) &&
+    decide (0 < per_position_bps) && decide (per_position_bps ≤ 10000) &&
+    decide (0 < deployed_bps) && decide (deployed_bps ≤ 10000) &&
+    decide (per_position_bps ≤ deployed_bps) &&
+    decide (1 ≤ static_max_positions) && decide (0 < static_ceiling_micro) &&
+    decide (0 ≤ static_min_ticket_floor_micro)
+
+/-- The fully derived result once the input shape and ceiling floor are proven
+valid. Always `status = 1`. -/
+def derive_capital_policy_derived
+    (equity_micro per_position_bps deployed_bps static_max_positions
+      static_ceiling_micro fixed_overhead_micro overhead_multiple_bps
+      prep_slippage_bps static_min_ticket_floor_micro : Nat) : CapitalPolicyResult :=
+  let floor_micro :=
+    cap_min_ticket_floor fixed_overhead_micro overhead_multiple_bps prep_slippage_bps
+      static_min_ticket_floor_micro
+  let raw_ticket := cap_ticket_raw equity_micro per_position_bps
+  let ticket := cap_ticket_clamped raw_ticket floor_micro static_ceiling_micro
+  let deployed := cap_deployed_ceiling equity_micro deployed_bps
+  let max_positions := cap_max_positions_clamped deployed ticket static_max_positions
+  let binding :=
+    if raw_ticket < floor_micro then 2
+    else if raw_ticket > static_ceiling_micro then 3
+    else 1
+  { status := 1, binding := binding, minTicketFloorMicro := Int.ofNat floor_micro,
+    ticketMicro := Int.ofNat ticket, deployedCeilingMicro := Int.ofNat deployed,
+    maxPositions := Int.ofNat max_positions }
+
+/-- Validated micro-USD arithmetic: refuses when the static ceiling sits below
+the effective floor or when the deployment ceiling cannot fund one ticket. -/
+def derive_capital_policy_core
+    (equity_micro per_position_bps deployed_bps static_max_positions
+      static_ceiling_micro fixed_overhead_micro overhead_multiple_bps
+      prep_slippage_bps static_min_ticket_floor_micro : Nat) : CapitalPolicyResult :=
+  let floor_micro :=
+    cap_min_ticket_floor fixed_overhead_micro overhead_multiple_bps prep_slippage_bps
+      static_min_ticket_floor_micro
+  if static_ceiling_micro < floor_micro then capital_policy_refused
+  else
+    let raw_ticket := cap_ticket_raw equity_micro per_position_bps
+    let ticket := cap_ticket_clamped raw_ticket floor_micro static_ceiling_micro
+    let deployed := cap_deployed_ceiling equity_micro deployed_bps
+    if deployed < ticket then capital_policy_refused
+    else
+      derive_capital_policy_derived equity_micro per_position_bps deployed_bps
+        static_max_positions static_ceiling_micro fixed_overhead_micro
+        overhead_multiple_bps prep_slippage_bps static_min_ticket_floor_micro
+
+/-- Integer micro-USD derived capital policy kernel. `static_min_ticket_floor_micro`
+is the 11th parameter; negative values fail closed. -/
+def derive_capital_policy
+    (enabled : Bool)
+    (equity_micro per_position_bps deployed_bps static_max_positions
+      static_ceiling_micro fixed_overhead_micro overhead_multiple_bps
+      prep_slippage_bps : Int)
+    (overhead_known : Bool)
+    (static_min_ticket_floor_micro : Int) : CapitalPolicyResult :=
+  if !enabled then capital_policy_off
+  else if capital_policy_valid_inputs equity_micro per_position_bps deployed_bps
+      static_max_positions static_ceiling_micro fixed_overhead_micro
+      overhead_multiple_bps prep_slippage_bps static_min_ticket_floor_micro overhead_known then
+    derive_capital_policy_core equity_micro.toNat per_position_bps.toNat
+      deployed_bps.toNat static_max_positions.toNat static_ceiling_micro.toNat
+      fixed_overhead_micro.toNat overhead_multiple_bps.toNat prep_slippage_bps.toNat
+      static_min_ticket_floor_micro.toNat
+  else capital_policy_refused

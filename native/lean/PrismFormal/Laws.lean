@@ -7431,3 +7431,490 @@ theorem systemone_stress_halve_floor_never_exceeds_full_pin :
     (systemone_stress_halve true true true 900000 350000 8000000 10000000).size_micro = 8000000 ∧
       (systemone_stress_halve true true true 900000 350000 8000000 10000000).floored = true := by
   decide
+
+
+
+
+/-! ## Derived capital policy (AX-CAP) integer kernel laws -/
+
+private theorem valid_inputs_false_of_bad
+    (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Int)
+    (overheadKnown : Bool)
+    (h : ¬ (overheadKnown = true ∧ 0 < equity ∧ 0 < fixed ∧ 0 < multiple ∧
+      0 ≤ prep ∧ prep < 10000 ∧ 0 < perPos ∧ perPos ≤ 10000 ∧
+      0 < deployed ∧ deployed ≤ 10000 ∧ perPos ≤ deployed ∧ 1 ≤ staticMax ∧
+      0 < staticCeiling ∧ 0 ≤ staticFloor)) :
+    capital_policy_valid_inputs equity perPos deployed staticMax staticCeiling
+      fixed multiple prep staticFloor overheadKnown = false := by
+  cases overheadKnown <;> simp [capital_policy_valid_inputs] at h ⊢
+  · omega
+
+/-- A disabled policy is `off` with zeroed outputs, whatever the inputs say. -/
+theorem derive_capital_policy_disabled_off :
+    ∀ (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Int)
+      (overheadKnown : Bool),
+      derive_capital_policy false equity perPos deployed staticMax staticCeiling fixed
+        multiple prep overheadKnown staticFloor = capital_policy_off := by
+  intro equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor overheadKnown
+  simp [derive_capital_policy]
+
+/-- Unknown overhead fails closed to `refused`. -/
+theorem derive_capital_policy_refuses_unknown_overhead :
+    ∀ (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Int),
+      derive_capital_policy true equity perPos deployed staticMax staticCeiling fixed
+        multiple prep false staticFloor = capital_policy_refused := by
+  intro equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor
+  simp [derive_capital_policy, capital_policy_valid_inputs]
+
+/-- Non-positive equity fails closed to `refused` (never sizes a fallback ticket). -/
+theorem derive_capital_policy_refuses_nonpositive_equity :
+    ∀ (equity : Int) (perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Int)
+      (overheadKnown : Bool),
+      equity ≤ 0 →
+      derive_capital_policy true equity perPos deployed staticMax staticCeiling fixed
+        multiple prep overheadKnown staticFloor = capital_policy_refused := by
+  intro equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor overheadKnown h
+  have hbad : capital_policy_valid_inputs equity perPos deployed staticMax staticCeiling
+      fixed multiple prep staticFloor overheadKnown = false := by
+    apply valid_inputs_false_of_bad
+    omega
+  simp [derive_capital_policy, hbad]
+
+/-- Non-positive fixed overhead fails closed to `refused`. -/
+theorem derive_capital_policy_refuses_nonpositive_overhead :
+    ∀ (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Int)
+      (overheadKnown : Bool),
+      fixed ≤ 0 →
+      derive_capital_policy true equity perPos deployed staticMax staticCeiling fixed
+        multiple prep overheadKnown staticFloor = capital_policy_refused := by
+  intro equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor overheadKnown h
+  have hbad : capital_policy_valid_inputs equity perPos deployed staticMax staticCeiling
+      fixed multiple prep staticFloor overheadKnown = false := by
+    apply valid_inputs_false_of_bad
+    omega
+  simp [derive_capital_policy, hbad]
+
+/-- Prep slippage outside `[0, 1)` fails closed to `refused`. -/
+theorem derive_capital_policy_refuses_invalid_prep_slippage :
+    ∀ (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Int)
+      (overheadKnown : Bool),
+      (prep < 0 ∨ 10000 ≤ prep) →
+      derive_capital_policy true equity perPos deployed staticMax staticCeiling fixed
+        multiple prep overheadKnown staticFloor = capital_policy_refused := by
+  intro equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor overheadKnown h
+  have hbad : capital_policy_valid_inputs equity perPos deployed staticMax staticCeiling
+      fixed multiple prep staticFloor overheadKnown = false := by
+    apply valid_inputs_false_of_bad
+    omega
+  simp [derive_capital_policy, hbad]
+
+/-- Invalid percentage knobs (non-positive, >10000 bps, or per-position above
+deployed) fail closed to `refused`. -/
+theorem derive_capital_policy_refuses_invalid_percentages :
+    ∀ (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Int)
+      (overheadKnown : Bool),
+      (perPos ≤ 0 ∨ 10000 < perPos ∨ deployed ≤ 0 ∨ 10000 < deployed ∨ deployed < perPos) →
+      derive_capital_policy true equity perPos deployed staticMax staticCeiling fixed
+        multiple prep overheadKnown staticFloor = capital_policy_refused := by
+  intro equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor overheadKnown h
+  have hbad : capital_policy_valid_inputs equity perPos deployed staticMax staticCeiling
+      fixed multiple prep staticFloor overheadKnown = false := by
+    apply valid_inputs_false_of_bad
+    omega
+  simp [derive_capital_policy, hbad]
+
+/-- A negative static minimum ticket floor fails closed to `refused`. -/
+theorem derive_capital_policy_refuses_negative_static_floor :
+    ∀ (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Int)
+      (overheadKnown : Bool),
+      staticFloor < 0 →
+      derive_capital_policy true equity perPos deployed staticMax staticCeiling fixed
+        multiple prep overheadKnown staticFloor = capital_policy_refused := by
+  intro equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor overheadKnown h
+  have hbad : capital_policy_valid_inputs equity perPos deployed staticMax staticCeiling
+      fixed multiple prep staticFloor overheadKnown = false := by
+    apply valid_inputs_false_of_bad
+    omega
+  simp [derive_capital_policy, hbad]
+
+/-- The overhead floor uses ceiling division and never under-protects: it
+covers `fixed × multiple` at full precision (no truncation shortfall). -/
+private theorem cap_overhead_floor_never_under_protects
+    (fixed multiple prep : Nat) (hprep : prep < 10000) :
+    fixed * multiple ≤ cap_overhead_floor fixed multiple prep * (10000 - prep) := by
+  unfold cap_overhead_floor ceil_div
+  have hb : 0 < 10000 - prep := by omega
+  have hdm := Nat.div_add_mod (fixed * multiple + (10000 - prep) - 1) (10000 - prep)
+  have hlt := Nat.mod_lt (fixed * multiple + (10000 - prep) - 1) hb
+  rw [Nat.mul_comm] at hdm
+  omega
+
+/-- The effective minimum ticket floor never under-protects: it covers
+`fixed × multiple` at full precision (no truncation shortfall). -/
+theorem cap_min_ticket_floor_never_under_protects
+    (fixed multiple prep staticFloor : Nat) (hprep : prep < 10000) :
+    fixed * multiple ≤
+      cap_min_ticket_floor fixed multiple prep staticFloor * (10000 - prep) := by
+  unfold cap_min_ticket_floor
+  have hover := cap_overhead_floor_never_under_protects fixed multiple prep hprep
+  have hle :
+      cap_overhead_floor fixed multiple prep ≤
+        max staticFloor (cap_overhead_floor fixed multiple prep) :=
+    Nat.le_max_right _ _
+  exact Nat.le_trans hover (Nat.mul_le_mul_right (10000 - prep) hle)
+
+/-- The effective minimum ticket floor respects the static floor: the static
+minimum can only raise the derived floor, never lower it. -/
+theorem cap_min_ticket_floor_respects_static_floor
+    (fixed multiple prep staticFloor : Nat) :
+    staticFloor ≤ cap_min_ticket_floor fixed multiple prep staticFloor := by
+  unfold cap_min_ticket_floor
+  exact Nat.le_max_left _ _
+
+/-- A static ticket ceiling below the effective floor refuses (the dust-ticket
+refusal). -/
+theorem derive_capital_policy_refuses_ceiling_below_floor
+    (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Nat)
+    (overheadKnown : Bool)
+    (hvalid : capital_policy_valid_inputs (Int.ofNat equity) (Int.ofNat perPos)
+      (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+      (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) (Int.ofNat staticFloor)
+      overheadKnown = true)
+    (hceil : staticCeiling <
+      cap_min_ticket_floor fixed multiple prep staticFloor) :
+    derive_capital_policy true (Int.ofNat equity) (Int.ofNat perPos)
+      (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+      (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) overheadKnown
+      (Int.ofNat staticFloor) = capital_policy_refused := by
+  unfold derive_capital_policy
+  simp only [Bool.not_true, Bool.false_eq_true, ite_false]
+  rw [if_pos hvalid]
+  unfold derive_capital_policy_core
+  simp [hceil]
+
+/-- Status `1` (`derived`) means the policy passed validation and both refusal
+gates, so its fields are exactly the derived kernel's arithmetic. -/
+theorem derive_capital_policy_status_one_eq_derived
+    (equity_micro per_position_bps deployed_bps static_max_positions
+      static_ceiling_micro fixed_overhead_micro overhead_multiple_bps
+      prep_slippage_bps static_min_ticket_floor_micro : Int)
+    (h : (derive_capital_policy true equity_micro per_position_bps deployed_bps
+      static_max_positions static_ceiling_micro fixed_overhead_micro
+      overhead_multiple_bps prep_slippage_bps true static_min_ticket_floor_micro).status = 1) :
+    derive_capital_policy true equity_micro per_position_bps deployed_bps
+      static_max_positions static_ceiling_micro fixed_overhead_micro
+      overhead_multiple_bps prep_slippage_bps true static_min_ticket_floor_micro =
+      derive_capital_policy_derived equity_micro.toNat per_position_bps.toNat
+        deployed_bps.toNat static_max_positions.toNat static_ceiling_micro.toNat
+        fixed_overhead_micro.toNat overhead_multiple_bps.toNat prep_slippage_bps.toNat
+        static_min_ticket_floor_micro.toNat := by
+  unfold derive_capital_policy at h ⊢
+  simp only [Bool.not_true, Bool.false_eq_true, ite_false] at h ⊢
+  by_cases hv : capital_policy_valid_inputs equity_micro per_position_bps deployed_bps
+      static_max_positions static_ceiling_micro fixed_overhead_micro
+      overhead_multiple_bps prep_slippage_bps static_min_ticket_floor_micro true = true
+  · rw [if_pos hv] at h ⊢
+    unfold derive_capital_policy_core at h ⊢
+    by_cases hc : static_ceiling_micro.toNat <
+        cap_min_ticket_floor fixed_overhead_micro.toNat overhead_multiple_bps.toNat
+          prep_slippage_bps.toNat static_min_ticket_floor_micro.toNat
+    · rw [if_pos hc] at h
+      simp [capital_policy_refused] at h
+    · rw [if_neg hc] at h ⊢
+      by_cases hd : cap_deployed_ceiling equity_micro.toNat deployed_bps.toNat <
+          cap_ticket_clamped (cap_ticket_raw equity_micro.toNat per_position_bps.toNat)
+            (cap_min_ticket_floor fixed_overhead_micro.toNat overhead_multiple_bps.toNat
+              prep_slippage_bps.toNat static_min_ticket_floor_micro.toNat)
+            static_ceiling_micro.toNat
+      · rw [if_pos hd] at h
+        simp [capital_policy_refused] at h
+      · rw [if_neg hd] at h ⊢
+  · rw [if_neg hv] at h
+    simp [capital_policy_refused] at h
+
+/-- Status `1` for Nat-wrapped inputs certifies the input shape and ceiling fit. -/
+theorem derive_capital_policy_status_one_conditions
+    (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Nat)
+    (h : (derive_capital_policy true (Int.ofNat equity) (Int.ofNat perPos)
+      (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+      (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+      (Int.ofNat staticFloor)).status = 1) :
+    cap_min_ticket_floor fixed multiple prep staticFloor ≤ staticCeiling ∧
+      cap_ticket_clamped (cap_ticket_raw equity perPos)
+        (cap_min_ticket_floor fixed multiple prep staticFloor) staticCeiling ≤
+        cap_deployed_ceiling equity deployed := by
+  unfold derive_capital_policy at h
+  simp only [Bool.not_true, Bool.false_eq_true, ite_false] at h
+  by_cases hv : capital_policy_valid_inputs (Int.ofNat equity) (Int.ofNat perPos)
+      (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+      (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) (Int.ofNat staticFloor)
+      true = true
+  · rw [if_pos hv] at h
+    unfold derive_capital_policy_core at h
+    simp only [Int.ofNat_eq_natCast, Int.toNat_natCast] at h
+    by_cases hc : staticCeiling < cap_min_ticket_floor fixed multiple prep staticFloor
+    · rw [if_pos hc] at h
+      simp [capital_policy_refused] at h
+    · rw [if_neg hc] at h
+      have hc' : cap_min_ticket_floor fixed multiple prep staticFloor ≤ staticCeiling := by omega
+      by_cases hd : cap_deployed_ceiling equity deployed <
+          cap_ticket_clamped (cap_ticket_raw equity perPos)
+            (cap_min_ticket_floor fixed multiple prep staticFloor) staticCeiling
+      · rw [if_pos hd] at h
+        simp [capital_policy_refused] at h
+      · rw [if_neg hd] at h
+        exact ⟨hc', by omega⟩
+  · rw [if_neg hv] at h
+    simp [capital_policy_refused] at h
+
+/-- Derived policy bounds when `status == 1`: the ticket is clamped into
+`[floor, staticCeiling]`. -/
+theorem derive_capital_policy_status_one_ticket_bounds
+    (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Nat)
+    (h : (derive_capital_policy true (Int.ofNat equity) (Int.ofNat perPos)
+      (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+      (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+      (Int.ofNat staticFloor)).status = 1) :
+    Int.ofNat (cap_min_ticket_floor fixed multiple prep staticFloor) ≤
+        (derive_capital_policy true (Int.ofNat equity) (Int.ofNat perPos)
+          (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+          (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+          (Int.ofNat staticFloor)).ticketMicro ∧
+      (derive_capital_policy true (Int.ofNat equity) (Int.ofNat perPos)
+          (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+          (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+          (Int.ofNat staticFloor)).ticketMicro ≤
+        Int.ofNat staticCeiling := by
+  have hcond := derive_capital_policy_status_one_conditions equity perPos deployed staticMax
+    staticCeiling fixed multiple prep staticFloor h
+  have heq := derive_capital_policy_status_one_eq_derived (Int.ofNat equity) (Int.ofNat perPos)
+    (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling) (Int.ofNat fixed)
+    (Int.ofNat multiple) (Int.ofNat prep) (Int.ofNat staticFloor) h
+  rw [heq]
+  unfold derive_capital_policy_derived
+  have hclampFloor : cap_min_ticket_floor fixed multiple prep staticFloor ≤
+      cap_ticket_clamped (cap_ticket_raw equity perPos)
+        (cap_min_ticket_floor fixed multiple prep staticFloor) staticCeiling := by
+    unfold cap_ticket_clamped
+    have h1 : cap_min_ticket_floor fixed multiple prep staticFloor ≤
+        max (cap_ticket_raw equity perPos)
+          (cap_min_ticket_floor fixed multiple prep staticFloor) :=
+      Nat.le_max_right _ _
+    exact Nat.le_min_of_le_of_le h1 hcond.1
+  have hclampCeil : cap_ticket_clamped (cap_ticket_raw equity perPos)
+        (cap_min_ticket_floor fixed multiple prep staticFloor) staticCeiling ≤ staticCeiling := by
+    unfold cap_ticket_clamped
+    exact Nat.min_le_right _ _
+  exact ⟨Int.ofNat_le.mpr hclampFloor, Int.ofNat_le.mpr hclampCeil⟩
+
+/-- Derived policy bounds when `status == 1`: the count is clamped into
+`[1, staticMaxPositions]`. -/
+theorem derive_capital_policy_status_one_max_positions_bounds
+    (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Nat)
+    (h : (derive_capital_policy true (Int.ofNat equity) (Int.ofNat perPos)
+      (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+      (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+      (Int.ofNat staticFloor)).status = 1) :
+    1 ≤ (derive_capital_policy true (Int.ofNat equity) (Int.ofNat perPos)
+          (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+          (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+          (Int.ofNat staticFloor)).maxPositions ∧
+      (derive_capital_policy true (Int.ofNat equity) (Int.ofNat perPos)
+          (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+          (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+          (Int.ofNat staticFloor)).maxPositions ≤
+        Int.ofNat staticMax := by
+  unfold derive_capital_policy at h
+  simp only [Bool.not_true, Bool.false_eq_true, ite_false] at h
+  by_cases hv : capital_policy_valid_inputs (Int.ofNat equity) (Int.ofNat perPos)
+      (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+      (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) (Int.ofNat staticFloor)
+      true = true
+  · have hvalidNat : 1 ≤ staticMax := by
+      simp [capital_policy_valid_inputs, decide_eq_true_eq] at hv
+      omega
+    rw [if_pos hv] at h
+    unfold derive_capital_policy_core at h
+    simp only [Int.ofNat_eq_natCast, Int.toNat_natCast] at h
+    by_cases hc : staticCeiling < cap_min_ticket_floor fixed multiple prep staticFloor
+    · rw [if_pos hc] at h
+      simp [capital_policy_refused] at h
+    · rw [if_neg hc] at h
+      by_cases hd : cap_deployed_ceiling equity deployed <
+          cap_ticket_clamped (cap_ticket_raw equity perPos)
+            (cap_min_ticket_floor fixed multiple prep staticFloor) staticCeiling
+      · rw [if_pos hd] at h
+        simp [capital_policy_refused] at h
+      · rw [if_neg hd] at h
+        have heq := derive_capital_policy_status_one_eq_derived (Int.ofNat equity)
+          (Int.ofNat perPos) (Int.ofNat deployed) (Int.ofNat staticMax)
+          (Int.ofNat staticCeiling) (Int.ofNat fixed) (Int.ofNat multiple)
+          (Int.ofNat prep) (Int.ofNat staticFloor) (by
+            unfold derive_capital_policy
+            simp only [Bool.not_true, Bool.false_eq_true, ite_false]
+            rw [if_pos hv]
+            unfold derive_capital_policy_core
+            simp only [Int.ofNat_eq_natCast, Int.toNat_natCast]
+            rw [if_neg hc, if_neg hd]
+            rfl)
+        rw [heq]
+        simp only [Int.ofNat_eq_natCast, Int.toNat_natCast]
+        unfold derive_capital_policy_derived
+        simp only
+        have hlo : 1 ≤ cap_max_positions_clamped (cap_deployed_ceiling equity deployed)
+            (cap_ticket_clamped (cap_ticket_raw equity perPos)
+              (cap_min_ticket_floor fixed multiple prep staticFloor) staticCeiling) staticMax := by
+          unfold cap_max_positions_clamped
+          exact Nat.le_min_of_le_of_le (Nat.le_max_right _ _) hvalidNat
+        have hhi : cap_max_positions_clamped (cap_deployed_ceiling equity deployed)
+            (cap_ticket_clamped (cap_ticket_raw equity perPos)
+              (cap_min_ticket_floor fixed multiple prep staticFloor) staticCeiling) staticMax ≤
+              staticMax := by
+          unfold cap_max_positions_clamped
+          exact Nat.min_le_right _ _
+        exact ⟨Int.ofNat_le.mpr hlo, Int.ofNat_le.mpr hhi⟩
+  · rw [if_neg hv] at h
+    simp [capital_policy_refused] at h
+
+/-- Floor clamping prevents dust tickets: whenever the raw percentage ticket is
+below the effective floor and the floor fits under the ceiling, the clamped
+ticket equals the floor (never the dust raw value) with floor binding. -/
+theorem derive_capital_policy_floor_clamps_dust
+    (equity perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Nat)
+    (hdust : cap_ticket_raw equity perPos <
+      cap_min_ticket_floor fixed multiple prep staticFloor)
+    (hfit : cap_min_ticket_floor fixed multiple prep staticFloor ≤ staticCeiling) :
+    (derive_capital_policy_derived equity perPos deployed staticMax staticCeiling
+        fixed multiple prep staticFloor).ticketMicro =
+        Int.ofNat (cap_min_ticket_floor fixed multiple prep staticFloor) ∧
+      (derive_capital_policy_derived equity perPos deployed staticMax staticCeiling
+        fixed multiple prep staticFloor).binding = 2 := by
+  have hclamp : cap_ticket_clamped (cap_ticket_raw equity perPos)
+      (cap_min_ticket_floor fixed multiple prep staticFloor) staticCeiling =
+      cap_min_ticket_floor fixed multiple prep staticFloor := by
+    unfold cap_ticket_clamped
+    rw [Nat.max_eq_right (Nat.le_of_lt hdust), Nat.min_eq_left hfit]
+  simp only [derive_capital_policy_derived]
+  simp [hdust, hclamp]
+
+/-- Equity monotonicity: holding the policy knobs fixed, raising equity never
+lowers the deployed ceiling (floor division is monotone). -/
+theorem cap_deployed_ceiling_monotone_equity
+    (e1 e2 deployedBps : Nat) (h : e1 ≤ e2) :
+    cap_deployed_ceiling e1 deployedBps ≤ cap_deployed_ceiling e2 deployedBps := by
+  unfold cap_deployed_ceiling
+  exact Nat.div_le_div_right (Nat.mul_le_mul_right deployedBps h)
+
+/-- `max` monotonicity for the clamped ticket. -/
+private theorem max_le_max_of_le (a b c d : Nat) (h1 : a ≤ b) (h2 : c ≤ d) :
+    max a c ≤ max b d := by
+  by_cases hac : a ≤ c
+  · rw [Nat.max_eq_right hac]
+    exact Nat.le_trans h2 (Nat.le_max_right b d)
+  · rw [Nat.max_eq_left (by omega)]
+    exact Nat.le_trans h1 (Nat.le_max_left b d)
+
+/-- Equity monotonicity: the clamped ticket never falls when equity rises. -/
+theorem derive_capital_policy_ticket_monotone_equity
+    (e1 e2 perPos deployed staticMax staticCeiling fixed multiple prep staticFloor : Nat)
+    (he : e1 ≤ e2) :
+    (derive_capital_policy_derived e1 perPos deployed staticMax staticCeiling fixed multiple
+        prep staticFloor).ticketMicro ≤
+      (derive_capital_policy_derived e2 perPos deployed staticMax staticCeiling fixed multiple
+        prep staticFloor).ticketMicro := by
+  unfold derive_capital_policy_derived
+  have hraw : cap_ticket_raw e1 perPos ≤ cap_ticket_raw e2 perPos := by
+    unfold cap_ticket_raw
+    exact Nat.div_le_div_right (Nat.mul_le_mul_right perPos he)
+  have hmax := max_le_max_of_le (cap_ticket_raw e1 perPos) (cap_ticket_raw e2 perPos)
+    (cap_min_ticket_floor fixed multiple prep staticFloor)
+    (cap_min_ticket_floor fixed multiple prep staticFloor)
+    hraw (Nat.le_refl _)
+  exact Int.ofNat_le.mpr (min_const_right_mono _ _ staticCeiling hmax)
+
+/-- Equity monotonicity: holding the policy knobs fixed, if the policy derives
+at `equity1 ≤ equity2` then `ticket1 ≤ ticket2` and
+`deployedCeiling1 ≤ deployedCeiling2`. -/
+theorem derive_capital_policy_monotone_equity
+    (equity1 equity2 perPos deployed staticMax staticCeiling fixed multiple prep
+      staticFloor : Nat)
+    (he : equity1 ≤ equity2)
+    (h1 : (derive_capital_policy true (Int.ofNat equity1) (Int.ofNat perPos)
+        (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+        (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+        (Int.ofNat staticFloor)).status = 1)
+    (h2 : (derive_capital_policy true (Int.ofNat equity2) (Int.ofNat perPos)
+        (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+        (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) true
+        (Int.ofNat staticFloor)).status = 1) :
+    (derive_capital_policy true (Int.ofNat equity1) (Int.ofNat perPos) (Int.ofNat deployed)
+        (Int.ofNat staticMax) (Int.ofNat staticCeiling) (Int.ofNat fixed)
+        (Int.ofNat multiple) (Int.ofNat prep) true (Int.ofNat staticFloor)).ticketMicro ≤
+      (derive_capital_policy true (Int.ofNat equity2) (Int.ofNat perPos) (Int.ofNat deployed)
+        (Int.ofNat staticMax) (Int.ofNat staticCeiling) (Int.ofNat fixed)
+        (Int.ofNat multiple) (Int.ofNat prep) true (Int.ofNat staticFloor)).ticketMicro ∧
+    (derive_capital_policy true (Int.ofNat equity1) (Int.ofNat perPos) (Int.ofNat deployed)
+        (Int.ofNat staticMax) (Int.ofNat staticCeiling) (Int.ofNat fixed)
+        (Int.ofNat multiple) (Int.ofNat prep) true (Int.ofNat staticFloor)).deployedCeilingMicro ≤
+      (derive_capital_policy true (Int.ofNat equity2) (Int.ofNat perPos) (Int.ofNat deployed)
+        (Int.ofNat staticMax) (Int.ofNat staticCeiling) (Int.ofNat fixed)
+        (Int.ofNat multiple) (Int.ofNat prep) true (Int.ofNat staticFloor)).deployedCeilingMicro := by
+  have heq1 := derive_capital_policy_status_one_eq_derived (Int.ofNat equity1)
+    (Int.ofNat perPos) (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+    (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) (Int.ofNat staticFloor) h1
+  have heq2 := derive_capital_policy_status_one_eq_derived (Int.ofNat equity2)
+    (Int.ofNat perPos) (Int.ofNat deployed) (Int.ofNat staticMax) (Int.ofNat staticCeiling)
+    (Int.ofNat fixed) (Int.ofNat multiple) (Int.ofNat prep) (Int.ofNat staticFloor) h2
+  rw [heq1, heq2]
+  refine ⟨derive_capital_policy_ticket_monotone_equity equity1 equity2 perPos deployed
+    staticMax staticCeiling fixed multiple prep staticFloor he, ?_⟩
+  unfold derive_capital_policy_derived
+  exact Int.ofNat_le.mpr (cap_deployed_ceiling_monotone_equity equity1 equity2 deployed he)
+
+/-- Concrete derived pin (`$100` equity, 25% ticket, 80% deployed, $29 fixed
+overhead × 2, 0.5% prep slippage, $500 ceiling, 12 max, zero static floor):
+floor `58291458` micro-USD, ticket clamped up to the floor, one position. -/
+theorem derive_capital_policy_pin_small_floor :
+    derive_capital_policy true (100000000 : Int) 2500 8000 12 500000000 29000000 20000 50 true 0 =
+      { status := 1, binding := 2, minTicketFloorMicro := 58291458,
+        ticketMicro := 58291458, deployedCeilingMicro := 80000000, maxPositions := 1 } := by
+  decide
+
+/-- Concrete derived pin (`$5,000` equity): static ceiling binds the ticket and
+the derived count is 8. -/
+theorem derive_capital_policy_pin_medium_ceiling :
+    derive_capital_policy true (5000000000 : Int) 2500 8000 12 500000000 29000000 20000 50 true 0 =
+      { status := 1, binding := 3, minTicketFloorMicro := 58291458,
+        ticketMicro := 500000000, deployedCeilingMicro := 4000000000, maxPositions := 8 } := by
+  decide
+
+/-- Concrete derived pin where the static minimum ticket floor dominates the
+overhead floor (`$100` static floor vs `$58.29` overhead floor): the floor and
+clamped ticket are the static floor, with min-ticket-floor binding. -/
+theorem derive_capital_policy_pin_static_floor_dominates :
+    derive_capital_policy true (1000000000 : Int) 500 8000 12 500000000 29000000 20000 50 true
+        100000000 =
+      { status := 1, binding := 2, minTicketFloorMicro := 100000000,
+        ticketMicro := 100000000, deployedCeilingMicro := 800000000, maxPositions := 8 } := by
+  decide
+
+/-- Concrete derived pin where `raw == floor == staticCeiling`: the ticket is
+pinned at the boundary with per-position-pct binding (no clamp moved it). -/
+theorem derive_capital_policy_pin_exact_boundary :
+    derive_capital_policy true (58291458 : Int) 10000 10000 12 58291458 29000000 20000 50 true 0 =
+      { status := 1, binding := 1, minTicketFloorMicro := 58291458,
+        ticketMicro := 58291458, deployedCeilingMicro := 58291458, maxPositions := 1 } := by
+  decide
+
+/-- Negative control: a negative static minimum ticket floor refuses. -/
+theorem derive_capital_policy_pin_negative_static_floor_refused :
+    derive_capital_policy true (100000000 : Int) 2500 8000 12 500000000 29000000 20000 50 true (-1) =
+      capital_policy_refused := by
+  decide
+
+/-- Negative control: a static ceiling below the floor refuses rather than
+sizing a dust ticket. -/
+theorem derive_capital_policy_pin_dust_ceiling_refused :
+    derive_capital_policy true (100000000 : Int) 2500 8000 12 20000000 29000000 20000 50 true 0 =
+      capital_policy_refused := by
+  decide
