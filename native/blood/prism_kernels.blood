@@ -290,8 +290,15 @@ fn prism_main() -> u8 needs { std.sys.Host, tls.Tls } {
     if args.len() >= 1 && args[0] == "serve" {
         return serve_main()
     }
+    if args.len() >= 1 && args[0] == "mcp" {
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: prism-blood-kernels mcp DB.sqlite")
+            return 2
+        }
+        return readonly_mcp.run_mcp(args[1])
+    }
     if args.len() < 3 {
-        std.sys.Stdio.eprintln("usage: prism-blood-kernels <family> CASES.json OUT.json | serve")
+        std.sys.Stdio.eprintln("usage: prism-blood-kernels <family> CASES.json OUT.json | serve | mcp DB.sqlite")
         return 2
     }
     let family = args[0]
