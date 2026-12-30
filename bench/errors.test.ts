@@ -1,7 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   AdapterError,
+  SwapValidationError,
   errorDetailText,
+  isTransientSimulationError,
   programLogTail,
   underlyingErrorMessage,
 } from "../engine/errors.js";
@@ -135,5 +137,89 @@ describe("programLogTail", () => {
     const tail = programLogTail([`Program log: ${"A".repeat(5_000)}`]);
     expect(tail).not.toBeNull();
     expect((tail ?? "").length).toBeLessThanOrEqual(201);
+  });
+});
+
+describe("isTransientSimulationError", () => {
+  const JUPITER_V6 = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+  const simulationFailure = (message: string, cause?: unknown): SwapValidationError => {
+    if (cause === undefined) {
+      return new SwapValidationError({ stage: "simulate", reason: "simulation_failed", message });
+    }
+    return new SwapValidationError({
+      stage: "simulate",
+      reason: "simulation_failed",
+      message,
+      cause,
+    });
+  };
+
+  it("classifies a Jupiter v6 0x1771 slippage simulation failure as transient", () => {
+    const receipt = simulationFailure(
+      `Swap simulation failed: {"InstructionError":[3,{"Custom":6001}]}; logs: Program ${JUPITER_V6} failed: custom program error: 0x1771`,
+      { InstructionError: [3, { Custom: 6001 }] },
+    );
+    expect(isTransientSimulationError(receipt)).toBe(true);
+    expect(
+      isTransientSimulationError(
+        simulationFailure("Swap simulation failed: SlippageToleranceExceeded (0x1771)"),
+      ),
+    ).toBe(true);
+    expect(
+      isTransientSimulationError(
+        new Error(
+          `Swap simulation failed: ExceededSlippage; Program ${JUPITER_V6} failed: custom program error: 0x1771`,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("classifies transient simulation RPC state errors as transient", () => {
+    expect(isTransientSimulationError(new Error("BlockhashNotFound"))).toBe(true);
+    expect(
+      isTransientSimulationError(new Error("Transaction simulation failed: Blockhash not found")),
+    ).toBe(true);
+    expect(isTransientSimulationError(new Error("Node is behind by 42 slots"))).toBe(true);
+    expect(
+      isTransientSimulationError(
+        new Error("An error occurred in Effect.tryPromise", {
+          cause: new Error("BlockhashNotFound"),
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps deterministic simulation failures terminal (fail-closed)", () => {
+    expect(
+      isTransientSimulationError(
+        simulationFailure(
+          `Swap simulation failed: {"InstructionError":[3,{"Custom":6001}]}; logs: Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA failed: custom program error: 0x1771`,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientSimulationError(
+        simulationFailure(
+          `Swap simulation failed: {"InstructionError":[3,{"Custom":6000}]}; logs: Program ${JUPITER_V6} failed: custom program error: 0x1770`,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientSimulationError(
+        simulationFailure(
+          "Swap simulation failed: InsufficientFunds; logs: Program log: Error: insufficient funds",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isTransientSimulationError(
+        simulationFailure(
+          "Swap simulation inner instruction check failed: quoted output below minimum",
+        ),
+      ),
+    ).toBe(false);
+    expect(isTransientSimulationError(new Error("Swap simulation failed"))).toBe(false);
+    expect(isTransientSimulationError(new Error("Jupiter quote failed: 429"))).toBe(false);
+    expect(isTransientSimulationError(null)).toBe(false);
   });
 });

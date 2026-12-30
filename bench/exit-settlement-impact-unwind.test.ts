@@ -95,6 +95,8 @@ interface UnwindRigOptions {
   readonly shortfall?: (chunkAtomic: bigint) => number;
   /** Optional explicit quote failure (RPC/malformed/verification models). */
   readonly quoteError?: (chunkAtomic: bigint, request: SwapRequest) => Error | null;
+  /** Optional explicit simulation failure (slippage/RPC/verifier models). */
+  readonly simulateError?: (prepared: PreparedSwap) => Error | null;
   /** Token spot price (0 models an unpriceable/blind guard). Default $1. */
   readonly tokenPrice?: number;
 }
@@ -163,12 +165,16 @@ function makeUnwindRig(options: UnwindRigOptions): UnwindRig {
           transactionFormat: "versioned",
           preparedAt: 1,
         } satisfies PreparedSwap),
-      simulateSwap: () =>
-        Effect.succeed({
-          successful: true,
-          logs: [],
-          unitsConsumed: null,
-        } satisfies SwapSimulation),
+      simulateSwap: (prepared) => {
+        const explicitError = options.simulateError?.(prepared) ?? null;
+        return explicitError === null
+          ? Effect.succeed({
+              successful: true,
+              logs: [],
+              unitsConsumed: null,
+            } satisfies SwapSimulation)
+          : Effect.fail(explicitError);
+      },
       submitSwap: (prepared: PreparedSwap) =>
         Effect.sync(() => {
           walletTokens -= prepared.quote.request.amountAtomic;
@@ -701,6 +707,77 @@ describe("price_impact_exceeded settlement retry classification", () => {
     const malformed = await retryableJob(job, 999_999, verificationError);
     expect(malformed.status).toBe("terminal");
     expect(malformed.nextRetryAt).toBeNull();
+  });
+});
+
+describe("issue #1253 Jupiter simulation slippage retry", () => {
+  const JUPITER_V6 = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+  const jupiterSlippageError = (): Error =>
+    new SwapValidationError({
+      stage: "simulate",
+      reason: "simulation_failed",
+      message: `Swap simulation failed: {"InstructionError":[3,{"Custom":6001}]}; logs: Program ${JUPITER_V6} failed: custom program error: 0x1771`,
+      cause: { InstructionError: [3, { Custom: 6001 }] },
+    });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("retries an unexpired 6rwfXKDF-style 0x1771 receipt instead of terminalizing", async () => {
+    captureWarnings();
+    const rig = makeUnwindRig({
+      impactBps: () => 10,
+      simulateError: () => jupiterSlippageError(),
+    });
+    rig.saved.set(
+      "exit:6rwfXKDFYjQTox1PqweczKSGNjZUuEkh9TZmmuhxVrAT:Hu7o93UsaRNPFR6VYwBTZKbthdd9Yw3GgcWwZbCtpump:36643515754:remainder",
+      settlementJob({
+        id: "exit:6rwfXKDFYjQTox1PqweczKSGNjZUuEkh9TZmmuhxVrAT:Hu7o93UsaRNPFR6VYwBTZKbthdd9Yw3GgcWwZbCtpump:36643515754:remainder",
+      }),
+    );
+
+    const processed = await runCycle(rig);
+
+    expect(processed[0]).toMatchObject({ status: "retryable", attempts: 1 });
+    expect(processed[0]?.nextRetryAt ?? 0).toBeGreaterThan(BASE_NOW);
+    expect(processed[0]?.error).toContain("0x1771");
+    expect(rig.submits).toHaveLength(0);
+  });
+
+  it("terminalizes the same failure once the job expires", async () => {
+    captureWarnings();
+    const rig = makeUnwindRig({
+      impactBps: () => 10,
+      simulateError: () => jupiterSlippageError(),
+    });
+    rig.saved.set("settlement-1", settlementJob());
+
+    const processed = await runCycle(rig, { now: EXPIRES_AT });
+
+    expect(processed[0]).toMatchObject({ status: "terminal" });
+    expect(processed[0]?.nextRetryAt).toBeNull();
+    expect(processed[0]?.error).toContain("expired during outage; terminal");
+  });
+
+  it("keeps deterministic simulation failures immediately terminal", async () => {
+    captureWarnings();
+    const rig = makeUnwindRig({
+      impactBps: () => 10,
+      simulateError: () =>
+        new SwapValidationError({
+          stage: "simulate",
+          reason: "simulation_failed",
+          message: "Swap simulation failed: InsufficientFunds",
+          cause: { InstructionError: [1, { Custom: 1 }] },
+        }),
+    });
+    rig.saved.set("settlement-1", settlementJob());
+
+    const processed = await runCycle(rig);
+
+    expect(processed[0]).toMatchObject({ status: "terminal", attempts: 1 });
+    expect(processed[0]?.nextRetryAt).toBeNull();
   });
 });
 
