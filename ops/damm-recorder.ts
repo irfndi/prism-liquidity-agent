@@ -115,10 +115,10 @@ const DammPoolFeesSchema = Schema.Struct({
   "1h": Schema.optional(NumericInputSchema),
 });
 const DammPoolObservationSchema = Schema.Struct({
-  address: Schema.optional(Schema.String),
-  programId: Schema.optional(Schema.String),
-  pool_config: Schema.optional(Schema.NullOr(DammPoolConfigSchema)),
-  fees: Schema.optional(Schema.NullOr(DammPoolFeesSchema)),
+  address: Schema.optional(Schema.NullOr(Schema.String)),
+  programId: Schema.optional(Schema.NullOr(Schema.String)),
+  pool_config: Schema.optional(Schema.Json),
+  fees: Schema.optional(Schema.Json),
 });
 
 type GeckoPoolResource = Schema.Schema.Type<typeof GeckoPoolResourceSchema>;
@@ -159,8 +159,17 @@ export interface DammPoolObservation {
 }
 
 export interface FeeObservationSummary {
-  readonly poolsWithFeeRate: number;
-  readonly barsWithMeasuredFees: number;
+  /** Pools whose row matched an UPDATE with a valid published fee rate. */
+  readonly poolsRateMatched: number;
+  /** Bars filled with a measured fee for the first time (existing fees kept). */
+  readonly barsNewlyFilled: number;
+  /** Aligned observations queued because their target bar was not stored yet. */
+  readonly barFeesPending: number;
+}
+
+interface BarFeePersistence {
+  readonly filled: number;
+  readonly pending: number;
 }
 
 interface CliArgs {
@@ -367,6 +376,7 @@ function stringValue(value: string | undefined): string | null {
 }
 
 function numericValue<T>(value: T): number | null {
+  if (Schema.is(Schema.String)(value) && value.trim().length === 0) return null;
   try {
     const parsed = Schema.decodeUnknownSync(NumericSchema)(value);
     return Number.isFinite(parsed) ? parsed : null;
@@ -553,6 +563,26 @@ function validFees1hUsd(fees1hUsd: number | null): number | null {
   return fees1hUsd !== null && Number.isFinite(fees1hUsd) && fees1hUsd >= 0 ? fees1hUsd : null;
 }
 
+type DammPoolJsonValue = Schema.Schema.Type<typeof Schema.Json>;
+
+function decodePoolFeeRatePpm(poolConfig: DammPoolJsonValue | undefined): number | null {
+  try {
+    const decoded = Schema.decodeUnknownSync(DammPoolConfigSchema)(poolConfig);
+    return validFeeRatePpm(numericValue(decoded.base_fee_pct));
+  } catch {
+    return null;
+  }
+}
+
+function decodePoolFees1hUsd(fees: DammPoolJsonValue | undefined): number | null {
+  try {
+    const decoded = Schema.decodeUnknownSync(DammPoolFeesSchema)(fees);
+    return validFees1hUsd(numericValue(decoded["1h"]));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Parse one Meteora DAMM v2 Data API pool payload into the fee observation
  * the recorder persists. Absent or malformed fee fields stay null; nothing is
@@ -568,15 +598,15 @@ export function parseDammPoolObservation<T>(
   } catch {
     return null;
   }
-  const address = stringValue(payload.address);
+  const address = stringValue(payload.address ?? undefined);
   if (address === null) return null;
-  const programId = stringValue(payload.programId);
+  const programId = stringValue(payload.programId ?? undefined);
   if (programId !== null && programId !== DAMM_V2_PROGRAM_ID) return null;
   return {
     address,
     programId,
-    feeRatePpm: validFeeRatePpm(numericValue(payload.pool_config?.base_fee_pct)),
-    fees1hUsd: validFees1hUsd(numericValue(payload.fees?.["1h"])),
+    feeRatePpm: decodePoolFeeRatePpm(payload.pool_config),
+    fees1hUsd: decodePoolFees1hUsd(payload.fees),
     observedAtMs,
   };
 }
@@ -648,6 +678,13 @@ export function initializeDatabase(db: Database): void {
       PRIMARY KEY (pool, ts_sec)
     );
     CREATE INDEX IF NOT EXISTS idx_damm_bars_ts ON bars(ts_sec DESC);
+    CREATE TABLE IF NOT EXISTS pending_bar_fees (
+      pool TEXT NOT NULL REFERENCES pools(address) ON DELETE CASCADE,
+      ts_sec INTEGER NOT NULL,
+      fees_usd REAL NOT NULL,
+      observed_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (pool, ts_sec)
+    );
   `);
   migrateFeeColumns(db);
 }
@@ -736,34 +773,112 @@ function updateDexObservations(
   return updated;
 }
 
+function isValidFeeRatePpm(value: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= 1_000_000;
+}
+
+function isValidMeasuredFeeUsd(value: number): boolean {
+  return Number.isFinite(value) && value >= 0;
+}
+
 /**
  * Persist DAMM v2 fee observations: `pools.fee_rate_ppm` takes the latest
  * published base fee rate (absent observations never erase a recorded value),
  * and `bars.fees_usd` takes the measured trailing-hour fee only for the bar
  * that just closed inside the alignment window. Existing bar fees are kept.
+ * Aligned observations whose target bar is not stored yet are queued in
+ * `pending_bar_fees` so the measurement survives an OHLCV fetch failure and
+ * lands once the bar exists.
  */
 export function applyDammPoolObservations(
   db: Database,
   observations: ReadonlyArray<DammPoolObservation>,
 ): FeeObservationSummary {
+  const poolsRateMatched = persistPoolFeeRates(db, observations);
+  const barFees = persistMeasuredBarFees(db, observations);
+  return {
+    poolsRateMatched,
+    barsNewlyFilled: barFees.filled,
+    barFeesPending: barFees.pending,
+  };
+}
+
+function persistPoolFeeRates(
+  db: Database,
+  observations: ReadonlyArray<DammPoolObservation>,
+): number {
   const updateFeeRate = db.query("UPDATE pools SET fee_rate_ppm = ? WHERE address = ?");
+  let poolsRateMatched = 0;
+  for (const observation of observations) {
+    const { feeRatePpm } = observation;
+    if (feeRatePpm === null || !isValidFeeRatePpm(feeRatePpm)) continue;
+    const result = updateFeeRate.run(feeRatePpm, observation.address);
+    if (result.changes > 0) poolsRateMatched += 1;
+  }
+  return poolsRateMatched;
+}
+
+function persistMeasuredBarFees(
+  db: Database,
+  observations: ReadonlyArray<DammPoolObservation>,
+): BarFeePersistence {
+  const barExists = db.query<{ readonly present: number }, [string, number]>(
+    "SELECT 1 AS present FROM bars WHERE pool = ? AND ts_sec = ?",
+  );
   const updateBarFees = db.query(
     "UPDATE bars SET fees_usd = ? WHERE pool = ? AND ts_sec = ? AND fees_usd IS NULL",
   );
-  let poolsWithFeeRate = 0;
-  let barsWithMeasuredFees = 0;
+  const insertPending = db.query(
+    "INSERT OR IGNORE INTO pending_bar_fees (pool, ts_sec, fees_usd, observed_at_ms) VALUES (?, ?, ?, ?)",
+  );
+  let filled = 0;
+  let pending = 0;
   for (const observation of observations) {
-    if (observation.feeRatePpm !== null) {
-      const result = updateFeeRate.run(observation.feeRatePpm, observation.address);
-      if (result.changes > 0) poolsWithFeeRate += 1;
-    }
-    if (observation.fees1hUsd === null) continue;
+    const { fees1hUsd } = observation;
+    if (fees1hUsd === null || !isValidMeasuredFeeUsd(fees1hUsd)) continue;
     const barTsSec = closedBarTimestampForFee(observation.observedAtMs);
     if (barTsSec === null) continue;
-    const result = updateBarFees.run(observation.fees1hUsd, observation.address, barTsSec);
-    if (result.changes > 0) barsWithMeasuredFees += 1;
+    if (barExists.get(observation.address, barTsSec) === null) {
+      const result = insertPending.run(
+        observation.address,
+        barTsSec,
+        fees1hUsd,
+        observation.observedAtMs,
+      );
+      if (result.changes > 0) pending += 1;
+      continue;
+    }
+    const result = updateBarFees.run(fees1hUsd, observation.address, barTsSec);
+    if (result.changes > 0) filled += 1;
   }
-  return { poolsWithFeeRate, barsWithMeasuredFees };
+  return { filled, pending };
+}
+
+/**
+ * Drain queued measured fees into bars that arrived after the observation
+ * (for example after a transient OHLCV fetch failure). Existing bar fees are
+ * never overwritten and matched queue rows are removed.
+ */
+export function drainPendingBarFees(db: Database): number {
+  const fill = db.run(`
+    UPDATE bars SET fees_usd = (
+      SELECT pending.fees_usd FROM pending_bar_fees pending
+      WHERE pending.pool = bars.pool AND pending.ts_sec = bars.ts_sec
+    )
+    WHERE fees_usd IS NULL AND EXISTS (
+      SELECT 1 FROM pending_bar_fees pending
+      WHERE pending.pool = bars.pool AND pending.ts_sec = bars.ts_sec
+    )
+  `);
+  db.run(`
+    DELETE FROM pending_bar_fees WHERE EXISTS (
+      SELECT 1 FROM bars
+      WHERE bars.pool = pending_bar_fees.pool
+        AND bars.ts_sec = pending_bar_fees.ts_sec
+        AND bars.fees_usd IS NOT NULL
+    )
+  `);
+  return fill.changes;
 }
 
 function takeValue(argv: ReadonlyArray<string>, index: number, flag: string): string {
@@ -843,6 +958,7 @@ export function pruneOldRecorderRows(
   const cutoffMs = nowMs - retentionDays * 86_400_000;
   const cutoffSec = Math.floor(cutoffMs / 1_000);
   const prunedBars = deleteChunked(db, "bars", "ts_sec < ?", [cutoffSec]);
+  deleteChunked(db, "pending_bar_fees", "ts_sec < ?", [cutoffSec]);
   const prunedPools = deleteChunked(
     db,
     "pools",
@@ -1121,12 +1237,14 @@ async function runSweep(db: Database, nowMs: number): Promise<void> {
   for (const pool of pools) {
     barsInserted += await recordPoolBars(db, pool);
   }
+  const drained = drainPendingBarFees(db);
   const fees = applyDammPoolObservations(db, feeObservations);
   const totals = poolAndBarCounts(db);
   console.log(
     `[damm-recorder] sweep complete: discoveries=${upserted} ` +
       `tracked=${pools.length} dex_updated=${dexUpdated} bars_inserted=${barsInserted} ` +
-      `fee_rates=${fees.poolsWithFeeRate} bar_fees=${fees.barsWithMeasuredFees} ` +
+      `fee_rates=${fees.poolsRateMatched} bar_fees=${fees.barsNewlyFilled} ` +
+      `pending_fees_drained=${drained} bar_fees_pending=${fees.barFeesPending} ` +
       `total_pools=${totals.poolCount} total_bars=${totals.barCount}`,
   );
 }

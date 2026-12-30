@@ -5,6 +5,7 @@ import {
   closedBarTimestampForFee,
   createRateLimitedClient,
   dedupeGeckoPools,
+  drainPendingBarFees,
   initializeDatabase,
   parseDammPoolObservation,
   parseDexPairs,
@@ -370,6 +371,43 @@ describe("DAMM v2 fee persistence", () => {
       ),
     ).toBeNull();
     expect(parseDammPoolObservation({ pool_config: { base_fee_pct: 1 } }, BAR_CLOSE_MS)).toBeNull();
+    expect(
+      parseDammPoolObservation(
+        { address: "FeePool123", pool_config: { base_fee_pct: "" }, fees: { "1h": "   " } },
+        BAR_CLOSE_MS,
+      ),
+    ).toMatchObject({ feeRatePpm: null, fees1hUsd: null });
+    expect(
+      parseDammPoolObservation(
+        { address: "FeePool123", pool_config: { base_fee_pct: "0" }, fees: { "1h": "0" } },
+        BAR_CLOSE_MS,
+      ),
+    ).toMatchObject({ feeRatePpm: 0, fees1hUsd: 0 });
+  });
+
+  it("normalizes the two fee fields independently", () => {
+    expect(
+      parseDammPoolObservation(
+        { address: "FeePool123", pool_config: { base_fee_pct: 0.25 }, fees: { "1h": null } },
+        BAR_CLOSE_MS,
+      ),
+    ).toMatchObject({ feeRatePpm: 2_500, fees1hUsd: null });
+    expect(
+      parseDammPoolObservation(
+        { address: "FeePool123", pool_config: { base_fee_pct: null }, fees: { "1h": 12.5 } },
+        BAR_CLOSE_MS,
+      ),
+    ).toMatchObject({ feeRatePpm: null, fees1hUsd: 12.5 });
+    expect(
+      parseDammPoolObservation(
+        {
+          address: "FeePool123",
+          pool_config: { base_fee_pct: 0.25 },
+          fees: { "1h": { amount: 5 } },
+        },
+        BAR_CLOSE_MS,
+      ),
+    ).toMatchObject({ feeRatePpm: 2_500, fees1hUsd: null });
   });
 
   it("maps an observation to the just-closed bar only inside the alignment window", () => {
@@ -479,8 +517,9 @@ describe("DAMM v2 fee persistence", () => {
         },
       ];
       expect(applyDammPoolObservations(db, observations)).toEqual({
-        poolsWithFeeRate: 1,
-        barsWithMeasuredFees: 1,
+        poolsRateMatched: 1,
+        barsNewlyFilled: 1,
+        barFeesPending: 0,
       });
 
       const poolRow = db
@@ -531,7 +570,7 @@ describe("DAMM v2 fee persistence", () => {
             observedAtMs: BAR_CLOSE_MS + 20 * 60_000,
           },
         ]),
-      ).toEqual({ poolsWithFeeRate: 2, barsWithMeasuredFees: 0 });
+      ).toEqual({ poolsRateMatched: 2, barsNewlyFilled: 0, barFeesPending: 0 });
       const updatedPoolRow = db
         .query<{ readonly fee_rate_ppm: number | null }, [string]>(
           "SELECT fee_rate_ppm FROM pools WHERE address = ?",
@@ -550,6 +589,86 @@ describe("DAMM v2 fee persistence", () => {
         )
         .get(latePool.address, BAR_TS_SEC);
       expect(lateBarRow?.fees_usd).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("queues aligned fees when the target bar is missing and drains them later", () => {
+    const db = new Database(":memory:");
+    try {
+      initializeDatabase(db);
+      upsertDiscoveredPools(db, [POOL], 5_000);
+      expect(
+        applyDammPoolObservations(db, [
+          {
+            address: POOL.address,
+            programId: null,
+            feeRatePpm: 2_500,
+            fees1hUsd: 9.5,
+            observedAtMs: BAR_CLOSE_MS + 60_000,
+          },
+        ]),
+      ).toEqual({ poolsRateMatched: 1, barsNewlyFilled: 0, barFeesPending: 1 });
+
+      db.query(
+        "INSERT INTO bars (pool, ts_sec, open, high, low, close, volume_usd) VALUES (?, ?, 1, 2, 0.5, 1.5, 100)",
+      ).run(POOL.address, BAR_TS_SEC);
+      expect(drainPendingBarFees(db)).toBe(1);
+      const barRow = db
+        .query<{ readonly fees_usd: number | null }, [string, number]>(
+          "SELECT fees_usd FROM bars WHERE pool = ? AND ts_sec = ?",
+        )
+        .get(POOL.address, BAR_TS_SEC);
+      expect(barRow?.fees_usd).toBe(9.5);
+      const pending = db
+        .query<{ readonly count: number }, []>("SELECT COUNT(*) AS count FROM pending_bar_fees")
+        .get();
+      expect(pending?.count).toBe(0);
+      expect(drainPendingBarFees(db)).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("rejects out-of-range fee values at the write boundary", () => {
+    const db = new Database(":memory:");
+    try {
+      initializeDatabase(db);
+      upsertDiscoveredPools(db, [POOL], 5_000);
+      db.query(
+        "INSERT INTO bars (pool, ts_sec, open, high, low, close, volume_usd) VALUES (?, ?, 1, 2, 0.5, 1.5, 100)",
+      ).run(POOL.address, BAR_TS_SEC);
+      expect(
+        applyDammPoolObservations(db, [
+          {
+            address: POOL.address,
+            programId: null,
+            feeRatePpm: 2_000_000,
+            fees1hUsd: -5,
+            observedAtMs: BAR_CLOSE_MS + 60_000,
+          },
+          {
+            address: POOL.address,
+            programId: null,
+            feeRatePpm: -1,
+            fees1hUsd: Number.NaN,
+            observedAtMs: BAR_CLOSE_MS + 60_000,
+          },
+        ]),
+      ).toEqual({ poolsRateMatched: 0, barsNewlyFilled: 0, barFeesPending: 0 });
+      const poolRow = db
+        .query<{ readonly fee_rate_ppm: number | null }, [string]>(
+          "SELECT fee_rate_ppm FROM pools WHERE address = ?",
+        )
+        .get(POOL.address);
+      expect(poolRow?.fee_rate_ppm).toBeNull();
+      const barRow = db
+        .query<{ readonly fees_usd: number | null }, [string, number]>(
+          "SELECT fees_usd FROM bars WHERE pool = ? AND ts_sec = ?",
+        )
+        .get(POOL.address, BAR_TS_SEC);
+      expect(barRow?.fees_usd).toBeNull();
     } finally {
       db.close();
     }
