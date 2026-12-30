@@ -381,6 +381,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "MARKET_SCAN_UNIVERSE_SORT",
       "MARKET_SCAN_VERIFIED_EXEMPT_MIN_TVL_USD",
       "MARKET_STAGE_POLICY_ENABLED",
+      "MARKET_STAGE_POSTURE_ENABLED",
       "MARKET_STAGE_THIN_FEE_FLOOR_MULT",
       "MARKET_STAGE_THIN_SIZE_MULT",
       "NORMAL_BIDASK_MAX_HOLD_HOURS",
@@ -549,6 +550,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "VOLATILITY_EXIT_STDDEV",
       "VOLATILITY_LOOKBACK_SNAPSHOTS",
       "VOLATILITY_WIDE_HALF_WIDTH_BINS",
+      "WAVE_RIDING_EXIT_ENABLED",
       "WEIGHTED_ENTRY_SCORE_THRESHOLD",
       "WIN_REENTRY_COOLDOWN_MS",
       "WIN_REENTRY_MIN_NET_USD",
@@ -621,6 +623,8 @@ const PAPER_ONLY_PATTERNS: readonly RegExp[] = [
   /^RAYDIUM_PAPER_/,
   /^ORCA_PAPER_/,
   /^DLMM_PRO_PAPER_/,
+  /^MARKET_STAGE_POSTURE_/,
+  /^WAVE_RIDING_/,
   /^SYSTEMONE_/,
 ];
 
@@ -673,6 +677,20 @@ const RESEARCH_LANE_AUDITS: readonly ResearchLaneAudit[] = [
     classification: "ACTIVE-TRIAL",
     evidence:
       "Paper-only, money-neutral attribution overlay with no live execution path; no failure cohort in the audit evidence.",
+  },
+  {
+    lane: "Market-stage posture A/B",
+    patterns: [/^MARKET_STAGE_POSTURE_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-first posture layer over the existing market-stage verdicts (crash enter-halt, thin tighten, growth full + win-churn eligible); no live/paper PnL cohort yet.",
+  },
+  {
+    lane: "Wave-riding exit",
+    patterns: [/^WAVE_RIDING_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-first wave-riding exit state machine (ratcheting profit floor, measured fee/volume exhaustion, max hold); no live/paper PnL cohort yet.",
   },
   {
     lane: "TA exhaustion and momentum gates",

@@ -29,8 +29,9 @@
  * `detailCode` naming the refusal — `peakPnlBps` is never corrupted and
  * `floorBps` is never lowered.
  *
- * This module has no production consumer yet (standalone parity/test
- * surface; see `scripts/check-unused-exports.ts` SURFACE_EXCLUSIONS).
+ * Production wiring lives in `engine/cycle/wave-riding-exit-gate.ts`, behind
+ * the opt-in `WAVE_RIDING_EXIT_ENABLED` flag; per-position state persistence
+ * and metadata cleanup on close live there.
  */
 
 export type WaveRidingAction = "HOLD" | "EXIT";

@@ -299,6 +299,7 @@ export interface LivePoolFrame {
   checkVolumeAuthExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   economicExitMature: (pos: PositionRecord) => Effect.Effect<boolean, never>;
   checkFeeDecayExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
+  checkWaveRidingExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, never>;
   checkFeeDeathExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkFeeIlExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   checkYieldRegressionExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;

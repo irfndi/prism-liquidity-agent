@@ -82,6 +82,7 @@ import { isStaleRead } from "./pool-frame-helpers.js";
 import { createLiveTaProjection } from "./live-ta-projection.js";
 import { createLaunchExitHelpers } from "./live-exit-launch.js";
 import { failOpenPromise } from "../promise-seam.js";
+import { evaluateWaveRidingExitGate } from "./wave-riding-exit-gate.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
 import {
@@ -144,6 +145,7 @@ type ExitEvaluationHelpers = Pick<
   | "checkVolumeAuthExit"
   | "economicExitMature"
   | "checkFeeDecayExit"
+  | "checkWaveRidingExit"
   | "checkFeeDeathExit"
   | "checkFeeIlExit"
   | "checkYieldRegressionExit"
@@ -961,6 +963,50 @@ export function createExitEvaluationHelpers(
       } as const;
     });
   }
+  // Opt-in wave-riding exit (Issue #554 Slice 2): ratcheting profit floor +
+  // measured fee/volume exhaustion + max hold. Per-position state persists in
+  // SQLite metadata keyed by position id; hard loss cap/emergency exits run
+  // earlier in the deterministic chain and stay sovereign. Unknown marks fail
+  // closed and malformed state never resets the persisted ratchet.
+  function checkWaveRidingExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
+    if (rt.config.waveRidingExitEnabled !== true) return Effect.succeed(null);
+    // Only a fresh, measured-mark position votes; cached pool data or a blind
+    // mark must never advance the ratchet or fire an exit.
+    if (!frame.poolStateFresh || pos.valueMarkKnown !== true || isStaleRead(frame, pos)) {
+      return Effect.succeed(null);
+    }
+    const currentFees1hUsd = measureFeeDecayFees1h(
+      frame.pool.statsSource,
+      frame.datapiStats?.feeTvlRatio1h ?? null,
+      frame.pool.tvlUsd,
+    );
+    return evaluateWaveRidingExitGate(
+      {
+        positionId: pos.positionId,
+        openedAtMs: pos.timestamp,
+        depositedUsd: pos.depositedUsd,
+        currentValueUsd: pos.currentValueUsd,
+        cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+        cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+        entryAmountXUsd: pos.entryAmountXUsd,
+        entryAmountYUsd: pos.entryAmountYUsd,
+        nowMs: Date.now(),
+        currentFees1hUsd,
+        valueMarkKnown: pos.valueMarkKnown === true,
+        staleRead: isStaleRead(frame, pos),
+      },
+      {
+        getMetadata: (key) => rt.db.getMetadata(key),
+        setMetadata: (key, value) => rt.db.setMetadata(key, value),
+      },
+    ).pipe(
+      Effect.map((result) =>
+        result.action === "EXIT" && result.reasoning !== null
+          ? frame.conf1PositionExit(pos, result.reasoning)
+          : null,
+      ),
+    );
+  }
   // Normal-lane fast 1h-fee decay EXIT (#575): measured datapi fee flow fell
   // below the configured fraction of the per-position peak observed since
   // entry. Peak is tracked on every fresh evaluation (even when hold-bias
@@ -1166,6 +1212,7 @@ export function createExitEvaluationHelpers(
   function firstEconomicExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
       return (
+        (yield* frame.checkWaveRidingExit(pos)) ??
         (yield* frame.checkVolumeAuthExit(pos)) ??
         (yield* frame.checkFeeDecayExit(pos)) ??
         (yield* frame.checkFeeDeathExit(pos)) ??
@@ -1484,6 +1531,7 @@ export function createExitEvaluationHelpers(
     checkVolumeAuthExit,
     economicExitMature,
     checkFeeDecayExit,
+    checkWaveRidingExit,
     checkFeeDeathExit,
     checkFeeIlExit,
     checkYieldRegressionExit,
