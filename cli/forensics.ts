@@ -55,6 +55,11 @@ import {
   type StrategyScorecardPosition,
   type StrategyScorecardReport,
 } from "../engine/strategy-scorecard.js";
+import {
+  buildEpochAttributionReport,
+  EpochAttributionReadError,
+  renderEpochAttributionReport,
+} from "../engine/config-epoch-attribution.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -832,6 +837,7 @@ interface ForensicsCommandOptions {
   /** v0.26.0-compatible alias: `--paper-drift --paper-db <path>`. */
   readonly paperDb?: string;
   readonly liveDb?: string;
+  readonly epochAttribution?: boolean;
 }
 
 export function resolveReconcileWallet(explicit: string | undefined): string {
@@ -973,6 +979,25 @@ function printForensicsOutputs(
   );
 }
 
+function runEpochAttributionCommand(opts: ForensicsCommandOptions, dbPath: string): void {
+  if (opts.reconcile === true) {
+    throw new Error("--epoch-attribution cannot be combined with --reconcile");
+  }
+  if (opts.strategyScorecard !== undefined) {
+    throw new Error("--epoch-attribution cannot be combined with --strategy-scorecard");
+  }
+  if (opts.paperDrift !== undefined) {
+    throw new Error("--epoch-attribution cannot be combined with --paper-drift");
+  }
+  if (opts.paperDb !== undefined) {
+    throw new Error("--epoch-attribution cannot be combined with --paper-db");
+  }
+  const report = buildEpochAttributionReport({ kind: "sqlite", dbPath });
+  console.log(
+    opts.json === true ? JSON.stringify(report, null, 2) : renderEpochAttributionReport(report),
+  );
+}
+
 async function runReconcileCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
@@ -1102,13 +1127,21 @@ export const forensicsCommand = new Command("forensics")
   )
   .option("--paper-db <path>", "Paper/shadow SQLite database path (alias for --paper-drift <path>)")
   .option("--live-db <path>", "Live SQLite database path (defaults to --db with --paper-drift)")
-  // oxlint-disable-next-line complexity -- subcommand dispatch across four output modes.
+  .option(
+    "--epoch-attribution",
+    "Read-only deploy/config epoch attribution over the config_history and deploy_epoch journals",
+  )
+  // oxlint-disable-next-line complexity -- subcommand dispatch across five output modes.
   .action(async (opts: ForensicsCommandOptions) => {
     const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
     const parsedWindow = opts.window === undefined ? Number.NaN : Number(opts.window);
     const parsedTop = Number(opts.top);
     const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
     try {
+      if (opts.epochAttribution === true) {
+        runEpochAttributionCommand(opts, dbPath);
+        return;
+      }
       if (opts.strategyScorecard !== undefined) {
         runStrategyScorecardCommand(opts, dbPath, parsedWindow);
         return;
@@ -1139,7 +1172,13 @@ export const forensicsCommand = new Command("forensics")
         opts.json === true,
       );
     } catch (error) {
-      console.error(`forensics failed: ${error instanceof Error ? error.message : String(error)}`);
-      process.exitCode = opts.reconcile === true ? 2 : 1;
+      const message =
+        error instanceof EpochAttributionReadError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      console.error(`forensics failed: ${message}`);
+      process.exitCode = opts.reconcile === true && opts.epochAttribution !== true ? 2 : 1;
     }
   });

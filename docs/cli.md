@@ -387,6 +387,17 @@ is the optional `--strategy-scorecard <path>` value or the `--paper-db` alias.
 A bare `--strategy-scorecard` reads the live ledger only, and it cannot be
 combined with `--reconcile` or `--paper-drift`.
 
+`--epoch-attribution` emits a read-only attribution report over the existing
+`deploy_epoch:` and `config_history:` metadata journals: deploy epochs plus
+config epochs derived from applied `config_history:` events (consecutive
+events with the same `configHash` fold into one epoch carrying its exact
+`{ key, from, to }[]` diff). Closed positions are attributed by CLOSE time over
+half-open `[startedAtMs, nextStartedAtMs)` windows, with explicit
+`preMarkerDeploy`/`preMarkerConfig` buckets for closes before the first
+marker; unpriced closes stay `n/a` and never fabricate `$0.00`. `--json` emits
+the report document. It cannot be combined with `--reconcile`,
+`--strategy-scorecard`, `--paper-drift` or `--paper-db`.
+
 `--paper-drift [paperDbOrDir] --live-db <path>` instead compares a
 paper/shadow profile ledger against a live profile ledger on matched pools
 (see `docs/chaos-paper-drift.md` for metric definitions, verdict thresholds and
@@ -408,6 +419,8 @@ prism forensics --paper-drift --paper-db ./paper.db --live-db ./live.db
 prism forensics --paper-drift ~/.config/prism-canary-paper --db ./live.db --json
 prism forensics --strategy-scorecard --db ./live.db --paper-db ./paper.db
 prism forensics --strategy-scorecard --json --db ./live.db
+prism forensics --epoch-attribution --db ./prism.db
+prism forensics --epoch-attribution --json --db ./prism.db
 ```
 
 ### `prism audit-replay`

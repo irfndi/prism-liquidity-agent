@@ -33,7 +33,7 @@ import { inspectConfigVersion } from "./config/version-status.js";
 import { getPrismConfigDir } from "./paths.js";
 import { getCurrentVersion } from "./version.js";
 
-const CONFIG_HISTORY_METADATA_PREFIX = "config_history:";
+export const CONFIG_HISTORY_METADATA_PREFIX = "config_history:";
 const CONFIG_HISTORY_MAX_EVENTS = 200;
 
 export type ConfigHistorySource =
@@ -154,7 +154,8 @@ function diffConfigSnapshots(
   return changes;
 }
 
-function parseConfigHistoryEvent(raw: string): ConfigHistoryEvent | null {
+/** Decode one persisted `config_history:*` metadata row (null on malformed JSON). */
+export function parseConfigHistoryEvent(raw: string): ConfigHistoryEvent | null {
   try {
     return Schema.decodeUnknownSync(ConfigHistoryEventJsonSchema)(raw);
   } catch {
