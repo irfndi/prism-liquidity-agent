@@ -1,0 +1,331 @@
+// Read-only SQLite ledger reads for the `prism forensics --venue-scorecard`
+// report ("venue-scorecard-ledger" and "venue-scorecard-damm-ledger" families).
+//
+// `venue-scorecard-ledger` opens the Prism ledger database with bsqlite
+// (reader only) and emits the closed paper rows of the four paper books:
+//   - `classic`: Meteora DLMM Classic paper closes from `positions`
+//     (`paper-*` rows or `paper_exited_at` closes; schema-aware for legacy
+//     columns),
+//   - `dlmm_pro` / `raydium` / `orca`: the isolated venue paper books
+//     (`dlmm_pro_paper_positions`, `raydium_paper_positions`,
+//     `orca_paper_positions`), each empty when its table is absent.
+//
+// `venue-scorecard-damm-ledger` opens an offline `ops/damm-recorder.ts`
+// SQLite capture reader-only and emits `pools` and `bars` (schema-aware for
+// the optional `fee_rate_ppm` / `fees_usd` columns; a capture missing the
+// required columns fails the read so the caller reports the recorder error).
+//
+// Every numeric cell is projected as text with printf('%!.17g', ...) so the
+// transport document round-trips IEEE-754 doubles exactly through JS Number.
+// The TypeScript reads in `engine/venue-scorecard.ts` stay the fallback on
+// any kernel outage, bsqlite error or malformed document, and the parity
+// oracle is `scripts/blood/oracle-venue-scorecard-ledger.ts` (same SQL over
+// bun:sqlite). No writes, no schema change.
+namespace venue_scorecard_ledger
+
+@derive(std.Json)
+pub struct BookRow {
+    pub position_id: Option<str>,
+    pub opened_at: Option<str>,
+    pub closed_at: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub fees_usd: Option<str>,
+    pub deposited_usd: Option<str>,
+}
+
+@derive(std.Json)
+pub struct VenueScorecardLedgerDoc {
+    pub classic: Vec<BookRow>,
+    pub dlmm_pro: Vec<BookRow>,
+    pub raydium: Vec<BookRow>,
+    pub orca: Vec<BookRow>,
+}
+
+@derive(std.Json)
+pub struct DammPoolRow {
+    pub address: Option<str>,
+    pub created_at_ms: Option<str>,
+    pub dex_liquidity_usd: Option<str>,
+    pub fee_rate_ppm: Option<str>,
+}
+
+@derive(std.Json)
+pub struct DammBarRow {
+    pub pool: Option<str>,
+    pub ts_sec: Option<str>,
+    pub close: Option<str>,
+    pub volume_usd: Option<str>,
+    pub fees_usd: Option<str>,
+}
+
+@derive(std.Json)
+pub struct DammRecorderLedgerDoc {
+    pub pools: Vec<DammPoolRow>,
+    pub bars: Vec<DammBarRow>,
+}
+
+const TABLES_SQL: str = "SELECT CAST(name AS TEXT) AS name FROM sqlite_master WHERE type = 'table'"
+
+fn col_exists(columns: Vec<str>, name: str) -> bool {
+    for i in 0..columns.len() {
+        if columns[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn has_table(tables: Vec<str>, name: str) -> bool {
+    for i in 0..tables.len() {
+        if tables[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn read_rows(rs: bsqlite.RowSet) -> Vec<Vec<Option<str>>> {
+    let rows: Vec<Vec<Option<str>>> = Vec.new()
+    for i in 0..rs.rows.len() {
+        let row = rs.rows.get_view(i) ?? { continue }
+        let vals: Vec<Option<str>> = Vec.new()
+        for c in 0..row.vals.len() {
+            let cell = row.vals.get_view(c) ?? { vals.push(.None); continue }
+            vals.push(cell.as_str())
+        }
+        rows.push(move vals)
+    }
+    rows
+}
+
+fn table_columns(rows: Vec<Vec<Option<str>>>) -> Vec<str> {
+    let columns: Vec<str> = Vec.new()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.len() > 1 && row[1] is .Some(name) {
+            if name.len() > 0 && !col_exists(columns.clone(), name) {
+                columns.push(name.clone())
+            }
+        }
+    }
+    columns
+}
+
+fn join_fields(fields: Vec<str>) -> str {
+    let sql = "SELECT "
+    for i in 0..fields.len() {
+        if i > 0 {
+            sql.push(", ")
+        }
+        sql.push(fields[i])
+    }
+    sql
+}
+
+fn append_book_rows(mut out: Vec<BookRow>, rows: Vec<Vec<Option<str>>>) {
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.len() < 6 {
+            continue
+        }
+        out.push(BookRow {
+            position_id: row[0].clone(),
+            opened_at: row[1].clone(),
+            closed_at: row[2].clone(),
+            realized_pnl_usd: row[3].clone(),
+            fees_usd: row[4].clone(),
+            deposited_usd: row[5].clone(),
+        })
+    }
+}
+
+fn venue_table_sql(table: str) -> str {
+    let sql = "SELECT CAST(position_id AS TEXT) AS position_id, "
+    sql.push("CASE WHEN opened_at IS NULL THEN NULL ELSE printf('%!.17g', opened_at) END AS opened_at, ")
+    sql.push("CASE WHEN closed_at IS NULL THEN NULL ELSE printf('%!.17g', closed_at) END AS closed_at, ")
+    sql.push("CASE WHEN realized_pnl_usd IS NULL THEN NULL ELSE printf('%!.17g', realized_pnl_usd) END AS realized_pnl_usd, ")
+    sql.push("CASE WHEN cumulative_fees_usd IS NULL THEN NULL ELSE printf('%!.17g', cumulative_fees_usd) END AS fees_usd, ")
+    sql.push("CASE WHEN deposited_usd IS NULL THEN NULL ELSE printf('%!.17g', deposited_usd) END AS deposited_usd ")
+    sql.push("FROM ")
+    sql.push(table)
+    sql.push(" WHERE closed_at IS NOT NULL ORDER BY rowid ASC")
+    sql
+}
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let table_rs = db.query(TABLES_SQL) ?? { return .None }
+    let table_rows = read_rows(table_rs)
+    let tables: Vec<str> = Vec.new()
+    for i in 0..table_rows.len() {
+        let row = table_rows[i]
+        if row.len() > 0 && row[0] is .Some(name) {
+            tables.push(name.clone())
+        }
+    }
+
+    let classic: Vec<BookRow> = Vec.new()
+    if has_table(tables.clone(), "positions") {
+        let pos_info = db.query("PRAGMA table_info(positions)") ?? { return .None }
+        let pos_cols = table_columns(read_rows(pos_info))
+        if pos_cols.len() > 0 {
+            let fields: Vec<str> = Vec.new()
+            fields.push("CAST(p.position_id AS TEXT) AS position_id")
+            if col_exists(pos_cols.clone(), "timestamp") {
+                fields.push("CASE WHEN p.timestamp IS NULL THEN NULL ELSE printf('%!.17g', p.timestamp) END AS opened_at")
+            } else {
+                fields.push("NULL AS opened_at")
+            }
+            if col_exists(pos_cols.clone(), "closed_at") {
+                if col_exists(pos_cols.clone(), "paper_exited_at") {
+                    fields.push("CASE WHEN COALESCE(p.closed_at, p.paper_exited_at) IS NULL THEN NULL ELSE printf('%!.17g', COALESCE(p.closed_at, p.paper_exited_at)) END AS closed_at")
+                } else {
+                    fields.push("CASE WHEN p.closed_at IS NULL THEN NULL ELSE printf('%!.17g', p.closed_at) END AS closed_at")
+                }
+            } else {
+                fields.push("NULL AS closed_at")
+            }
+            if col_exists(pos_cols.clone(), "realized_pnl_usd") {
+                fields.push("CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%!.17g', p.realized_pnl_usd) END AS realized_pnl_usd")
+            } else {
+                fields.push("NULL AS realized_pnl_usd")
+            }
+            if col_exists(pos_cols.clone(), "cumulative_fees_claimed_usd") {
+                fields.push("CASE WHEN p.cumulative_fees_claimed_usd IS NULL THEN NULL ELSE printf('%!.17g', p.cumulative_fees_claimed_usd) END AS fees_usd")
+            } else {
+                fields.push("NULL AS fees_usd")
+            }
+            if col_exists(pos_cols.clone(), "deposited_usd") {
+                fields.push("CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%!.17g', p.deposited_usd) END AS deposited_usd")
+            } else {
+                fields.push("NULL AS deposited_usd")
+            }
+            let sql = join_fields(fields)
+            sql.push(" FROM positions p")
+            if col_exists(pos_cols.clone(), "closed_at") {
+                if col_exists(pos_cols.clone(), "paper_exited_at") {
+                    sql.push(" WHERE (p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL)")
+                    sql.push(" AND (p.position_id LIKE 'paper-%' OR p.paper_exited_at IS NOT NULL)")
+                } else {
+                    sql.push(" WHERE p.closed_at IS NOT NULL AND p.position_id LIKE 'paper-%'")
+                }
+            } else if col_exists(pos_cols.clone(), "paper_exited_at") {
+                sql.push(" WHERE p.paper_exited_at IS NOT NULL")
+            } else {
+                sql.push(" WHERE 0")
+            }
+            sql.push(" ORDER BY p.rowid ASC")
+            let rs = db.query(sql) ?? { return .None }
+            append_book_rows(mut classic, read_rows(rs))
+        }
+    }
+
+    let dlmm_pro: Vec<BookRow> = Vec.new()
+    if has_table(tables.clone(), "dlmm_pro_paper_positions") {
+        let rs = db.query(venue_table_sql("dlmm_pro_paper_positions")) ?? { return .None }
+        append_book_rows(mut dlmm_pro, read_rows(rs))
+    }
+
+    let raydium: Vec<BookRow> = Vec.new()
+    if has_table(tables.clone(), "raydium_paper_positions") {
+        let rs = db.query(venue_table_sql("raydium_paper_positions")) ?? { return .None }
+        append_book_rows(mut raydium, read_rows(rs))
+    }
+
+    let orca: Vec<BookRow> = Vec.new()
+    if has_table(tables.clone(), "orca_paper_positions") {
+        let rs = db.query(venue_table_sql("orca_paper_positions")) ?? { return .None }
+        append_book_rows(mut orca, read_rows(rs))
+    }
+
+    let doc = VenueScorecardLedgerDoc {
+        classic: classic,
+        dlmm_pro: dlmm_pro,
+        raydium: raydium,
+        orca: orca,
+    }
+    .Some(std.json.encode(doc))
+}
+
+pub fn run_damm_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let pool_info = db.query("PRAGMA table_info(pools)") ?? { return .None }
+    let pool_cols = table_columns(read_rows(pool_info))
+    let bar_info = db.query("PRAGMA table_info(bars)") ?? { return .None }
+    let bar_cols = table_columns(read_rows(bar_info))
+    if pool_cols.len() == 0 || bar_cols.len() == 0 {
+        return .None
+    }
+    if !col_exists(pool_cols.clone(), "address") || !col_exists(pool_cols.clone(), "created_at_ms") || !col_exists(pool_cols.clone(), "dex_liquidity_usd") {
+        return .None
+    }
+    if !col_exists(bar_cols.clone(), "pool") || !col_exists(bar_cols.clone(), "ts_sec") || !col_exists(bar_cols.clone(), "close") || !col_exists(bar_cols.clone(), "volume_usd") {
+        return .None
+    }
+
+    let pool_fields: Vec<str> = Vec.new()
+    pool_fields.push("CAST(address AS TEXT) AS address")
+    pool_fields.push("CASE WHEN created_at_ms IS NULL THEN NULL ELSE printf('%!.17g', created_at_ms) END AS created_at_ms")
+    pool_fields.push("CASE WHEN dex_liquidity_usd IS NULL THEN NULL ELSE printf('%!.17g', dex_liquidity_usd) END AS dex_liquidity_usd")
+    if col_exists(pool_cols.clone(), "fee_rate_ppm") {
+        pool_fields.push("CASE WHEN fee_rate_ppm IS NULL THEN NULL ELSE printf('%!.17g', fee_rate_ppm) END AS fee_rate_ppm")
+    } else {
+        pool_fields.push("NULL AS fee_rate_ppm")
+    }
+    let pool_sql = join_fields(pool_fields)
+    pool_sql.push(" FROM pools ORDER BY address ASC")
+    let pool_rs = db.query(pool_sql) ?? { return .None }
+    let pool_rows = read_rows(pool_rs)
+    let pools: Vec<DammPoolRow> = Vec.new()
+    for i in 0..pool_rows.len() {
+        let row = pool_rows[i]
+        if row.len() < 4 {
+            continue
+        }
+        pools.push(DammPoolRow {
+            address: row[0].clone(),
+            created_at_ms: row[1].clone(),
+            dex_liquidity_usd: row[2].clone(),
+            fee_rate_ppm: row[3].clone(),
+        })
+    }
+
+    let bar_fields: Vec<str> = Vec.new()
+    bar_fields.push("CAST(pool AS TEXT) AS pool")
+    bar_fields.push("CASE WHEN ts_sec IS NULL THEN NULL ELSE printf('%!.17g', ts_sec) END AS ts_sec")
+    bar_fields.push("CASE WHEN close IS NULL THEN NULL ELSE printf('%!.17g', close) END AS close")
+    bar_fields.push("CASE WHEN volume_usd IS NULL THEN NULL ELSE printf('%!.17g', volume_usd) END AS volume_usd")
+    if col_exists(bar_cols.clone(), "fees_usd") {
+        bar_fields.push("CASE WHEN fees_usd IS NULL THEN NULL ELSE printf('%!.17g', fees_usd) END AS fees_usd")
+    } else {
+        bar_fields.push("NULL AS fees_usd")
+    }
+    let bar_sql = join_fields(bar_fields)
+    bar_sql.push(" FROM bars ORDER BY pool ASC, ts_sec ASC")
+    let bar_rs = db.query(bar_sql) ?? { return .None }
+    let bar_rows = read_rows(bar_rs)
+    let bars: Vec<DammBarRow> = Vec.new()
+    for i in 0..bar_rows.len() {
+        let row = bar_rows[i]
+        if row.len() < 5 {
+            continue
+        }
+        bars.push(DammBarRow {
+            pool: row[0].clone(),
+            ts_sec: row[1].clone(),
+            close: row[2].clone(),
+            volume_usd: row[3].clone(),
+            fees_usd: row[4].clone(),
+        })
+    }
+
+    let doc = DammRecorderLedgerDoc {
+        pools: pools,
+        bars: bars,
+    }
+    .Some(std.json.encode(doc))
+}
