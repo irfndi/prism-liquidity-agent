@@ -99,10 +99,21 @@ function exitImpactExceededReason(
   return `[exit-impact] quoted exit impact ${(outcome.impactPct * 100).toFixed(1)}% exceeds EXIT_IMPACT_MAX_PCT ${(maxPct * 100).toFixed(1)}% (sell $${probe.sellAmountUsd.toFixed(2)} ${probe.sellMint.slice(0, 4)}… quoted $${outcome.quotedOutputUsd.toFixed(2)}) — ENTER skipped (exit leg cannot be sold near spot)`;
 }
 
-export function installDecisionExecutionHelpers(
+type DecisionExecutionHelpers = Pick<
+  LivePoolFrame,
+  | "commitReservedSolLamports"
+  | "refundReservedSolLamportsOnSkip"
+  | "executeDecisionTail"
+  | "refreshPostExecutionWallet"
+  | "recordPostExecutionAudit"
+  | "updatePostExecutionBookkeeping"
+  | "runDecisionPreRisk"
+>;
+
+export function createDecisionExecutionHelpers(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
-): void {
+): DecisionExecutionHelpers {
   function commitReservedSolLamports(reserved: bigint | undefined): void {
     if (reserved !== undefined && reserved > 0n) rt.entrySolBudgetLamports -= reserved;
   }
@@ -719,7 +730,7 @@ export function installDecisionExecutionHelpers(
       // now that every pre-dispatch skip (including the SOL-bid band and
       // exit-impact gates) passed.
       const reservedSolLamports = enterPrep.reservedSolLamports;
-      frame.commitReservedSolLamports(reservedSolLamports);
+      commitReservedSolLamports(reservedSolLamports);
       yield* dispatchDecisionExecution();
       yield* notifyExitFailure(
         decision,
@@ -736,7 +747,7 @@ export function installDecisionExecutionHelpers(
         executionError,
         rt.positionRangeStatsCache,
       );
-      frame.refundReservedSolLamportsOnSkip(reservedSolLamports, executionSkipped);
+      refundReservedSolLamportsOnSkip(reservedSolLamports, executionSkipped);
       return {
         done: false,
         executed,
@@ -1123,11 +1134,13 @@ export function installDecisionExecutionHelpers(
       };
     });
   }
-  frame.commitReservedSolLamports = commitReservedSolLamports;
-  frame.refundReservedSolLamportsOnSkip = refundReservedSolLamportsOnSkip;
-  frame.executeDecisionTail = executeDecisionTail;
-  frame.refreshPostExecutionWallet = refreshPostExecutionWallet;
-  frame.recordPostExecutionAudit = recordPostExecutionAudit;
-  frame.updatePostExecutionBookkeeping = updatePostExecutionBookkeeping;
-  frame.runDecisionPreRisk = runDecisionPreRisk;
+  return {
+    commitReservedSolLamports,
+    refundReservedSolLamportsOnSkip,
+    executeDecisionTail,
+    refreshPostExecutionWallet,
+    recordPostExecutionAudit,
+    updatePostExecutionBookkeeping,
+    runDecisionPreRisk,
+  };
 }
