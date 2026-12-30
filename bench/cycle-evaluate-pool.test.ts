@@ -40,15 +40,15 @@ const base = {
 } as const;
 
 describe("evaluateReplayPool", () => {
-  it("caps an ENTER through the same per-pool risk gate as the engine", () => {
-    const result = evaluateReplayPool({ ...base, position: undefined, openPositions: [] });
+  it("caps an ENTER through the same per-pool risk gate as the engine", async () => {
+    const result = await evaluateReplayPool({ ...base, position: undefined, openPositions: [] });
 
     expect(result.decision.action).toBe("ENTER");
     expect(result.riskApproved).toBe(true);
     expect(result.adjustedSizeUsd).toBe(4_000);
   });
 
-  it("caps no-wallet proposals before expected-profit is evaluated", () => {
+  it("caps no-wallet proposals before expected-profit is evaluated", async () => {
     const expectedProfit = {
       dailyFeesUsd: 20_000,
       holdingDays: 1,
@@ -78,7 +78,7 @@ describe("evaluateReplayPool", () => {
     expect(profitAtProposal).toBeGreaterThan(0);
     expect(profitAtHeadroom).toBeLessThanOrEqual(0);
 
-    const result = evaluateReplayPool({
+    const result = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -90,8 +90,8 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.reasoning).toContain("size $4000");
   });
 
-  it("forces a capital-protection EXIT when the trailing stop is breached", () => {
-    const result = evaluateReplayPool({
+  it("forces a capital-protection EXIT when the trailing stop is breached", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       openPositions: [],
       position: {
@@ -110,8 +110,8 @@ describe("evaluateReplayPool", () => {
     expect(result.riskReason).toContain("capital protection");
   });
 
-  it("rejects ENTER when provenance confidence falls below the gate (feeIl 2.0 static)", () => {
-    const result = evaluateReplayPool({
+  it("rejects ENTER when provenance confidence falls below the gate (feeIl 2.0 static)", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -122,8 +122,8 @@ describe("evaluateReplayPool", () => {
     expect(result.riskReason).toContain("below threshold");
   });
 
-  it("rejects ENTER at the fee/IL hard floor and candidate gate (live tags)", () => {
-    const lowFeeIl = evaluateReplayPool({
+  it("rejects ENTER at the fee/IL hard floor and candidate gate (live tags)", async () => {
+    const lowFeeIl = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -132,7 +132,7 @@ describe("evaluateReplayPool", () => {
     expect(lowFeeIl.riskApproved).toBe(false);
     expect(lowFeeIl.rejectTag).toBe("[fee-il-gate]");
 
-    const lowAuth = evaluateReplayPool({
+    const lowAuth = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -142,8 +142,8 @@ describe("evaluateReplayPool", () => {
     expect(lowAuth.rejectTag).toBe("[candidate-gate]");
   });
 
-  it("rejects ENTER at the bear-lane [ta-gate] when the driver flags it", () => {
-    const taBlocked = evaluateReplayPool({
+  it("rejects ENTER at the bear-lane [ta-gate] when the driver flags it", async () => {
+    const taBlocked = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -152,7 +152,7 @@ describe("evaluateReplayPool", () => {
     expect(taBlocked.riskApproved).toBe(false);
     expect(taBlocked.rejectTag).toBe("[ta-gate]");
 
-    const taClear = evaluateReplayPool({
+    const taClear = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -162,8 +162,8 @@ describe("evaluateReplayPool", () => {
     expect(taClear.decision.action).toBe("ENTER");
   });
 
-  it("sizes ENTER from cash via computeEntrySizeUsd when wallet is supplied", () => {
-    const result = evaluateReplayPool({
+  it("sizes ENTER from cash via computeEntrySizeUsd when wallet is supplied", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -174,8 +174,8 @@ describe("evaluateReplayPool", () => {
     expect(result.adjustedSizeUsd).toBe(200);
   });
 
-  it("keeps the percentage cap active when maxEntrySizeUsd is omitted", () => {
-    const result = evaluateReplayPool({
+  it("keeps the percentage cap active when maxEntrySizeUsd is omitted", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -186,9 +186,9 @@ describe("evaluateReplayPool", () => {
     expect(result.adjustedSizeUsd).toBe(100);
   });
 
-  it("rejects a below-minimum finalized size at the [min-ticket] gate (AX-X)", () => {
+  it("rejects a below-minimum finalized size at the [min-ticket] gate (AX-X)", async () => {
     // wallet $100 → conservative size $50 (above the $10 dust floor).
-    const skipped = evaluateReplayPool({
+    const skipped = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -198,7 +198,7 @@ describe("evaluateReplayPool", () => {
     expect(skipped.riskApproved).toBe(false);
     expect(skipped.rejectTag).toBe("[min-ticket]");
 
-    const admitted = evaluateReplayPool({
+    const admitted = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -208,7 +208,7 @@ describe("evaluateReplayPool", () => {
     expect(admitted.decision.action).toBe("ENTER");
     expect(admitted.adjustedSizeUsd).toBe(50);
 
-    const disabled = evaluateReplayPool({
+    const disabled = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -218,7 +218,7 @@ describe("evaluateReplayPool", () => {
     expect(disabled.decision.action).toBe("ENTER");
   });
 
-  it("matches the engine decision for a recorded trailing-stop snapshot", () => {
+  it("matches the engine decision for a recorded trailing-stop snapshot", async () => {
     const position = {
       poolAddress: "pool-a",
       positionPubKey: "position-1",
@@ -228,7 +228,7 @@ describe("evaluateReplayPool", () => {
       currentValueUsd: 800,
       highestValueUsd: 1_000,
     };
-    const replay = evaluateReplayPool({
+    const replay = await evaluateReplayPool({
       ...base,
       position,
       openPositions: [position],
@@ -268,7 +268,7 @@ describe("evaluateReplayPool", () => {
     expect(replay.decision.poolAddress).toBe(position.poolAddress);
   });
 
-  it("rejects ENTER when the W10 per-pool position cap is reached", () => {
+  it("rejects ENTER when the W10 per-pool position cap is reached", async () => {
     const positions = [1, 2].map((index) => ({
       poolAddress: "pool-a",
       positionPubKey: `position-${index}`,
@@ -278,7 +278,7 @@ describe("evaluateReplayPool", () => {
       currentValueUsd: 1_000,
       highestValueUsd: 1_000,
     }));
-    const result = evaluateReplayPool({
+    const result = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: positions,
@@ -303,8 +303,8 @@ describe("evaluateReplayPool", () => {
     cumulativeFeesClaimedUsd: 10,
   };
 
-  it("fires an IL-dominance EXIT when OOR IL exceeds fees × factor and the USD floor", () => {
-    const result = evaluateReplayPool({
+  it("fires an IL-dominance EXIT when OOR IL exceeds fees × factor and the USD floor", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...ilPosition, currentValueUsd: 900 }, // IL = 100
       openPositions: [],
@@ -319,11 +319,11 @@ describe("evaluateReplayPool", () => {
     expect(result.riskApproved).toBe(true);
   });
 
-  it("leaves the trailing counter untouched when IL-dominance fires (live ?? chain)", () => {
+  it("leaves the trailing counter untouched when IL-dominance fires (live ?? chain)", async () => {
     // Both exits would fire (mark 800 vs peak 1000 = 20% trailing breach);
     // live short-circuits on IL, so the trailing counter is neither
     // incremented nor reset.
-    const result = evaluateReplayPool({
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...ilPosition, currentValueUsd: 800 },
       openPositions: [],
@@ -339,8 +339,8 @@ describe("evaluateReplayPool", () => {
     expect(result.trailingBreachCount).toBe(1);
   });
 
-  it("does NOT fire the IL-dominance EXIT when IL protection is off", () => {
-    const result = evaluateReplayPool({
+  it("does NOT fire the IL-dominance EXIT when IL protection is off", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...ilPosition, currentValueUsd: 900 }, // IL = 100
       openPositions: [],
@@ -351,8 +351,8 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("HOLD");
   });
 
-  it("does NOT fire the IL-dominance EXIT when the position is in range", () => {
-    const result = evaluateReplayPool({
+  it("does NOT fire the IL-dominance EXIT when the position is in range", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...ilPosition, currentValueUsd: 900, outOfRange: false },
       openPositions: [],
@@ -362,8 +362,8 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("HOLD");
   });
 
-  it("does NOT fire the IL-dominance EXIT when IL is below the USD floor", () => {
-    const result = evaluateReplayPool({
+  it("does NOT fire the IL-dominance EXIT when IL is below the USD floor", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...ilPosition, currentValueUsd: 903 }, // IL = 97 > fees*2=20, < floor 100
       openPositions: [],
@@ -375,7 +375,7 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("HOLD");
   });
 
-  it("keeps legacy replay callers behavior-identical when IL inputs are absent", () => {
+  it("keeps legacy replay callers behavior-identical when IL inputs are absent", async () => {
     const legacy = {
       poolAddress: "pool-a",
       positionPubKey: "position-1",
@@ -386,7 +386,7 @@ describe("evaluateReplayPool", () => {
       highestValueUsd: 1_000,
     };
     // No IL context and no trail breach (drawdown 10% not > 10%) → HOLD
-    const result = evaluateReplayPool({
+    const result = await evaluateReplayPool({
       ...base,
       position: legacy,
       openPositions: [legacy],
@@ -407,10 +407,10 @@ describe("evaluateReplayPool", () => {
     highestValueUsd: 1_000,
   };
 
-  it("holds when banked fees cover the mark dip (equity drawdown, not mark)", () => {
+  it("holds when banked fees cover the mark dip (equity drawdown, not mark)", async () => {
     // Equity = 800 + 150 banked = 950 → 5% equity drawdown < 10% stop.
     // The fee-blind mark drawdown (20%) would have exited.
-    const result = evaluateReplayPool({
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...trailingPosition, cumulativeFeesClaimedUsd: 150 },
       openPositions: [],
@@ -421,8 +421,8 @@ describe("evaluateReplayPool", () => {
     expect(result.trailingBreachCount).toBe(0);
   });
 
-  it("requires consecutive breach confirmations before firing (live default 2)", () => {
-    const firstBreach = evaluateReplayPool({
+  it("requires consecutive breach confirmations before firing (live default 2)", async () => {
+    const firstBreach = await evaluateReplayPool({
       ...base,
       position: trailingPosition,
       openPositions: [],
@@ -432,7 +432,7 @@ describe("evaluateReplayPool", () => {
     expect(firstBreach.decision.action).toBe("HOLD");
     expect(firstBreach.trailingBreachCount).toBe(1);
 
-    const confirmed = evaluateReplayPool({
+    const confirmed = await evaluateReplayPool({
       ...base,
       position: trailingPosition,
       openPositions: [],
@@ -446,8 +446,8 @@ describe("evaluateReplayPool", () => {
     expect(confirmed.trailingBreachCount).toBe(2);
   });
 
-  it("resets the breach counter on a non-breaching cycle", () => {
-    const result = evaluateReplayPool({
+  it("resets the breach counter on a non-breaching cycle", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...trailingPosition, currentValueUsd: 995 },
       openPositions: [],
@@ -459,8 +459,8 @@ describe("evaluateReplayPool", () => {
     expect(result.trailingBreachCount).toBe(0);
   });
 
-  it("exempts launch-mode positions from the trailing stop entirely", () => {
-    const result = evaluateReplayPool({
+  it("exempts launch-mode positions from the trailing stop entirely", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...trailingPosition, positionMode: "launch" as const },
       openPositions: [],
@@ -474,8 +474,8 @@ describe("evaluateReplayPool", () => {
     expect(result.trailingBreachCount).toBe(3);
   });
 
-  it("fires at the third confirmation with (n/3 cycles) reasoning", () => {
-    const secondBreach = evaluateReplayPool({
+  it("fires at the third confirmation with (n/3 cycles) reasoning", async () => {
+    const secondBreach = await evaluateReplayPool({
       ...base,
       position: trailingPosition,
       openPositions: [],
@@ -485,7 +485,7 @@ describe("evaluateReplayPool", () => {
     expect(secondBreach.decision.action).toBe("HOLD");
     expect(secondBreach.trailingBreachCount).toBe(2);
 
-    const thirdBreach = evaluateReplayPool({
+    const thirdBreach = await evaluateReplayPool({
       ...base,
       position: trailingPosition,
       openPositions: [],
@@ -496,8 +496,8 @@ describe("evaluateReplayPool", () => {
     expect(thirdBreach.decision.reasoning).toContain("(3/3 cycles)");
   });
 
-  it("fires immediately on a stale counter already past the requirement", () => {
-    const result = evaluateReplayPool({
+  it("fires immediately on a stale counter already past the requirement", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: trailingPosition,
       openPositions: [],
@@ -509,8 +509,8 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.reasoning).toContain("(6/2 cycles)");
   });
 
-  it("clamps programmatic confirm-cycle values into the live [1,10] domain", () => {
-    const zeroRequired = evaluateReplayPool({
+  it("clamps programmatic confirm-cycle values into the live [1,10] domain", async () => {
+    const zeroRequired = await evaluateReplayPool({
       ...base,
       position: trailingPosition,
       openPositions: [],
@@ -521,8 +521,8 @@ describe("evaluateReplayPool", () => {
     expect(zeroRequired.decision.reasoning).toContain("(1/1 cycles)");
   });
 
-  it("treats trailingStopPct 0 as breach-on-any-drawdown (and only then)", () => {
-    const atPeak = evaluateReplayPool({
+  it("treats trailingStopPct 0 as breach-on-any-drawdown (and only then)", async () => {
+    const atPeak = await evaluateReplayPool({
       ...base,
       position: { ...trailingPosition, currentValueUsd: 1_000 },
       openPositions: [],
@@ -532,7 +532,7 @@ describe("evaluateReplayPool", () => {
     expect(atPeak.decision.action).toBe("HOLD");
     expect(atPeak.trailingBreachCount).toBe(0);
 
-    const belowPeak = evaluateReplayPool({
+    const belowPeak = await evaluateReplayPool({
       ...base,
       position: { ...trailingPosition, currentValueUsd: 999 },
       openPositions: [],
@@ -542,10 +542,10 @@ describe("evaluateReplayPool", () => {
     expect(belowPeak.decision.action).toBe("EXIT");
   });
 
-  it("seeds the peak at the deposited size (live null-peak fallback equivalent)", () => {
+  it("seeds the peak at the deposited size (live null-peak fallback equivalent)", async () => {
     // highestValueUsd == depositedUsd is the driver's ENTER seed; a 20% mark
     // drop from it must breach exactly like a ratcheted peak would.
-    const result = evaluateReplayPool({
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...trailingPosition, highestValueUsd: 1_000, depositedUsd: 1_000 },
       openPositions: [],
@@ -577,8 +577,8 @@ describe("evaluateReplayPool", () => {
     minNetPct: 0.01,
   } as const;
 
-  it("fires a TA-exhaustion EXIT at confidence 1 on confluence + maturity", () => {
-    const result = evaluateReplayPool({
+  it("fires a TA-exhaustion EXIT at confidence 1 on confluence + maturity", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -595,8 +595,8 @@ describe("evaluateReplayPool", () => {
     expect(result.trailingBreachCount).toBe(2);
   });
 
-  it("does not vote on cold closes (<35 points, fail-open)", () => {
-    const result = evaluateReplayPool({
+  it("does not vote on cold closes (<35 points, fail-open)", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -608,10 +608,10 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("HOLD");
   });
 
-  it("applies the relative TA profit floor (minNetPct) on top of minNetUsd", () => {
+  it("applies the relative TA profit floor (minNetPct) on top of minNetUsd", async () => {
     // Projected net ≈ +$60 on a $1,000 position; a 10% relative floor ($100)
     // blocks it, while minNetPct=0 admits the same confluence exit.
-    const blocked = evaluateReplayPool({
+    const blocked = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -621,7 +621,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(blocked.decision.action).toBe("HOLD");
 
-    const allowed = evaluateReplayPool({
+    const allowed = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -633,8 +633,8 @@ describe("evaluateReplayPool", () => {
     expect(allowed.decision.reasoning).toContain("[ta-exhaustion]");
   });
 
-  it("respects the maturity min-hold even with confluence present", () => {
-    const result = evaluateReplayPool({
+  it("respects the maturity min-hold even with confluence present", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -646,7 +646,7 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("HOLD");
   });
 
-  it("P&L gate blocks a losing exhaustion exit regardless of measured fee/IL", () => {
+  it("P&L gate blocks a losing exhaustion exit regardless of measured fee/IL", async () => {
     const losing = {
       ...taPosition,
       currentValueUsd: 700,
@@ -654,7 +654,7 @@ describe("evaluateReplayPool", () => {
       cumulativeFeesClaimedUsd: 0,
     };
     for (const feeIlRatio of [0.5, 2]) {
-      const gated = evaluateReplayPool({
+      const gated = await evaluateReplayPool({
         ...base,
         // trailingStopPct 0.9 isolates the TA gate (mark DD is 30%).
         trailingStopPct: 0.9,
@@ -669,8 +669,8 @@ describe("evaluateReplayPool", () => {
     }
   });
 
-  it("TA preempts IL-dominance when both would fire on a profitable position (live ?? chain order)", () => {
-    const result = evaluateReplayPool({
+  it("TA preempts IL-dominance when both would fire on a profitable position (live ?? chain order)", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       // TA projected net ≈ +$29.5 (mark 1030 + fees 10 − deposit 1000 − costs)
       // AND IL dominance also holds: hodl 1200 − mark 1030 = 170 > fees 10 × 2
@@ -689,8 +689,8 @@ describe("evaluateReplayPool", () => {
     expect(result.trailingBreachCount).toBe(1); // untouched (short-circuit)
   });
 
-  it("falls through to IL-dominance when the TA P&L gate blocks", () => {
-    const result = evaluateReplayPool({
+  it("falls through to IL-dominance when the TA P&L gate blocks", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...ilPosition, currentValueUsd: 800 },
       openPositions: [],
@@ -705,14 +705,14 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.reasoning).toContain("IL dominance");
   });
 
-  it("modeled (geckoterminal) fee/IL cannot admit a losing TA exit", () => {
+  it("modeled (geckoterminal) fee/IL cannot admit a losing TA exit", async () => {
     const losing = {
       ...taPosition,
       currentValueUsd: 700,
       highestValueUsd: 1_000,
       cumulativeFeesClaimedUsd: 0,
     };
-    const result = evaluateReplayPool({
+    const result = await evaluateReplayPool({
       ...base,
       trailingStopPct: 0.9,
       position: losing,
@@ -741,10 +741,10 @@ describe("evaluateReplayPool", () => {
     pool: { tvlUsd: 200_000, fees24hUsd, statsSource } as PoolMetrics["pool"],
   });
 
-  it("fires yield-regression when measured APR decays below half the entry baseline", () => {
+  it("fires yield-regression when measured APR decays below half the entry baseline", async () => {
     // Entry 500% APR; current = 2000×36500/200000 = 365% < 250% threshold? No —
     // 365 > 250, so use fees 1000 → 182.5% < 250% ✓.
-    const result = evaluateReplayPool({
+    const result = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -758,8 +758,8 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.reasoning).toContain("[yield-regression] APR 183% < 50% of entry 500%");
   });
 
-  it("holds yield-regression while immature, on modeled sources, and for launch mode", () => {
-    const immature = evaluateReplayPool({
+  it("holds yield-regression while immature, on modeled sources, and for launch mode", async () => {
+    const immature = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -769,7 +769,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(immature.decision.action).toBe("HOLD");
 
-    const modeled = evaluateReplayPool({
+    const modeled = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -779,7 +779,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(modeled.decision.action).toBe("HOLD");
 
-    const launch = evaluateReplayPool({
+    const launch = await evaluateReplayPool({
       ...base,
       position: { ...taPosition, positionMode: "launch" as const },
       openPositions: [],
@@ -790,8 +790,8 @@ describe("evaluateReplayPool", () => {
     expect(launch.decision.action).toBe("HOLD");
   });
 
-  it("hold-bias suppresses yield-regression on in-range, near-deposit positions", () => {
-    const result = evaluateReplayPool({
+  it("hold-bias suppresses yield-regression on in-range, near-deposit positions", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: taPosition, // mark 1050 ≥ 90% of 1000, outOfRange unset
       openPositions: [],
@@ -804,8 +804,8 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.action).toBe("HOLD");
   });
 
-  it("yield-regression branches: null entry, zero TVL, exact threshold, custom pct", () => {
-    const noEntry = evaluateReplayPool({
+  it("yield-regression branches: null entry, zero TVL, exact threshold, custom pct", async () => {
+    const noEntry = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -815,7 +815,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(noEntry.decision.action).toBe("HOLD");
 
-    const zeroTvl = evaluateReplayPool({
+    const zeroTvl = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -830,7 +830,7 @@ describe("evaluateReplayPool", () => {
     expect(zeroTvl.decision.action).toBe("HOLD");
 
     // Exact threshold: current 365% == 0.5 × entry 730% → strict < holds.
-    const atThreshold = evaluateReplayPool({
+    const atThreshold = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -841,7 +841,7 @@ describe("evaluateReplayPool", () => {
     expect(atThreshold.decision.action).toBe("HOLD");
 
     // Custom pct 0.9: 365 < 450 fires where the 0.5 default would hold.
-    const customPct = evaluateReplayPool({
+    const customPct = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -854,8 +854,8 @@ describe("evaluateReplayPool", () => {
     expect(customPct.decision.reasoning).toContain("[yield-regression]");
   });
 
-  it("hold-bias does not suppress yield-regression when out-of-range or underwater", () => {
-    const oor = evaluateReplayPool({
+  it("hold-bias does not suppress yield-regression when out-of-range or underwater", async () => {
+    const oor = await evaluateReplayPool({
       ...base,
       position: { ...taPosition, outOfRange: true },
       openPositions: [],
@@ -866,7 +866,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(oor.decision.action).toBe("EXIT");
 
-    const underwater = evaluateReplayPool({
+    const underwater = await evaluateReplayPool({
       ...base,
       trailingStopPct: 0.9,
       position: { ...taPosition, currentValueUsd: 800, highestValueUsd: 1_000 },
@@ -880,8 +880,8 @@ describe("evaluateReplayPool", () => {
     expect(underwater.decision.reasoning).toContain("[yield-regression]");
   });
 
-  it("yield-regression preempts trailing with breach counter untouched; TA preempts yield", () => {
-    const yielded = evaluateReplayPool({
+  it("yield-regression preempts trailing with breach counter untouched; TA preempts yield", async () => {
+    const yielded = await evaluateReplayPool({
       ...base,
       // Mark 800 vs peak 1000 = trailing breach too — yield must win and
       // leave the counter untouched (?? chain).
@@ -896,7 +896,7 @@ describe("evaluateReplayPool", () => {
     expect(yielded.decision.reasoning).toContain("[yield-regression]");
     expect(yielded.trailingBreachCount).toBe(1);
 
-    const both = evaluateReplayPool({
+    const both = await evaluateReplayPool({
       ...base,
       // Profitable (mark 1050 + fees 20 − deposit 1000 − costs > 0) so the TA
       // profit-exhaustion exit is admitted and preempts yield-regression.
@@ -925,8 +925,8 @@ describe("evaluateReplayPool", () => {
     } as PoolMetrics["pool"],
   });
 
-  it("blocks ENTER when modeled net over the holding period is ≤ 0", () => {
-    const result = evaluateReplayPool({
+  it("blocks ENTER when modeled net over the holding period is ≤ 0", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -946,8 +946,8 @@ describe("evaluateReplayPool", () => {
     expect(result.decision.reasoning).toContain("fees do not cover entry/exit costs");
   });
 
-  it("passes expected-profit when modeled net clears the allowance", () => {
-    const result = evaluateReplayPool({
+  it("passes expected-profit when modeled net clears the allowance", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -965,8 +965,8 @@ describe("evaluateReplayPool", () => {
     expect(result.riskApproved).toBe(true);
   });
 
-  it("fails open on unmeasurable daily fees (null)", () => {
-    const result = evaluateReplayPool({
+  it("fails open on unmeasurable daily fees (null)", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -984,7 +984,7 @@ describe("evaluateReplayPool", () => {
     expect(result.riskApproved).toBe(true);
   });
 
-  it("expected-profit frontier: expected == minNet blocks; epsilon above passes; null fails open", () => {
+  it("expected-profit frontier: expected == minNet blocks; epsilon above passes; null fails open", async () => {
     const ep = {
       dailyFeesUsd: 500,
       holdingDays: 1,
@@ -1005,7 +1005,7 @@ describe("evaluateReplayPool", () => {
     });
     if (expected === null) throw new Error("fixture must be measurable");
 
-    const atFrontier = evaluateReplayPool({
+    const atFrontier = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -1014,7 +1014,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(atFrontier.rejectTag).toBe("[expected-profit]");
 
-    const aboveFrontier = evaluateReplayPool({
+    const aboveFrontier = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -1024,7 +1024,7 @@ describe("evaluateReplayPool", () => {
     expect(aboveFrontier.decision.action).toBe("ENTER");
 
     // holdingDays 0 → expectedEnterProfitUsd null → fail open (no reject).
-    const nullExpected = evaluateReplayPool({
+    const nullExpected = await evaluateReplayPool({
       ...base,
       position: undefined,
       openPositions: [],
@@ -1036,8 +1036,8 @@ describe("evaluateReplayPool", () => {
 
   // ─── Volume-authenticity + fee/IL EXITs (BR11) ────────────────────────────
 
-  it("fires volume-authenticity exit below threshold (measured only, strict <)", () => {
-    const fired = evaluateReplayPool({
+  it("fires volume-authenticity exit below threshold (measured only, strict <)", async () => {
+    const fired = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -1047,7 +1047,7 @@ describe("evaluateReplayPool", () => {
     expect(fired.decision.confidence).toBe(0.8);
     expect(fired.decision.reasoning).toContain("[volume-authenticity]");
 
-    const atThreshold = evaluateReplayPool({
+    const atThreshold = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -1055,7 +1055,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(atThreshold.decision.action).toBe("HOLD");
 
-    const unmeasured = evaluateReplayPool({
+    const unmeasured = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -1064,8 +1064,8 @@ describe("evaluateReplayPool", () => {
     expect(unmeasured.decision.action).toBe("HOLD");
   });
 
-  it("hold-bias suppresses volume-auth in-range but not out-of-range", () => {
-    const suppressed = evaluateReplayPool({
+  it("hold-bias suppresses volume-auth in-range but not out-of-range", async () => {
+    const suppressed = await evaluateReplayPool({
       ...base,
       position: taPosition,
       openPositions: [],
@@ -1074,7 +1074,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(suppressed.decision.action).toBe("HOLD");
 
-    const oor = evaluateReplayPool({
+    const oor = await evaluateReplayPool({
       ...base,
       position: { ...taPosition, outOfRange: true },
       openPositions: [],
@@ -1085,8 +1085,8 @@ describe("evaluateReplayPool", () => {
     expect(oor.decision.reasoning).toContain("[volume-authenticity]");
   });
 
-  it("fires fee/IL exit when mature + measured + bins known + ratio < 0.5", () => {
-    const fired = evaluateReplayPool({
+  it("fires fee/IL exit when mature + measured + bins known + ratio < 0.5", async () => {
+    const fired = await evaluateReplayPool({
       ...base,
       trailingStopPct: 0.9,
       position: taPosition,
@@ -1103,7 +1103,7 @@ describe("evaluateReplayPool", () => {
     expect(fired.decision.confidence).toBe(0.75);
     expect(fired.decision.reasoning).toContain("[fee-il]");
 
-    const immature = evaluateReplayPool({
+    const immature = await evaluateReplayPool({
       ...base,
       trailingStopPct: 0.9,
       position: taPosition,
@@ -1118,7 +1118,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(immature.decision.action).toBe("HOLD");
 
-    const binsUnknown = evaluateReplayPool({
+    const binsUnknown = await evaluateReplayPool({
       ...base,
       trailingStopPct: 0.9,
       position: taPosition,
@@ -1135,8 +1135,8 @@ describe("evaluateReplayPool", () => {
     expect(binsUnknown.decision.action).toBe("HOLD");
   });
 
-  it("fee/IL precedence: volume-auth wins ties; fee/IL preempts yield; counter untouched", () => {
-    const both = evaluateReplayPool({
+  it("fee/IL precedence: volume-auth wins ties; fee/IL preempts yield; counter untouched", async () => {
+    const both = await evaluateReplayPool({
       ...base,
       trailingStopPct: 0.9,
       position: taPosition,
@@ -1152,7 +1152,7 @@ describe("evaluateReplayPool", () => {
     });
     expect(both.decision.reasoning).toContain("[volume-authenticity]");
 
-    const feeIlFirst = evaluateReplayPool({
+    const feeIlFirst = await evaluateReplayPool({
       ...base,
       trailingStopPct: 0.9,
       position: { ...taPosition, currentValueUsd: 800, highestValueUsd: 1_000 },
@@ -1178,8 +1178,8 @@ describe("evaluateReplayPool", () => {
     expect(feeIlFirst.trailingBreachCount).toBe(1);
   });
 
-  it("holds and resets when equity sits above the recorded peak", () => {
-    const result = evaluateReplayPool({
+  it("holds and resets when equity sits above the recorded peak", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...trailingPosition, currentValueUsd: 1_100 },
       openPositions: [],
@@ -1191,8 +1191,8 @@ describe("evaluateReplayPool", () => {
     expect(result.trailingBreachCount).toBe(0);
   });
 
-  it("does not breach at exactly the threshold (strict >)", () => {
-    const result = evaluateReplayPool({
+  it("does not breach at exactly the threshold (strict >)", async () => {
+    const result = await evaluateReplayPool({
       ...base,
       position: { ...trailingPosition, currentValueUsd: 900 }, // exactly 10%
       openPositions: [],

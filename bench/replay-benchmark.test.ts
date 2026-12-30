@@ -102,7 +102,7 @@ const BASE_CONFIG: BacktestConfig = {
 };
 
 describe("computePassiveBenchmarks", () => {
-  it("flat sideways ticks: both lanes are value-neutral at the deposit", () => {
+  it("flat sideways ticks: both lanes are value-neutral at the deposit", async () => {
     const benchmarks = computePassiveBenchmarks(pricePath([150, 150, 150]), {
       depositUsd: 1000,
     });
@@ -116,7 +116,7 @@ describe("computePassiveBenchmarks", () => {
     expect(bench.pairHodl.pnlUsd).toBeCloseTo(0, 4);
   });
 
-  it("strong uptrend out of range: pairHodl beats the stuck manual LP (IL drag)", () => {
+  it("strong uptrend out of range: pairHodl beats the stuck manual LP (IL drag)", async () => {
     // 180 is far above the 69-bin upper edge (~155.2): the manual LP ends
     // fully in the quote token, so its quote value stops growing with price.
     const bench = computePassiveBenchmarks(pricePath([150, 165, 180]), {
@@ -133,7 +133,7 @@ describe("computePassiveBenchmarks", () => {
     expect(bench.manualLp.feesUsd).toBe(0);
   });
 
-  it("downtrend symmetry: the stuck manual LP loses more than pairHodl", () => {
+  it("downtrend symmetry: the stuck manual LP loses more than pairHodl", async () => {
     const bench = computePassiveBenchmarks(pricePath([150, 135, 120]), {
       depositUsd: 1000,
     })[POOL]!;
@@ -146,7 +146,7 @@ describe("computePassiveBenchmarks", () => {
     expect(bench.manualLp.pnlUsd).toBeLessThan(bench.pairHodl.pnlUsd);
   });
 
-  it("empty and single-tick strips do not throw", () => {
+  it("empty and single-tick strips do not throw", async () => {
     expect(computePassiveBenchmarks([], { depositUsd: 1000 })).toEqual({});
     expect(computePassiveBenchmarks(new Map([[POOL, []]]), { depositUsd: 1000 })).toEqual({});
     expect(computePassiveBenchmarks({ [POOL]: [] }, { depositUsd: 1000 })).toEqual({});
@@ -155,7 +155,7 @@ describe("computePassiveBenchmarks", () => {
     expect(single.pairHodl.endValueUsd).toBeCloseTo(1000, 4);
   });
 
-  it("deposit respected: endValue scales linearly with the deposit", () => {
+  it("deposit respected: endValue scales linearly with the deposit", async () => {
     const flat = pricePath([150, 150, 150]);
     const one = computePassiveBenchmarks(flat, { depositUsd: 1000 })[POOL]!;
     const two = computePassiveBenchmarks(flat, { depositUsd: 2000 })[POOL]!;
@@ -178,7 +178,7 @@ describe("computePassiveBenchmarks", () => {
     expect(fallback.manualLp.endValueUsd).toBeCloseTo(500, 4);
   });
 
-  it("groups Map and Record inputs per pool", () => {
+  it("groups Map and Record inputs per pool", async () => {
     const byMap = computePassiveBenchmarks(
       new Map([
         [POOL, pricePath([150, 150])],
@@ -199,13 +199,13 @@ describe("computePassiveBenchmarks", () => {
 });
 
 describe("runBacktestFromTicks passiveBenchmarks integration", () => {
-  it("populates passiveBenchmarks keyed by pool with feesUsd pinned to 0", () => {
+  it("populates passiveBenchmarks keyed by pool with feesUsd pinned to 0", async () => {
     const ticks = snapshotsToTicks([
       makeSnapshot({ timestamp: T0 }),
       makeSnapshot({ timestamp: T0 + 600_000 }),
       makeSnapshot({ timestamp: T0 + 1_200_000 }),
     ]);
-    const result = runBacktestFromTicks(ticks, BASE_CONFIG);
+    const result = await runBacktestFromTicks(ticks, BASE_CONFIG);
     const bench = result.passiveBenchmarks[POOL]!;
     expect(bench.depositUsd).toBe(1000);
     expect(bench.manualLp.feesUsd).toBe(0);
@@ -215,7 +215,7 @@ describe("runBacktestFromTicks passiveBenchmarks integration", () => {
     expect(bench.pairHodl.pnlUsd).toBeCloseTo(0, 4);
   });
 
-  it("keeps the existing empty-history throw", () => {
-    expect(() => runBacktestFromTicks([], BASE_CONFIG)).toThrow("Empty history");
+  it("keeps the existing empty-history throw", async () => {
+    await expect(runBacktestFromTicks([], BASE_CONFIG)).rejects.toThrow("Empty history");
   });
 });

@@ -1,6 +1,6 @@
 // Parity family: quantized decision-core guards (`decide-guards`).
 //
-// Frozen oracle: `ops/backtest/replay/decide-guards.ts` and the committed
+// Frozen oracle: `scripts/blood/oracle-decide-guards.ts` and the committed
 // fixture table `native/blood/fixtures/decide-guard-cases.json`.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
@@ -14,7 +14,7 @@ import {
   preCandidateRejectCodeFrozen,
   trailingConfirmFiresFrozen,
   yieldRegressionDecisionFrozen,
-} from "../../ops/backtest/replay/decide-guards.js";
+} from "./oracle-decide-guards.js";
 
 const i = z.number().int();
 const u = z.number().int().nonnegative();

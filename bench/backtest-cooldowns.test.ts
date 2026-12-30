@@ -35,7 +35,7 @@ function config(overrides: Partial<ReplayCooldownConfig> = {}): ReplayCooldownCo
 }
 
 describe("replay cooldown model", () => {
-  it("defaults every duration to zero so an unconfigured replay is unchanged", () => {
+  it("defaults every duration to zero so an unconfigured replay is unchanged", async () => {
     const resolved = resolveReplayCooldownConfig({});
     expect(resolved.oorCooldownMs).toBe(0);
     expect(resolved.repeatOorCooldownMs).toBe(0);
@@ -51,7 +51,7 @@ describe("replay cooldown model", () => {
     expect(state.breakerTrips()).toBe(0);
   });
 
-  it("maps replay exit tags onto the engine's cooldown trigger classes", () => {
+  it("maps replay exit tags onto the engine's cooldown trigger classes", async () => {
     expect(replayCooldownTrigger("position-loss-cap")).toBe("loss-cap");
     expect(replayCooldownTrigger("volatility")).toBe("oor");
     expect(replayCooldownTrigger("il-dominance")).toBe("oor");
@@ -62,7 +62,7 @@ describe("replay cooldown model", () => {
     expect(replayCooldownTrigger("trailing-stop")).toBeNull();
   });
 
-  it("arms the 12h loss-cap cooldown and expires at the horizon", () => {
+  it("arms the 12h loss-cap cooldown and expires at the horizon", async () => {
     const state = createReplayCooldowns(config({ maxConsecLosses: 0 }));
     const at = 1_000_000;
     state.arm("position-loss-cap", at, -4.37);
@@ -74,7 +74,7 @@ describe("replay cooldown model", () => {
     expect(state.reason(at + 12 * HOUR)).toBeNull();
   });
 
-  it("extends but never shortens an active block (merge by max horizon)", () => {
+  it("extends but never shortens an active block (merge by max horizon)", async () => {
     const state = createReplayCooldowns(config({ maxConsecLosses: 0 }));
     const at = 1_000_000;
     state.arm("position-loss-cap", at, -4);
@@ -87,7 +87,7 @@ describe("replay cooldown model", () => {
     expect(state.blockedUntil()).toBe(at + 23 * HOUR);
   });
 
-  it("escalates OOR cooldowns once the repeat threshold is reached", () => {
+  it("escalates OOR cooldowns once the repeat threshold is reached", async () => {
     const state = createReplayCooldowns(
       config({ maxOorCooldownExits: 3, repeatOorCooldownMs: 8 * HOUR, maxConsecLosses: 0 }),
     );
@@ -99,7 +99,7 @@ describe("replay cooldown model", () => {
     expect(state.blockedUntil()).toBe(2 * DAY + 8 * HOUR);
   });
 
-  it("floors an OOR/il-dominance cooldown at minReentryCooldownMs and still escalates", () => {
+  it("floors an OOR/il-dominance cooldown at minReentryCooldownMs and still escalates", async () => {
     const state = createReplayCooldowns(
       config({
         oorCooldownMs: HOUR,
@@ -118,7 +118,7 @@ describe("replay cooldown model", () => {
     expect(state.blockedUntil()).toBe(DAY + 6 * HOUR);
   });
 
-  it("arms the generic re-entry throttle on every exit", () => {
+  it("arms the generic re-entry throttle on every exit", async () => {
     const state = createReplayCooldowns(
       config({ minReentryCooldownMs: HOUR, maxConsecLosses: 0, lossCapCooldownMs: 0 }),
     );
@@ -128,7 +128,7 @@ describe("replay cooldown model", () => {
     expect(state.blocks(HOUR)).toBe(false);
   });
 
-  it("trips the consecutive-loss breaker on the Nth priced loss and resets on a win", () => {
+  it("trips the consecutive-loss breaker on the Nth priced loss and resets on a win", async () => {
     const state = createReplayCooldowns(
       config({ lossCapCooldownMs: 0, minReentryCooldownMs: 0, consecLossCooldownMs: 6 * HOUR }),
     );
@@ -246,7 +246,7 @@ function replayRecordedWindow(armLossCapCooldown: boolean) {
 }
 
 describe("#809 loss-cap cooldown counterfactual (recorded window)", () => {
-  it("closes 6 times without a loss-cap cooldown and 4 with the shipped 12h arm", () => {
+  it("closes 6 times without a loss-cap cooldown and 4 with the shipped 12h arm", async () => {
     const before = replayRecordedWindow(false);
     const after = replayRecordedWindow(true);
     expect(before.kept).toHaveLength(6);
@@ -256,7 +256,7 @@ describe("#809 loss-cap cooldown counterfactual (recorded window)", () => {
     expect(after.blocked.map((row) => row.exitTag)).toEqual(["il-dominance", "position-loss-cap"]);
   });
 
-  it("avoids $9.68 of the recorded $24.80 net loss", () => {
+  it("avoids $9.68 of the recorded $24.80 net loss", async () => {
     const before = replayRecordedWindow(false);
     const after = replayRecordedWindow(true);
     expect(before.netUsd).toBeCloseTo(-24.8044, 4);
@@ -308,10 +308,10 @@ const SYNTHETIC_BASE: BacktestConfig = {
 };
 
 describe("replay driver cooldown wiring", () => {
-  it("blocks the ENTER after a loss-cap exit and records the rejection", () => {
+  it("blocks the ENTER after a loss-cap exit and records the rejection", async () => {
     const ticks = snapshotsToTicks(drawdownSeries());
-    const free = runBacktestFromTicks(ticks, { ...SYNTHETIC_BASE });
-    const cooled = runBacktestFromTicks(ticks, {
+    const free = await runBacktestFromTicks(ticks, { ...SYNTHETIC_BASE });
+    const cooled = await runBacktestFromTicks(ticks, {
       ...SYNTHETIC_BASE,
       lossCapCooldownMs: 12 * HOUR,
     });

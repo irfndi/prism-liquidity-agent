@@ -88,16 +88,16 @@ function makeResult(overrides: Partial<BacktestResult>): BacktestResult {
   };
 }
 
-function runWithBins(
+async function runWithBins(
   bins: PoolSnapshot["binArray"],
   tolerate: boolean,
-): ReturnType<typeof runBacktestFromTicks> {
+): Promise<Awaited<ReturnType<typeof runBacktestFromTicks>>> {
   const ticks = snapshotsToTicks([
     makeSnapshot({ timestamp: 1_800_000_000_000, binArray: bins }),
     makeSnapshot({ timestamp: 1_800_600_000, binArray: bins }),
     makeSnapshot({ timestamp: 1_801_200_000, binArray: bins }),
   ]);
-  return runBacktestFromTicks(ticks, { ...BASE_CONFIG, backtestTolerateEmptyBins: tolerate });
+  return await runBacktestFromTicks(ticks, { ...BASE_CONFIG, backtestTolerateEmptyBins: tolerate });
 }
 
 describe("backtest replay fidelity", () => {
@@ -122,7 +122,7 @@ describe("backtest replay fidelity", () => {
       }),
     ]);
 
-    it("keeps the recorded producer on the tick and leaves legacy rows unknown", () => {
+    it("keeps the recorded producer on the tick and leaves legacy rows unknown", async () => {
       expect(switched[0]!.pool.statsProvider).toBe("geckoterminal");
       expect(switched[1]!.pool.statsProvider).toBe("dexscreener");
       const legacy = snapshotsToTicks([makeSnapshot({ timestamp: 1_800_000_000_000 })]);
@@ -165,12 +165,12 @@ describe("backtest replay fidelity", () => {
   });
 
   describe("synthetic sweep parsing", () => {
-    it("parses a bounded comma-separated unsigned 32-bit seed list", () => {
+    it("parses a bounded comma-separated unsigned 32-bit seed list", async () => {
       expect(parseSeedList("0, 42, 4294967295")).toEqual([0, 42, 4294967295]);
       expect(parseArgs(["--seeds", "0,42"]).seeds).toEqual([0, 42]);
     });
 
-    it("rejects malformed, duplicate, and over-limit seed lists", () => {
+    it("rejects malformed, duplicate, and over-limit seed lists", async () => {
       expect(() => parseSeedList("1,,2")).toThrow(/comma-separated list/);
       expect(() => parseSeedList("1,1")).toThrow(/duplicate/);
       expect(() => parseSeedList("4294967296")).toThrow(/unsigned 32-bit/);
@@ -180,14 +180,14 @@ describe("backtest replay fidelity", () => {
       );
     });
 
-    it("rejects replay sweeps and mixing --seed with --seeds", () => {
+    it("rejects replay sweeps and mixing --seed with --seeds", async () => {
       expect(() => parseArgs(["--source", "replay", "--seeds", "1,2"])).toThrow(
         /only supported with the synthetic source/,
       );
       expect(() => parseArgs(["--seed", "1", "--seeds", "2,3"])).toThrow(/mutually exclusive/);
     });
 
-    it("parses unset-default execution costs (modeled) and validates bounded nonnegative values", () => {
+    it("parses unset-default execution costs (modeled) and validates bounded nonnegative values", async () => {
       // Absent flags stay undefined → modeled paper close costs at runtime.
       // Explicit 0 (below) selects the legacy zero-cost path.
       expect(parseArgs([]).entryCostBps).toBeUndefined();
@@ -213,7 +213,7 @@ describe("backtest replay fidelity", () => {
       );
     });
 
-    it("parses and validates the optional fee-share dilution reference width", () => {
+    it("parses and validates the optional fee-share dilution reference width", async () => {
       expect(parseArgs([]).feeShareDilutionRefWidth).toBeUndefined();
       expect(parseArgs(["--fee-share-ref-width", "250"]).feeShareDilutionRefWidth).toBe(250);
       expect(parseArgs(["--fee-share-ref-width", "0"]).feeShareDilutionRefWidth).toBe(0);
@@ -221,14 +221,14 @@ describe("backtest replay fidelity", () => {
       expect(() => parseArgs(["--fee-share-ref-width", "10001"])).toThrow(/at most 10000 bins/);
     });
 
-    it("accepts the --flag=value equals form for valued options", () => {
+    it("accepts the --flag=value equals form for valued options", async () => {
       expect(parseArgs(["--trailing-stop-pct=0.07"]).trailingStopPct).toBe(0.07);
       expect(parseArgs(["--seed=42"]).seed).toBe(42);
       expect(parseArgs(["--days=3"]).days).toBe(3);
       expect(() => parseArgs(["--trailing-stop-pct="])).toThrow();
     });
 
-    it("parses and validates the optional trailing-stop fraction", () => {
+    it("parses and validates the optional trailing-stop fraction", async () => {
       expect(parseArgs([]).trailingStopPct).toBeUndefined();
       expect(parseArgs(["--trailing-stop-pct", "0.07"]).trailingStopPct).toBe(0.07);
       expect(parseArgs(["--trailing-stop-pct", "0"]).trailingStopPct).toBe(0);
@@ -237,7 +237,7 @@ describe("backtest replay fidelity", () => {
       expect(() => parseArgs(["--trailing-stop-pct"])).toThrow();
     });
 
-    it("parses and validates the trailing-stop confirm-cycle count", () => {
+    it("parses and validates the trailing-stop confirm-cycle count", async () => {
       expect(parseArgs([]).trailingStopConfirmCycles).toBeUndefined();
       expect(parseArgs(["--trailing-stop-confirm-cycles", "2"]).trailingStopConfirmCycles).toBe(2);
       expect(parseArgs(["--trailing-stop-confirm-cycles=1"]).trailingStopConfirmCycles).toBe(1);
@@ -255,7 +255,7 @@ describe("backtest replay fidelity", () => {
   });
 
   describe("synthetic sweep aggregation", () => {
-    it("reports mean, stability, ranges, and profitable-run count per configuration", () => {
+    it("reports mean, stability, ranges, and profitable-run count per configuration", async () => {
       const aggregates = aggregateBacktestResults([
         { name: "C1", seed: 1, result: makeResult({ netPnlUsd: 10, winRate: 0.2 }) },
         { name: "C1", seed: 2, result: makeResult({ netPnlUsd: 30, winRate: 0.6 }) },
@@ -325,15 +325,15 @@ describe("backtest replay fidelity", () => {
       ilDominanceMinUsd: 0,
     };
 
-    it("explicit zero costs keep the legacy gross result; default debits modeled close costs", () => {
-      const defaulted = runBacktestFromTicks(roundTripTicks, roundTripConfig);
-      const explicitZero = runBacktestFromTicks(roundTripTicks, {
+    it("explicit zero costs keep the legacy gross result; default debits modeled close costs", async () => {
+      const defaulted = await runBacktestFromTicks(roundTripTicks, roundTripConfig);
+      const explicitZero = await runBacktestFromTicks(roundTripTicks, {
         ...roundTripConfig,
         entryCostBps: 0,
         exitCostBps: 0,
         fixedActionCostUsd: 0,
       });
-      const explicitZeroAgain = runBacktestFromTicks(roundTripTicks, {
+      const explicitZeroAgain = await runBacktestFromTicks(roundTripTicks, {
         ...roundTripConfig,
         entryCostBps: 0,
         exitCostBps: 0,
@@ -345,14 +345,14 @@ describe("backtest replay fidelity", () => {
       expect(defaulted.netPnlUsd).toBeLessThan(explicitZero.netPnlUsd);
     });
 
-    it("makes a fee-poor completed round trip negative when costs are enabled", () => {
-      const noCosts = runBacktestFromTicks(roundTripTicks, {
+    it("makes a fee-poor completed round trip negative when costs are enabled", async () => {
+      const noCosts = await runBacktestFromTicks(roundTripTicks, {
         ...roundTripConfig,
         entryCostBps: 0,
         exitCostBps: 0,
         fixedActionCostUsd: 0,
       });
-      const withCosts = runBacktestFromTicks(roundTripTicks, {
+      const withCosts = await runBacktestFromTicks(roundTripTicks, {
         ...roundTripConfig,
         entryCostBps: 100,
         exitCostBps: 100,
@@ -371,7 +371,7 @@ describe("backtest replay fidelity", () => {
   });
 
   describe("rebalanced trade PnL accounting", () => {
-    it("counts a rebalance delta once (tradePnls matches portfolio net PnL)", () => {
+    it("counts a rebalance delta once (tradePnls matches portfolio net PnL)", async () => {
       const t0 = 1_800_000_000_000;
       const ticks = snapshotsToTicks([
         makeSnapshot({
@@ -393,7 +393,7 @@ describe("backtest replay fidelity", () => {
           binArray: makeBinArray(5040),
         }),
       ]);
-      const result = runBacktestFromTicks(ticks, {
+      const result = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 10,
         driftThreshold: 0.1,
@@ -413,7 +413,7 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
   });
 
-  it("produces identical synthetic history for the same seed and end time", () => {
+  it("produces identical synthetic history for the same seed and end time", async () => {
     const first = generateMockHistory(
       "SeedPool1111111111111111111111111111111111111",
       1,
@@ -432,7 +432,7 @@ describe("backtest replay fidelity", () => {
     expect(second).toEqual(first);
   });
 
-  it("produces different synthetic history for different seeds", () => {
+  it("produces different synthetic history for different seeds", async () => {
     const first = generateMockHistory(
       "SeedPool1111111111111111111111111111111111111",
       1,
@@ -452,7 +452,7 @@ describe("backtest replay fidelity", () => {
   });
 
   describe("configuration ranking", () => {
-    it("ranks net PnL ahead of win rate", () => {
+    it("ranks net PnL ahead of win rate", async () => {
       const ranked = rankBacktestResults([
         {
           name: "high-win-rate-loser",
@@ -470,7 +470,7 @@ describe("backtest replay fidelity", () => {
       ]);
     });
 
-    it("uses deterministic tie-breakers after net PnL", () => {
+    it("uses deterministic tie-breakers after net PnL", async () => {
       const ranked = rankBacktestResults([
         {
           name: "zeta",
@@ -486,8 +486,8 @@ describe("backtest replay fidelity", () => {
     });
   });
 
-  it("empty-bin snapshots pass the pre-filter by default (tolerate=true)", () => {
-    const result = runWithBins(
+  it("empty-bin snapshots pass the pre-filter by default (tolerate=true)", async () => {
+    const result = await runWithBins(
       { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
       true,
     );
@@ -499,8 +499,8 @@ describe("backtest replay fidelity", () => {
     expect(binUtilRejects).toBe(0);
   }, 15_000);
 
-  it("empty-bin snapshots reject when tolerate=false (parity with the old replay)", () => {
-    const result = runWithBins(
+  it("empty-bin snapshots reject when tolerate=false (parity with the old replay)", async () => {
+    const result = await runWithBins(
       { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
       false,
     );
@@ -509,19 +509,19 @@ describe("backtest replay fidelity", () => {
     expect(result.enterAttempts).toBeGreaterThan(0);
   }, 15_000);
 
-  it("full-bin snapshots behave identically regardless of the tolerance flag", () => {
+  it("full-bin snapshots behave identically regardless of the tolerance flag", async () => {
     const bins = makeBinArray(5000);
-    const withTolerance = runWithBins(bins, true);
-    const without = runWithBins(bins, false);
+    const withTolerance = await runWithBins(bins, true);
+    const without = await runWithBins(bins, false);
     expect(withTolerance.admitted ?? 0).toBe(without.admitted ?? 0);
   }, 15_000);
 
-  it("rejections carry live-vocabulary tags and the census is consistent (empty bins reject at candidate gate)", () => {
+  it("rejections carry live-vocabulary tags and the census is consistent (empty bins reject at candidate gate)", async () => {
     // Kernel parity update: empty-bin ticks pass the tolerant pre-filter but
     // the candidate gate requires KNOWN bin utilization (live: bins are
     // fetched fresh, so unknown only on fetch failure) — admitted stays 0
     // and every attempt is census-counted under a bracket tag.
-    const result = runWithBins(
+    const result = await runWithBins(
       { lowerBinId: 4980, upperBinId: 5020, bins: [], activeBinId: 5000 },
       true,
     );
@@ -534,7 +534,7 @@ describe("backtest replay fidelity", () => {
     }
   }, 15_000);
 
-  it("empty-bin ticks carrying the v30 bin-utilization scalar pass the candidate gate (BR12)", () => {
+  it("empty-bin ticks carrying the v30 bin-utilization scalar pass the candidate gate (BR12)", async () => {
     // Calibration finding (2026-12-10): deployed captures predating the v30
     // scalar left replay admitting 0 while live closed 78 on the same
     // pools/window. With the scalar present it is measured utilization —
@@ -560,7 +560,7 @@ describe("backtest replay fidelity", () => {
         reservesKnown: true,
       }),
     ]);
-    const result = runBacktestFromTicks(ticks, BASE_CONFIG);
+    const result = await runBacktestFromTicks(ticks, BASE_CONFIG);
     expect(result.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBe(0);
   }, 15_000);
 
@@ -568,21 +568,21 @@ describe("backtest replay fidelity", () => {
     const startTimestamp = 1_800_000_000_000;
     const tenMinutes = 10 * 60 * 1000;
 
-    function runFeeHistory(gaps: ReadonlyArray<number>): BacktestResult {
+    async function runFeeHistory(gaps: ReadonlyArray<number>): Promise<BacktestResult> {
       let timestamp = startTimestamp;
       const snapshots = [makeSnapshot({ timestamp })];
       for (const gap of gaps) {
         timestamp += gap;
         snapshots.push(makeSnapshot({ timestamp }));
       }
-      return runBacktestFromTicks(snapshotsToTicks(snapshots), {
+      return await runBacktestFromTicks(snapshotsToTicks(snapshots), {
         ...BASE_CONFIG,
         minHoldTicks: 100,
       });
     }
 
-    it("preserves the existing fee amount for fixed 10-minute cadence", () => {
-      const result = runFeeHistory([tenMinutes, tenMinutes]);
+    it("preserves the existing fee amount for fixed 10-minute cadence", async () => {
+      const result = await runFeeHistory([tenMinutes, tenMinutes]);
       // B2: with bin depth missing, replay caps the concentration share at
       // 5× (PAPER_ACCRUAL_MAX_CONCENTRATION) instead of the old uncapped
       // activeShareEstimate (which credited 100× here). Size $500 / TVL 100k
@@ -600,7 +600,7 @@ describe("backtest replay fidelity", () => {
       expect(result.totalFeesUsd).toBe(expectedFeePerTick * 2);
     });
 
-    it("debits modeled paper close costs by default (explicit zero bps stays legacy)", () => {
+    it("debits modeled paper close costs by default (explicit zero bps stays legacy)", async () => {
       // Enter at 150, hold 2 ticks, −10% jump at tick 3 forces an exit
       // (IL-dominance/trailing). Default run must net exactly the modeled
       // paper close costs below the explicit-zero-costs run — replay
@@ -614,8 +614,8 @@ describe("backtest replay fidelity", () => {
         ...seg(startTimestamp + 3 * tenMinutes, 1, 135, 4900),
       ];
       const ticks = snapshotsToTicks(snapshots);
-      const defaulted = runBacktestFromTicks(ticks, { ...BASE_CONFIG, minHoldTicks: 1 });
-      const zeroCost = runBacktestFromTicks(ticks, {
+      const defaulted = await runBacktestFromTicks(ticks, { ...BASE_CONFIG, minHoldTicks: 1 });
+      const zeroCost = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         minHoldTicks: 1,
         exitCostBps: 0,
@@ -638,9 +638,9 @@ describe("backtest replay fidelity", () => {
       expect(zeroCost.netPnlUsd - defaulted.netPnlUsd).toBeCloseTo(expectedCloseCosts, 6);
     }, 15_000);
 
-    it("scales a one-hour snapshot gap to six times a ten-minute gap", () => {
-      const tenMinuteResult = runFeeHistory([tenMinutes]);
-      const oneHourResult = runFeeHistory([6 * tenMinutes]);
+    it("scales a one-hour snapshot gap to six times a ten-minute gap", async () => {
+      const tenMinuteResult = await runFeeHistory([tenMinutes]);
+      const oneHourResult = await runFeeHistory([6 * tenMinutes]);
 
       expect(oneHourResult.totalFeesUsd).toBeCloseTo(tenMinuteResult.totalFeesUsd * 6, 9);
     });
@@ -657,13 +657,13 @@ describe("backtest replay fidelity", () => {
       makeSnapshot({ timestamp: 1_801_200_000, currentPrice: 150, tvlUsd: 100_000 }),
     ]);
 
-    it("default: concentration-aware parity share (narrower range captures more)", () => {
-      const wide = runBacktestFromTicks(ticks, {
+    it("default: concentration-aware parity share (narrower range captures more)", async () => {
+      const wide = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 40,
         minPriceCoveragePct: 0,
       });
-      const narrow = runBacktestFromTicks(ticks, {
+      const narrow = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 4,
         minPriceCoveragePct: 0,
@@ -674,14 +674,14 @@ describe("backtest replay fidelity", () => {
       expect(narrow.totalFeesUsd).toBeGreaterThan(wide.totalFeesUsd);
     }, 15_000);
 
-    it("opt-in dilution scales the in-range fee share by refWidth/effectiveWidth", () => {
-      const diluted = runBacktestFromTicks(ticks, {
+    it("opt-in dilution scales the in-range fee share by refWidth/effectiveWidth", async () => {
+      const diluted = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 40,
         minPriceCoveragePct: 0,
         feeShareDilutionRefWidth: 4, // 4/40 = 0.1 → ~10% of the undiluted share
       });
-      const undiluted = runBacktestFromTicks(ticks, {
+      const undiluted = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 40,
         minPriceCoveragePct: 0,
@@ -691,15 +691,15 @@ describe("backtest replay fidelity", () => {
       expect(diluted.totalFeesUsd).toBeGreaterThan(0);
     }, 15_000);
 
-    it("dilution is capped at 1 (never inflates beyond the width-independent model)", () => {
+    it("dilution is capped at 1 (never inflates beyond the width-independent model)", async () => {
       // ref > effective → dilution = 1 → identical to the flat-share model
       // (accrueUnmeasuredFees selects the legacy flat slice, bypassing parity).
-      const capped = runBacktestFromTicks(ticks, {
+      const capped = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 4,
         feeShareDilutionRefWidth: 100,
       });
-      const plain = runBacktestFromTicks(ticks, {
+      const plain = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         halfWidth: 4,
         accrueUnmeasuredFees: true,
@@ -707,7 +707,7 @@ describe("backtest replay fidelity", () => {
       expect(capped.totalFeesUsd).toBe(plain.totalFeesUsd);
     }, 15_000);
 
-    it("ENTER re-centers the range (stale tick-0 range bug)", () => {
+    it("ENTER re-centers the range (stale tick-0 range bug)", async () => {
       // Enter at 150, jump +10% (outside the ±1% range → IL-dominance exit),
       // then hold at 165: the re-entry must center on 165 and accrue fees.
       // With the stale tick-0 range the re-entered position is instantly OOR
@@ -724,7 +724,7 @@ describe("backtest replay fidelity", () => {
         ...seg(1_800_000_000_000, 3, 150, 5000),
         ...seg(1_800_000_000_000 + 3 * 600_000, 6, 165, 5100),
       ];
-      const result = runBacktestFromTicks(snapshotsToTicks(snapshots), {
+      const result = await runBacktestFromTicks(snapshotsToTicks(snapshots), {
         ...BASE_CONFIG,
         minHoldTicks: 1,
       });
@@ -783,15 +783,15 @@ describe("backtest replay fidelity", () => {
       trailingStopConfirmCycles: confirmCycles,
     });
 
-    it("a one-tick breach exits with confirm=1 but holds with confirm=2 (live default)", () => {
-      const immediate = runBacktestFromTicks(dipTicks(300), dipConfig(1));
+    it("a one-tick breach exits with confirm=1 but holds with confirm=2 (live default)", async () => {
+      const immediate = await runBacktestFromTicks(dipTicks(300), dipConfig(1));
       expect(immediate.exitsByReason?.["trailing-stop"] ?? 0).toBeGreaterThan(0);
 
-      const confirmed = runBacktestFromTicks(dipTicks(300), dipConfig(2));
+      const confirmed = await runBacktestFromTicks(dipTicks(300), dipConfig(2));
       expect(confirmed.exitsByReason?.["trailing-stop"] ?? 0).toBe(0);
     }, 15_000);
 
-    it("banked fees covering the dip suppress the equity trailing stop", () => {
+    it("banked fees covering the dip suppress the equity trailing stop", async () => {
       // Same dip, but fees24hUsd large enough that accrued banked fees keep
       // the EQUITY drawdown under the stop (mark-only DD ≈ 20% would fire).
       // B2 caps the no-bins share at 5× (vs the old uncapped 100×), so this
@@ -801,10 +801,10 @@ describe("backtest replay fidelity", () => {
       // banked fees the same dip is suppressed.
       const dipOpts = { volume24hUsd: 1_000_000, dipPrice: 147, dipBin: 4995 };
       const feeConfig = { ...dipConfig(1), trailingStopPct: 0.005 };
-      const noFees = runBacktestFromTicks(dipTicks(300, dipOpts), feeConfig);
+      const noFees = await runBacktestFromTicks(dipTicks(300, dipOpts), feeConfig);
       expect(noFees.exitsByReason?.["trailing-stop"] ?? 0).toBeGreaterThan(0);
 
-      const feeCovered = runBacktestFromTicks(dipTicks(20_000, dipOpts), feeConfig);
+      const feeCovered = await runBacktestFromTicks(dipTicks(20_000, dipOpts), feeConfig);
       expect(feeCovered.exitsByReason?.["trailing-stop"] ?? 0).toBe(0);
       expect(feeCovered.totalFeesUsd).toBeGreaterThan(0);
     }, 15_000);
@@ -856,26 +856,26 @@ describe("backtest replay fidelity", () => {
       taMinNetPct: 0, // isolate the confluence vote from the default 1% relative floor
     });
 
-    it("records a ta-exhaustion exit on the confluence (and none when disabled)", () => {
-      const on = runBacktestFromTicks(riseTicks(), taConfig(true));
+    it("records a ta-exhaustion exit on the confluence (and none when disabled)", async () => {
+      const on = await runBacktestFromTicks(riseTicks(), taConfig(true));
       expect(on.exitsByReason?.["ta-exhaustion"] ?? 0).toBeGreaterThan(0);
 
-      const off = runBacktestFromTicks(riseTicks(), taConfig(false));
+      const off = await runBacktestFromTicks(riseTicks(), taConfig(false));
       expect(off.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
     }, 15_000);
 
-    it("dynamic maturity floor binds from covered fees before the 12h fallback (BR8 HIGH regression)", () => {
+    it("dynamic maturity floor binds from covered fees before the 12h fallback (BR8 HIGH regression)", async () => {
       // High-fee strip: accrued fees cover the modeled round trip long
       // before 12h, so the break-even floor (≈0h) lets TA fire at ~8h.
       // With round-trip costs explicitly zeroed, break-even is unmeasurable
       // and the 12h fallback blocks the same exit — pins live defaults.
-      const covered = runBacktestFromTicks(riseTicks(7_200), {
+      const covered = await runBacktestFromTicks(riseTicks(7_200), {
         ...taConfig(true),
         taMaturityFloor: true,
       });
       expect(covered.exitsByReason?.["ta-exhaustion"] ?? 0).toBeGreaterThan(0);
 
-      const zeroRt = runBacktestFromTicks(riseTicks(7_200), {
+      const zeroRt = await runBacktestFromTicks(riseTicks(7_200), {
         ...taConfig(true),
         taMaturityFloor: true,
         taRoundTripSwapCostPct: 0,
@@ -885,23 +885,23 @@ describe("backtest replay fidelity", () => {
       expect(zeroRt.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
     }, 15_000);
 
-    it("heuristic-source closes never vote (live measured-source filter)", () => {
-      const result = runBacktestFromTicks(riseTicks(300, "heuristic"), taConfig(true));
+    it("heuristic-source closes never vote (live measured-source filter)", async () => {
+      const result = await runBacktestFromTicks(riseTicks(300, "heuristic"), taConfig(true));
       expect(result.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
     }, 15_000);
 
-    it("TA projection debits the settlement close cost + entry charge (BR8 review)", () => {
+    it("TA projection debits the settlement close cost + entry charge (BR8 review)", async () => {
       // 100% exit-cost override: settlement would charge the full notional,
       // so the projection must go deeply negative and the profit-only P&L
       // gate blocks — even though the modeled paper costs alone would pass it.
-      const blocked = runBacktestFromTicks(riseTicks(), {
+      const blocked = await runBacktestFromTicks(riseTicks(), {
         ...taConfig(true),
         exitCostBps: 10_000,
       });
       expect(blocked.exitsByReason?.["ta-exhaustion"] ?? 0).toBe(0);
 
       // 50% entry charge: paid entry cost eats the modeled gain.
-      const entryBlocked = runBacktestFromTicks(riseTicks(), {
+      const entryBlocked = await runBacktestFromTicks(riseTicks(), {
         ...taConfig(true),
         entryCostBps: 5_000,
       });
@@ -949,17 +949,17 @@ describe("backtest replay fidelity", () => {
       yieldRegressionPct: regressionPct,
     });
 
-    it("records a yield-regression exit after APR collapse (none at pct=0)", () => {
-      const on = runBacktestFromTicks(decayTicks(), decayConfig(undefined));
+    it("records a yield-regression exit after APR collapse (none at pct=0)", async () => {
+      const on = await runBacktestFromTicks(decayTicks(), decayConfig(undefined));
       expect(on.exitsByReason?.["yield-regression"] ?? 0).toBeGreaterThan(0);
 
-      const off = runBacktestFromTicks(decayTicks(), decayConfig(0));
+      const off = await runBacktestFromTicks(decayTicks(), decayConfig(0));
       expect(off.exitsByReason?.["yield-regression"] ?? 0).toBe(0);
     }, 15_000);
 
-    it("modeled-source decay never fires; uncovered fees stay immature under the 12h fallback", () => {
+    it("modeled-source decay never fires; uncovered fees stay immature under the 12h fallback", async () => {
       // Decay prints on geckoterminal (modeled fees): live gate is datapi-only.
-      const modeled = runBacktestFromTicks(
+      const modeled = await runBacktestFromTicks(
         decayTicks(7_200, 100, "geckoterminal"),
         decayConfig(undefined),
       );
@@ -968,7 +968,7 @@ describe("backtest replay fidelity", () => {
       // Tiny fees throughout: accrued never covers the round trip, so the
       // 12h fallback governs and the 2h strip stays immature (default cfg,
       // no minYieldExitAgeMs override).
-      const immature = runBacktestFromTicks(decayTicks(30, 3), {
+      const immature = await runBacktestFromTicks(decayTicks(30, 3), {
         ...decayConfig(undefined),
         minYieldExitAgeMs: undefined,
       });
@@ -995,8 +995,8 @@ describe("backtest replay fidelity", () => {
         ),
       );
 
-    it("blocks the ENTER on negative modeled net; long holding override admits", () => {
-      const blocked = runBacktestFromTicks(flatTicks(3), {
+    it("blocks the ENTER on negative modeled net; long holding override admits", async () => {
+      const blocked = await runBacktestFromTicks(flatTicks(3), {
         ...BASE_CONFIG,
         minHoldTicks: 1,
         driftThreshold: 10,
@@ -1006,7 +1006,7 @@ describe("backtest replay fidelity", () => {
       expect(blocked.rejectionsByReason?.["[expected-profit]"] ?? 0).toBeGreaterThan(0);
       expect(blocked.admitted ?? 0).toBe(0);
 
-      const admitted = runBacktestFromTicks(flatTicks(3), {
+      const admitted = await runBacktestFromTicks(flatTicks(3), {
         ...BASE_CONFIG,
         minHoldTicks: 1,
         driftThreshold: 10,
@@ -1042,7 +1042,7 @@ describe("backtest replay fidelity", () => {
         }),
       );
 
-    it("stable-min window blocks where the 24h fallback would admit", () => {
+    it("stable-min window blocks where the 24h fallback would admit", async () => {
       const cfg: BacktestConfig = {
         ...BASE_CONFIG,
         minHoldTicks: 1,
@@ -1050,11 +1050,11 @@ describe("backtest replay fidelity", () => {
         ilProtectionEnabled: false,
         taExhaustionEnabled: false,
       };
-      const blocked = runBacktestFromTicks(windowedTicks(true), cfg);
+      const blocked = await runBacktestFromTicks(windowedTicks(true), cfg);
       expect(blocked.rejectionsByReason?.["[expected-profit]"] ?? 0).toBeGreaterThan(0);
       expect(blocked.admitted ?? 0).toBe(0);
 
-      const admitted = runBacktestFromTicks(windowedTicks(false), cfg);
+      const admitted = await runBacktestFromTicks(windowedTicks(false), cfg);
       expect(admitted.admitted ?? 0).toBeGreaterThan(0);
     }, 15_000);
   });
@@ -1080,8 +1080,8 @@ describe("backtest replay fidelity", () => {
       ]);
     };
 
-    it("records a volume-authenticity exit after the authenticity collapse", () => {
-      const result = runBacktestFromTicks(authTicks(), {
+    it("records a volume-authenticity exit after the authenticity collapse", async () => {
+      const result = await runBacktestFromTicks(authTicks(), {
         ...BASE_CONFIG,
         minHoldTicks: 1,
         driftThreshold: 10,
@@ -1122,7 +1122,7 @@ describe("backtest replay fidelity", () => {
       hotWindowHoldMaxMs: 1_800_000, // 30m timebox = 3 ticks at 10m cadence
     };
 
-    it("resolves live defaults only when enabled (null = lane off)", () => {
+    it("resolves live defaults only when enabled (null = lane off)", async () => {
       expect(resolveReplayHotWindowConfig({ ...BASE_CONFIG })).toBeNull();
       expect(resolveReplayHotWindowConfig(hotConfig)).toMatchObject({
         enabled: true,
@@ -1139,15 +1139,15 @@ describe("backtest replay fidelity", () => {
       });
     });
 
-    it("admits a hot pool below the normal TVL gate and timebox-exits it", () => {
-      const result = runBacktestFromTicks(flatHot(), hotConfig);
+    it("admits a hot pool below the normal TVL gate and timebox-exits it", async () => {
+      const result = await runBacktestFromTicks(flatHot(), hotConfig);
       expect(result.admitted ?? 0).toBeGreaterThan(0);
       expect(result.exitsByReason?.["hot-window:timebox"] ?? 0).toBeGreaterThan(0);
       expect(result.rejectionsByReason?.["[tvl-gate]"] ?? 0).toBe(0);
     }, 15_000);
 
-    it("blocks a replay hot-window entry below MIN_ENTRY_SIZE_USD", () => {
-      const result = runBacktestFromTicks(flatHot(), {
+    it("blocks a replay hot-window entry below MIN_ENTRY_SIZE_USD", async () => {
+      const result = await runBacktestFromTicks(flatHot(), {
         ...hotConfig,
         minEntrySizeUsd: 50,
       });
@@ -1155,25 +1155,25 @@ describe("backtest replay fidelity", () => {
       expect(result.rejectionsByReason?.["[min-ticket]"] ?? 0).toBeGreaterThan(0);
     }, 15_000);
 
-    it("exits oor before the timebox when price leaves the range", () => {
+    it("exits oor before the timebox when price leaves the range", async () => {
       // Flat through tick 1 (enter + hold), then +10% at tick 2: age 20m is
       // under the 30m timebox, so the live halt>oor>timebox order gives oor.
       const ticks = hotTicks((k) =>
         k < 2 ? { price: 150, binId: 5000 } : { price: 165, binId: 5100 },
       );
-      const result = runBacktestFromTicks(ticks, hotConfig);
+      const result = await runBacktestFromTicks(ticks, hotConfig);
       expect(result.exitsByReason?.["hot-window:oor"] ?? 0).toBeGreaterThan(0);
     }, 15_000);
 
-    it("default (disabled) is unchanged: [tvl-gate] rejects, no hot exits, explicit false identical", () => {
+    it("default (disabled) is unchanged: [tvl-gate] rejects, no hot exits, explicit false identical", async () => {
       const ticks = flatHot();
-      const defaulted = runBacktestFromTicks(ticks, { ...BASE_CONFIG, minHoldTicks: 1 });
+      const defaulted = await runBacktestFromTicks(ticks, { ...BASE_CONFIG, minHoldTicks: 1 });
       expect(defaulted.admitted ?? 0).toBe(0);
       expect(defaulted.rejectionsByReason?.["[tvl-gate]"] ?? 0).toBeGreaterThan(0);
       expect(
         Object.keys(defaulted.exitsByReason ?? {}).filter((r) => r.startsWith("hot-window")),
       ).toEqual([]);
-      const explicitOff = runBacktestFromTicks(ticks, {
+      const explicitOff = await runBacktestFromTicks(ticks, {
         ...BASE_CONFIG,
         minHoldTicks: 1,
         hotWindowEnabled: false,
@@ -1215,28 +1215,28 @@ describe("backtest replay fidelity", () => {
       hotWindowSolBidDepthPct: 0.1,
     };
 
-    it("holds an unfilled below-market bid resting above the band instead of oor-exiting", () => {
+    it("holds an unfilled below-market bid resting above the band instead of oor-exiting", async () => {
       const ticks = solBidTicks((k) => (k < 2 ? 5000 : 5020));
-      const solBid = runBacktestFromTicks(ticks, solBidConfig);
+      const solBid = await runBacktestFromTicks(ticks, solBidConfig);
       expect(solBid.admitted ?? 0).toBeGreaterThan(0);
       expect(solBid.exitsByReason?.["hot-window:timebox"] ?? 0).toBeGreaterThan(0);
       expect(solBid.exitsByReason?.["hot-window:oor"] ?? 0).toBe(0);
       // The symmetric default entry exits on the same OOR read.
-      const symmetric = runBacktestFromTicks(ticks, {
+      const symmetric = await runBacktestFromTicks(ticks, {
         ...solBidConfig,
         hotWindowSingleSidedSolEnabled: false,
       });
       expect(symmetric.exitsByReason?.["hot-window:oor"] ?? 0).toBeGreaterThan(0);
     }, 15_000);
 
-    it("stops a bid blown through its lower edge by default", () => {
+    it("stops a bid blown through its lower edge by default", async () => {
       const ticks = solBidTicks((k) => (k < 2 ? 5000 : 4900));
-      const result = runBacktestFromTicks(ticks, solBidConfig);
+      const result = await runBacktestFromTicks(ticks, solBidConfig);
       expect(result.exitsByReason?.["hot-window:oor"] ?? 0).toBeGreaterThan(0);
       expect(result.exitsByReason?.["hot-window:timebox"] ?? 0).toBe(0);
     }, 15_000);
 
-    it("exits a filled bid recovered above the band", () => {
+    it("exits a filled bid recovered above the band", async () => {
       const ticks = snapshotsToTicks(
         Array.from({ length: 4 }, (_v, k) => {
           const binId = k < 2 ? 5000 : k === 2 ? 4995 : 5020;
@@ -1255,14 +1255,14 @@ describe("backtest replay fidelity", () => {
           return snap;
         }),
       );
-      const result = runBacktestFromTicks(ticks, {
+      const result = await runBacktestFromTicks(ticks, {
         ...solBidConfig,
         hotWindowHoldMaxMs: 3_600_000,
       });
       expect(result.exitsByReason?.["hot-window:oor"] ?? 0).toBeGreaterThan(0);
     }, 15_000);
 
-    it("refuses a non-SOL quote leg with the tagged [hot-window-sol-bid] skip", () => {
+    it("refuses a non-SOL quote leg with the tagged [hot-window-sol-bid] skip", async () => {
       const ticks = snapshotsToTicks(
         Array.from({ length: 4 }, (_v, k) => {
           const snap = makeSnapshot({
@@ -1279,7 +1279,7 @@ describe("backtest replay fidelity", () => {
           return snap;
         }),
       );
-      const result = runBacktestFromTicks(ticks, solBidConfig);
+      const result = await runBacktestFromTicks(ticks, solBidConfig);
       expect(result.admitted ?? 0).toBe(0);
       expect(result.rejectionsByReason?.["[hot-window-sol-bid]"] ?? 0).toBeGreaterThan(0);
     }, 15_000);
@@ -1309,13 +1309,13 @@ describe("backtest replay fidelity", () => {
       confidenceThreshold: 0.5,
     };
 
-    it("evolved minFeeIlRatio override changes admission on the boundary fixture", () => {
+    it("evolved minFeeIlRatio override changes admission on the boundary fixture", async () => {
       const ticks = boundaryTicks();
-      const staticRun = runBacktestFromTicks(ticks, boundaryConfig);
+      const staticRun = await runBacktestFromTicks(ticks, boundaryConfig);
       expect(staticRun.admitted ?? 0).toBe(0);
       expect(staticRun.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBeGreaterThan(0);
 
-      const evolvedRun = runBacktestFromTicks(ticks, {
+      const evolvedRun = await runBacktestFromTicks(ticks, {
         ...boundaryConfig,
         minFeeIlRatio: 0.9,
         volumeAuthThreshold: 0.7,
@@ -1324,7 +1324,7 @@ describe("backtest replay fidelity", () => {
       expect(evolvedRun.admitted ?? 0).toBeGreaterThan(0);
     }, 15_000);
 
-    it("forwards entryVolumeAuthMin to the replay candidate gate on the 0.90 tier", () => {
+    it("forwards entryVolumeAuthMin to the replay candidate gate on the 0.90 tier", async () => {
       // vol/tvl = 40x (elevated, -0.10), fee rate 0.5% (within band) → exact
       // 0.90 authenticity. A 0.90 floor admits it; a 0.95 floor rejects it
       // with [candidate-gate] instead of silently using the 0.85 default.
@@ -1339,14 +1339,14 @@ describe("backtest replay fidelity", () => {
           }),
         ),
       );
-      const atFloor = runBacktestFromTicks(ticks, {
+      const atFloor = await runBacktestFromTicks(ticks, {
         ...boundaryConfig,
         entryVolumeAuthMin: 0.9,
       });
       expect(atFloor.admitted ?? 0).toBeGreaterThan(0);
       expect(atFloor.rejectionsByReason?.["[candidate-gate]"] ?? 0).toBe(0);
 
-      const raised = runBacktestFromTicks(ticks, {
+      const raised = await runBacktestFromTicks(ticks, {
         ...boundaryConfig,
         entryVolumeAuthMin: 0.95,
       });
@@ -1383,7 +1383,7 @@ describe("backtest replay fidelity", () => {
       }
     }, 15_000);
 
-    it("parses the --hot-window CLI flag (bare, =false, and non-consuming)", () => {
+    it("parses the --hot-window CLI flag (bare, =false, and non-consuming)", async () => {
       expect(parseArgs([]).hotWindow).toBeUndefined();
       expect(parseArgs(["--hot-window"]).hotWindow).toBe(true);
       expect(parseArgs(["--hot-window=false"]).hotWindow).toBe(false);
@@ -1406,7 +1406,7 @@ describe("backtest replay fidelity", () => {
       return ticks;
     };
 
-    it("appends to the future never change an earlier decision's cadence", () => {
+    it("appends to the future never change an earlier decision's cadence", async () => {
       const base = ticksOf(Array.from({ length: 40 }, () => 600_000));
       const extended = ticksOf([
         ...Array.from({ length: 40 }, () => 600_000),
@@ -1435,7 +1435,7 @@ describe("resolveReplayFeeShare (#324 parity with live accrual)", () => {
     activeBinId: 5000,
   };
 
-  it("measured tier matches the live chain (valued bins → share 0.5, conservative stable base)", () => {
+  it("measured tier matches the live chain (valued bins → share 0.5, conservative stable base)", async () => {
     // Position per-bin = 1000/11; active bin holds the same → share 0.5.
     // P2: conservative min(raw 24h 300, stable 120) = 120 when stable exists.
     const r = resolveReplayFeeShare({
@@ -1447,7 +1447,7 @@ describe("resolveReplayFeeShare (#324 parity with live accrual)", () => {
     expect(r.baseFeesUsd).toBe(120);
   });
 
-  it("stable-capped tier matches live when ticks carry fee windows but no bins", () => {
+  it("stable-capped tier matches live when ticks carry fee windows but no bins", async () => {
     // Ticks have no decimals/prices → valuedBins null. Uncapped conc = 50 →
     // capped share = 0.001 × 5 = 0.005 on the stable base 120.
     const r = resolveReplayFeeShare({
@@ -1459,7 +1459,7 @@ describe("resolveReplayFeeShare (#324 parity with live accrual)", () => {
     expect(r.baseFeesUsd).toBe(120);
   });
 
-  it("legacy tier is capped conservatively (B2: no uncapped 5x-15x fallback)", () => {
+  it("legacy tier is capped conservatively (B2: no uncapped 5x-15x fallback)", async () => {
     // Neither bins nor stable fees: capped at PAPER_ACCRUAL_MAX_CONCENTRATION=5
     // → share = (1000/1e6) × 5 = 0.005 on raw 24h 300 (old uncapped was 0.05).
     const r = resolveReplayFeeShare({
@@ -1471,7 +1471,7 @@ describe("resolveReplayFeeShare (#324 parity with live accrual)", () => {
     expect(r.baseFeesUsd).toBe(300);
   });
 
-  it("synthetic fixtures keep the flat share on the trailing-24h base", () => {
+  it("synthetic fixtures keep the flat share on the trailing-24h base", async () => {
     const r = resolveReplayFeeShare({
       ...parityBase,
       cfg: { ...BASE_CONFIG, accrueUnmeasuredFees: true },

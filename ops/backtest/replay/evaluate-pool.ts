@@ -20,6 +20,8 @@ import {
   buildQuantizedPositionFacts,
 } from "../../../engine/cycle/quantized-pool-context.js";
 import { decidePool, decidePoolResultToReplayFields } from "./decide-pool.js";
+import { bloodReplayDecideGuards } from "./decide-guards-blood.js";
+import { ReplayKernelSession } from "./kernel-batch.js";
 
 export { trailingStopFires } from "../../../engine/cycle/decide-pool.js";
 
@@ -375,9 +377,19 @@ function buildReplayContext(input: ReplayEvaluationInput) {
   return buildQuantizedPoolContext({ pool, position, account, policy });
 }
 
-export function evaluateReplayPool(input: ReplayEvaluationInput): ReplayEvaluation {
+/**
+ * Evaluate one replay tick, dispatching its `decide-guards` kernels through the
+ * batched Blood seam. Pass a shared `ReplayKernelSession` to reuse resolved
+ * kernel inputs across a whole backtest run.
+ */
+export async function evaluateReplayPool(
+  input: ReplayEvaluationInput,
+  session: ReplayKernelSession = new ReplayKernelSession(),
+): Promise<ReplayEvaluation> {
   const context = buildReplayContext(input);
-  const result = decidePool(context);
+  const result = await session.run((resolver) =>
+    decidePool(context, bloodReplayDecideGuards(resolver)),
+  );
   const fields = decidePoolResultToReplayFields(result);
   const decision: AgentDecision = {
     action: result.action,

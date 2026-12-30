@@ -1,19 +1,19 @@
 /**
- * Frozen synchronous replay guards for the quantized decision core
- * (`decide-guards` Blood family).
+ * Frozen oracle for the quantized decision core guards (`decide-guards` Blood
+ * family).
  *
  * The live quantized gates in `engine/cycle/decide-pool.ts` and
- * `engine/cycle/live-exit-evaluation.ts` dispatch the Blood family as their
- * primary implementation and never import this module. The offline replay core
- * cannot await the Blood worker, so it keeps these frozen guards; the
- * committed fixture table (`native/blood/fixtures/decide-guard-cases.json`)
- * and `scripts/blood/parity-decide-guards.ts` pin them against Blood.
+ * `engine/cycle/live-exit-evaluation.ts`, and the offline replay core, dispatch
+ * the Blood family as their primary implementation and never import this
+ * module. It is the frozen fixture-authoring/parity oracle for the committed
+ * fixture table (`native/blood/fixtures/decide-guard-cases.json`), pinned by
+ * `scripts/blood/parity-decide-guards.ts` and `scripts/blood/gen-decide-guard-fixtures.ts`.
  */
 import type {
   QuantizedDecisionPolicy,
   QuantizedPoolContext,
   QuantizedPositionFacts,
-} from "../../../engine/cycle/quantized-pool-context.js";
+} from "../../engine/cycle/quantized-pool-context.js";
 
 export type DecideGuardCode = 0 | 1 | 2 | 3;
 

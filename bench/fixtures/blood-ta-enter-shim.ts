@@ -26,7 +26,7 @@ import {
   preCandidateRejectCodeFrozen,
   trailingConfirmFiresFrozen,
   yieldRegressionDecisionFrozen,
-} from "../../ops/backtest/replay/decide-guards.js";
+} from "../../scripts/blood/oracle-decide-guards.js";
 import {
   consecLossOracle,
   confirmLossCapOracle,
