@@ -387,6 +387,19 @@ is the optional `--strategy-scorecard <path>` value or the `--paper-db` alias.
 A bare `--strategy-scorecard` reads the live ledger only, and it cannot be
 combined with `--reconcile` or `--paper-drift`.
 
+`--venue-scorecard [--damm-db <path>]` emits a read-only side-by-side paper
+venue scorecard (JSON with `--json`, otherwise the Blood
+`venue_scorecard_frame.blood` text frame) comparing the Meteora DLMM Classic
+paper closes (`positions` rows that are `paper-*` or `paper_exited_at` closes),
+the isolated Meteora DLMM Pro, Raydium CLMM and Orca Whirlpool paper books, and
+an optional offline `ops/damm-recorder.ts` capture via `--damm-db <path>` in
+one table: closes, priced closes, win rate, net PnL, gross fees, fee retention,
+profit factor, max drawdown, average hold and a unified promotion-readiness
+verdict. Unpriced metrics render `n/a` and are never `$0.00`. It is evidence
+only (no live strategy knob or default changes) and cannot be combined with
+`--reconcile`, `--strategy-scorecard`, `--paper-drift`, `--paper-db` or
+`--epoch-attribution`. `--damm-db` requires `--venue-scorecard`.
+
 `--epoch-attribution` emits a read-only attribution report over the existing
 `deploy_epoch:` and `config_history:` metadata journals: deploy epochs plus
 config epochs derived from applied `config_history:` events (consecutive
@@ -421,6 +434,8 @@ prism forensics --paper-drift --paper-db ./paper.db --live-db ./live.db
 prism forensics --paper-drift ~/.config/prism-canary-paper --db ./live.db --json
 prism forensics --strategy-scorecard --db ./live.db --paper-db ./paper.db
 prism forensics --strategy-scorecard --json --db ./live.db
+prism forensics --venue-scorecard --db ./prism.db
+prism forensics --venue-scorecard --damm-db ./damm-recorder.db --json --db ./prism.db
 prism forensics --epoch-attribution --db ./prism.db
 prism forensics --epoch-attribution --json --db ./prism.db
 ```

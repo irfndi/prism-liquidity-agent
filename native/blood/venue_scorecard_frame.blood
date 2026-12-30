@@ -1,0 +1,264 @@
+// The `prism forensics --venue-scorecard` text report, rendered by Blood.
+//
+// Pure function of the venue scorecard JSON document (`engine/venue-scorecard.ts`):
+// the Meteora DLMM Classic paper closes, the isolated Meteora DLMM Pro,
+// Raydium CLMM and Orca Whirlpool paper books, and an optional offline DAMM v2
+// cohort side by side in one table. No clock, no DB, no RPC here — the payload
+// is the whole input. Every unknown/unpriced metric prints `n/a`, never `$0.00`.
+namespace venue_scorecard
+
+@derive(std.Json)
+pub struct Row {
+    pub venue: str,
+    pub label: str,
+    pub closes: f64,
+    pub priced: f64,
+    pub winRatePct: Option<f64>,
+    pub netPnlUsd: Option<f64>,
+    pub grossFeesUsd: Option<f64>,
+    pub feeRetentionPct: Option<f64>,
+    pub profitFactor: Option<f64>,
+    pub profitFactorUnbounded: bool,
+    pub maxDrawdownPct: Option<f64>,
+    pub avgHoldMin: Option<f64>,
+    pub promotionReady: Option<bool>,
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub generatedAt: f64,
+    pub dbPath: str,
+    pub dammDbPath: Option<str>,
+    pub venues: Vec<Row>,
+    pub note: str,
+}
+
+fn fixed_abs(x: f64, digits: u64) -> str {
+    let text = std.text.show(x)
+    let has_exp = try { text.find("e")?; true } catch { NotFound { .. } => false }
+    if has_exp {
+        return text
+    }
+    let has_cap_exp = try { text.find("E")?; true } catch { NotFound { .. } => false }
+    if has_cap_exp {
+        return text
+    }
+    let scale: u64 = if digits == 0 {
+        1
+    } else if digits == 1 {
+        10
+    } else if digits == 2 {
+        100
+    } else {
+        1000
+    }
+    let dot = try { text.find(".")? } catch { NotFound { .. } => text.len() }
+    let int_part = if dot < text.len() { text[0..dot] } else { text }
+    let frac_raw = if dot < text.len() { text[dot + 1..text.len()] } else { "" }
+
+    let kept = frac_raw
+    while kept.len() < digits + 1 {
+        kept.push("0")
+    }
+    let keep_digits = kept[0..digits]
+    let next_digit = kept[digits..digits + 1]
+
+    let whole = std.num.parse_u64(int_part) ?? 0
+    let frac_value = if digits == 0 { 0 } else { std.num.parse_u64(keep_digits) ?? 0 }
+    let scaled = whole * scale + frac_value
+    let rounds_up = next_digit == "5" || next_digit == "6" || next_digit == "7" || next_digit == "8" || next_digit == "9"
+    let rounded = if rounds_up { scaled + 1 } else { scaled }
+    let out_whole = rounded / scale
+    let out_frac = rounded % scale
+    let out = std.text.show(out_whole)
+    if digits > 0 {
+        out.push(".")
+        let threshold = scale / 10
+        while threshold > 1 {
+            if out_frac < threshold {
+                out.push("0")
+            }
+            threshold = threshold / 10
+        }
+        std.text.push_u64(mut out, out_frac)
+    }
+    out
+}
+
+fn fixed(x: f64, digits: u64) -> str {
+    if x < 0.0 {
+        let out = "-"
+        out.push(fixed_abs(0.0 - x, digits))
+        out
+    } else {
+        fixed_abs(x, digits)
+    }
+}
+
+fn int_text(x: f64) -> str {
+    fixed(x, 0)
+}
+
+fn usd_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if v != v {
+            return "n/a"
+        }
+        let out = if v < 0.0 { "-$" } else { "$" }
+        out.push(fixed_abs(if v < 0.0 { 0.0 - v } else { v }, 2))
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn pct_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if v != v {
+            return "n/a"
+        }
+        let out = fixed(v, 1)
+        out.push("%")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn profit_factor_text(profit_factor: Option<f64>, unbounded: bool) -> str {
+    if unbounded {
+        return "inf"
+    }
+    if profit_factor is .Some(v) {
+        if v != v {
+            return "n/a"
+        }
+        fixed(v, 2)
+    } else {
+        "n/a"
+    }
+}
+
+fn hold_text(value: Option<f64>) -> str {
+    if value is .Some(v) {
+        if v != v {
+            return "n/a"
+        }
+        let out = fixed(v, 1)
+        out.push("m")
+        out
+    } else {
+        "n/a"
+    }
+}
+
+fn ready_text(value: Option<bool>) -> str {
+    if value is .Some(v) {
+        if v {
+            "yes"
+        } else {
+            "no"
+        }
+    } else {
+        "n/a"
+    }
+}
+
+fn clip_cell(value: str, width: u64) -> str {
+    if value.len() > width {
+        let out = ""
+        out.push(value[0..width - 1])
+        out.push("~")
+        out
+    } else {
+        value.clone()
+    }
+}
+
+fn cell_left(value: str, width: u64) -> str {
+    let out = clip_cell(value, width)
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+fn cell_right(value: str, width: u64) -> str {
+    let clipped = clip_cell(value, width)
+    let out = ""
+    let pad = width - clipped.len()
+    let mut_len = 0
+    while mut_len < pad {
+        out.push(" ")
+        mut_len = mut_len + 1
+    }
+    out.push(clipped)
+    out
+}
+
+fn push_line(mut out: str, line: str) {
+    out.push(line)
+    out.push("\n")
+}
+
+const LABEL_WIDTH: u64 = 24
+
+fn header_line() -> str {
+    let line = cell_left("VENUE", LABEL_WIDTH)
+    line.push(cell_right("CLOSES", 7))
+    line.push(cell_right("PRICED", 7))
+    line.push(cell_right("WIN%", 7))
+    line.push(cell_right("NET", 11))
+    line.push(cell_right("FEES", 10))
+    line.push(cell_right("FEERET%", 8))
+    line.push(cell_right("PF", 7))
+    line.push(cell_right("MAXDD%", 8))
+    line.push(cell_right("AVGHOLD", 8))
+    line.push(cell_right("READY", 6))
+    line
+}
+
+fn row_line(row: Row) -> str {
+    let line = cell_left(row.label, LABEL_WIDTH)
+    line.push(cell_right(int_text(row.closes), 7))
+    line.push(cell_right(int_text(row.priced), 7))
+    line.push(cell_right(pct_text(row.winRatePct), 7))
+    line.push(cell_right(usd_text(row.netPnlUsd), 11))
+    line.push(cell_right(usd_text(row.grossFeesUsd), 10))
+    line.push(cell_right(pct_text(row.feeRetentionPct), 8))
+    line.push(cell_right(profit_factor_text(row.profitFactor, row.profitFactorUnbounded), 7))
+    line.push(cell_right(pct_text(row.maxDrawdownPct), 8))
+    line.push(cell_right(hold_text(row.avgHoldMin), 8))
+    line.push(cell_right(ready_text(row.promotionReady), 6))
+    line
+}
+
+pub fn render(r: Report) -> str {
+    let out = ""
+    push_line(mut out, "Prism venue paper scorecard (evidence only - no live strategy changes)")
+    let header = "DB: "
+    header.push(r.dbPath)
+    header.push(" | DAMM: ")
+    if r.dammDbPath is .Some(p) {
+        header.push(p)
+    } else {
+        header.push("none")
+    }
+    push_line(mut out, header)
+    push_line(mut out, r.note)
+    push_line(mut out, "")
+    push_line(mut out, header_line())
+    for i in 0..r.venues.len() {
+        push_line(mut out, row_line(r.venues[i]))
+    }
+    let result = ""
+    result.push(out[0..out.len() - 1])
+    result
+}
+
+pub fn run(text: str) -> Option<str> {
+    let report = try {
+        std.json.decode<Report>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    .Some(render(report))
+}

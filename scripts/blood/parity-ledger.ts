@@ -5,8 +5,9 @@
 // four queries through bun:sqlite. Both documents are canonicalized (sorted keys,
 // no whitespace) and compared section by section. The reported mismatch count is
 // the number of differing document sections.
+import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Diff } from "./parity-types.js";
@@ -88,6 +89,16 @@ import {
   taxExportLedgerDocSchema,
   type TaxExportLedgerDoc,
 } from "./oracle-tax-export-ledger.js";
+import {
+  canonicalVenueScorecardDammLedgerDocument,
+  canonicalVenueScorecardLedgerDocument,
+  readVenueScorecardDammLedgerDoc,
+  readVenueScorecardLedgerDoc,
+  venueScorecardDammLedgerDocSchema,
+  venueScorecardLedgerDocSchema,
+  type VenueScorecardDammLedgerDoc,
+  type VenueScorecardLedgerDoc,
+} from "./oracle-venue-scorecard-ledger.js";
 
 export const LEDGER_FIXTURE_REL = "bench/fixtures/ledger-parity-fixture.sqlite";
 
@@ -225,6 +236,129 @@ export function strategyScorecardLedgerParityDiffs(bin: string, dbPath: string):
   });
   const docText = readFileSync(out, "utf8");
   return strategyScorecardLedgerDiffs(docText, readStrategyScorecardLedgerDoc(dbPath));
+}
+
+/** Compare a Blood venue-scorecard-ledger document against the TS oracle document. */
+export function venueScorecardLedgerDiffs(docText: string, want: VenueScorecardLedgerDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = venueScorecardLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the venue-scorecard-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalVenueScorecardLedgerDocument(parsed.data);
+  const wantText = canonicalVenueScorecardLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood venue-scorecard-ledger subcommand over a database and diff it against the TS oracle. */
+export function venueScorecardLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-venue-scorecard-ledger-parity-"));
+  try {
+    const out = join(dir, "rows.json");
+    execFileSync(bin, ["venue-scorecard-ledger", dbPath, out], {
+      encoding: "utf8",
+      timeout: 120_000,
+      stdio: "pipe",
+    });
+    const docText = readFileSync(out, "utf8");
+    return venueScorecardLedgerDiffs(docText, readVenueScorecardLedgerDoc(dbPath));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Compare a Blood venue-scorecard-damm-ledger document against the TS oracle document. */
+export function venueScorecardDammLedgerDiffs(
+  docText: string,
+  want: VenueScorecardDammLedgerDoc,
+): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = venueScorecardDammLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the venue-scorecard-damm-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalVenueScorecardDammLedgerDocument(parsed.data);
+  const wantText = canonicalVenueScorecardDammLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Build a tiny synthetic `ops/damm-recorder.ts` capture for the DAMM ledger parity check. */
+export function writeDammRecorderParityFixture(path: string): string {
+  const db = new Database(path);
+  try {
+    db.exec(`
+      CREATE TABLE pools (
+        address TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at_ms INTEGER,
+        token0_mint TEXT,
+        token1_mint TEXT,
+        first_seen_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER NOT NULL,
+        gecko_reserve_usd REAL,
+        gecko_volume_24h_usd REAL,
+        dex_liquidity_usd REAL,
+        fee_rate_ppm INTEGER,
+        dex_price_usd REAL
+      );
+      CREATE TABLE bars (
+        pool TEXT NOT NULL REFERENCES pools(address) ON DELETE CASCADE,
+        ts_sec INTEGER NOT NULL,
+        open REAL NOT NULL,
+        high REAL NOT NULL,
+        low REAL NOT NULL,
+        close REAL NOT NULL,
+        volume_usd REAL NOT NULL,
+        fees_usd REAL,
+        PRIMARY KEY (pool, ts_sec)
+      );
+    `);
+    const insertPool = db.prepare(
+      `INSERT INTO pools (address, name, created_at_ms, first_seen_ms, last_seen_ms,
+         dex_liquidity_usd, fee_rate_ppm)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insertPool.run("damm-pool-1", "DAMM/SOL", 1_700_000_000_000, 1, 2, 50_000, 4_000);
+    insertPool.run("damm-pool-2", "DAMM2/SOL", null, 1, 2, null, null);
+    const insertBar = db.prepare(
+      `INSERT INTO bars (pool, ts_sec, open, high, low, close, volume_usd, fees_usd)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insertBar.run("damm-pool-1", 1_700_000_000, 1.0, 1.1, 0.9, 1.05, 12_345.5, 12.5);
+    insertBar.run("damm-pool-1", 1_700_003_600, 1.05, 1.2, 1.0, 1.1, 8_000, null);
+    insertBar.run("damm-pool-2", 1_700_000_000, 2.0, 2.1, 1.9, 2.05, 500, null);
+  } finally {
+    db.close();
+  }
+  return path;
+}
+
+/** Run the Blood venue-scorecard-damm-ledger subcommand over a capture and diff it against the TS oracle. */
+export function venueScorecardDammLedgerParityDiffs(bin: string, dbPath?: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-venue-scorecard-damm-parity-"));
+  try {
+    const capturePath = dbPath ?? writeDammRecorderParityFixture(join(dir, "damm.sqlite"));
+    const out = join(dir, "rows.json");
+    execFileSync(bin, ["venue-scorecard-damm-ledger", capturePath, out], {
+      encoding: "utf8",
+      timeout: 120_000,
+      stdio: "pipe",
+    });
+    const docText = readFileSync(out, "utf8");
+    return venueScorecardDammLedgerDiffs(docText, readVenueScorecardDammLedgerDoc(capturePath));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** Compare a Blood audit-replay-ledger document against the TS oracle document. */
@@ -534,6 +668,8 @@ export interface LedgerParitySelection {
   readonly harnessLedgerSnapshot: boolean;
   readonly reportLedger: boolean;
   readonly strategyScorecard: boolean;
+  readonly venueScorecard: boolean;
+  readonly venueScorecardDamm: boolean;
   readonly jupiterV2Evidence: boolean;
   readonly calibrationHoldoutLedger: boolean;
   readonly promotionReadinessLedger: boolean;
@@ -602,6 +738,16 @@ export function ledgerParityRuns(
       selected: selection.strategyScorecard,
       label: "strategy-scorecard-ledger parity",
       run: () => strategyScorecardLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.venueScorecard,
+      label: "venue-scorecard-ledger parity",
+      run: () => venueScorecardLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.venueScorecardDamm,
+      label: "venue-scorecard-damm-ledger parity",
+      run: () => venueScorecardDammLedgerParityDiffs(bin),
     },
     {
       selected: selection.jupiterV2Evidence,

@@ -1754,6 +1754,8 @@ const BLOOD_LEDGER_ORIGINS: readonly string[] = [
   "tax-export-ledger",
   "harness-ledger-snapshot",
   "strategy-scorecard-ledger",
+  "venue-scorecard-ledger",
+  "venue-scorecard-damm-ledger",
 ];
 
 function standaloneBloodSubcommands(kernels: string): string[] {

@@ -1830,6 +1830,9 @@ const promotionReadinessLedgerSelected =
   requested.length === 0 || requested.includes("promotion-readiness-ledger");
 const taxExportLedgerSelected = requested.length === 0 || requested.includes("tax-export-ledger");
 const scorecardSel = requested.length === 0 || requested.includes("strategy-scorecard-ledger");
+const venueScorecardSel = requested.length === 0 || requested.includes("venue-scorecard-ledger");
+const venueScorecardDammSel =
+  requested.length === 0 || requested.includes("venue-scorecard-damm-ledger");
 if (
   selected.length === 0 &&
   selectedFrames.length === 0 &&
@@ -1845,7 +1848,9 @@ if (
   !taxExportLedgerSelected &&
   !paperDriftLedgerSelected &&
   !harnessLedgerSnapshotSelected &&
-  !scorecardSel
+  !scorecardSel &&
+  !venueScorecardSel &&
+  !venueScorecardDammSel
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
@@ -1895,6 +1900,8 @@ for (const check of ledgerParityRuns(bin, ledgerFixture, {
   harnessLedgerSnapshot: harnessLedgerSnapshotSelected,
   reportLedger: reportLedgerSelected,
   strategyScorecard: scorecardSel,
+  venueScorecard: venueScorecardSel,
+  venueScorecardDamm: venueScorecardDammSel,
   jupiterV2Evidence: jupiterV2EvidenceSelected,
   calibrationHoldoutLedger: calibrationHoldoutLedgerSelected,
   promotionReadinessLedger: promotionReadinessLedgerSelected,
@@ -1920,6 +1927,8 @@ if (ok) {
     ...(promotionReadinessLedgerSelected ? ["promotion-readiness-ledger"] : []),
     ...(taxExportLedgerSelected ? ["tax-export-ledger"] : []),
     ...(scorecardSel ? ["strategy-scorecard-ledger"] : []),
+    ...(venueScorecardSel ? ["venue-scorecard-ledger"] : []),
+    ...(venueScorecardDammSel ? ["venue-scorecard-damm-ledger"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);
