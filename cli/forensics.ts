@@ -37,6 +37,12 @@ import {
 } from "../engine/synthetic-settlements.js";
 import { readPaperDriftReport, renderPaperDriftReport } from "../engine/paper-drift.js";
 import { requireBloodFrame } from "../engine/blood-binary.js";
+import {
+  readForensicsLedgerRowsKernel,
+  type ForensicsAuditDbRow,
+  type ForensicsLedgerKernelDeps,
+  type ForensicsPositionDbRow,
+} from "../engine/blood-forensics-ledger-kernel.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -203,11 +209,6 @@ function loadPositionRows(db: Database, windowMs: number, cutoff: number): reado
   return (windowMs > 0 ? statement.all(cutoff) : statement.all()) as PositionRow[];
 }
 
-interface ExitReasonRow {
-  readonly position_id: string | null;
-  readonly reasoning: string | null;
-}
-
 /**
  * First bracket tag in an EXIT reasoning string, exit-lane forms included.
  * `extractRuleTags` (entry-rule contract) rejects colon forms such as
@@ -231,22 +232,136 @@ function extractExitTag(reasoning: string | null): string | null {
  * the first row seen per position wins). Positions closed without a
  * structured EXIT audit row keep an unknown reason. No timestamp cutoff:
  * the window applies to position selection only, so `--window` and `--all`
- * resolve the same reason for the same close.
+ * resolve the same reason for the same close. The audit rows are already
+ * ordered newest first by both ledger readers (Blood `forensics-ledger` and
+ * the TypeScript `loadAuditRows`), so the first row seen per position wins.
  */
-function loadExitReasons(db: Database): ReadonlyMap<string, string> {
-  const sql = `SELECT position_id, reasoning FROM audit
-      WHERE action = 'EXIT' AND executed != 0
-      ORDER BY timestamp DESC`;
-  const statement = db.query(sql);
-  // SAFETY: the SELECT list is fixed and matches ExitReasonRow field-for-field.
-  const rows = statement.all() as ExitReasonRow[];
+function extractExitReasons(auditRows: readonly AuditRow[]): ReadonlyMap<string, string> {
   const reasons = new Map<string, string>();
-  for (const row of rows) {
+  for (const row of auditRows) {
+    if (row.action !== "EXIT" || !row.executed) continue;
     if (row.position_id === null || reasons.has(row.position_id)) continue;
     const tag = extractExitTag(row.reasoning);
     if (tag !== null) reasons.set(row.position_id, tag);
   }
   return reasons;
+}
+
+interface ForensicsLedgerRows {
+  readonly audit: readonly AuditRow[];
+  readonly positions: readonly PositionRow[];
+}
+
+function kernelAuditRow(row: ForensicsAuditDbRow): AuditRow {
+  return {
+    timestamp: row.timestamp ?? 0,
+    pool_address: row.pool_address,
+    action: row.action,
+    reasoning: row.reasoning,
+    executed: row.executed ?? 0,
+    risk_result_json: row.risk_result_json,
+    rule_ids_json: row.rule_ids_json,
+    policy_version: row.policy_version,
+    position_id: row.position_id,
+  };
+}
+
+function kernelPositionRow(row: ForensicsPositionDbRow): PositionRow {
+  return {
+    position_id: row.position_id,
+    pool_address: row.pool_address,
+    timestamp: row.timestamp,
+    closed_at: row.closed_at,
+    realized_pnl_usd: row.realized_pnl_usd,
+    realized_pnl_sol: row.realized_pnl_sol,
+    deposited_usd: row.deposited_usd,
+    token_x_symbol: row.token_x_symbol,
+    token_y_symbol: row.token_y_symbol,
+    position_mode: row.position_mode,
+    provenance_kind: row.provenance_kind,
+    empty_reap: row.empty_reap,
+    entry_fill_verified: row.entry_fill_verified,
+    repaired_flag: row.repaired_flag,
+    market_stage: row.market_stage,
+  };
+}
+
+function tableExists(db: Database, table: string): boolean {
+  // SAFETY: sqlite_master rows carry the projected `present` INTEGER column; no row means absent.
+  const row = db
+    .query("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { present?: number } | null;
+  return row !== null && row.present === 1;
+}
+
+function readForensicsLedgerTs(dbPath: string): ForensicsLedgerRows {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return {
+      audit: tableExists(db, "audit") ? loadAuditRows(db, 0, 0) : [],
+      positions: loadPositionRows(db, 0, 0),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Read the ledger rows the forensics reports aggregate. The Blood
+ * `forensics-ledger` read (read-only `bsqlite`) is primary; any kernel outage,
+ * bsqlite error or malformed document falls back to the schema-aware
+ * TypeScript read (logged at debug), which is also the parity oracle. The
+ * Blood SQL projects every column unconditionally, so a pre-migration database
+ * that its query refuses lands on the TypeScript read.
+ */
+function readForensicsLedger(
+  dbPath: string,
+  deps: ForensicsLedgerKernelDeps = {},
+): ForensicsLedgerRows {
+  const kernelRows = readForensicsLedgerRowsKernel(dbPath, deps);
+  if (kernelRows !== null) {
+    return {
+      audit: kernelRows.audit.map(kernelAuditRow),
+      positions: kernelRows.positions.map(kernelPositionRow),
+    };
+  }
+  return readForensicsLedgerTs(dbPath);
+}
+
+function keepAtOrAfter(value: number | null, cutoff: number): boolean {
+  return value !== null && Number.isFinite(value) && value >= cutoff;
+}
+
+function filterAuditRows(
+  rows: readonly AuditRow[],
+  windowMs: number,
+  cutoff: number,
+): readonly AuditRow[] {
+  if (windowMs <= 0) return rows;
+  return rows.filter((row) => keepAtOrAfter(row.timestamp, cutoff));
+}
+
+function filterClosedPositions(
+  rows: readonly PositionRow[],
+  windowMs: number,
+  cutoff: number,
+): readonly PositionRow[] {
+  if (windowMs <= 0) return rows;
+  return rows.filter((row) => keepAtOrAfter(row.closed_at, cutoff));
+}
+
+interface ForensicsWindow {
+  readonly now: number;
+  readonly windowMs: number;
+  readonly cutoff: number;
+}
+
+function resolveForensicsWindow(options: ForensicsOptions): ForensicsWindow {
+  const now = options.now ?? Date.now();
+  const windowMs =
+    options.all === true ? 0 : Math.max(1, Math.trunc(options.windowDays ?? 30)) * DAY_MS;
+  const cutoff = windowMs > 0 ? now - windowMs : 0;
+  return { now, windowMs, cutoff };
 }
 
 /**
@@ -256,35 +371,29 @@ function loadExitReasons(db: Database): ReadonlyMap<string, string> {
 export async function readForensicsReport(
   dbPath: string,
   options: ForensicsOptions = {},
+  deps: ForensicsLedgerKernelDeps = {},
 ): Promise<RuleAttributionReport> {
   if (!existsSync(dbPath)) {
     throw new Error(`Database not found: ${dbPath}`);
   }
 
-  const now = options.now ?? Date.now();
-  const windowMs =
-    options.all === true ? 0 : Math.max(1, Math.trunc(options.windowDays ?? 30)) * DAY_MS;
-  const cutoff = windowMs > 0 ? now - windowMs : 0;
+  const { now, windowMs, cutoff } = resolveForensicsWindow(options);
 
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    // Widen the AUDIT window by the ENTER lookback: a position closed just
-    // inside the window can have been opened by an ENTER before it, and that
-    // row is what attribution credits. Positions keep the plain cutoff.
-    const enterLookbackMs = options.enterLookbackMs ?? DEFAULT_ENTER_LOOKBACK_MS;
-    const auditCutoff = windowMs > 0 ? cutoff - enterLookbackMs : 0;
-    const auditRows = loadAuditRows(db, windowMs, auditCutoff);
-    const positionRows = loadPositionRows(db, windowMs, cutoff);
-    return await buildRuleAttributionKernelPrimary({
-      decisions: auditRows.map(toDecision),
-      positions: positionRows.map(toPosition),
-      now,
-      windowMs,
-      ...(options.enterLookbackMs !== undefined && { enterLookbackMs: options.enterLookbackMs }),
-    });
-  } finally {
-    db.close();
-  }
+  // Widen the AUDIT window by the ENTER lookback: a position closed just
+  // inside the window can have been opened by an ENTER before it, and that
+  // row is what attribution credits. Positions keep the plain cutoff.
+  const enterLookbackMs = options.enterLookbackMs ?? DEFAULT_ENTER_LOOKBACK_MS;
+  const auditCutoff = windowMs > 0 ? cutoff - enterLookbackMs : 0;
+  const ledger = readForensicsLedger(dbPath, deps);
+  const auditRows = filterAuditRows(ledger.audit, windowMs, auditCutoff);
+  const positionRows = filterClosedPositions(ledger.positions, windowMs, cutoff);
+  return await buildRuleAttributionKernelPrimary({
+    decisions: auditRows.map(toDecision),
+    positions: positionRows.map(toPosition),
+    now,
+    windowMs,
+    enterLookbackMs,
+  });
 }
 
 /**
@@ -297,38 +406,32 @@ export async function readForensicsReport(
 export async function readHoldBucketReport(
   dbPath: string,
   options: ForensicsOptions = {},
+  deps: ForensicsLedgerKernelDeps = {},
 ): Promise<HoldBucketReport> {
   if (!existsSync(dbPath)) {
     throw new Error(`Database not found: ${dbPath}`);
   }
-  const now = options.now ?? Date.now();
-  const windowMs =
-    options.all === true ? 0 : Math.max(1, Math.trunc(options.windowDays ?? 30)) * DAY_MS;
-  const cutoff = windowMs > 0 ? now - windowMs : 0;
+  const { windowMs, cutoff } = resolveForensicsWindow(options);
 
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    const positionRows = loadPositionRows(db, windowMs, cutoff);
-    const exitReasons = loadExitReasons(db);
-    return await buildHoldBucketReportKernelPrimary(
-      positionRows.map((row) => ({
-        // NULL open time stays NaN (→ `unknown` bucket), never epoch 0 (→ `>48h`).
-        openedAtMs: row.timestamp === null ? Number.NaN : Number(row.timestamp),
-        closedAtMs: row.closed_at === null ? null : Number(row.closed_at),
-        realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
-        realizedPnlSol: row.realized_pnl_sol === null ? null : Number(row.realized_pnl_sol),
-        depositedUsd: row.deposited_usd === null ? null : Number(row.deposited_usd),
-        provenanceKind: row.provenance_kind,
-        emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
-        entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
-        repaired: row.repaired_flag === 1,
-        positionMode: row.position_mode,
-        exitReason: exitReasons.get(row.position_id) ?? null,
-      })),
-    );
-  } finally {
-    db.close();
-  }
+  const ledger = readForensicsLedger(dbPath, deps);
+  const positionRows = filterClosedPositions(ledger.positions, windowMs, cutoff);
+  const exitReasons = extractExitReasons(ledger.audit);
+  return await buildHoldBucketReportKernelPrimary(
+    positionRows.map((row) => ({
+      // NULL open time stays NaN (→ `unknown` bucket), never epoch 0 (→ `>48h`).
+      openedAtMs: row.timestamp === null ? Number.NaN : Number(row.timestamp),
+      closedAtMs: row.closed_at === null ? null : Number(row.closed_at),
+      realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
+      realizedPnlSol: row.realized_pnl_sol === null ? null : Number(row.realized_pnl_sol),
+      depositedUsd: row.deposited_usd === null ? null : Number(row.deposited_usd),
+      provenanceKind: row.provenance_kind,
+      emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+      entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
+      repaired: row.repaired_flag === 1,
+      positionMode: row.position_mode,
+      exitReason: exitReasons.get(row.position_id) ?? null,
+    })),
+  );
 }
 
 /**
@@ -339,32 +442,26 @@ export async function readHoldBucketReport(
 export function readMarketStageAttributionReport(
   dbPath: string,
   options: ForensicsOptions = {},
+  deps: ForensicsLedgerKernelDeps = {},
 ): MarketStageAttributionReport {
   if (!existsSync(dbPath)) {
     throw new Error(`Database not found: ${dbPath}`);
   }
-  const now = options.now ?? Date.now();
-  const windowMs =
-    options.all === true ? 0 : Math.max(1, Math.trunc(options.windowDays ?? 30)) * DAY_MS;
-  const cutoff = windowMs > 0 ? now - windowMs : 0;
+  const { windowMs, cutoff } = resolveForensicsWindow(options);
 
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    const positionRows = loadPositionRows(db, windowMs, cutoff);
-    return buildMarketStageAttribution(
-      positionRows.map((row) => ({
-        marketStage: row.market_stage,
-        realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
-        depositedUsd: row.deposited_usd === null ? null : Number(row.deposited_usd),
-        provenanceKind: row.provenance_kind,
-        emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
-        entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
-        repaired: row.repaired_flag === 1,
-      })),
-    );
-  } finally {
-    db.close();
-  }
+  const ledger = readForensicsLedger(dbPath, deps);
+  const positionRows = filterClosedPositions(ledger.positions, windowMs, cutoff);
+  return buildMarketStageAttribution(
+    positionRows.map((row) => ({
+      marketStage: row.market_stage,
+      realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
+      depositedUsd: row.deposited_usd === null ? null : Number(row.deposited_usd),
+      provenanceKind: row.provenance_kind,
+      emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+      entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
+      repaired: row.repaired_flag === 1,
+    })),
+  );
 }
 
 /**

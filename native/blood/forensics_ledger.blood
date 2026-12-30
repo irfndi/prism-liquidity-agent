@@ -1,0 +1,178 @@
+// Read-only SQLite ledger read for `prism forensics` ("forensics-ledger"
+// family).
+//
+// Opens the Prism ledger database with bsqlite (reader only) and emits the two
+// row sets the forensics report aggregates: every `audit` row (ordered newest
+// first, matching the TypeScript `loadAuditRows` / `loadExitReasons` query) and
+// every closed `positions` row with the first EXIT/ENTER event metadata via
+// json_extract (provenance kind, quarantine flags, market stage). Every numeric
+// cell is projected as text with printf('%.17g', ...) so the transport document
+// round-trips IEEE-754 doubles exactly through JS Number.
+//
+// The TypeScript reads in `cli/forensics.ts` stay the fallback on any kernel
+// outage, bsqlite error or malformed document, and the parity oracle is
+// `scripts/blood/oracle-forensics-ledger.ts` (same SQL over bun:sqlite). The
+// SQL projects every column unconditionally, so a pre-migration database that
+// it refuses lands on the schema-aware TypeScript read. No writes, no schema
+// change.
+namespace forensics_ledger
+
+@derive(std.Json)
+pub struct AuditRow {
+    pub timestamp: Option<str>,
+    pub pool_address: Option<str>,
+    pub action: Option<str>,
+    pub reasoning: Option<str>,
+    pub executed: Option<str>,
+    pub risk_result_json: Option<str>,
+    pub rule_ids_json: Option<str>,
+    pub policy_version: Option<str>,
+    pub position_id: Option<str>,
+}
+
+@derive(std.Json)
+pub struct PositionRow {
+    pub position_id: str,
+    pub pool_address: Option<str>,
+    pub timestamp: Option<str>,
+    pub closed_at: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub realized_pnl_sol: Option<str>,
+    pub deposited_usd: Option<str>,
+    pub token_x_symbol: Option<str>,
+    pub token_y_symbol: Option<str>,
+    pub position_mode: Option<str>,
+    pub provenance_kind: Option<str>,
+    pub empty_reap: Option<str>,
+    pub entry_fill_verified: Option<str>,
+    pub repaired_flag: Option<str>,
+    pub market_stage: Option<str>,
+}
+
+@derive(std.Json)
+pub struct ForensicsLedgerDoc {
+    pub audit: Vec<AuditRow>,
+    pub positions: Vec<PositionRow>,
+}
+
+const AUDIT_SQL: str = "SELECT
+  CASE WHEN timestamp IS NULL THEN NULL ELSE printf('%.17g', timestamp) END AS timestamp,
+  pool_address,
+  action,
+  reasoning,
+  CASE WHEN executed IS NULL THEN NULL ELSE printf('%.17g', executed) END AS executed,
+  risk_result_json,
+  rule_ids_json,
+  policy_version,
+  position_id
+FROM audit
+ORDER BY timestamp DESC"
+
+const POSITIONS_SQL: str = "SELECT
+  p.position_id,
+  p.pool_address,
+  CASE WHEN p.timestamp IS NULL THEN NULL ELSE printf('%.17g', p.timestamp) END AS timestamp,
+  CASE WHEN p.closed_at IS NULL THEN NULL ELSE printf('%.17g', p.closed_at) END AS closed_at,
+  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
+  CASE WHEN p.realized_pnl_sol IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_sol) END AS realized_pnl_sol,
+  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%.17g', p.deposited_usd) END AS deposited_usd,
+  p.token_x_symbol,
+  p.token_y_symbol,
+  p.position_mode,
+  (SELECT COALESCE(json_extract(e.metadata, '$.kind'), json_extract(e2.metadata, '$.kind'))
+     FROM position_events e
+     LEFT JOIN position_events e2
+       ON e2.position_id = e.position_id AND e2.event = 'ENTER'
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS provenance_kind,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.emptyReap') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.emptyReap')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS empty_reap,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.fillVerified') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.fillVerified')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+    ORDER BY e.created_at LIMIT 1) AS entry_fill_verified,
+  (SELECT CASE WHEN json_extract(e.metadata, '$.chainLedgerRepaired') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.chainLedgerRepaired')) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS repaired_flag,
+  (SELECT json_extract(e.metadata, '$.marketStage')
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'ENTER'
+    ORDER BY e.created_at LIMIT 1) AS market_stage
+FROM positions p
+WHERE p.closed_at IS NOT NULL
+ORDER BY p.rowid ASC"
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let audit_rs = db.query(AUDIT_SQL) ?? { return .None }
+    let audit: Vec<AuditRow> = Vec.new()
+    for i in 0..audit_rs.rows.len() {
+        let row = audit_rs.rows.get_view(i) ?? { continue }
+        let a0 = row.vals.get_view(0) ?? { continue }
+        let a1 = row.vals.get_view(1) ?? { continue }
+        let a2 = row.vals.get_view(2) ?? { continue }
+        let a3 = row.vals.get_view(3) ?? { continue }
+        let a4 = row.vals.get_view(4) ?? { continue }
+        let a5 = row.vals.get_view(5) ?? { continue }
+        let a6 = row.vals.get_view(6) ?? { continue }
+        let a7 = row.vals.get_view(7) ?? { continue }
+        let a8 = row.vals.get_view(8) ?? { continue }
+        audit.push(AuditRow {
+            timestamp: a0.as_str(),
+            pool_address: a1.as_str(),
+            action: a2.as_str(),
+            reasoning: a3.as_str(),
+            executed: a4.as_str(),
+            risk_result_json: a5.as_str(),
+            rule_ids_json: a6.as_str(),
+            policy_version: a7.as_str(),
+            position_id: a8.as_str(),
+        })
+    }
+
+    let position_rs = db.query(POSITIONS_SQL) ?? { return .None }
+    let positions: Vec<PositionRow> = Vec.new()
+    for i in 0..position_rs.rows.len() {
+        let row = position_rs.rows.get_view(i) ?? { continue }
+        let p0 = row.vals.get_view(0) ?? { continue }
+        let p1 = row.vals.get_view(1) ?? { continue }
+        let p2 = row.vals.get_view(2) ?? { continue }
+        let p3 = row.vals.get_view(3) ?? { continue }
+        let p4 = row.vals.get_view(4) ?? { continue }
+        let p5 = row.vals.get_view(5) ?? { continue }
+        let p6 = row.vals.get_view(6) ?? { continue }
+        let p7 = row.vals.get_view(7) ?? { continue }
+        let p8 = row.vals.get_view(8) ?? { continue }
+        let p9 = row.vals.get_view(9) ?? { continue }
+        let p10 = row.vals.get_view(10) ?? { continue }
+        let p11 = row.vals.get_view(11) ?? { continue }
+        let p12 = row.vals.get_view(12) ?? { continue }
+        let p13 = row.vals.get_view(13) ?? { continue }
+        let p14 = row.vals.get_view(14) ?? { continue }
+        positions.push(PositionRow {
+            position_id: p0.as_str() ?? "",
+            pool_address: p1.as_str(),
+            timestamp: p2.as_str(),
+            closed_at: p3.as_str(),
+            realized_pnl_usd: p4.as_str(),
+            realized_pnl_sol: p5.as_str(),
+            deposited_usd: p6.as_str(),
+            token_x_symbol: p7.as_str(),
+            token_y_symbol: p8.as_str(),
+            position_mode: p9.as_str(),
+            provenance_kind: p10.as_str(),
+            empty_reap: p11.as_str(),
+            entry_fill_verified: p12.as_str(),
+            repaired_flag: p13.as_str(),
+            market_stage: p14.as_str(),
+        })
+    }
+
+    let doc = ForensicsLedgerDoc { audit: audit, positions: positions }
+    .Some(std.json.encode(doc))
+}
