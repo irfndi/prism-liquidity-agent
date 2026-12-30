@@ -253,7 +253,17 @@ fn ledger_output_aliases_input(input: str, output: str) -> bool needs { std.sys.
     false
 }
 
+// Single DI entrypoint: this sidecar is plaintext-only and never performs network I/O,
+// so the fail-closed `tls.Disabled` layer is selected once here. The kernel path is
+// capability-agnostic (`needs { tls.Tls }`) and a future host can swap the layer at
+// `main` without touching the protocol or kernel bodies.
 pub fn main() -> u8 needs { std.sys.Host } {
+    provide { tls.Disabled } {
+        prism_main()
+    }
+}
+
+fn prism_main() -> u8 needs { std.sys.Host, tls.Tls } {
     let args = std.os.args()
     if args.len() >= 1 && args[0] == "serve" {
         return serve_main()

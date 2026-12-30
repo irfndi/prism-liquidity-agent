@@ -22,6 +22,16 @@ Lock {
       caps: [.Env, .Fs]
     }
     LockedDep {
+      name: "tls"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.27"
+      commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
+      hash: "blake3:6c315a5e53211887be3b0b0edb6c065fd3a0482acc2735fdf66d8bd797dd152b"
+      path: "pkg/tls"
+      caps: [.Fs]
+    }
+    LockedDep {
       name: "toml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

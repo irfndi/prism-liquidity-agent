@@ -3976,3 +3976,28 @@ All remaining frozen replay mirrors moved onto the same batched seam:
 - **Parity:** the seeded backtest golden (`prism backtest`, seed 42) and the
   replay/backtest suites produce identical output through the Blood seam (test
   serve shim resolving the families).
+
+## DI sidecar spike — capability-injected kernel server (2026-12-30)
+
+The kernel binary boots through the 0.0.27 DI entrypoint without changing the NDJSON
+protocol: `prism_kernels.main` selects the fail-closed `tls.Disabled` layer once with
+`provide { tls.Disabled }` and hands off to `prism_main` (`needs { std.sys.Host, tls.Tls }`).
+`tls` is a direct package dependency (`caps: [.Fs]`), and no TLS operation runs in the
+kernel sidecar. Binary size grew 256 bytes (`10,095,328` → `10,095,584`), and the `serve`
+output is byte-identical to the pre-DI build.
+
+A bench-only TypeScript supervisor (`bench/blood-di-sidecar.test.ts`) starts, frames,
+restarts and measures the sidecar; it is not imported by production code. Measured on
+this device with 200 sequential `pool-score` requests after 20 warmups:
+
+- Blood sidecar RSS: ~4.0 MiB (the production `BloodKernelWorker` child measures the same
+  binary at ~4.0 MiB); supervisor host process RSS: ~65 MiB in the vitest runner.
+- p95 latency: ~0.4 ms through the tiny supervisor vs ~0.18 ms through the existing
+  `BloodKernelWorker` (both sub-millisecond; the delta is supervisor framing overhead).
+
+What a future host supervisor owns: secrets (custody, injection via env/fd, never argv
+or logs), process lifecycle (spawn, readiness handshake, bounded restart/backoff, orphan
+reaping, clean EOF shutdown), health checks and crash recovery (reject pending requests,
+replay or fail closed), structured logging (lifecycle events, bounded stderr tail,
+redaction), binary resolution/update, config validation, and the capability decision —
+`tls.Disabled` for plaintext-only sidecars until Blood TLS/crypto is audited.
