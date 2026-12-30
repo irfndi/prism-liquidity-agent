@@ -4,6 +4,7 @@
 // `scripts/blood/gen-exit-ta-guard-fixtures.ts`. Extracted from parity.ts to
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { replayIsPositionLossCapBreached as isPositionLossCapBreached } from "../../engine/position-loss-cap-replay.js";
 import { oracleIsDustExit as isDustExit } from "./oracle-exit-ta-guards.js";
@@ -38,6 +39,13 @@ import {
   cashflowOutgoCents,
   type Cashflow,
 } from "./exit-ta-guard-projection.js";
+import {
+  buildTaAthBidask,
+  buildTaEntryDip,
+  buildTaExhaustionPolicy,
+  buildTaFibSupport,
+  buildTaProfitLock,
+} from "./exit-ta-indicator-fixtures.js";
 
 const H = 3_600_000;
 const POOL = "ExitTaGuardPool1111111111111111111111111111";
@@ -213,6 +221,71 @@ const taPnlGateMinCase = z.object({
   expected_pass: z.boolean(),
 });
 
+const taFibSupportCase = z.object({
+  name: z.string(),
+  swing_high_micro: u,
+  swing_low_micro: u,
+  current_micro: u,
+  percent_b_nonpositive: z.boolean(),
+  expected_support_r_bps: u,
+  expected_broken: z.boolean(),
+  expected_at_fib: z.boolean(),
+  expected_at_support: z.boolean(),
+});
+const taAthBidaskCase = z.object({
+  name: z.string(),
+  current_micro: u,
+  ath_micro: u,
+  ath_known: z.boolean(),
+  expected_proximity: z.boolean(),
+});
+const taExhaustionPolicyCase = z.object({
+  name: z.string(),
+  has_enabled: z.boolean(),
+  enabled: z.boolean(),
+  has_rsi_threshold: z.boolean(),
+  rsi_threshold: z.number().int(),
+  has_min_hold_ms: z.boolean(),
+  min_hold_ms: z.number().int(),
+  has_min_net_cents: z.boolean(),
+  min_net_cents: z.number().int(),
+  has_min_net_bps: z.boolean(),
+  min_net_bps: z.number().int(),
+  expected_enabled: z.boolean(),
+  expected_rsi_threshold: z.number().int(),
+  expected_min_hold_ms: u,
+  expected_min_net_cents: u,
+  expected_min_net_bps: u,
+});
+const taEntryDipCase = z.object({
+  name: z.string(),
+  at_support: z.boolean(),
+  has_support_price: z.boolean(),
+  current_positive: z.boolean(),
+  bin_step_positive: z.boolean(),
+  half_width_valid: z.boolean(),
+  half_width_bins: u,
+  limit_enabled: z.boolean(),
+  turnover_known: z.boolean(),
+  turnover_ppm: u,
+  max_turnover_ppm: u,
+  limit_dip_valid: z.boolean(),
+  limit_bins_projected: z.number().int(),
+  support_drop_valid: z.boolean(),
+  support_half_bins_abs: u,
+  expected_kind_code: u,
+  expected_dip_offset_bins: z.number().int(),
+  expected_single_sided_y: z.boolean(),
+});
+const taProfitLockCase = z.object({
+  name: z.string(),
+  signal_present: z.boolean(),
+  extended_top: z.boolean(),
+  net_pnl_known: z.boolean(),
+  net_pnl_positive: z.boolean(),
+  expected_lock: z.boolean(),
+});
+
 const exitTaGuardFixture = z.object({
   exit_order: z.array(exitOrderCase).min(1),
   capital_exit: z.array(capitalExitCase).min(1),
@@ -236,6 +309,11 @@ const exitTaGuardFixture = z.object({
   ta_maturity_h: z.array(taMaturityHCase).min(1),
   ta_signed_loss: z.array(taSignedLossCase).min(1),
   ta_pnl_gate_min: z.array(taPnlGateMinCase).min(1),
+  ta_fib_support: z.array(taFibSupportCase).min(1),
+  ta_ath_bidask: z.array(taAthBidaskCase).min(1),
+  ta_exhaustion_policy: z.array(taExhaustionPolicyCase).min(1),
+  ta_entry_dip: z.array(taEntryDipCase).min(1),
+  ta_profit_lock: z.array(taProfitLockCase).min(1),
 });
 
 // ─── Blood output row schema ─────────────────────────────────────────────────
@@ -309,6 +387,42 @@ const taSignedLossRow = z
 const taPnlGateMinRow = z
   .object({ family: z.literal("ta_pnl_gate_min"), name: z.string(), passes: z.boolean() })
   .strict();
+const taFibSupportRow = z
+  .object({
+    family: z.literal("ta_fib_support"),
+    name: z.string(),
+    support_r_bps: u,
+    broken: z.boolean(),
+    at_fib: z.boolean(),
+    at_support: z.boolean(),
+  })
+  .strict();
+const taAthBidaskRow = z
+  .object({ family: z.literal("ta_ath_bidask"), name: z.string(), proximity: z.boolean() })
+  .strict();
+const taExhaustionPolicyRow = z
+  .object({
+    family: z.literal("ta_exhaustion_policy"),
+    name: z.string(),
+    enabled: z.boolean(),
+    rsi_threshold: z.number().int(),
+    min_hold_ms: u,
+    min_net_cents: u,
+    min_net_bps: u,
+  })
+  .strict();
+const taEntryDipRow = z
+  .object({
+    family: z.literal("ta_entry_dip"),
+    name: z.string(),
+    kind_code: u,
+    dip_offset_bins: z.number().int(),
+    single_sided_y: z.boolean(),
+  })
+  .strict();
+const taProfitLockRow = z
+  .object({ family: z.literal("ta_profit_lock"), name: z.string(), lock: z.boolean() })
+  .strict();
 
 const exitTaGuardRow = z.discriminatedUnion("family", [
   exitOrderRow,
@@ -333,6 +447,11 @@ const exitTaGuardRow = z.discriminatedUnion("family", [
   taMaturityHRow,
   taSignedLossRow,
   taPnlGateMinRow,
+  taFibSupportRow,
+  taAthBidaskRow,
+  taExhaustionPolicyRow,
+  taEntryDipRow,
+  taProfitLockRow,
 ]);
 
 type ExitTaGuardFixture = z.infer<typeof exitTaGuardFixture>;
@@ -358,6 +477,11 @@ type TaMaturityGeCase = z.infer<typeof taMaturityGeCase>;
 type TaMaturityHCase = z.infer<typeof taMaturityHCase>;
 type TaSignedLossCase = z.infer<typeof taSignedLossCase>;
 type TaPnlGateMinCase = z.infer<typeof taPnlGateMinCase>;
+type TaFibSupportCase = z.infer<typeof taFibSupportCase>;
+type TaAstBidaskCase = z.infer<typeof taAthBidaskCase>;
+type TaExhaustionPolicyCase = z.infer<typeof taExhaustionPolicyCase>;
+type TaEntryDipCase = z.infer<typeof taEntryDipCase>;
+type TaProfitLockCase = z.infer<typeof taProfitLockCase>;
 
 // ─── TS oracle projections ───────────────────────────────────────────────────
 
@@ -702,6 +826,39 @@ function checkTaTailSections(f: ExitTaGuardFixture, stale: Diff[]): void {
   }
   for (const c of f.ta_pnl_gate_min) {
     pushBoolField(stale, `${c.name}.expected_pass`, taPnlGateMinExpect(c), c.expected_pass);
+  }
+}
+
+// oxlint-disable-next-line complexity -- fixture staleness across five indicator sections.
+function checkTaIndicatorSections(f: ExitTaGuardFixture, stale: Diff[]): void {
+  const sections: ReadonlyArray<readonly [string, ReadonlyArray<{ name: string }>]> = [
+    ["ta_fib_support", f.ta_fib_support],
+    ["ta_ath_bidask", f.ta_ath_bidask],
+    ["ta_exhaustion_policy", f.ta_exhaustion_policy],
+    ["ta_entry_dip", f.ta_entry_dip],
+    ["ta_profit_lock", f.ta_profit_lock],
+  ];
+  const builders: ReadonlyArray<readonly [string, () => ReadonlyArray<{ name: string }>]> = [
+    ["ta_fib_support", buildTaFibSupport],
+    ["ta_ath_bidask", buildTaAthBidask],
+    ["ta_exhaustion_policy", buildTaExhaustionPolicy],
+    ["ta_entry_dip", buildTaEntryDip],
+    ["ta_profit_lock", buildTaProfitLock],
+  ];
+  for (const [section, rows] of sections) {
+    const builder = builders.find(([name]) => name === section)?.[1];
+    if (builder === undefined) continue;
+    const wants = new Map(builder().map((row) => [row.name, row]));
+    for (const row of rows) {
+      const want = wants.get(row.name);
+      if (want === undefined) {
+        stale.push(`${row.name}: not produced by TS builder`);
+        continue;
+      }
+      if (!isDeepStrictEqual(JSON.parse(JSON.stringify(want)), JSON.parse(JSON.stringify(row)))) {
+        stale.push(`${row.name}: ${section} fixture row differs from TS builder`);
+      }
+    }
   }
 }
 
@@ -1203,6 +1360,66 @@ function compareTaPnlGateMin(
   return index;
 }
 
+// oxlint-disable-next-line complexity -- fixture-vs-blood comparison across five indicator row shapes.
+function compareTaIndicator(
+  cases: ReadonlyArray<
+    TaFibSupportCase | TaAstBidaskCase | TaExhaustionPolicyCase | TaEntryDipCase | TaProfitLockCase
+  >,
+  rows: ReadonlyArray<ExitTaGuardRow>,
+  start: number,
+  diffs: Diff[],
+): number {
+  let index = start;
+  for (const c of cases) {
+    const got = rows[index];
+    const current = index;
+    index += 1;
+    if (got === undefined || got.name !== c.name) {
+      diffs.push(rowMismatchLabel(c.name, got, current));
+      continue;
+    }
+    if (got.family === "ta_fib_support" && "expected_support_r_bps" in c) {
+      if (
+        got.support_r_bps !== c.expected_support_r_bps ||
+        got.broken !== c.expected_broken ||
+        got.at_fib !== c.expected_at_fib ||
+        got.at_support !== c.expected_at_support
+      ) {
+        diffs.push(`${c.name}: ta_fib_support blood mismatch`);
+      }
+    } else if (got.family === "ta_ath_bidask" && "expected_proximity" in c) {
+      if (got.proximity !== c.expected_proximity) {
+        diffs.push(`${c.name}.proximity: blood ${got.proximity} ts ${c.expected_proximity}`);
+      }
+    } else if (got.family === "ta_exhaustion_policy" && "expected_min_net_bps" in c) {
+      if (
+        got.enabled !== c.expected_enabled ||
+        got.rsi_threshold !== c.expected_rsi_threshold ||
+        got.min_hold_ms !== c.expected_min_hold_ms ||
+        got.min_net_cents !== c.expected_min_net_cents ||
+        got.min_net_bps !== c.expected_min_net_bps
+      ) {
+        diffs.push(`${c.name}: ta_exhaustion_policy blood mismatch`);
+      }
+    } else if (got.family === "ta_entry_dip" && "expected_kind_code" in c) {
+      if (
+        got.kind_code !== c.expected_kind_code ||
+        got.dip_offset_bins !== c.expected_dip_offset_bins ||
+        got.single_sided_y !== c.expected_single_sided_y
+      ) {
+        diffs.push(`${c.name}: ta_entry_dip blood mismatch`);
+      }
+    } else if (got.family === "ta_profit_lock" && "expected_lock" in c) {
+      if (got.lock !== c.expected_lock) {
+        diffs.push(`${c.name}.lock: blood ${got.lock} ts ${c.expected_lock}`);
+      }
+    } else {
+      diffs.push(rowMismatchLabel(c.name, got, current));
+    }
+  }
+  return index;
+}
+
 function expectedRowCount(f: ExitTaGuardFixture): number {
   return (
     f.exit_order.length +
@@ -1226,7 +1443,12 @@ function expectedRowCount(f: ExitTaGuardFixture): number {
     f.ta_maturity_ge.length +
     f.ta_maturity_h.length +
     f.ta_signed_loss.length +
-    f.ta_pnl_gate_min.length
+    f.ta_pnl_gate_min.length +
+    f.ta_fib_support.length +
+    f.ta_ath_bidask.length +
+    f.ta_exhaustion_policy.length +
+    f.ta_entry_dip.length +
+    f.ta_profit_lock.length
   );
 }
 
@@ -1258,7 +1480,12 @@ function compareFixtureText(f: ExitTaGuardFixture, rows: ReadonlyArray<ExitTaGua
   index = compareTaMaturityGe(f.ta_maturity_ge, rows, index, diffs);
   index = compareTaMaturityH(f.ta_maturity_h, rows, index, diffs);
   index = compareTaSignedLoss(f.ta_signed_loss, rows, index, diffs);
-  compareTaPnlGateMin(f.ta_pnl_gate_min, rows, index, diffs);
+  index = compareTaPnlGateMin(f.ta_pnl_gate_min, rows, index, diffs);
+  index = compareTaIndicator(f.ta_fib_support, rows, index, diffs);
+  index = compareTaIndicator(f.ta_ath_bidask, rows, index, diffs);
+  index = compareTaIndicator(f.ta_exhaustion_policy, rows, index, diffs);
+  index = compareTaIndicator(f.ta_entry_dip, rows, index, diffs);
+  compareTaIndicator(f.ta_profit_lock, rows, index, diffs);
   return diffs;
 }
 
@@ -1269,6 +1496,7 @@ function checkFixtureText(f: ExitTaGuardFixture): Diff[] {
   checkTaGateSections(f, stale);
   checkTaMaturitySections(f, stale);
   checkTaTailSections(f, stale);
+  checkTaIndicatorSections(f, stale);
   return stale;
 }
 

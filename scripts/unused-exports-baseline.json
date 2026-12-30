@@ -217,7 +217,6 @@
     "engine/ta-exhaustion.ts::computeMacdHistogram",
     "engine/ta-exhaustion.ts::computeRsi2",
     "engine/ta-signals.ts::computeSupertrendDirection",
-    "engine/ta-signals.ts::fibonacciSupportPrice",
     "engine/token-metadata-cache.ts::TOKEN_META_HARD_TTL_MS",
     "engine/token-metadata-cache.ts::TOKEN_META_SOFT_REFRESH_MS",
     "engine/token-metadata-cache.ts::deserializeCache",

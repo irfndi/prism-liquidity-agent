@@ -3524,3 +3524,107 @@ def spike_collapsed (last_fees last_tvl peak_fees peak_tvl : Nat) : Bool :=
 
 def spike_peak_below_100 (peak_fees peak_tvl : Nat) : Bool :=
   decide (peak_fees * 365 < peak_tvl)
+/-! ## TA indicator fixed-point decisions (TA slice)
+
+Fixed-point mirrors of the Blood `exit-ta-guards` additions: micro-USD
+Fibonacci support state (`ta_fib_support_state`), ATH bid-ask proximity
+(`ta_ath_bidask_proximity`). The float indicator series (Bollinger sqrt, MACD
+EMA, Supertrend ATR, geometric width pow/log) stay TypeScript. -/
+
+def ta_fib_level_num (high low r : Nat) : Nat :=
+  10000 * high - r * (high - low)
+
+def ta_fib_support_bps (high low current : Nat) : Nat :=
+  if high ≤ low ∨ low = 0 then 0
+  else if ta_fib_level_num high low 3820 ≤ 10000 * current then 3820
+  else if ta_fib_level_num high low 5000 ≤ 10000 * current then 5000
+  else if ta_fib_level_num high low 6180 ≤ 10000 * current then 6180
+  else if ta_fib_level_num high low 7860 ≤ 10000 * current then 7860
+  else 0
+
+def ta_fib_broken (high low current : Nat) : Bool :=
+  decide (high > low) && decide (10000 * current < ta_fib_level_num high low 7860)
+
+def ta_fib_at_fib (high low current : Nat) : Bool :=
+  let r := ta_fib_support_bps high low current
+  decide (r ≠ 0) && decide (500000 * current ≤ 51 * ta_fib_level_num high low r)
+
+def ta_fib_at_support (high low current : Nat) (pct : Bool) : Bool :=
+  decide (high > low) && !ta_fib_broken high low current &&
+    (ta_fib_at_fib high low current || pct)
+
+def ta_ath_bidask_proximity (current ath : Nat) (known : Bool) : Bool :=
+  known && decide (0 < ath) && decide (19 * ath ≤ 20 * current)
+
+/-! ## Range-stats integer counters (range-stats family) -/
+
+structure RangeStatsAdvance where
+  in_range_ms : Nat
+  tracked_ms : Nat
+  last_observed_at_ms : Nat
+
+def range_stats_advance (has_prev : Bool) (prev_in prev_tracked prev_last now : Nat)
+    (in_range : Bool) : RangeStatsAdvance :=
+  if !has_prev then ⟨0, 0, now⟩
+  else
+    let elapsed := if now > prev_last then now - prev_last else 0
+    ⟨prev_in + (if in_range then elapsed else 0), prev_tracked + elapsed, max prev_last now⟩
+
+def range_stats_trusted (has_stats : Bool) (tracked : Nat) (in_range_valid : Bool)
+    (min_tracked : Nat) : Bool :=
+  has_stats && decide (0 < tracked) && in_range_valid &&
+    !(decide (0 < min_tracked) && decide (tracked < min_tracked))
+
+/-! ## System One pure advisory math (fixed-point) -/
+
+def systemone_drain_label (entry peak last count : Nat) : Nat :=
+  if count < 2 ∨ entry = 0 ∨ peak = 0 ∨ last = 0 then 0
+  else if 2 * last < peak then 2
+  else if 4 * entry ≤ 5 * last ∧ 4 * peak ≤ 5 * last then 1
+  else 0
+
+def systemone_wash_label (peak last count : Nat) : Nat :=
+  if count < 2 then 0
+  else if 5000000 ≤ peak ∧ 4 * last ≤ peak then 2
+  else if peak < 2000000 then 1
+  else 0
+
+def systemone_spike_label (peak last count : Nat) : Nat :=
+  if count < 2 then 0
+  else if 50000 ≤ peak ∧ 4 * last ≤ peak then 2
+  else if peak < 10000 then 1
+  else 0
+
+structure StressHalveResult where
+  halved : Bool
+  floored : Bool
+  size_micro : Nat
+
+def systemone_stress_halve (paper enabled ok : Bool) (stress threshold full minSize : Nat) :
+    StressHalveResult :=
+  let halved := paper && enabled && ok && decide (threshold ≤ stress)
+  if !halved then ⟨false, false, full⟩
+  else
+    let floor := min minSize full
+    let floored := decide (full < 2 * floor)
+    let half := (full + 1) / 2
+    ⟨true, floored, if floored then floor else half⟩
+
+def systemone_within_daily_budget (budget spend : Nat) : Bool :=
+  budget = 0 || decide (spend ≤ budget)
+
+def systemone_chunk_count (count maxPerCall : Nat) : Nat :=
+  let limit := if 1 ≤ maxPerCall then maxPerCall else 1
+  if count = 0 then 0 else (count + limit - 1) / limit
+
+def systemone_volatility_bucket (has : Bool) (milli : Int) : Nat :=
+  if !has then 0
+  else
+    let value := if milli < 0 then 0 else milli.toNat
+    if value < 2000 then 1 else if value < 6000 then 2
+    else if value < 15000 then 3 else 4
+
+def systemone_drift_bucket (has : Bool) (bins : Int) : Nat :=
+  if !has then 0
+  else if bins ≤ -20 then 1 else if bins ≤ -8 then 2 else if bins < -3 then 3
+  else if bins ≤ 3 then 4 else if bins < 8 then 5 else if bins ≤ 20 then 6 else 7

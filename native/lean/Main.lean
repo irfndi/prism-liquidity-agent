@@ -2102,6 +2102,92 @@ private def runKernel : String → List String → Option String
       let drift ← parseBool b
       let feeIl ← parseBool c
       return toString (pre_candidate_reject_code ta drift feeIl)
+  -- TA indicator fixed-point decisions (TA slice).
+  | "ta_fib_support_bps", [a, b, c] => do
+      let high ← parseNat a
+      let low ← parseNat b
+      let current ← parseNat c
+      return toString (ta_fib_support_bps high low current)
+  | "ta_fib_broken", [a, b, c] => do
+      let high ← parseNat a
+      let low ← parseNat b
+      let current ← parseNat c
+      return toString (ta_fib_broken high low current)
+  | "ta_fib_at_fib", [a, b, c] => do
+      let high ← parseNat a
+      let low ← parseNat b
+      let current ← parseNat c
+      return toString (ta_fib_at_fib high low current)
+  | "ta_fib_at_support", [a, b, c, d] => do
+      let high ← parseNat a
+      let low ← parseNat b
+      let current ← parseNat c
+      let pct ← parseBool d
+      return toString (ta_fib_at_support high low current pct)
+  | "ta_ath_bidask_proximity", [a, b, c] => do
+      let current ← parseNat a
+      let ath ← parseNat b
+      let known ← parseBool c
+      return toString (ta_ath_bidask_proximity current ath known)
+  -- Range-stats integer counters.
+  | "range_stats_advance", [a, b, c, d, e, f] => do
+      let hasPrev ← parseBool a
+      let prevIn ← parseNat b
+      let prevTracked ← parseNat c
+      let prevLast ← parseNat d
+      let now ← parseNat e
+      let inRange ← parseBool f
+      let result := range_stats_advance hasPrev prevIn prevTracked prevLast now inRange
+      return s!"{result.in_range_ms}|{result.tracked_ms}|{result.last_observed_at_ms}"
+  | "range_stats_trusted", [a, b, c, d] => do
+      let hasStats ← parseBool a
+      let tracked ← parseNat b
+      let inRangeValid ← parseBool c
+      let minTracked ← parseNat d
+      return toString (range_stats_trusted hasStats tracked inRangeValid minTracked)
+  -- System One pure advisory math.
+  | "systemone_drain_label", [a, b, c, d] => do
+      let entry ← parseNat a
+      let peak ← parseNat b
+      let last ← parseNat c
+      let count ← parseNat d
+      return toString (systemone_drain_label entry peak last count)
+  | "systemone_wash_label", [a, b, c] => do
+      let peak ← parseNat a
+      let last ← parseNat b
+      let count ← parseNat c
+      return toString (systemone_wash_label peak last count)
+  | "systemone_spike_label", [a, b, c] => do
+      let peak ← parseNat a
+      let last ← parseNat b
+      let count ← parseNat c
+      return toString (systemone_spike_label peak last count)
+  | "systemone_stress_halve", [a, b, c, d, e, f, g] => do
+      let paper ← parseBool a
+      let enabled ← parseBool b
+      let ok ← parseBool c
+      let stress ← parseNat d
+      let threshold ← parseNat e
+      let full ← parseNat f
+      let minSize ← parseNat g
+      let result := systemone_stress_halve paper enabled ok stress threshold full minSize
+      return s!"{result.halved}|{result.floored}|{result.size_micro}"
+  | "systemone_within_daily_budget", [a, b] => do
+      let budget ← parseNat a
+      let spend ← parseNat b
+      return toString (systemone_within_daily_budget budget spend)
+  | "systemone_chunk_count", [a, b] => do
+      let count ← parseNat a
+      let maxPerCall ← parseNat b
+      return toString (systemone_chunk_count count maxPerCall)
+  | "systemone_volatility_bucket", [a, b] => do
+      let has ← parseBool a
+      let milli ← parseSigned b
+      return toString (systemone_volatility_bucket has milli)
+  | "systemone_drift_bucket", [a, b] => do
+      let has ← parseBool a
+      let bins ← parseSigned b
+      return toString (systemone_drift_bucket has bins)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

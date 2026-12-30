@@ -1,0 +1,239 @@
+// Range-width / time-in-range integer counters (range-stats family).
+//
+// Three oracles must agree:
+// - TS oracle: `engine/range-stats.ts` (`resolveRealizedTimeInRangeMinTrackedMs`,
+//   `advancePositionRangeStats`, `resetPositionRangeStats`,
+//   `timeInRangeFractionFromStats` trust guards)
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `realized_tir_min_tracked_ms` (pre-existing), `range_stats_advance`,
+//   `range_stats_trusted`
+// - this file
+//
+// Stay in TypeScript (float-heavy): the rolling-origin empirical estimate
+// (`estimateEmpiricalTimeInRange` averages per-origin rationals through float
+// accumulation), the geometric width families (`pow`/`log`), and the
+// `timeInRangeFractionFromStats` ratio itself (a float fraction; the kernel
+// owns only its trust guards).
+//
+// Host projections: timestamps/counters are integer ms; a non-finite or
+// negative optional input projects to its `*_valid = false` flag (the kernel
+// then applies the documented default), and `in_range_valid` encodes a finite
+// non-negative `inRangeMs`.
+namespace range_stats_kernels
+
+const DEFAULT_SCAN_INTERVAL_MS: u64 = 60_000
+const DEFAULT_FLOOR_MS: u64 = 900_000
+
+/// `resolveRealizedTimeInRangeMinTrackedMs`: `max(5 * scan, defaultFloor)`,
+/// optionally clamped DOWN by an explicit override (0 disables the floor).
+pub fn range_stats_min_tracked_ms(
+    scan_valid: bool,
+    scan_interval_ms: u64,
+    default_valid: bool,
+    default_floor_ms: u64,
+    override_valid: bool,
+    override_ms: u64,
+) -> u64 {
+    let scan = if scan_valid { scan_interval_ms } else { DEFAULT_SCAN_INTERVAL_MS }
+    let floor = if default_valid { default_floor_ms } else { DEFAULT_FLOOR_MS }
+    let five_scan = 5 * scan
+    let base = if five_scan > floor { five_scan } else { floor }
+    if override_valid {
+        if override_ms < base { override_ms } else { base }
+    } else {
+        base
+    }
+}
+
+@derive(Copy)
+pub struct RangeStatsAdvance {
+    pub in_range_ms: u64,
+    pub tracked_ms: u64,
+    pub last_observed_at_ms: u64,
+}
+
+/// `advancePositionRangeStats`: first observation seeds the clock at zero
+/// elapsed time; clock skew (`now < previous.lastObservedAt`) adds zero and
+/// never moves the timestamp backwards.
+pub fn range_stats_advance(
+    has_previous: bool,
+    prev_in_range_ms: u64,
+    prev_tracked_ms: u64,
+    prev_last_observed_at_ms: u64,
+    now_valid: bool,
+    now_ms: u64,
+    in_range: bool,
+) -> RangeStatsAdvance {
+    let now = if now_valid { now_ms } else { 0 }
+    if !has_previous {
+        return RangeStatsAdvance {
+            in_range_ms: 0,
+            tracked_ms: 0,
+            last_observed_at_ms: now,
+        }
+    }
+    let elapsed = if now > prev_last_observed_at_ms {
+        now - prev_last_observed_at_ms
+    } else {
+        0
+    }
+    RangeStatsAdvance {
+        in_range_ms: prev_in_range_ms + (if in_range { elapsed } else { 0 }),
+        tracked_ms: prev_tracked_ms + elapsed,
+        last_observed_at_ms: if prev_last_observed_at_ms > now {
+            prev_last_observed_at_ms
+        } else {
+            now
+        },
+    }
+}
+
+/// `timeInRangeFractionFromStats` trust guards: a fraction is produced only
+/// when stats exist, the tracked window is positive, an explicit min window
+/// (`minTrackedMs > 0`) is met, and `inRangeMs` is a valid non-negative
+/// integer.
+pub fn range_stats_trusted(
+    has_stats: bool,
+    tracked_ms: u64,
+    in_range_valid: bool,
+    min_tracked_ms: u64,
+) -> bool {
+    has_stats &&
+        0 < tracked_ms &&
+        in_range_valid &&
+        !(0 < min_tracked_ms && tracked_ms < min_tracked_ms)
+}
+
+@derive(std.Json)
+pub struct MinTrackedCase {
+    pub name: str,
+    pub scan_valid: bool,
+    pub scan_interval_ms: u64,
+    pub default_valid: bool,
+    pub default_floor_ms: u64,
+    pub override_valid: bool,
+    pub override_ms: u64,
+    pub expected_ms: u64,
+}
+
+@derive(std.Json)
+pub struct AdvanceCase {
+    pub name: str,
+    pub has_previous: bool,
+    pub prev_in_range_ms: u64,
+    pub prev_tracked_ms: u64,
+    pub prev_last_observed_at_ms: u64,
+    pub now_valid: bool,
+    pub now_ms: u64,
+    pub in_range: bool,
+    pub expected_in_range_ms: u64,
+    pub expected_tracked_ms: u64,
+    pub expected_last_observed_at_ms: u64,
+}
+
+@derive(std.Json)
+pub struct TrustedCase {
+    pub name: str,
+    pub has_stats: bool,
+    pub tracked_ms: u64,
+    pub in_range_valid: bool,
+    pub min_tracked_ms: u64,
+    pub expected_trusted: bool,
+}
+
+@derive(std.Json)
+pub struct RangeStatsFile {
+    pub min_tracked: Vec<MinTrackedCase>,
+    pub advance: Vec<AdvanceCase>,
+    pub trusted: Vec<TrustedCase>,
+}
+
+priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+priv fn begin_row(mut out: std.bytes.Bytes, first: bool, family: str, name: str) -> bool {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    false
+}
+
+priv fn emit_min_tracked_row(c: MinTrackedCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "range_stats_min_tracked", c.name)
+    out.push_str(",\"ms\":")
+    out.push_u64(range_stats_min_tracked_ms(
+        c.scan_valid,
+        c.scan_interval_ms,
+        c.default_valid,
+        c.default_floor_ms,
+        c.override_valid,
+        c.override_ms,
+    ))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_advance_row(c: AdvanceCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "range_stats_advance", c.name)
+    let next_stats = range_stats_advance(
+        c.has_previous,
+        c.prev_in_range_ms,
+        c.prev_tracked_ms,
+        c.prev_last_observed_at_ms,
+        c.now_valid,
+        c.now_ms,
+        c.in_range,
+    )
+    out.push_str(",\"in_range_ms\":")
+    out.push_u64(next_stats.in_range_ms)
+    out.push_str(",\"tracked_ms\":")
+    out.push_u64(next_stats.tracked_ms)
+    out.push_str(",\"last_observed_at_ms\":")
+    out.push_u64(next_stats.last_observed_at_ms)
+    out.push_str("}")
+    next
+}
+
+priv fn emit_trusted_row(c: TrustedCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "range_stats_trusted", c.name)
+    out.push_str(",\"trusted\":")
+    push_bool(mut out, range_stats_trusted(
+        c.has_stats,
+        c.tracked_ms,
+        c.in_range_valid,
+        c.min_tracked_ms,
+    ))
+    out.push_str("}")
+    next
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<RangeStatsFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let first = true
+    for i in 0..file.min_tracked.len() {
+        first = emit_min_tracked_row(file.min_tracked[i], mut out, first)
+    }
+    for i in 0..file.advance.len() {
+        first = emit_advance_row(file.advance[i], mut out, first)
+    }
+    for i in 0..file.trusted.len() {
+        first = emit_trusted_row(file.trusted[i], mut out, first)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

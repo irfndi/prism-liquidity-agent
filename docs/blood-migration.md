@@ -1,13 +1,15 @@
 # Blood migration: dual lane
 
 Status: **Phase 4 complete (measured).** Blood is the primary computation for 47 of the
-48 integer kernel families (no TypeScript twin) and renders all 14 text-frame families.
+49 integer kernel families (no TypeScript twin); the `scoring` and `range-stats` families
+plus the TA/System One slice-4 subkernels are fixture-covered parity additions whose TS
+callers stay in place, and Blood renders all 14 text-frame families.
 `clmm-paper`, `fee-decay`, `fee-il`, `config-units`, `exit-impact`, `falling-knife`,
 `ta-profit-floor`, `copy-signal`, `rebalance-force`, `market-stage`,
 `pool-score`, `ops-market-guards`, `normal-bidask`, `probe`, `robinhood`,
 `robinhood-permissions`, `epoch`, `provenance`, `small-predicates`, `trailing-tp`,
 `launch-exit` and `decide-guards`
-are Blood primary; the `scoring` family is fixture-covered but still unwired.
+are Blood primary; the `scoring` and `range-stats` families are fixture-covered but still unwired.
 Keys, signing, wallets, settlement submission, RPC auth and the SQLite
 ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
@@ -36,7 +38,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 48 kernel families (47 Blood primary, 1 fixture-covered unwired: `scoring`), 14 frame families, 62 subcommands (+ `serve`), 359 named Blood tests, 17,647 fixture rows.
+**Current measured totals:** 49 kernel families (47 Blood primary, 2 fixture-covered unwired: `scoring`, `range-stats`), 14 frame families, 63 subcommands (+ `serve`), 363 named Blood tests, 18,525 fixture rows. The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
 
 **Blood-primary kernel families (47, no TypeScript twin):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -50,9 +52,9 @@ family dispatched through its production wiring path (including the batch-17
 shared-entry additions and the batch-18 through batch-27 families, which are
 primary through the shared primary path).
 
-**Fixture-covered but unwired kernel families (1).** Every integer kernel family is
-now called from a production path; the frozen fixtures and parity scripts remain the
-contract.
+**Fixture-covered but unwired kernel families (2).** `scoring` and `range-stats` are the
+two fixture-covered kernel families without a production call site yet (the TS twins stay
+in place); the frozen fixtures and parity scripts remain the contract.
 
 **Unwired subkernels inside primary families.** These fixture-covered kernels or
 output columns are not consumed by any production call site.
@@ -2165,8 +2167,8 @@ money in whole cents. The host keeps the float indicator projection
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
   `report`, `portfolio`, `doctor`, `proposals`, `watch`, `status`, `pnl-audit`,
   `robinhood`, `robinhood-permissions`, `trailing-tp`, `launch-exit`,
-  `small-predicates`, `decide-guards`, `scoring`), each a pure `str -> str` transform over its fixture.
-- `native/blood/kernel_tests.blood` — 359 named tests: the Lean laws for every ported kernel
+  `small-predicates`, `decide-guards`, `scoring`, `range-stats`), each a pure `str -> str` transform over its fixture.
+- `native/blood/kernel_tests.blood` — 363 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
@@ -3554,3 +3556,62 @@ async).
   model-catalog token parsing, the continuous paper hedge simulation, and
   fee-disposition report sums. None of these are integer/fixed-point-exact
   decisions without a larger contract change.
+
+### W25 — TA indicator fixed-point decisions and System One advisory math (slice 4)
+
+Two modules previously left to TypeScript now have fixed-point parity kernels on
+the 0.0.26 pin, with the TS implementations kept as the live oracle (no caller
+switch in this slice):
+
+- **`exit-ta-guards` extensions** (`native/blood/exit_ta_guard_kernels.blood`,
+  414 new rows): `ta_fib_support_state` (Fibonacci support selection, broken
+  support, 2% at-fib tolerance and `atSupport` over micro-USD swing extremes),
+  `ta_ath_bidask_proximity` (`athProximity >= 0.95` as `20·current >= 19·ath`),
+  `ta_exhaustion_policy` (`resolveTaExhaustionPolicy` clamps over presence-flagged
+  integer overrides), `ta_entry_dip_plan` (`resolveTaEntryDip` limit-proxy vs
+  support-spot selection with the host-projected log/round bins) and
+  `ta_profit_lock` (`isTaProfitLock`). Oracles: `engine/ta-signals.ts`
+  (`fibonacciSupportPrice`, `isAtFibSupport`, `athProximityOf`,
+  `resolveTaEntryDip`, `isTaProfitLock`) and `engine/ta-exhaustion.ts`
+  (`resolveTaExhaustionPolicy`); Lean twins `ta_fib_support_bps` /
+  `ta_fib_broken` / `ta_fib_at_fib` / `ta_fib_at_support` /
+  `ta_ath_bidask_proximity` in `Kernels.lean` with pins in `Laws.lean` and
+  `Main.lean` probes; fixtures built by `scripts/blood/exit-ta-indicator-fixtures.ts`
+  via `scripts/blood/gen-exit-ta-guard-fixtures.ts`; parity in
+  `scripts/blood/parity-exit-ta-guards.ts`.
+- **`range-stats` new family** (`native/blood/range_stats_kernels.blood`,
+  382 rows): `range_stats_min_tracked_ms` (mirrors the existing Lean
+  `realized_tir_min_tracked_ms`), `range_stats_advance` (integer ms lifetime
+  in-range/tracked counters with clock-skew handling) and `range_stats_trusted`
+  (`timeInRangeFractionFromStats` guards). Oracles: `engine/range-stats.ts`;
+  generator `scripts/blood/gen-range-stats-fixtures.ts`; parity
+  `scripts/blood/parity-range-stats.ts`; Lean twins `range_stats_advance` /
+  `range_stats_trusted` with pins.
+- **`systemone` extensions** (`native/blood/systemone_kernels.blood`, 80 new
+  rows): `systemone_drain_label` / `systemone_wash_label` /
+  `systemone_spike_label` (`deriveObservedEventLabels` tri-state thresholds over
+  micro-USD TVL, ppm turnover and bps APR), `systemone_cohort_pair` (expectancy
+  lift, win-rate and profit-factor flags over micro-USD PnL cohorts via
+  `evaluateSystemOneExpectancyLift`), `systemone_stress_halve`
+  (`resolveSystemOneStressHalve` micro-USD halving with floor), plus
+  `systemone_within_daily_budget`, `systemone_chunk_count`,
+  `systemone_volatility_bucket` and `systemone_drift_bucket`. Generator
+  `scripts/blood/gen-systemone-fixtures.ts`; parity
+  `scripts/blood/parity-systemone.ts`; Lean twins for the label/halve/budget/
+  chunk/bucket kernels with pins and `Main.lean` probes.
+- **Float-heavy paths kept in TS (by rule):** RSI(2) Wilder smoothing, Bollinger
+  bands `%B`/upper (`sqrt`), MACD EMA histogram (`2/(period+1)`), Supertrend
+  Wilder ATR + ratcheting bands, the geometric width `pow`/`log` helpers, the
+  rolling-origin empirical time-in-range average and the `timeInRangeFractionFromStats`
+  ratio itself, System One Brier/base-rate scores, model-profile string parsing
+  and the HTTP/DB gate wiring. Those remain the TS oracle; the new kernels own
+  only the integer/fixed-point decisions behind them.
+- Negative controls (reverted to green): mutating the ATH proximity boundary
+  (`19·ath <= 20·current` → `18·ath <= 20·current`) flipped the
+  `ath100000000-cur94999999-known1` row (1 mismatch); mutating
+  `range_stats_advance` to add elapsed on out-of-range observations flipped the
+  `in0` advance rows; mutating `systemone_drain_label`'s strict collapse
+  boundary to inclusive flipped `drain_4_n3` (1 mismatch).
+- After W25 (with the `scoring` and `decide-guards` slices merged): **18,525 fixture rows across 49 kernel
+  families** (plus the 14 frame families); `blood test` 363 tests pass, `blood lint`
+  clean, `verify:blood` green.

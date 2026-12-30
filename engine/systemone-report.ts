@@ -604,6 +604,66 @@ function pfComparable(cohort: SystemOneExpectancyCohort): number {
   return cohort.grossWinsUsd > 0 ? Number.POSITIVE_INFINITY : 0;
 }
 
+export interface SystemOneExpectancyLiftResult {
+  readonly high: SystemOneExpectancyCohort;
+  readonly low: SystemOneExpectancyCohort;
+  readonly bothCohortsPresent: boolean;
+  readonly positiveHighNetPnl: boolean;
+  readonly positiveHighAvgPnl: boolean;
+  readonly avgPnlLift: boolean;
+  readonly winRateNonNegative: boolean;
+  readonly profitFactorLift: boolean;
+  readonly expectancyLift: boolean;
+}
+
+/** Pure expectancy-lift checks for the two stress cohorts (Blood
+ *  `systemone_cohort_pair` parity surface over the quantized PnL projection). */
+// oxlint-disable-next-line complexity -- cohort summary + lift flags across two stress cohorts.
+export function evaluateSystemOneExpectancyLift(
+  highPnls: ReadonlyArray<number>,
+  lowPnls: ReadonlyArray<number>,
+): SystemOneExpectancyLiftResult {
+  const high = computeCohort(highPnls);
+  const low = computeCohort(lowPnls);
+  const bothCohortsPresent = high.count > 0 && low.count > 0;
+  const positiveHighNetPnl = high.count > 0 && high.netPnlUsd > 0;
+  const positiveHighAvgPnl = high.count > 0 && high.avgPnlUsd !== null && high.avgPnlUsd > 0;
+  const avgPnlUsdDelta =
+    high.avgPnlUsd !== null && low.avgPnlUsd !== null ? high.avgPnlUsd - low.avgPnlUsd : null;
+  const winRateDelta =
+    high.winRate !== null && low.winRate !== null ? high.winRate - low.winRate : null;
+  const avgPnlLift = avgPnlUsdDelta !== null && avgPnlUsdDelta > 0;
+  const winRateNonNegative = winRateDelta !== null && winRateDelta >= 0;
+  const profitFactorLift = bothCohortsPresent && pfComparable(high) > pfComparable(low);
+  return {
+    high,
+    low,
+    bothCohortsPresent,
+    positiveHighNetPnl,
+    positiveHighAvgPnl,
+    avgPnlLift,
+    winRateNonNegative,
+    profitFactorLift,
+    expectancyLift: bothCohortsPresent && avgPnlLift && winRateNonNegative && profitFactorLift,
+  };
+}
+
+/** Shared daily-budget rule: a zero (off) budget always passes. */
+export function systemOneWithinDailyBudget(dailyBudgetUsd: number, spendTodayUsd: number): boolean {
+  return dailyBudgetUsd <= 0 || spendTodayUsd <= dailyBudgetUsd;
+}
+
+/** Closed positions in window: explicit configured count floors/clamps; absent
+ *  falls back to the row-derived count. */
+function systemOneClosedPositionsInWindow(
+  configured: number | undefined,
+  fallbackCount: number,
+): number {
+  return configured !== undefined && Number.isFinite(configured)
+    ? Math.max(0, Math.floor(configured))
+    : fallbackCount;
+}
+
 export interface SystemOneReportDecisions {
   readonly cohortFloor: number;
   readonly promotionReady: boolean;
@@ -745,8 +805,9 @@ export function buildSystemOneReport(
   const lowPnls = closed
     .filter((sample) => sample.stress !== null && sample.stress < options.threshold)
     .map((sample) => sample.pnlUsd);
-  const high = computeCohort(highPnls);
-  const low = computeCohort(lowPnls);
+  const evaluatedCohorts = evaluateSystemOneExpectancyLift(highPnls, lowPnls);
+  const high = evaluatedCohorts.high;
+  const low = evaluatedCohorts.low;
   const netPnlUsdDelta = high.netPnlUsd - low.netPnlUsd;
   const winRateDelta =
     high.winRate !== null && low.winRate !== null ? high.winRate - low.winRate : null;
@@ -761,13 +822,13 @@ export function buildSystemOneReport(
   const minSamplesMet = closed.length >= options.minSamples;
   const perCohortFloor = decisions.cohortFloor;
   const perCohortMinSamples = high.count >= perCohortFloor && low.count >= perCohortFloor;
-  const bothCohortsPresent = high.count > 0 && low.count > 0;
-  const positiveHighNetPnl = high.count > 0 && high.netPnlUsd > 0;
-  const positiveHighAvgPnl = high.count > 0 && high.avgPnlUsd !== null && high.avgPnlUsd > 0;
-  const avgPnlLift = avgPnlUsdDelta !== null && avgPnlUsdDelta > 0;
-  const winRateNonNegative = winRateDelta !== null && winRateDelta >= 0;
-  const profitFactorLift = bothCohortsPresent && pfComparable(high) > pfComparable(low);
-  const expectancyLift = bothCohortsPresent && avgPnlLift && winRateNonNegative && profitFactorLift;
+  const bothCohortsPresent = evaluatedCohorts.bothCohortsPresent;
+  const positiveHighNetPnl = evaluatedCohorts.positiveHighNetPnl;
+  const positiveHighAvgPnl = evaluatedCohorts.positiveHighAvgPnl;
+  const avgPnlLift = evaluatedCohorts.avgPnlLift;
+  const winRateNonNegative = evaluatedCohorts.winRateNonNegative;
+  const profitFactorLift = evaluatedCohorts.profitFactorLift;
+  const expectancyLift = evaluatedCohorts.expectancyLift;
   const scoredNouls = NOUL_KEYS.flatMap((key) => {
     const metric = noulMetrics[key];
     return metric.brier !== null && metric.baseBrier !== null
@@ -808,14 +869,14 @@ export function buildSystemOneReport(
     }
   }
   const configuredClosedPositions = options.closedPositionsInWindow;
-  const closedPositionsInWindow =
-    configuredClosedPositions !== undefined && Number.isFinite(configuredClosedPositions)
-      ? Math.max(0, Math.floor(configuredClosedPositions))
-      : fallbackClosedPositions.size;
+  const closedPositionsInWindow = systemOneClosedPositionsInWindow(
+    configuredClosedPositions,
+    fallbackClosedPositions.size,
+  );
   const coverageRate =
     closedPositionsInWindow === 0 ? null : closedLinked / closedPositionsInWindow;
   const dailyBudgetUsd = options.dailyBudgetUsd;
-  const withinDailyBudget = dailyBudgetUsd <= 0 || spendTodayUsd <= dailyBudgetUsd;
+  const withinDailyBudget = systemOneWithinDailyBudget(dailyBudgetUsd, spendTodayUsd);
   const linkedVerdicts = attemptedRows.filter((row) => row.positionId !== null).length;
   const verdictLinkageRate = total === 0 ? null : linkedVerdicts / total;
   const failureRate = total === 0 ? null : failedRows.length / total;
