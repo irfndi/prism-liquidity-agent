@@ -2189,7 +2189,7 @@ private def runKernel : String → List String → Option String
       let bins ← parseSigned b
       return toString (systemone_drift_bucket has bins)
   -- AX-CAP derived capital policy (integer micro-USD / bps).
-  | "derive_capital_policy", [a, b, c, d, e, f, g, h, i, j] => do
+  | "derive_capital_policy", [a, b, c, d, e, f, g, h, i, j, k] => do
       let enabled ← parseBool a
       let equityMicro ← parseSigned b
       let perPositionBps ← parseSigned c
@@ -2200,10 +2200,11 @@ private def runKernel : String → List String → Option String
       let overheadMultipleBps ← parseSigned h
       let prepSlippageBps ← parseSigned i
       let overheadKnown ← parseBool j
+      let staticMinTicketFloorMicro ← parseSigned k
       let result :=
         derive_capital_policy enabled equityMicro perPositionBps deployedBps
           staticMaxPositions staticCeilingMicro fixedOverheadMicro overheadMultipleBps
-          prepSlippageBps overheadKnown
+          prepSlippageBps overheadKnown staticMinTicketFloorMicro
       return
         s!"{result.status}|{result.binding}|{result.minTicketFloorMicro}|{result.ticketMicro}|{result.deployedCeilingMicro}|{result.maxPositions}"
   | _, _ => none
