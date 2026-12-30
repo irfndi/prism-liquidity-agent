@@ -534,10 +534,9 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
   rt.liveCostDispatchDeps = () => ({
     runnerSwapCostPct: rt.config.runnerSwapCostPct,
     feeCaptureHarvestCostUsd: rt.config.feeCaptureHarvestCostUsd,
-    // AX-R / #620: full validated live cycle SOL price for the ENTER stamp /
-    // EXIT conversion. Deliberately NOT `entrySolPriceUsd` (the budget-capped
-    // reserve estimate, SOL-funded mode only) and never a static
-    // config price: absent → executors keep SOL realized NULL.
+    marketStage: rt.marketStageResult.stage,
+    // AX-R / #620: full validated live cycle SOL price for the ENTER stamp / EXIT
+    // conversion; never `entrySolPriceUsd` or a static config price → NULL when absent.
     ...(rt.liveCycleSolPriceUsd !== null
       ? { cycleSolPriceUsd: rt.liveCycleSolPriceUsd }
       : undefined),
@@ -568,6 +567,7 @@ export function installScanUniverseHelpers(rt: LiveProgramRuntime): void {
     return {
       // Shared selected paper close-cost wiring (same helper feeds TA projection).
       ...paperCloseCostDepsFromConfig(rt.config, rt.liveCycleSolPriceUsd),
+      marketStage: rt.marketStageResult.stage,
       solPriceUsd: paperSolPriceUsd,
       ...(solBidResearchActive(rt.config.solBidResearchEnabled, rt.config.paperTrading)
         ? { solBidResearch: true }

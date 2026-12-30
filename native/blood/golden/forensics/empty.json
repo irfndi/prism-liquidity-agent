@@ -55,5 +55,15 @@
     }
   },
   "dbPath": "/home/op/.prism/prism.db",
-  "top": 15
+  "top": 15,
+  "marketStage": {
+    "rows": [],
+    "quarantinedCloses": 0,
+    "quarantinedByReason": {
+      "tx_history_backfill": 0,
+      "empty_reap": 0,
+      "zero_fill_unverified": 0,
+      "zero_deposit": 0
+    }
+  }
 }

@@ -102,6 +102,7 @@ type PositionStore = Pick<
   | "getHotWindowRealizedSumSince"
   | "getLatestHotWindowLossCloseAt"
   | "getMeasuredSolCostSamples"
+  | "getMeasuredSolDailyCloses"
   | "getLatestPoolLosingClose"
   | "countPoolClosedEntriesOpenedOnDay"
   | "getPaperClosedRealizedSum"
@@ -627,6 +628,35 @@ export function createPositionStore(db: Database): PositionStore {
           sinceMs,
         );
         return row?.latest === null || row?.latest === undefined ? null : Number(row.latest);
+      }),
+
+    getMeasuredSolDailyCloses: () =>
+      tryDb(() => {
+        const columns = queryAll<{ name?: unknown }>(db, "PRAGMA table_info(positions)");
+        if (!columns.some((column) => column.name === "entry_sol_price_usd")) return [];
+        const rows = queryAll<{ timestamp: number | null; price: number | null }>(
+          db,
+          `SELECT timestamp, entry_sol_price_usd AS price
+               FROM positions
+               WHERE entry_sol_price_usd IS NOT NULL AND entry_sol_price_usd > 0
+                 AND timestamp IS NOT NULL AND timestamp > 0
+               ORDER BY timestamp ASC`,
+        );
+        const byDay = new Map<string, { timestamp: number; close: number }>();
+        for (const row of rows) {
+          const timestamp = Number(row.timestamp);
+          const price = Number(row.price);
+          if (!Number.isFinite(timestamp) || timestamp <= 0) continue;
+          if (!Number.isFinite(price) || price <= 0) continue;
+          const day = new Date(timestamp).toISOString().slice(0, 10);
+          const existing = byDay.get(day);
+          if (existing === undefined || timestamp >= existing.timestamp) {
+            byDay.set(day, { timestamp, close: price });
+          }
+        }
+        return [...byDay.entries()]
+          .map(([day, point]) => ({ day, close: point.close }))
+          .sort((a, b) => a.day.localeCompare(b.day));
       }),
 
     // Two reads over the settlement evidence the engine already keeps: measured

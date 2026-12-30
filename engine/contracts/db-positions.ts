@@ -511,6 +511,18 @@ export interface DbPositionsApi {
    * what keeps the gas reserve fee-only). Optional: an absent reader falls back
    * to the static reserve floors.
    */
+  /**
+   * Measured SOL/USD daily closes from the local ledger: one close per UTC day
+   * (the latest finite positive `positions.entry_sol_price_usd` timestamped
+   * that day), ascending. Feeds the market-stage SOL daily ring cold-start
+   * backfill; never synthetic/interpolated and empty on legacy DBs without the
+   * column.
+   */
+  readonly getMeasuredSolDailyCloses?: () => Effect.Effect<
+    ReadonlyArray<{ readonly day: string; readonly close: number }>,
+    Error
+  >;
+
   readonly getMeasuredSolCostSamples?: (limit: number) => Effect.Effect<
     {
       readonly entryOverheadsLamports: readonly number[];

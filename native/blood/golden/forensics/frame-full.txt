@@ -40,6 +40,13 @@ unknown          1       $0.00        n/a     n/a        n/a        n/a
 Quarantined non-economic closes excluded above: 4 (backfill/empty-reap/zero-basis; ledger history kept).
 SOL columns ride the stored event-time realized_pnl_sol; n/a = legacy/unpriced close, never converted at a static price. Win% without expectancy is meaningless.
 
+MARKET STAGE ATTRIBUTION (closed PnL by stage recorded at entry)
+STAGE       CLOSES  PRICED     WIN     EXPECT         NET      PF    AVG WIN   AVG LOSS
+thin             6       5   60.0%      $4.48      $22.40    4.20      $9.80     -$3.50
+unknown          1       0     n/a        n/a       $0.00     n/a        n/a        n/a
+Quarantined non-economic closes excluded above: 4 (backfill/empty-reap/zero-basis; ledger history kept).
+Stage is stamped on the ENTER event metadata; legacy/unstamped closes stay in unknown.
+
 Synthetic settlement recovery (not booked in realized PnL)
   rollback: 1/2 confirmed · proceeds $12.34 · swap spread $0.45
   orphan: 1/1 confirmed · proceeds $3.21 · swap spread $0.12

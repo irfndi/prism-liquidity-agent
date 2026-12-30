@@ -25,6 +25,7 @@ import {
   type DecisionExecutionResult,
 } from "../execution-helpers.js";
 import {
+  marketStageEventField,
   persistSupportRangeEntryMetadata,
   strategyIdOf,
   supportRangeEventFields,
@@ -967,6 +968,7 @@ function finalizeLiveEnterPosition(
           upperBinId: pos.upperBinId,
           txSignature: result.txSignature,
           depositMode: result.depositMode,
+          ...marketStageEventField(deps.marketStage),
           ...fillVerifiedMetadataField(result.fillVerified),
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),

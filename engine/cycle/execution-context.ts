@@ -9,6 +9,7 @@
  */
 
 import { feesMeasuredOf } from "../fee-known-replay.js";
+import type { MarketStage } from "../market-stage.js";
 import { PositionRecord } from "../db-service.js";
 import type { HarvestGateConfig } from "./paper-economics.js";
 import { type LiveCloseCostsParams } from "../fee-capture.js";
@@ -152,6 +153,8 @@ export interface LiveExecDeps {
   entrySingleSidedSide?: EntrySingleSidedSide | undefined;
   /** Runner-lane provenance from the dispatcher (launch/runner lane only). */
   launchRunner?: boolean;
+  /** Market-stage classification recorded on the ENTER event metadata. */
+  marketStage?: MarketStage | undefined;
   reconcileRequestedPools?: Set<string>;
   memory?: MemoryApi;
   unpricedExitWarnedPools?: Set<string>;

@@ -23,6 +23,11 @@ BUCKET      CLOSES         NET     EXPECT      PF SOL EXPECT    SOL NET
 Quarantined non-economic closes excluded above: 0 (backfill/empty-reap/zero-basis; ledger history kept).
 SOL columns ride the stored event-time realized_pnl_sol; n/a = legacy/unpriced close, never converted at a static price. Win% without expectancy is meaningless.
 
+MARKET STAGE ATTRIBUTION (closed PnL by stage recorded at entry)
+STAGE       CLOSES  PRICED     WIN     EXPECT         NET      PF    AVG WIN   AVG LOSS
+Quarantined non-economic closes excluded above: 0 (backfill/empty-reap/zero-basis; ledger history kept).
+Stage is stamped on the ENTER event metadata; legacy/unstamped closes stay in unknown.
+
 Synthetic settlement recovery (not booked in realized PnL)
   rollback: 0/0 confirmed · proceeds $0.00 · swap spread $0.00
   orphan: 0/0 confirmed · proceeds $0.00 · swap spread $0.00

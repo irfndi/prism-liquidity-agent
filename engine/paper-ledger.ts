@@ -40,6 +40,7 @@ import {
 import { isLaunchRunnerPosition } from "./launch-position.js";
 import { emitPositionOpenedEvent } from "./companion-events.js";
 import { createLogger } from "./logger.js";
+import type { MarketStage } from "./market-stage.js";
 import { solPriceOrNull } from "./pnl.js";
 import type { PnlDecomposition } from "./execution-reality.js";
 import type { AdapterApi, DbApi, MemoryApi, StrategyApi } from "./services.js";
@@ -78,6 +79,13 @@ import {
 
 const logger = createLogger("program");
 
+/** Spread-safe ENTER event metadata field for the recorded market stage. */
+export function marketStageEventField(marketStage: MarketStage | undefined): {
+  readonly marketStage?: MarketStage;
+} {
+  return marketStage === undefined ? {} : { marketStage };
+}
+
 /** Paper-execution dependency contract (what `executePaper` accepts). */
 export interface PaperExecDeps {
   db: DbApi;
@@ -111,6 +119,8 @@ export interface PaperExecDeps {
   /** Runner-lane provenance resolved by the dispatcher (launch/runner lane
    *  only — never derived from the dip offset). */
   launchRunner?: boolean;
+  /** Market-stage classification recorded on the ENTER event metadata. */
+  marketStage?: MarketStage | undefined;
   /** G2 rotation-arm + yield-baseline wiring (market-runner lane). */
   rotationArmMs?: number;
   runnerMinFeeApr?: number;
@@ -819,6 +829,7 @@ export function savePaperLadderLeg(
           depositMode: entryDepositModeForSingleSidedSide(
             deps.entrySingleSidedSide ?? decision.entrySingleSidedSide,
           ),
+          ...marketStageEventField(deps.marketStage),
           strategySpec: entryStrategySpec,
           strategyId: strategyIdOf(pos),
           ladder: label,

@@ -530,6 +530,11 @@ fn forensics_report() -> forensics.Report {
         rejections: Vec.new<forensics.RejectionRow>(),
         quarantinedCloses: 0.0,
         quarantinedByReason: forensics_quarantine(),
+        marketStage: forensics.MarketStageReport {
+            rows: Vec.new<forensics.MarketStageRow>(),
+            quarantinedCloses: 0.0,
+            quarantinedByReason: forensics_quarantine(),
+        },
         holdBuckets: forensics.HoldBuckets {
             rows: Vec.new<forensics.BucketRow>(),
             bucketTotals: Vec.new<forensics.BucketTotal>(),

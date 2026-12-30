@@ -33,7 +33,7 @@ import type { TremorTracker } from "../tremor-exit.js";
 import type { GeckoPoolStats } from "../gecko-terminal-service.js";
 import type { LaunchPoolRank } from "../launch-gate.js";
 import type { MarketPoolRank } from "../market-gate.js";
-import type { MarketHerdingAssessment, MarketStageResult } from "../market-stage.js";
+import type { MarketHerdingAssessment, MarketStage, MarketStageResult } from "../market-stage.js";
 import type { OrcaPoolObservation } from "../orca-market-service.js";
 import type { evaluateOrcaPaperLane } from "../orca-paper-service.js";
 import type { DecisionExecPool } from "../paper-ledger.js";
@@ -514,6 +514,7 @@ export interface LiveProgramRuntime {
   liveCostDispatchDeps: () => {
     runnerSwapCostPct: number;
     feeCaptureHarvestCostUsd: number;
+    marketStage?: MarketStage;
     cycleSolPriceUsd?: number;
   };
   rugDispatchDeps: () => {
@@ -526,6 +527,7 @@ export interface LiveProgramRuntime {
     runnerSwapCostPct: number;
     feeCaptureHarvestCostUsd: number;
     feeCaptureConversionCostPct: number;
+    marketStage?: MarketStage;
     paperExitShortfallBps?: number | undefined;
     paperRentLockLamports?: number | undefined;
     paperPriorityFeeUsd?: number | undefined;
