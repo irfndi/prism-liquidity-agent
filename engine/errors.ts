@@ -253,6 +253,59 @@ export function isPriceImpactExceededError<T>(error: T): boolean {
   return false;
 }
 
+const JUPITER_V6_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+const SIMULATION_FAILED_MESSAGE = /^Swap simulation failed\b/i;
+/** Jupiter v6 `SlippageToleranceExceeded` custom code (6001 = 0x1771). */
+const SIMULATION_SLIPPAGE_CODE =
+  /\bCustom\b["']?\s*[:=]\s*6001\b|\bcustom program error:\s*0x1771\b|\b0x1771\b/i;
+const SIMULATION_SLIPPAGE_SYMBOL = /SlippageToleranceExceeded|ExceededSlippage/i;
+/**
+ * Pre-broadcast simulation RPC state failures: a stale blockhash or a node
+ * lagging the cluster tip clears on the next retry with a fresh quote.
+ */
+const TRANSIENT_SIMULATION_RPC =
+  /BlockhashNotFound|Blockhash not found|node (?:is )?behind|behind (?:by \d+ slots|the (?:slot|tip))/i;
+
+/**
+ * True only for the NARROW set of simulation failures that clear on a fresh
+ * quote: Jupiter v6 slippage (Custom: 6001 / 0x1771 scoped to the Jupiter v6
+ * program or the SlippageToleranceExceeded symbols) and transient simulation
+ * RPC state (BlockhashNotFound / node-behind). Every other simulation failure
+ * — InsufficientFunds, inner-instruction/balance-delta verifier rejections,
+ * unknown or non-Jupiter custom codes, a bare "Swap simulation failed" — is
+ * deterministic and returns false (fail-closed).
+ */
+// oxlint-disable-next-line complexity -- cause-chain walk, cycle guard and fail-closed classification.
+export function isTransientSimulationError<T>(error: T): boolean {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  let simulationFailure = false;
+  const texts: string[] = [];
+  while (current instanceof Object && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof SwapValidationError) {
+      if (current.reason === "simulation_failed") simulationFailure = true;
+      texts.push(current.message);
+    } else if (current instanceof Error) {
+      if (SIMULATION_FAILED_MESSAGE.test(current.message)) simulationFailure = true;
+      texts.push(current.message);
+    } else if (current instanceof Function) {
+      break;
+    } else {
+      const detail = errorDetailText(current);
+      if (detail !== null) texts.push(detail);
+    }
+    if (current instanceof Function || !("cause" in current)) break;
+    // SAFETY: the `in` guard above proves this object carries a `cause` member.
+    current = (current as { readonly cause: unknown }).cause;
+  }
+  const text = texts.join(" | ");
+  if (TRANSIENT_SIMULATION_RPC.test(text)) return true;
+  if (!simulationFailure) return false;
+  if (!SIMULATION_SLIPPAGE_CODE.test(text)) return false;
+  return text.includes(JUPITER_V6_PROGRAM_ID) || SIMULATION_SLIPPAGE_SYMBOL.test(text);
+}
+
 export class BlacklistError extends Schema.TaggedError<
   BlacklistError,
   { readonly brand: unique symbol }

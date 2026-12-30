@@ -1,7 +1,11 @@
 import type { VenueId } from "../venue.js";
 import * as Effect from "effect/Effect";
 import { SOL_MINT } from "../constants.js";
-import { SwapValidationError, isPriceImpactExceededError } from "../errors.js";
+import {
+  SwapValidationError,
+  isPriceImpactExceededError,
+  isTransientSimulationError,
+} from "../errors.js";
 import { createLogger } from "../logger.js";
 import type { AdapterApi, DbApi } from "../services.js";
 import type { AutonomousTokenMode, SettlementJobRecord } from "../types.js";
@@ -92,18 +96,17 @@ function settlementCauseMessages<T>(error: T): string[] {
 }
 
 export function isTransientSettlementError<T>(error: T): boolean {
-  // Every SwapValidationError reason except the two explicitly transient ones
-  // (price-impact spikes and pre-broadcast stale quotes) is deterministic —
-  // malformed payloads, tx verification failures, slippage/route/amount
-  // mismatches, and simulation-required failures must stay immediately
-  // terminal even if their diagnostic text happens to look like a transient
-  // HTTP/network error.
-  if (
-    error instanceof SwapValidationError &&
-    error.reason !== "price_impact_exceeded" &&
-    error.reason !== "stale_quote"
-  ) {
-    return false;
+  // Every SwapValidationError reason except the explicitly transient ones
+  // (price-impact spikes, pre-broadcast stale quotes and fail-closed transient
+  // simulation failures) is deterministic — malformed payloads, tx
+  // verification failures, slippage/route/amount mismatches, and
+  // simulation-required failures must stay immediately terminal even if their
+  // diagnostic text happens to look like a transient HTTP/network error.
+  if (error instanceof SwapValidationError) {
+    if (error.reason === "simulation_failed") return isTransientSimulationError(error);
+    if (error.reason !== "price_impact_exceeded" && error.reason !== "stale_quote") {
+      return false;
+    }
   }
   const primary = error instanceof Error ? error.message : String(error);
   const message = [primary, ...settlementCauseMessages(error)].join(" | ");
@@ -113,7 +116,8 @@ export function isTransientSettlementError<T>(error: T): boolean {
   return (
     TRANSIENT_HTTP_STATUS.test(message) ||
     TRANSIENT_NETWORK.test(message) ||
-    isPriceImpactExceededError(error)
+    isPriceImpactExceededError(error) ||
+    isTransientSimulationError(error)
   );
 }
 
