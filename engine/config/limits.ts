@@ -28,6 +28,7 @@ const NUMERIC_CONFIG_LIMITS: ReadonlyMap<string, NumericLimit> = new Map([
   ["MAX_PER_POOL_ALLOCATION_PCT", { min: 0, max: 1, fallback: 0.4 }],
   ["MAX_DAILY_DRAWDOWN_PCT", { min: 0, max: 100, fallback: 5 }],
   ["STOP_LOSS_PCT", { min: 0, max: 1, fallback: 0.15 }],
+  ["MAX_LOSS_PCT", { min: 0.05, max: 1, fallback: 0.15 }],
   ["MIN_POOL_TVL_USD", { min: 0, fallback: 50_000 }],
   ["MIN_ENTRY_SIZE_USD", { min: 0, max: 100_000, fallback: 0 }],
   ["CAPITAL_PER_POSITION_PCT", { min: 0, max: 1, fallback: 0 }],

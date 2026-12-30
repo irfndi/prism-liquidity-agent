@@ -118,6 +118,57 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
     expect(samples.unpricedPrepFees).toBe(1);
   });
 
+  it("does not let recent receipt-less ENTER rows starve an older measured prep fee", async () => {
+    const layer = DbLive(join(dir, "not-starved.db"));
+    const samples = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "PoolOlder",
+            positionId: "older",
+            positionPubKey: "older",
+            entryOverheadUsd: null,
+            entrySolPriceUsd: 200,
+            timestamp: 1_000,
+          }),
+        );
+        yield* db.savePositionEvent({
+          id: "event-older",
+          poolAddress: "PoolOlder",
+          positionPubKey: "older",
+          positionId: "older",
+          event: "ENTER",
+          valueUsd: null,
+          feesUsd: null,
+          price: null,
+          metadata: JSON.stringify({ prepReceipts: [{ txSignature: "old-prep", feeUsd: 0.01 }] }),
+          createdAt: 1_000,
+        });
+        // Live's recent ENTER rows mostly ran no prep swap (`prepReceipts: []`).
+        for (let i = 0; i < 30; i++) {
+          yield* db.savePositionEvent({
+            id: `event-recent-${i}`,
+            poolAddress: "PoolRecent",
+            positionPubKey: `recent-${i}`,
+            positionId: `recent-${i}`,
+            event: "ENTER",
+            valueUsd: null,
+            feesUsd: null,
+            price: null,
+            metadata: JSON.stringify({ prepReceipts: [] }),
+            createdAt: 10_000 + i,
+          });
+        }
+        const read = db.getMeasuredSolCostSamples;
+        if (read === undefined) throw new Error("reader missing");
+        return yield* read.call(db, 2);
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    );
+    // $0.01 at $200/SOL = 50,000 lamports; the two-row window must still see it.
+    expect(samples.prepTxFeesLamports).toEqual([50_000]);
+  });
+
   it("keeps both sample reads on an index, so the per-cycle read cannot degrade to a full scan plus sort", async () => {
     // `position_events` is an append-only log and these reads run twice per
     // cycle, so an unindexed plan is a cost that only grows. The partial indexes
@@ -134,6 +185,7 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
                FROM position_events e
                LEFT JOIN positions p ON p.position_id = e.position_id
                WHERE e.event = 'ENTER' AND e.metadata IS NOT NULL
+                 AND e.metadata LIKE '%feeUsd%'
                ORDER BY e.created_at DESC
                LIMIT ?`,
           )

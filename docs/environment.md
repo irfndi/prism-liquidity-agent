@@ -118,7 +118,11 @@ Tier 0 operator decisions live in `prism.toml` and Tier 1 formulas derive from t
 | `RPC_MIN_INTERVAL_MS` | `250` | See engine/config-service.ts for semantics; default from code. |
 | `RUG_TOKEN_BLOCK_MS` | `604800000` (7 days) | How long a rug exit blocks re-entry into the drained token. Distinct from `TOKEN_FAILURE_BLOCK_MS` so a rugged token stays blocked far longer than a transient exit failure. Clamped [1h, 30 days]. |
 | `SCAN_CYCLE_BUDGET_MS` | `0` | Per-cycle wall-clock budget for NEW-pool evaluations (held pools always scan first and are never skipped). Once elapsed since cycle start reaches the budget, remaining new pools are skipped this cycle (counted as `budgetSkipped` in the cycle-complete log; not a core-data failure). `0` = disabled/unbounded. |
-| `STOP_LOSS_PCT` | `0.15` | Drawdown that blocks HOLD/REBALANCE. |
+| `MAX_LOSS_PCT` | `0.15` | Operator loss envelope (Tier 0 `risk.max_loss_pct`, T1-11): when set, derives `STOP_LOSS_PCT` (`= envelope`), `TRAILING_STOP_PCT` (`2/3`), `MAX_POSITION_LOSS_PCT` (`7/3`, capped at 1) and `RUG_EXIT_LOSS_PCT` (`10/3`, capped at 1) for any of those keys not explicitly pinned. Unset → the legacy per-knob defaults stand unchanged. |
+| `MAX_POSITION_LOSS_PCT` | `0.35` | Hard per-position loss cap: EXIT when mark loss reaches this fraction of the deposit (`0` disables). Explicit override; otherwise derived from `MAX_LOSS_PCT` (T1-11). |
+| `RUG_EXIT_LOSS_PCT` | `0.5` | Rug classifier: a closed position whose realized loss reaches this fraction of the deposit blocks its non-stable legs. Explicit override; otherwise derived from `MAX_LOSS_PCT` (T1-11). |
+| `STOP_LOSS_PCT` | `0.15` | Drawdown that blocks HOLD/REBALANCE. Explicit override (or legacy `risk.stop_loss_pct`); otherwise derived from `MAX_LOSS_PCT` (T1-11). |
+| `TRAILING_STOP_PCT` | `0.10` | Trailing-stop drawdown from the equity peak. Explicit override; otherwise derived from `MAX_LOSS_PCT` (T1-11). |
 | `TOKEN_FAILURE_BLOCK_MS` | `3600000` | G6 token-level circuit breaker: a genuine live EXIT failure on a pool blocks new ENTERs into ANY pool holding either of that pool's tokens for this window (metadata `token_block:<mint>` stores the block EXPIRY). Metadata read/write errors fail open. |
 | `YIELD_REGRESSION_EXIT_PCT` | `0.5` | Deterministic EXIT when a tracked position's MEASURED (datapi) fee APR falls below its entry-time APR × this fraction — the engine self-heals out of flat majors without waiting for a challenger. Launch positions excluded (own lifecycle). |
 

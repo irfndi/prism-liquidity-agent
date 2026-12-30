@@ -30,7 +30,8 @@ against config-service.
 | `MIN_BIN_UTILIZATION` | `0.30` | Minimum bin utilization. |
 | `MAX_REBALANCE_RANGE_BINS` | `200` | Max rebalance range width. |
 | `WATCHLIST_POOLS` | — | Comma-separated pool addresses. |
-| `STOP_LOSS_PCT` | `0.15` | Stop-loss drawdown. |
+| `MAX_LOSS_PCT` | `0.15` | Loss envelope (`risk.max_loss_pct`); derives the four stop thresholds unless explicitly overridden. |
+| `STOP_LOSS_PCT` | `0.15` | Stop-loss drawdown (derived from `MAX_LOSS_PCT` when unset). |
 | `TRAILING_STOP_PCT` | `0.10` | Trailing stop drawdown. |
 | `OOR_GRACE_PERIOD_CYCLES` | `3` | Cycles before acting on OOR position. |
 | `FEE_CLAIM_INTERVAL_MS` | `86400000` | Min interval between fee claims. |

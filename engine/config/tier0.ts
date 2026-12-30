@@ -68,6 +68,13 @@ export const TIER0_FIELDS: ReadonlyArray<Tier0FieldDef> = [
     kind: "number",
   },
   {
+    tomlKey: "risk.max_loss_pct",
+    section: "risk",
+    name: "max_loss_pct",
+    envKeys: ["MAX_LOSS_PCT"],
+    kind: "number",
+  },
+  {
     tomlKey: "risk.stop_loss_pct",
     section: "risk",
     name: "stop_loss_pct",
@@ -260,6 +267,7 @@ export const TIER0_V2_CODE_DEFAULTS: ReadonlyMap<string, string> = new Map([
   ["MAX_PER_POOL_ALLOCATION_PCT", "0.4"],
   ["MAX_DAILY_DRAWDOWN_PCT", "5"],
   ["STOP_LOSS_PCT", "0.15"],
+  ["MAX_LOSS_PCT", "0.15"],
   ["MIN_POOL_TVL_USD", "50000"],
   ["CAPITAL_POLICY_ENABLED", "false"],
   ["CAPITAL_PER_POSITION_PCT", "0"],
@@ -701,6 +709,12 @@ function parseTier0Document(
 
   const presetValues = expandTier0Preset(presetName);
   const values = new Map<string, string>(presetValues);
+  // T1-11: when the operator picks the loss envelope, the preset's default
+  // `stop_loss_pct` must not pin the soft stop back to 0.15 — the envelope
+  // derives it (unless the file explicitly pins risk.stop_loss_pct).
+  if (explicit.has("MAX_LOSS_PCT") && !explicit.has("STOP_LOSS_PCT")) {
+    values.delete("STOP_LOSS_PCT");
+  }
   for (const [envKey, value] of explicit) values.set(envKey, value);
   const provider = explicitProvider ?? presetProviderFor(presetName);
 
