@@ -142,6 +142,11 @@ export interface AdapterRuntimeContext {
       readonly requiresBatch?: boolean;
       /** Per-attempt timeout override (ms); defaults to RPC_REQUEST_TIMEOUT_MS. */
       readonly timeoutMs?: number;
+      /**
+       * The caller caches the Connection (DLMM client clients keep it for
+       * later reads outside rpcCall), so keep web3.js's in-place 429 retry.
+       */
+      readonly retainedConnection?: boolean;
     },
   ) => Effect.Effect<T, Error>;
   readonly paceAnyRpc: () => Effect.Effect<void>;
@@ -431,15 +436,17 @@ export function createAdapterRuntimeContext(
       endpoint: RpcEndpoint,
       signal: AbortSignal,
       queue: AttemptQueueClock,
+      retainConnection = false,
     ): Connection {
       return new Connection(endpoint.url, {
         commitment: "confirmed",
         // With another leg available the pool's own 429 handler trips the
         // throttled endpoint's cooldown and rotates on the first refusal.
         // web3.js would otherwise re-send to that same leg five times over
-        // ~7.5s before the pool ever sees the 429. A lone leg keeps web3's
-        // short in-place retry because there is nowhere to rotate.
-        disableRetryOnRateLimit: rpcEndpoints.length > 1,
+        // ~7.5s before the pool ever sees the 429. A lone leg, or a connection
+        // the caller retains (its later reads bypass rpcCall rotation), keeps
+        // web3's short in-place retry.
+        disableRetryOnRateLimit: !retainConnection && rpcEndpoints.length > 1,
         fetch: pacedFetch(endpoint, signal, queue),
       });
     }
@@ -718,10 +725,12 @@ export function createAdapterRuntimeContext(
         readonly skipBackoffRetry?: boolean;
         readonly requiresBatch?: boolean;
         readonly timeoutMs?: number;
+        readonly retainedConnection?: boolean;
       },
     ): Effect.Effect<T, Error> {
       const allowRateLimited = opts?.allowRateLimitedEndpoints === true;
       const requiresBatch = opts?.requiresBatch === true;
+      const retainConnection = opts?.retainedConnection === true;
       const attemptTimeoutMs = opts?.timeoutMs ?? RPC_REQUEST_TIMEOUT_MS;
       const run = (endpoint: RpcEndpoint): Effect.Effect<T, Error> =>
         endpoint.breaker.execute(
@@ -735,7 +744,8 @@ export function createAdapterRuntimeContext(
                   Effect.tryPromise({
                     // Ordinary (non-rest, non-default) parameter: Effect passes
                     // the attempt AbortSignal only to thunks that declare it.
-                    try: (signal) => fn(attemptConnection(endpoint, signal, queue)),
+                    try: (signal) =>
+                      fn(attemptConnection(endpoint, signal, queue, retainConnection)),
                     // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
                     catch: (cause) => cause as Error,
                   }),
@@ -1176,7 +1186,7 @@ export function createAdapterRuntimeContext(
                   // Ordinary parameter: Effect passes the attempt AbortSignal
                   // (aborted when the timeout interrupts) to this thunk.
                   try: (signal) =>
-                    attemptConnection(endpoint, signal, queue).sendRawTransaction(
+                    attemptConnection(endpoint, signal, queue, false).sendRawTransaction(
                       serialized,
                       options,
                     ),
@@ -1538,7 +1548,9 @@ export function createAdapterRuntimeContext(
           // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
           catch: (cause) => cause as Error,
         });
-        const client = yield* rpcCall((conn) => createDlmm(conn, pubkey));
+        const client = yield* rpcCall((conn) => createDlmm(conn, pubkey), {
+          retainedConnection: true,
+        });
         rememberDlmmClient(poolAddress, client);
         return client;
       }).pipe(
@@ -1583,7 +1595,7 @@ export function createAdapterRuntimeContext(
       poolAddress: string,
       pubkey: PublicKey,
     ): Effect.Effect<void, never> {
-      return rpcCall((conn) => createDlmm(conn, pubkey)).pipe(
+      return rpcCall((conn) => createDlmm(conn, pubkey), { retainedConnection: true }).pipe(
         Effect.tap((client) => Effect.sync(() => seedDlmmCache(poolAddress, client))),
         Effect.catch((err) =>
           Effect.sync(() => {
@@ -1632,7 +1644,9 @@ export function createAdapterRuntimeContext(
     function prefetchDlmmChunk(chunk: ReadonlyArray<string>): Effect.Effect<void, never> {
       return Effect.gen(function* () {
         const pubkeys = chunk.map((address) => new PublicKey(address));
-        const batch = yield* rpcCall((conn) => createDlmmMultiple(conn, pubkeys)).pipe(
+        const batch = yield* rpcCall((conn) => createDlmmMultiple(conn, pubkeys), {
+          retainedConnection: true,
+        }).pipe(
           Effect.map((clients): PrefetchDlmmBatch => ({ ok: true, clients })),
           Effect.catch((err) => {
             if (isCircuitBreakerOpenError(err)) {

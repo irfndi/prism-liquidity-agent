@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import {
   AdapterService,
   type AdapterApi,
@@ -18,6 +18,7 @@ import { ConfigService } from "../engine/config-service.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { CircuitBreakerOpenError } from "../engine/adapter-retry.js";
+import { takeRpcDegradation } from "../engine/cycle-health.js";
 import { program } from "../engine/program.js";
 import {
   clearGeckoCacheForTest,
@@ -34,6 +35,7 @@ import {
   makeDatapiStats,
   makePool,
   makeTestLayer,
+  mockFetch,
   runProgramCycle,
 } from "./helpers.js";
 
@@ -207,6 +209,63 @@ describe("BR28 DLMM.createMultiple prefetch", () => {
     expect(singleCreates).toEqual([addresses[128]]);
     expect(scales[0]).toBeCloseTo(0.001);
     expect(scales[1]).toBeCloseTo(0.001);
+  });
+
+  it("keeps web3.js's in-place 429 retry on the retained DLMM client connection", async () => {
+    takeRpcDegradation();
+    const pool = Keypair.generate().publicKey.toBase58();
+    let retained: Connection | undefined;
+    const createDlmm: DlmmCreate = async (connection, publicKey) => {
+      retained = connection;
+      return fakeDlmmClient(publicKey);
+    };
+    const createMultiple: DlmmCreateMultiple = async (_connection, pubkeys) =>
+      pubkeys.map((key) => fakeDlmmClient(key));
+    let primaryRequests = 0;
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.includes("primary.example")) {
+        primaryRequests += 1;
+        if (primaryRequests === 1) {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: "1",
+              error: { code: 429, message: "Too many requests" },
+            }),
+            { status: 429, statusText: "Too Many Requests" },
+          );
+        }
+      }
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: "1", result: { context: { slot: 1 }, value: null } }),
+        { status: 200 },
+      );
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          yield* adapter.getPriceScale!(pool);
+        }).pipe(
+          Effect.provide(
+            buildAdapterPrefetchLayer(createDlmm, createMultiple, {
+              solanaRpcUrl: "https://primary.example/rpc",
+              solanaRpcFallbackUrl: "https://fallback.example/rpc",
+              rpcMinIntervalMs: 0,
+            }),
+          ),
+        ),
+      );
+      expect(retained).toBeDefined();
+      const info = await retained!.getAccountInfo(Keypair.generate().publicKey);
+      expect(info).toBeNull();
+      expect(primaryRequests).toBe(2);
+    } finally {
+      restore();
+      takeRpcDegradation();
+      vi.restoreAllMocks();
+    }
   });
 
   it("keeps an 80-pool active scan set warm across cycles with the 128-client bound", async () => {
