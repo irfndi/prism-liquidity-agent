@@ -20,6 +20,7 @@ import {
   type PaperPositionEvent,
 } from "../paper-ledger.js";
 import { DAY_MS, TA_PENDING_READ_TIMEOUT } from "./cycle-support.js";
+import { isStaleRead } from "./pool-frame-helpers.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
@@ -108,7 +109,7 @@ export function createLiveTaProjection(
     );
   }
   function projectionMarkKnown(pos: PositionRecord): boolean {
-    if (frame.isStaleRead(pos)) return false;
+    if (isStaleRead(frame, pos)) return false;
     return pos.valueMarkKnown === true;
   }
   function projectionEntryOverheadKnown(pos: PositionRecord, liveAccounting: boolean): boolean {

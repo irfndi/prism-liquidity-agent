@@ -110,6 +110,7 @@ import {
   type MakerUnwindWiringVerdict,
 } from "./live-maker-unwind-wiring.js";
 import { evaluateTremorExitKernel } from "./blood-exit-pipeline.js";
+import { isStaleRead, poolHasStaleRead } from "./pool-frame-helpers.js";
 import { createLiveTaProjection } from "./live-ta-projection.js";
 import { failOpenPromise } from "../promise-seam.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
@@ -246,7 +247,7 @@ export function createExitEvaluationHelpers(
       outOfRange: pos.outOfRangeSince !== null,
       ageMs: Math.max(Date.now() - pos.timestamp, 0),
       trailingBreachCount: rt.trailingStopBreachCount.get(pos.positionId) ?? 0,
-      staleRead: frame.isStaleRead(pos),
+      staleRead: isStaleRead(frame, pos),
       poolStateFresh: frame.poolStateFresh,
       valueMarkKnown: pos.valueMarkKnown === true,
       ...overrides,
@@ -279,7 +280,7 @@ export function createExitEvaluationHelpers(
   function computeIlDominance(pos: PositionRecord): IlDominanceSignal | null {
     if (
       // Mark-projection gate (HODL − currentValue): never vote on a blind mark.
-      !frame.isStaleRead(pos) &&
+      !isStaleRead(frame, pos) &&
       pos.valueMarkKnown === true &&
       rt.config.ilProtectionEnabled === true &&
       pos.outOfRangeSince !== null &&
@@ -521,7 +522,7 @@ export function createExitEvaluationHelpers(
       // mark-dependent rule so the remaining mark-independent rules
       // (timebox, volume-decay, fee-IL) still run.
       peakValueUsd:
-        frame.isStaleRead(pos) || pos.valueMarkKnown !== true
+        isStaleRead(frame, pos) || pos.valueMarkKnown !== true
           ? null
           : (pos.highestValueUsd ?? pos.depositedUsd),
       // Fee-purity + observation freshness: a modeled ratio
@@ -661,7 +662,7 @@ export function createExitEvaluationHelpers(
     if (launchLifecycle !== null) return Effect.succeed(null);
     // Scale-in is an add: blocked while the position's mark OR any sibling
     // position on the pool is blind (sizing sums all pool positions).
-    if (frame.poolHasStaleRead()) return Effect.succeed(null);
+    if (poolHasStaleRead(frame)) return Effect.succeed(null);
     if (!(
       isLaunchRunnerPosition(pos) &&
       (rt.config.launchRunnerScaleInEnabled !== false ||
@@ -851,7 +852,7 @@ export function createExitEvaluationHelpers(
     if (tracker === undefined || !tracker.has(pos.positionId)) return null;
     // Price-dependent verdicts need a fresh pool read; the stale-read hard
     // limit above stays the mark-independent backstop during an outage.
-    if (!frame.poolStateFresh || frame.isStaleRead(pos)) return null;
+    if (!frame.poolStateFresh || isStaleRead(frame, pos)) return null;
     return { tracker, facts: makerUnwindFactsForPosition(rt, frame, pos, Date.now()) };
   }
   function makerUnwindStopDecision(
@@ -1079,7 +1080,7 @@ export function createExitEvaluationHelpers(
         if (rt.config.taGateEnabled === false) return null;
         // Profit-lock prices the mark: never lock (or claim) profit on a blind
         // mark or an unknown-provenance mark (cached/snapshot paper inputs).
-        if (frame.isStaleRead(position) || position.valueMarkKnown !== true) return null;
+        if (isStaleRead(frame, position) || position.valueMarkKnown !== true) return null;
         const netPnlUsd =
           position.currentValueUsd +
           position.cumulativeFeesClaimedUsd +
@@ -1102,7 +1103,7 @@ export function createExitEvaluationHelpers(
         return Effect.gen(function* () {
           // TA-exhaustion projects realized P&L from the mark: a stale
           // (blind fallback) mark must never trigger it (2026-12-14).
-          if (frame.isStaleRead(position)) return null;
+          if (isStaleRead(frame, position)) return null;
           const policy = yield* taPolicy(position);
           if (policy === null) return null;
           const ageMs = Math.max(Date.now() - position.timestamp, 0);
@@ -1170,7 +1171,7 @@ export function createExitEvaluationHelpers(
         return Effect.gen(function* () {
           // Both legs price the mark (loss cap + dust cleanup): a stale
           // blind mark neither breaches the cap nor reads as dust.
-          if (frame.isStaleRead(pos)) return null;
+          if (isStaleRead(frame, pos)) return null;
           // A cached pool + fallback mark cannot prove a loss-cap breach or
           // dust; only a fresh on-chain value mark stays authoritative.
           if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return null;
@@ -1497,7 +1498,7 @@ export function createExitEvaluationHelpers(
     return { activationPct, dropPct };
   }
   function trailingTpEligible(pos: PositionRecord): boolean {
-    return pos.positionMode !== "launch" && pos.valueMarkKnown === true && !frame.isStaleRead(pos);
+    return pos.positionMode !== "launch" && pos.valueMarkKnown === true && !isStaleRead(frame, pos);
   }
   function checkTrailingTpExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, never> {
     const band = trailingTpBand();
@@ -1805,7 +1806,7 @@ export function createExitEvaluationHelpers(
     }
     // The loss cap reads the mark: a stale read or a cached pool with an
     // unverified mark cannot prove a breach.
-    if (frame.isStaleRead(pos)) return Effect.succeed(null);
+    if (isStaleRead(frame, pos)) return Effect.succeed(null);
     if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return Effect.succeed(null);
     return frame.maybePositionLossCapExit(pos);
   }

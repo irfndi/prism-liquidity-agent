@@ -5,7 +5,7 @@
 import type { BloodEntryKernelDecisions } from "./blood-entry-decisions.js";
 import type { BidaskFlipFacts } from "../bidask-flip.js";
 import type { OorSide } from "../entry-range-guard.js";
-import type { BonusStageTimeframe, BonusStageVerdict } from "../bonus-stage.js";
+import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { DynamicFeeRegimeVerdict } from "./dynamic-fee-regime.js";
 import type {
   BonusStageSupportContext,
@@ -18,11 +18,7 @@ import type {
 } from "./live-program-model.js";
 import type { SiblingGuardVerdict } from "./sibling-guard.js";
 import type { PositionRecord } from "../db-service.js";
-import type {
-  GeckoOhlcvBar,
-  GeckoOhlcvSignals,
-  OhlcvRequestOptions,
-} from "../gecko-ohlcv-service.js";
+import type { GeckoOhlcvSignals, OhlcvRequestOptions } from "../gecko-ohlcv-service.js";
 import type { DecisionExecPool } from "../paper-ledger.js";
 import type { ChaseUpPlan } from "../runner-chase-relist.js";
 import type { MeteoraPoolStats, RiskResult } from "../services.js";
@@ -84,6 +80,98 @@ export function createPoolAdvisoryFrame(
   };
 }
 
+/** Quality block of a live entry-gate result (gate-phase warning rows). */
+interface LiveEntryGateQuality {
+  metrics: PoolMetrics;
+  warnings: {
+    category: string;
+    createdAt: number;
+  }[];
+  hasRecentWarning: boolean;
+  entryEligible: boolean;
+}
+
+/** Degraded exit-only entry-gate context (cached or snapshot pool state). */
+interface DegradedEntryGateResult {
+  halt: null;
+  safetyRejected: boolean;
+  metrics: PoolMetrics;
+  quality: {
+    metrics: PoolMetrics;
+    warnings: string[];
+    hasRecentWarning: boolean;
+    entryEligible: boolean;
+  };
+  pool: PoolState;
+  poolStateFresh: boolean;
+  binArray: BinArray;
+  datapiStats: null;
+  datapiStatsObservedAtMs: null;
+  datapiStatsPreservedDiscoveryFallback: boolean;
+  poolFeeAprPct: number;
+  runnerAprOutlier: boolean;
+  isMarketRunner: (_addr: string) => false;
+  isMarketRunnerCandidate: (_addr: string) => false;
+  w15Signals: {
+    depeg: null;
+    liquidityDrain: null;
+  };
+  mintAuthorityRunnerExempt: boolean;
+  known24hPriceChangePct: null;
+  previousSnapshot: undefined;
+  rawPoolTvlUsd: number;
+}
+
+/** Normal live entry-gate result (freshly fetched pool + measured stats). */
+interface LiveEntryGateResult {
+  halt: null;
+  safetyRejected: boolean;
+  metrics: PoolMetrics;
+  quality: LiveEntryGateQuality;
+  pool: PoolState;
+  binArray: BinArray;
+  datapiStats: MeteoraPoolStats | null;
+  datapiStatsObservedAtMs: number | null;
+  datapiStatsPreservedDiscoveryFallback: boolean;
+  poolFeeAprPct: number;
+  runnerAprOutlier: boolean;
+  isMarketRunner: (addr: string) => boolean;
+  isMarketRunnerCandidate: (addr: string) => boolean;
+  w15Signals: import("../depeg-liquidity-detector.js").DepegLiquiditySignals;
+  mintAuthorityRunnerExempt: boolean;
+  known24hPriceChangePct: number | null;
+  previousSnapshot: SnapshotAnchor | undefined;
+  rawPoolTvlUsd: number;
+}
+
+/** Entry-gate verdict that halts this pool's evaluation. */
+interface HaltEntryGateResult {
+  halt: AgentDecision[];
+  safetyRejected: boolean;
+  metrics?: never;
+  quality?: never;
+  pool?: never;
+  binArray?: never;
+  datapiStats?: never;
+  datapiStatsObservedAtMs?: never;
+  datapiStatsPreservedDiscoveryFallback?: never;
+  poolFeeAprPct?: never;
+  runnerAprOutlier?: never;
+  isMarketRunner?: never;
+  isMarketRunnerCandidate?: never;
+  w15Signals?: never;
+  mintAuthorityRunnerExempt?: never;
+  known24hPriceChangePct?: never;
+  previousSnapshot?: never;
+  rawPoolTvlUsd?: never;
+}
+
+/** Entry-gate context carried on the frame after the halt branch is handled. */
+type LiveEntryGateContext = DegradedEntryGateResult | LiveEntryGateResult;
+
+/** Full entry-gate run result, including the halt variant. */
+type LiveEntryGateRunResult = LiveEntryGateContext | HaltEntryGateResult;
+
 export interface LivePoolFrame {
   /** Batched Blood kernel decisions for this pool-cycle (undefined when flags are off). */
   bloodEntryKernels?: BloodEntryKernelDecisions | undefined;
@@ -93,64 +181,7 @@ export interface LivePoolFrame {
   cycleId: string;
   solBidResearch: boolean;
   gateDegraded: boolean;
-  entryGates:
-    | {
-        halt: null;
-        safetyRejected: boolean;
-        metrics: PoolMetrics;
-        quality: {
-          metrics: PoolMetrics;
-          warnings: string[];
-          hasRecentWarning: boolean;
-          entryEligible: boolean;
-        };
-        pool: PoolState;
-        poolStateFresh: boolean;
-        binArray: BinArray;
-        datapiStats: null;
-        datapiStatsObservedAtMs: null;
-        datapiStatsPreservedDiscoveryFallback: boolean;
-        poolFeeAprPct: number;
-        runnerAprOutlier: boolean;
-        isMarketRunner: (_addr: string) => false;
-        isMarketRunnerCandidate: (_addr: string) => false;
-        w15Signals: {
-          depeg: null;
-          liquidityDrain: null;
-        };
-        mintAuthorityRunnerExempt: boolean;
-        known24hPriceChangePct: null;
-        previousSnapshot: undefined;
-        rawPoolTvlUsd: number;
-      }
-    | {
-        halt: null;
-        safetyRejected: boolean;
-        metrics: PoolMetrics;
-        quality: {
-          metrics: PoolMetrics;
-          warnings: {
-            category: string;
-            createdAt: number;
-          }[];
-          hasRecentWarning: boolean;
-          entryEligible: boolean;
-        };
-        pool: PoolState;
-        binArray: BinArray;
-        datapiStats: MeteoraPoolStats | null;
-        datapiStatsObservedAtMs: number | null;
-        datapiStatsPreservedDiscoveryFallback: boolean;
-        poolFeeAprPct: number;
-        runnerAprOutlier: boolean;
-        isMarketRunner: (addr: string) => boolean;
-        isMarketRunnerCandidate: (addr: string) => boolean;
-        w15Signals: import("../depeg-liquidity-detector.js").DepegLiquiditySignals;
-        mintAuthorityRunnerExempt: boolean;
-        known24hPriceChangePct: number | null;
-        previousSnapshot: SnapshotAnchor | undefined;
-        rawPoolTvlUsd: number;
-      };
+  entryGates: LiveEntryGateContext;
   metrics: PoolMetrics;
   /** Edge-quantized pool facts built once per pool-cycle (#889 Slice 1). */
   quantizedPool: QuantizedPoolFacts;
@@ -220,120 +251,10 @@ export interface LivePoolFrame {
     markInputsFresh: boolean,
   ) => Effect.Effect<void, never>;
   maintainHeldPositionsAfterGateFailure: (gateError: Error) => Effect.Effect<void, never>;
-  buildDegradedEntryGates: (gateError: Error) => Effect.Effect<
-    {
-      halt: null;
-      safetyRejected: boolean;
-      metrics: PoolMetrics;
-      quality: {
-        metrics: PoolMetrics;
-        warnings: string[];
-        hasRecentWarning: boolean;
-        entryEligible: boolean;
-      };
-      pool: PoolState;
-      poolStateFresh: boolean;
-      binArray: BinArray;
-      datapiStats: null;
-      datapiStatsObservedAtMs: null;
-      datapiStatsPreservedDiscoveryFallback: boolean;
-      poolFeeAprPct: number;
-      runnerAprOutlier: boolean;
-      isMarketRunner: (_addr: string) => false;
-      isMarketRunnerCandidate: (_addr: string) => false;
-      w15Signals: {
-        depeg: null;
-        liquidityDrain: null;
-      };
-      mintAuthorityRunnerExempt: boolean;
-      known24hPriceChangePct: null;
-      previousSnapshot: undefined;
-      rawPoolTvlUsd: number;
-    } | null,
-    never,
-    never
-  >;
-  runEntryGatesWithPositionMaintenance: () => Effect.Effect<
-    | {
-        halt: null;
-        safetyRejected: boolean;
-        metrics: PoolMetrics;
-        quality: {
-          metrics: PoolMetrics;
-          warnings: string[];
-          hasRecentWarning: boolean;
-          entryEligible: boolean;
-        };
-        pool: PoolState;
-        poolStateFresh: boolean;
-        binArray: BinArray;
-        datapiStats: null;
-        datapiStatsObservedAtMs: null;
-        datapiStatsPreservedDiscoveryFallback: boolean;
-        poolFeeAprPct: number;
-        runnerAprOutlier: boolean;
-        isMarketRunner: (_addr: string) => false;
-        isMarketRunnerCandidate: (_addr: string) => false;
-        w15Signals: {
-          depeg: null;
-          liquidityDrain: null;
-        };
-        mintAuthorityRunnerExempt: boolean;
-        known24hPriceChangePct: null;
-        previousSnapshot: undefined;
-        rawPoolTvlUsd: number;
-      }
-    | {
-        halt: AgentDecision[];
-        safetyRejected: boolean;
-        metrics?: never;
-        quality?: never;
-        pool?: never;
-        binArray?: never;
-        datapiStats?: never;
-        datapiStatsObservedAtMs?: never;
-        datapiStatsPreservedDiscoveryFallback?: never;
-        poolFeeAprPct?: never;
-        runnerAprOutlier?: never;
-        isMarketRunner?: never;
-        isMarketRunnerCandidate?: never;
-        w15Signals?: never;
-        mintAuthorityRunnerExempt?: never;
-        known24hPriceChangePct?: never;
-        previousSnapshot?: never;
-        rawPoolTvlUsd?: never;
-      }
-    | {
-        halt: null;
-        safetyRejected: boolean;
-        metrics: PoolMetrics;
-        quality: {
-          metrics: PoolMetrics;
-          warnings: {
-            category: string;
-            createdAt: number;
-          }[];
-          hasRecentWarning: boolean;
-          entryEligible: boolean;
-        };
-        pool: PoolState;
-        binArray: BinArray;
-        datapiStats: MeteoraPoolStats | null;
-        datapiStatsObservedAtMs: number | null;
-        datapiStatsPreservedDiscoveryFallback: boolean;
-        poolFeeAprPct: number;
-        runnerAprOutlier: boolean;
-        isMarketRunner: (addr: string) => boolean;
-        isMarketRunnerCandidate: (addr: string) => boolean;
-        w15Signals: import("../depeg-liquidity-detector.js").DepegLiquiditySignals;
-        mintAuthorityRunnerExempt: boolean;
-        known24hPriceChangePct: number | null;
-        previousSnapshot: SnapshotAnchor | undefined;
-        rawPoolTvlUsd: number;
-      },
-    Error,
-    never
-  >;
+  buildDegradedEntryGates: (
+    gateError: Error,
+  ) => Effect.Effect<DegradedEntryGateResult | null, never, never>;
+  runEntryGatesWithPositionMaintenance: () => Effect.Effect<LiveEntryGateRunResult, Error, never>;
   pruneLaunchPeakFees: () => void;
   pruneFeeDecayPeaks: () => void;
   logToxicGapShadow: () => Effect.Effect<void, never>;
@@ -408,8 +329,6 @@ export interface LivePoolFrame {
   stalePositionIds: Set<string>;
   staleForcedExitIds: Set<string>;
   staleSinceMsByPosition: Map<string, number>;
-  isStaleRead: (pos: PositionRecord) => boolean;
-  poolHasStaleRead: () => boolean;
   isManagedPoolForEnter: () => boolean;
   netDriftBins: number;
   volatilityStddev: number;
@@ -427,18 +346,6 @@ export interface LivePoolFrame {
   ) => Promise<GeckoOhlcvSignals | null>;
   loadTaSignal: (force?: boolean) => Effect.Effect<TaSignal | null, never>;
   bonusStageSupportCache: BonusStageSupportContext | null;
-  barsOfSignal: (signal: GeckoOhlcvSignals | null) => ReadonlyArray<GeckoOhlcvBar>;
-  ascendingBars: (bars: ReadonlyArray<GeckoOhlcvBar>) => GeckoOhlcvBar[];
-  timeframeFromBars: (label: string, bars: ReadonlyArray<GeckoOhlcvBar>) => BonusStageTimeframe;
-  buildBonusStageTimeframes: (
-    hourlyBars: ReadonlyArray<GeckoOhlcvBar>,
-    twoHourBars: ReadonlyArray<GeckoOhlcvBar>,
-    fifteenMinBars: ReadonlyArray<GeckoOhlcvBar>,
-  ) => BonusStageTimeframe[];
-  resolveIntradayTimeframes: (
-    hourlySignal: GeckoOhlcvSignals | null,
-    fifteenMinSignal: GeckoOhlcvSignals | null,
-  ) => BonusStageTimeframe[];
   loadIntradaySignals: () => Effect.Effect<
     readonly [GeckoOhlcvSignals | null, GeckoOhlcvSignals | null],
     never
@@ -456,8 +363,6 @@ export interface LivePoolFrame {
     pos: PositionRecord,
     currentPrice?: number,
   ) => Effect.Effect<LifecycleExit | null, never>;
-  parsePositiveMetaNumber: (metaRaw: string | null) => number | null;
-  bonusStageLevelKey: (metaKey: string) => string;
   clearBonusStageMetadata: (metaKey: string) => Effect.Effect<void, never>;
   clearBonusStageIfStored: (metaKey: string) => Effect.Effect<void, never>;
   updateBonusStageMetadata: (
@@ -480,12 +385,6 @@ export interface LivePoolFrame {
   hotLane: readonly AgentDecision[] | null;
   rawDecisions: AgentDecision[];
   poolExitFired: boolean;
-  resolveExitFeeDensity: (exitPool: PoolState, targetPoolAddress: string) => number | null;
-  existingOorExitCount: (
-    cooldown: {
-      readonly consecutiveOorExits?: number | null;
-    } | null,
-  ) => number;
   maybeArmTpRearm: (
     exitDecision: AgentDecision,
     targetPoolAddress: string,
@@ -517,13 +416,6 @@ export interface LivePoolFrame {
     positionHalfWidth: number,
   ) => Effect.Effect<RunnerNetBleed, never>;
   volatilitySignalVerified: (pos: PositionRecord) => boolean;
-  volatilityExitEligible: (
-    isRunnerPosition: boolean,
-    highVol: boolean,
-    driftPct: number,
-    timeSinceRebal: number,
-    oorGraceExpired: boolean,
-  ) => boolean;
   volatilityExitDecision: (
     pos: PositionRecord,
     isRunnerPosition: boolean,
@@ -548,7 +440,6 @@ export interface LivePoolFrame {
     positionCenter: number,
   ) => Effect.Effect<AgentDecision | null, never>;
   decidePhase2Hold: (pos: PositionRecord, decision: AgentDecision | null) => AgentDecision | null;
-  paperNeverInRangeSinceEntry: (pos: PositionRecord) => boolean;
   paperInRangeObservedFromSnapshots: (pos: PositionRecord) => Effect.Effect<boolean, never>;
   paperSolBidFilled: (pos: PositionRecord) => Effect.Effect<boolean, never>;
   proveLiveUnfilledForChase: (
@@ -562,23 +453,14 @@ export interface LivePoolFrame {
     },
     never
   >;
-  chaseRunnerEligible: (pos: PositionRecord) => boolean;
   researchChaseBlockedByFill: (pos: PositionRecord) => Effect.Effect<boolean, never>;
   maybeChaseUpRunner: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, never>;
-  runnerRelistEligible: (pos: PositionRecord) => boolean;
   maybeRelistRunner: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, never>;
   maybeRedistributePosition: (
     pos: PositionRecord,
     isRunnerPosition: boolean,
     timeSinceRebal: number,
   ) => Effect.Effect<AgentDecision | null, never>;
-  phase2RebalanceDue: (args: {
-    readonly isRunnerPosition: boolean;
-    readonly driftPct: number;
-    readonly oorGraceExpired: boolean;
-    readonly intervalSatisfied: boolean;
-    readonly floorSatisfied: boolean;
-  }) => boolean;
   maybeRunnerReposition: (
     pos: PositionRecord,
     isRunnerPosition: boolean,
@@ -587,7 +469,6 @@ export interface LivePoolFrame {
     pos: PositionRecord,
     isRunnerPosition: boolean,
   ) => Effect.Effect<AgentDecision | null, never>;
-  bidaskFlipHalfWidth: () => number;
   buildBidaskFlipFacts: (
     pos: PositionRecord,
     bonusStage: BonusStageVerdict | null,
@@ -605,11 +486,6 @@ export interface LivePoolFrame {
     isRunnerPosition: boolean,
     bonusStage: BonusStageVerdict | null,
   ) => Effect.Effect<AgentDecision | null, never>;
-  bonusStageForPosition: (positionId: string) => BonusStageVerdict | null;
-  bonusStageHoldDecision: (
-    pos: PositionRecord,
-    bonusStage: BonusStageVerdict | null,
-  ) => AgentDecision | null;
   maybePhase2GenericRebalance: (
     pos: PositionRecord,
     isRunnerPosition: boolean,
@@ -777,58 +653,7 @@ export interface LivePoolFrame {
     },
     Error
   >;
-  runPoolEntryGates: () => Effect.Effect<
-    | {
-        halt: AgentDecision[];
-        safetyRejected: boolean;
-        metrics?: never;
-        quality?: never;
-        pool?: never;
-        binArray?: never;
-        datapiStats?: never;
-        datapiStatsObservedAtMs?: never;
-        datapiStatsPreservedDiscoveryFallback?: never;
-        poolFeeAprPct?: never;
-        runnerAprOutlier?: never;
-        isMarketRunner?: never;
-        isMarketRunnerCandidate?: never;
-        w15Signals?: never;
-        mintAuthorityRunnerExempt?: never;
-        known24hPriceChangePct?: never;
-        previousSnapshot?: never;
-        rawPoolTvlUsd?: never;
-      }
-    | {
-        halt: null;
-        safetyRejected: boolean;
-        metrics: PoolMetrics;
-        quality: {
-          metrics: PoolMetrics;
-          warnings: {
-            category: string;
-            createdAt: number;
-          }[];
-          hasRecentWarning: boolean;
-          entryEligible: boolean;
-        };
-        pool: PoolState;
-        binArray: BinArray;
-        datapiStats: MeteoraPoolStats | null;
-        datapiStatsObservedAtMs: number | null;
-        datapiStatsPreservedDiscoveryFallback: boolean;
-        poolFeeAprPct: number;
-        runnerAprOutlier: boolean;
-        isMarketRunner: (addr: string) => boolean;
-        isMarketRunnerCandidate: (addr: string) => boolean;
-        w15Signals: import("../depeg-liquidity-detector.js").DepegLiquiditySignals;
-        mintAuthorityRunnerExempt: boolean;
-        known24hPriceChangePct: number | null;
-        previousSnapshot: SnapshotAnchor | undefined;
-        rawPoolTvlUsd: number;
-      },
-    Error,
-    never
-  >;
+  runPoolEntryGates: () => Effect.Effect<LiveEntryGateRunResult, Error, never>;
   evaluateLaunchLifecycleForPosition: (
     pos: PositionRecord,
   ) => Effect.Effect<LifecycleExit | null, never>;

@@ -91,6 +91,7 @@ import * as Effect from "effect/Effect";
 import type { ChurnEntry } from "../churn-guard.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { poolHasStaleRead } from "./pool-frame-helpers.js";
 import { effectiveMaxOpenPositions, entryFloorUsd, maxEntrySizeUsdFor } from "./runtime-capital.js";
 
 /**
@@ -293,7 +294,7 @@ export function createEntryGateHelpers(
     // Stale-read add block: never stack new capital on a pool whose held
     // position's mark is blind (capacity-style skip — re-qualifies on
     // recovery; exits stay free).
-    if (frame.poolHasStaleRead()) return false;
+    if (poolHasStaleRead(frame)) return false;
     if (!frame.isManagedPoolForEnter()) {
       logger.info("Skipping ENTER for unmanaged pool", { pool: frame.poolAddress });
       return false;

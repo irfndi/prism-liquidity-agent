@@ -20,7 +20,6 @@ import {
   DEFAULT_FIFTEEN_MIN_OHLCV_AGGREGATE,
   DEFAULT_FIFTEEN_MIN_OHLCV_LIMIT,
   DEFAULT_HOURLY_OHLCV_LIMIT,
-  aggregateGeckoOhlcvBars,
   getGeckoPoolOhlcv,
   normalizeGeckoOhlcvToPoolPrice,
 } from "../gecko-ohlcv-service.js";
@@ -36,7 +35,7 @@ import {
 } from "../support-range.js";
 import { TA_EXHAUSTION_MIN_POINTS } from "../ta-exhaustion.js";
 import { TA_SIGNAL_MIN_POINTS, assessTaSignal } from "../ta-signals.js";
-import { AgentDecision, PoolCooldown, PoolState } from "../types.js";
+import { AgentDecision, PoolCooldown } from "../types.js";
 import {
   booleanOrNull,
   logger,
@@ -45,16 +44,19 @@ import {
   poolCooldownWriteFailures,
   stringOrNull,
 } from "./cycle-support.js";
-import { classifyExitCooldownTrigger, resolveFeeDensityPpmPerDay } from "./program-policy.js";
+import { classifyExitCooldownTrigger } from "./program-policy.js";
 import { computeCooldownArmKernel } from "./blood-exit-pipeline.js";
 import { armCooldownFailClosed } from "./cooldown-arm-fail-closed.js";
+import {
+  bonusStageLevelKey,
+  existingOorExitCount,
+  parsePositiveMetaNumber,
+  resolveExitFeeDensity,
+  resolveIntradayTimeframes,
+} from "./pool-frame-helpers.js";
 import * as Effect from "effect/Effect";
-import type { BonusStageTimeframe, BonusStageVerdict } from "../bonus-stage.js";
-import type {
-  GeckoOhlcvBar,
-  GeckoOhlcvSignals,
-  OhlcvRequestOptions,
-} from "../gecko-ohlcv-service.js";
+import type { BonusStageVerdict } from "../bonus-stage.js";
+import type { GeckoOhlcvSignals, OhlcvRequestOptions } from "../gecko-ohlcv-service.js";
 import type { SupportRangePlan } from "../support-range.js";
 import type { TaSignal } from "../ta-signals.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
@@ -68,32 +70,21 @@ import { readSnapshotSeries } from "./snapshot-history.js";
 
 type PoolSignalsHelpers = Pick<
   LivePoolFrame,
-  | "isStaleRead"
-  | "poolHasStaleRead"
   | "isManagedPoolForEnter"
   | "resolveExitCooldown"
   | "loadPoolPriceOhlcv"
   | "loadTaSignal"
-  | "barsOfSignal"
-  | "ascendingBars"
-  | "timeframeFromBars"
-  | "buildBonusStageTimeframes"
-  | "resolveIntradayTimeframes"
   | "loadIntradaySignals"
   | "assembleBonusStageSupport"
   | "loadBonusStageSupport"
   | "loadSupportRangeTaContext"
   | "resolveSupportRangePlanForPool"
   | "resolveSupportRangeLifecycleExitForPosition"
-  | "parsePositiveMetaNumber"
-  | "bonusStageLevelKey"
   | "clearBonusStageMetadata"
   | "clearBonusStageIfStored"
   | "updateBonusStageMetadata"
   | "computeBonusStageVerdictForPosition"
   | "resolveBonusStageForPosition"
-  | "resolveExitFeeDensity"
-  | "existingOorExitCount"
   | "maybeArmTpRearm"
 >;
 
@@ -101,9 +92,6 @@ export function createPoolSignalsHelpers(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
 ): PoolSignalsHelpers {
-  const isStaleRead = (pos: PositionRecord): boolean => frame.stalePositionIds.has(pos.positionId);
-  const poolHasStaleRead = (): boolean =>
-    frame.poolPositions.some((p) => frame.stalePositionIds.has(p.positionId));
   const isManagedPoolForEnter = (): boolean =>
     frame.poolPositions.length > 0 ||
     rt.approvedPoolAddresses.includes(frame.poolAddress) ||
@@ -170,49 +158,6 @@ export function createPoolSignalsHelpers(
       });
     });
   }
-  function barsOfSignal(signal: GeckoOhlcvSignals | null): ReadonlyArray<GeckoOhlcvBar> {
-    return signal === null ? [] : signal.bars;
-  }
-  function ascendingBars(bars: ReadonlyArray<GeckoOhlcvBar>): GeckoOhlcvBar[] {
-    return [...bars].sort((a, b) => a.timestampSec - b.timestampSec);
-  }
-  function timeframeFromBars(
-    label: string,
-    bars: ReadonlyArray<GeckoOhlcvBar>,
-  ): BonusStageTimeframe {
-    return {
-      label,
-      closes: bars.map((b) => b.close),
-      highs: bars.map((b) => b.high),
-      lows: bars.map((b) => b.low),
-    };
-  }
-  function buildBonusStageTimeframes(
-    hourlyBars: ReadonlyArray<GeckoOhlcvBar>,
-    twoHourBars: ReadonlyArray<GeckoOhlcvBar>,
-    fifteenMinBars: ReadonlyArray<GeckoOhlcvBar>,
-  ): BonusStageTimeframe[] {
-    const timeframes: BonusStageTimeframe[] = [];
-    if (hourlyBars.length >= 11)
-      timeframes.push(frame.timeframeFromBars("supertrend-1h", hourlyBars));
-    if (twoHourBars.length >= 11)
-      timeframes.push(frame.timeframeFromBars("supertrend-2h", twoHourBars));
-    if (fifteenMinBars.length >= 11) {
-      timeframes.push(frame.timeframeFromBars("supertrend-15m", fifteenMinBars));
-    }
-    return timeframes;
-  }
-  function resolveIntradayTimeframes(
-    hourlySignal: GeckoOhlcvSignals | null,
-    fifteenMinSignal: GeckoOhlcvSignals | null,
-  ): BonusStageTimeframe[] {
-    const hourlyBars = frame.ascendingBars(frame.barsOfSignal(hourlySignal));
-    // Derive 2h bars locally from the hourly series: GeckoTerminal's
-    // hourly aggregate endpoint only accepts 1/4/12 (aggregate=2 is 400).
-    const twoHourBars = aggregateGeckoOhlcvBars(hourlyBars, 7_200);
-    const fifteenMinBars = frame.ascendingBars(frame.barsOfSignal(fifteenMinSignal));
-    return frame.buildBonusStageTimeframes(hourlyBars, twoHourBars, fifteenMinBars);
-  }
   function loadIntradaySignals(): Effect.Effect<
     readonly [GeckoOhlcvSignals | null, GeckoOhlcvSignals | null],
     never
@@ -243,7 +188,7 @@ export function createPoolSignalsHelpers(
     hourlySignal: GeckoOhlcvSignals | null,
     fifteenMinSignal: GeckoOhlcvSignals | null,
   ): BonusStageSupportContext {
-    const timeframes = frame.resolveIntradayTimeframes(hourlySignal, fifteenMinSignal);
+    const timeframes = resolveIntradayTimeframes(hourlySignal, fifteenMinSignal);
     const support = evaluateBonusStageSupport({
       timeframes,
       dailySupportPrice: numberOrNull(daily?.supportPrice),
@@ -268,7 +213,7 @@ export function createPoolSignalsHelpers(
       if (frame.supportRangeTaCache !== null) return frame.supportRangeTaCache;
       const dailySignal = yield* frame.loadTaSignal(true);
       const [hourly, fifteenMin] = yield* frame.loadIntradaySignals();
-      const timeframes = frame.resolveIntradayTimeframes(hourly, fifteenMin);
+      const timeframes = resolveIntradayTimeframes(hourly, fifteenMin);
       frame.supportRangeTaCache = { dailySignal, timeframes };
       return frame.supportRangeTaCache;
     });
@@ -326,19 +271,11 @@ export function createPoolSignalsHelpers(
       return verdict.exit && verdict.reasoning !== null ? { reasoning: verdict.reasoning } : null;
     });
   }
-  function parsePositiveMetaNumber(metaRaw: string | null): number | null {
-    if (metaRaw === null || metaRaw === "") return null;
-    const parsed = Number(metaRaw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-  }
-  function bonusStageLevelKey(metaKey: string): string {
-    return `${metaKey}:level`;
-  }
   function clearBonusStageMetadata(metaKey: string): Effect.Effect<void, never> {
     return rt.db
       .setMetadataBatch([
         { key: metaKey, value: "" },
-        { key: frame.bonusStageLevelKey(metaKey), value: "" },
+        { key: bonusStageLevelKey(metaKey), value: "" },
       ])
       .pipe(Effect.catch(() => Effect.void));
   }
@@ -360,7 +297,7 @@ export function createPoolSignalsHelpers(
         .setMetadataBatch([
           { key: metaKey, value: String(nowMs) },
           {
-            key: frame.bonusStageLevelKey(metaKey),
+            key: bonusStageLevelKey(metaKey),
             value: supportLevel === null ? "" : String(supportLevel),
           },
         ])
@@ -417,10 +354,10 @@ export function createPoolSignalsHelpers(
         .getMetadata(metaKey)
         .pipe(Effect.catch(() => Effect.succeed(null)));
       const levelRaw = yield* rt.db
-        .getMetadata(frame.bonusStageLevelKey(metaKey))
+        .getMetadata(bonusStageLevelKey(metaKey))
         .pipe(Effect.catch(() => Effect.succeed(null)));
-      const stageStartedAtMs = frame.parsePositiveMetaNumber(metaRaw);
-      const stageSupportLevel = frame.parsePositiveMetaNumber(levelRaw);
+      const stageStartedAtMs = parsePositiveMetaNumber(metaRaw);
+      const stageSupportLevel = parsePositiveMetaNumber(levelRaw);
       const { support } = yield* frame.loadBonusStageSupport();
       const nowMs = Date.now();
       const verdict = frame.computeBonusStageVerdictForPosition(
@@ -439,15 +376,6 @@ export function createPoolSignalsHelpers(
       );
       return verdict;
     });
-  }
-  function resolveExitFeeDensity(exitPool: PoolState, targetPoolAddress: string): number | null {
-    if (targetPoolAddress !== frame.poolAddress) return null;
-    return resolveFeeDensityPpmPerDay(exitPool.statsSource, exitPool.tvlUsd, exitPool.fees24hUsd);
-  }
-  function existingOorExitCount(
-    cooldown: { readonly consecutiveOorExits?: number | null } | null,
-  ): number {
-    return cooldown?.consecutiveOorExits ?? 0;
   }
   // Read the existing row for an exit-cooldown arm merge. No arm intended
   // (willArm=false) skips the read; a failed read latches the fail-closed
@@ -610,11 +538,11 @@ export function createPoolSignalsHelpers(
       const existingRead = yield* readExistingCooldownForArm(targetPoolAddress, willArm);
       if (existingRead.tag !== "read") return null;
       const existingCooldown = existingRead.cooldown;
-      const existingOorCount = frame.existingOorExitCount(existingCooldown);
+      const existingOorCount = existingOorExitCount(existingCooldown);
 
       const feeDensityPpmPerDay =
         inputs.cooldownTrigger === "low-yield"
-          ? frame.resolveExitFeeDensity(frame.pool, targetPoolAddress)
+          ? resolveExitFeeDensity(frame, frame.pool, targetPoolAddress)
           : null;
       const armInput = {
         trigger: inputs.cooldownTrigger,
@@ -651,32 +579,21 @@ export function createPoolSignalsHelpers(
       ? rt.advisoryHost.runShadowLog(rt, frame)
       : Effect.succeed(frame.advisory.idleConsult);
   return {
-    isStaleRead,
-    poolHasStaleRead,
     isManagedPoolForEnter,
     resolveExitCooldown,
     loadPoolPriceOhlcv,
     loadTaSignal,
-    barsOfSignal,
-    ascendingBars,
-    timeframeFromBars,
-    buildBonusStageTimeframes,
-    resolveIntradayTimeframes,
     loadIntradaySignals,
     assembleBonusStageSupport,
     loadBonusStageSupport,
     loadSupportRangeTaContext,
     resolveSupportRangePlanForPool,
     resolveSupportRangeLifecycleExitForPosition,
-    parsePositiveMetaNumber,
-    bonusStageLevelKey,
     clearBonusStageMetadata,
     clearBonusStageIfStored,
     updateBonusStageMetadata,
     computeBonusStageVerdictForPosition,
     resolveBonusStageForPosition,
-    resolveExitFeeDensity,
-    existingOorExitCount,
     maybeArmTpRearm,
   };
 }
