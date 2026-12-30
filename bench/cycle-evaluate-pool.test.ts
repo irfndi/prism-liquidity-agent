@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { evaluateReplayPool } from "../ops/backtest/replay/evaluate-pool.js";
 import { expectedEnterProfitUsd } from "../engine/fee-capture.js";
-import { evaluateRiskReplay as evaluateRisk } from "../ops/backtest/replay/risk.js";
+import { evaluateRiskReplay as evaluateRisk } from "../scripts/blood/oracle-replay-risk.js";
 import type { PoolMetrics, Position } from "../engine/types.js";
 import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 

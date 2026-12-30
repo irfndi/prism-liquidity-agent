@@ -13,30 +13,29 @@ import {
   stopLossGateTarget,
   type ProposalWalletReserveDecisions,
   type RiskConfig,
-} from "../../../engine/risk-service.js";
+} from "../../engine/risk-service.js";
 
 export type { RiskConfig };
 import type {
   RiskCapitalExitOverrides,
   RiskOpsGuardOverrides,
   RiskWalletReserveOverrides,
-} from "../../../engine/contracts/strategy-and-risk.js";
-import type { RiskContext, RiskResult } from "../../../engine/services.js";
-import type { AppConfig } from "../../../engine/config-service.js";
-import type {
-  AgentDecision,
-  AgentProposal,
-  ProposalValidationResult,
-} from "../../../engine/types.js";
-import { replayStopLossBreached } from "./capital-exit.js";
-import { replayHaltBlocksEnter, replayPoolCountBlocksEnter } from "./ops-market-guards.js";
+} from "../../engine/contracts/strategy-and-risk.js";
+import type { RiskContext, RiskResult } from "../../engine/services.js";
+import type { AppConfig } from "../../engine/config-service.js";
+import type { AgentDecision, AgentProposal, ProposalValidationResult } from "../../engine/types.js";
+import { replayStopLossBreached } from "./oracle-replay-capital-exit.js";
+import {
+  replayHaltBlocksEnter,
+  replayPoolCountBlocksEnter,
+} from "./oracle-replay-ops-market-guards.js";
 import {
   replayAllocationCapUsd,
   replayAllocationHeadroomUsd,
   replayEvaluatePerPoolAllocation,
   replayPortfolioDrawdownExceeded,
   replayWithinAllocationCap,
-} from "./wallet-reserve.js";
+} from "./oracle-replay-wallet-reserve.js";
 
 interface ReplayRiskOverrides {
   readonly walletReserve: RiskWalletReserveOverrides;

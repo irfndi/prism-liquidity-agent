@@ -15,7 +15,7 @@ import {
 import {
   replayEstimateEntrySolLamports as estimateEntrySolLamports,
   replayUsdToLamports as usdToLamports,
-} from "../ops/backtest/replay/wallet-reserve.js";
+} from "../scripts/blood/oracle-replay-wallet-reserve.js";
 
 describe("effectiveSolPriceUsd", () => {
   it("uses dynamic cycle prices only, else 0 (fail closed) — never a static config price", async () => {

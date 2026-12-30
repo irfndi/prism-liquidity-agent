@@ -5,8 +5,8 @@ import { processSettlementJobs } from "../engine/autonomous-runtime.js";
 import {
   evaluateRiskReplay as evaluateRisk,
   type RiskConfig,
-} from "../ops/backtest/replay/risk.js";
-import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../ops/backtest/replay/wallet-reserve.js";
+} from "../scripts/blood/oracle-replay-risk.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../scripts/blood/oracle-replay-wallet-reserve.js";
 import { liveCloseCostsUsd } from "../engine/fee-capture.js";
 import { parseMeteoraPoolStats } from "../engine/meteora-datapi-service.js";
 import {

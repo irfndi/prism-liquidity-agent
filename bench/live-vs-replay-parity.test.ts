@@ -14,7 +14,7 @@
  * The divergence list is frozen below and asserted exactly, so a new silent
  * divergence fails the suite instead of slipping through.
  */
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import { program } from "../engine/program.js";
@@ -23,6 +23,8 @@ import {
   type ReplayEvaluationInput,
 } from "../ops/backtest/replay/evaluate-pool.js";
 import { evaluateReplayEnterCandidate } from "../ops/backtest/replay/decide-pool.js";
+import { bloodReplayKernels } from "../ops/backtest/replay/replay-kernels.js";
+import { ReplayKernelSession } from "../ops/backtest/replay/kernel-batch.js";
 import { decidePoolBlood } from "./fixtures/replay-blood.js";
 import {
   buildQuantizedAccountFacts,
@@ -668,7 +670,9 @@ describe("unified decidePool parity (Slice 1)", () => {
         risk: replayRisk,
       }),
     });
-    const liveCandidate = evaluateReplayEnterCandidate(liveContext);
+    const liveCandidate = await new ReplayKernelSession().run((resolver) =>
+      evaluateReplayEnterCandidate(liveContext, bloodReplayKernels(resolver)),
+    );
     expect(liveCandidate.passed).toBe(false);
     expect(liveCandidate.tag).toBe("[candidate-gate]");
     expect(liveCandidate.reasoning).toBe(replayResult.reasoning);

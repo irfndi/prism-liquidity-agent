@@ -14,7 +14,7 @@ import {
   DLMMStrategy,
   volumeAuthFeeRateBandFacts,
 } from "../engine/strategy-service.js";
-import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBand } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { AuditLive } from "../engine/audit-service.js";
 import { DbLive } from "../engine/db-service.js";
 import { ScreenerLive } from "../engine/screener-service.js";

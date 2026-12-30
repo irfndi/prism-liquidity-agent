@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateRiskReplay as evaluateRisk,
   type RiskConfig,
-} from "../ops/backtest/replay/risk.js";
+} from "../scripts/blood/oracle-replay-risk.js";
 import type { AgentDecision } from "../engine/types.js";
 import type { Position } from "../engine/types.js";
 import type { RiskContext } from "../engine/services.js";

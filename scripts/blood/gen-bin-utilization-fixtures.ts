@@ -9,7 +9,7 @@
 //
 // Regenerate with: bun run scripts/blood/gen-bin-utilization-fixtures.ts
 
-import { replayVolumeAuthFeeBandForPool } from "../../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "./oracle-replay-ops-market-guards.js";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

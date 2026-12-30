@@ -29,23 +29,20 @@ import {
 } from "../ops/backtest/replay/decide-pool.js";
 import { trailingStopFires } from "../engine/cycle/decide-pool.js";
 
-async function withGuards<T>(run: (guards: ReplayDecideGuards) => T): Promise<T> {
+async function withKernels<T>(run: (kernels: ReplayKernels) => T): Promise<T> {
   const session = new ReplayKernelSession();
-  return session.run((resolver) => run(bloodReplayDecideGuards(resolver)));
+  return session.run((resolver) => run(bloodReplayKernels(resolver)));
 }
 
 async function evaluateTrailingStopBlood(context: QuantizedPoolContext) {
-  return withGuards((guards) => evaluateTrailingStopExit(context, guards));
+  return withKernels((kernels) => evaluateTrailingStopExit(context, kernels));
 }
 
 async function evaluateFeeIlBlood(context: QuantizedPoolContext) {
-  return withGuards((guards) => evaluateFeeIlExit(context, guards));
+  return withKernels((kernels) => evaluateFeeIlExit(context, kernels));
 }
 import { nextTrailingBreachCountFrozen as nextTrailingBreachCount } from "../scripts/blood/oracle-decide-guards.js";
-import {
-  bloodReplayDecideGuards,
-  type ReplayDecideGuards,
-} from "../ops/backtest/replay/decide-guards-blood.js";
+import { bloodReplayKernels, type ReplayKernels } from "../ops/backtest/replay/replay-kernels.js";
 import { ReplayKernelSession } from "../ops/backtest/replay/kernel-batch.js";
 import { decidePoolBlood } from "./fixtures/replay-blood.js";
 import { matchStrategyLane } from "../engine/cycle/strategy-lane.js";
@@ -404,7 +401,7 @@ describe("QuantizedPoolContext quantization contract", () => {
     expect(pool.known.volumeAuth).toBe(false);
     expect(pool.known.drift).toBe(false);
     const context = baseContext({ pool });
-    const verdict = evaluateEnterCandidateVerdict(context);
+    const verdict = await withKernels((kernels) => evaluateEnterCandidateVerdict(context, kernels));
     expect(verdict.passed).toBe(false);
     expect(verdict.tag).toBe("[candidate-gate]");
     const legs = verdict.failures.map((failure) => failure.leg);
@@ -526,7 +523,7 @@ describe("quantized candidate gate parity", () => {
         fc.boolean(),
         binUtil,
         tvl,
-        (
+        async (
           feesMeasured,
           ratio,
           minRatio,
@@ -573,7 +570,9 @@ describe("quantized candidate gate parity", () => {
             minPoolTvlUsd: 25_000,
           });
           const context = baseContext({ pool, policy });
-          const verdict = evaluateEnterCandidateVerdict(context);
+          const verdict = await withKernels((kernels) =>
+            evaluateEnterCandidateVerdict(context, kernels),
+          );
           const legacy = evaluateCandidateGates(
             feesMeasured,
             ratio,
@@ -619,14 +618,18 @@ describe("quantized candidate gate parity", () => {
       feeIlHardFloor: 1.2,
     });
     const context = baseContext({ pool, policy });
-    expect(feeIlEnterFloorRejected(context)).toBe(true);
+    expect(await withKernels((kernels) => feeIlEnterFloorRejected(context, kernels))).toBe(true);
     // Modeled fees never vote (fail-open on the floor; candidate fails closed).
     const modeled = metricsFixture(
       { fees24hUsd: 100 },
       { feeIlRatio: 0.5, provenance: "geckoterminal" },
     );
     const modeledPool = poolFactsFor(modeled);
-    expect(feeIlEnterFloorRejected(baseContext({ pool: modeledPool, policy }))).toBe(false);
+    expect(
+      await withKernels((kernels) =>
+        feeIlEnterFloorRejected(baseContext({ pool: modeledPool, policy }), kernels),
+      ),
+    ).toBe(false);
   });
 });
 

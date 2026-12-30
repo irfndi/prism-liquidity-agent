@@ -5,7 +5,7 @@ import {
   trailingRealizedPnlSumUsd,
   type ClosedRealizedPnlEntry,
 } from "../engine/pnl-halt.js";
-import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 
 function rollingRealizedPnlHalted(
   realizedValues: ReadonlyArray<number | null | undefined>,
@@ -31,7 +31,7 @@ function rollingRealizedPnlHaltedSolFromCloses(
 import {
   evaluateRiskReplay as evaluateRisk,
   type RiskConfig,
-} from "../ops/backtest/replay/risk.js";
+} from "../scripts/blood/oracle-replay-risk.js";
 import type { AgentDecision, Position } from "../engine/types.js";
 import type { RiskContext } from "../engine/services.js";
 

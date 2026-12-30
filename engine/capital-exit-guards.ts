@@ -3,7 +3,7 @@
 // (F3). The Blood `capital` kernel is the primary computation
 // (`capitalExitRequest` in `engine/blood-entry-kernels.ts`); the decision
 // predicates moved to the frozen synchronous replay oracle
-// (`ops/backtest/replay/capital-exit.ts`).
+// (`scripts/blood/oracle-replay-capital-exit.ts`).
 //
 // Each reading is quantized once at the guard boundary into integer USD in
 // 1e-12-USD units and the threshold into integer basis points for the kernel.

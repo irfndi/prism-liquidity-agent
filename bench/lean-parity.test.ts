@@ -49,7 +49,7 @@ import {
   frozenTaExhaustionPnlGateSatisfied as taExhaustionPnlGateSatisfied,
 } from "../scripts/blood/oracle-ta-profit-floor.js";
 import { frozenEvaluateFallingKnifeHysteresis as evaluateFallingKnifeHysteresis } from "../scripts/blood/oracle-falling-knife.js";
-import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../ops/backtest/replay/normal-bidask.js";
+import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../scripts/blood/oracle-replay-normal-bidask.js";
 import { fractionToBps } from "../engine/downtrend-entry-guard.js";
 import {
   downtrendGuardVerdictBps,
@@ -108,7 +108,7 @@ import {
   frozenResolveFundedBinBoundsClamped,
 } from "../scripts/blood/oracle-entry-band.js";
 import { trailingRealizedPnlSumUsd } from "../engine/pnl-halt.js";
-import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayRollingRealizedPnlHaltedFromCloses as rollingRealizedPnlHaltedFromCloses } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import {
   DEFAULT_NET_BLEED_MIN_AGE_MS,
   computeTrailingDrawdown,
@@ -203,9 +203,9 @@ import {
 import {
   evaluateRiskReplay as evaluateRisk,
   type RiskConfig,
-} from "../ops/backtest/replay/risk.js";
-import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
-import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../ops/backtest/replay/wallet-reserve.js";
+} from "../scripts/blood/oracle-replay-risk.js";
+import { replayVolumeAuthFeeBand } from "../scripts/blood/oracle-replay-ops-market-guards.js";
+import { replayEvaluatePerPoolAllocation as evaluatePerPoolAllocation } from "../scripts/blood/oracle-replay-wallet-reserve.js";
 import type { RiskContext, RiskResult } from "../engine/services.js";
 import {
   ENTRY_SIZE_FLOOR_USD,
@@ -285,7 +285,7 @@ import {
   blizzBoostIncludedKernel,
   isBlizzDisqualifiedKernel,
 } from "../engine/blood-copy-signal-kernels.js";
-import { replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayEvaluateRwaMarketHoursGate as evaluateRwaMarketHoursGate } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { drawdownPct, solDailyDrawdownBreached } from "../engine/sol-equity.js";
 import { computePoolScore, type PoolScoreInput } from "../engine/pool-score.js";
 import {

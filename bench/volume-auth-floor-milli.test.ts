@@ -4,7 +4,7 @@
  * float decisions at every boundary, and unmeasured provenance stays
  * fail-closed on the ENTER path.
  */
-import { replayVolumeAuthFeeBandForPool } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBandForPool } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 import { describe, expect, it } from "vitest";
 import {
   DLMMStrategy,
@@ -14,7 +14,7 @@ import {
 } from "../engine/strategy-service.js";
 import { hasMeasuredVolume } from "../engine/types.js";
 import { volumeAuthFloorMilli, volumeAuthMilliOf } from "../engine/volume-auth-floor.js";
-import { replayVolumeAuthFeeBand } from "../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBand } from "../scripts/blood/oracle-replay-ops-market-guards.js";
 
 // Frozen oracle predicates (the production comparison is the Blood kernel).
 const volumeAuthMeetsFloor = (authMilli: number, floorMilli: number): boolean =>

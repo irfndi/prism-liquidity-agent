@@ -7,7 +7,7 @@
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "../../engine/entry-range-guard.js";
-import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../../ops/backtest/replay/normal-bidask.js";
+import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "./oracle-replay-normal-bidask.js";
 import { dipOffsetBinsForPct } from "../../engine/strategy-service.js";
 
 const nonNegInt = z.number().int().nonnegative();

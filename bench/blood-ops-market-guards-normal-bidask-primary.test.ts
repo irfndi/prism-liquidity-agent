@@ -10,7 +10,7 @@ import {
   volumeAuthFeeBandForPoolKernel,
 } from "../engine/blood-ops-market-guards-kernels.js";
 import { resolveNormalBelowSpotBidAskPlanKernel } from "../engine/blood-normal-bidask-kernels.js";
-import { replayResolveNormalBelowSpotBidAskPlan } from "../ops/backtest/replay/normal-bidask.js";
+import { replayResolveNormalBelowSpotBidAskPlan } from "../scripts/blood/oracle-replay-normal-bidask.js";
 
 const FLAGS_OFF_ENV = {
   ...process.env,

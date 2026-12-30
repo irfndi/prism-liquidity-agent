@@ -110,7 +110,7 @@ import { stopLossFixedLegs, trailingDrawdownFixedLegs } from "../../engine/capit
 import {
   replayStopLossBreached as stopLossBreached,
   replayTrailingDrawdownBreached as trailingDrawdownBreached,
-} from "../../ops/backtest/replay/capital-exit.js";
+} from "./oracle-replay-capital-exit.js";
 import {
   feeIlExactCandidateFeeLegPasses,
   feeIlExactEnterBlocked,

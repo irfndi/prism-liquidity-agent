@@ -9,7 +9,7 @@ import {
   evaluateAgentProposalReplay as evaluateAgentProposal,
   evaluateRiskReplay as evaluateRisk,
   type RiskConfig,
-} from "../ops/backtest/replay/risk.js";
+} from "../scripts/blood/oracle-replay-risk.js";
 import type { RiskContext } from "../engine/services.js";
 import type {
   AgentDecision,

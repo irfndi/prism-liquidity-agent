@@ -27,9 +27,6 @@ function baseModel(): FeeIlModelFacts {
 export function feeIlModelForRatio(ratio: number): FeeIlModelFacts {
   const base = baseModel();
   if (!Number.isFinite(ratio) || ratio <= 0) return { ...base, feesNano: 0n };
-  if (ratio >= 20) {
-    return { ...base, feesNano: 20n * base.tvlNano * base.tvlNano };
-  }
   const threshold = BigInt(Math.round(ratio * 1e9));
   const daily = feeIlExactDailyIlFemto({ ...base, feesNano: 0n });
   if (daily === 0n || base.tvlNano === 0n) return base;

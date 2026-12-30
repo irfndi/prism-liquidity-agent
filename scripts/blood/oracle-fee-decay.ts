@@ -1,7 +1,7 @@
 // Frozen oracle for the `fee-decay` Blood kernel family (normal-lane 1h fee
 // decay: per-position peak tracking in cents + EXIT predicate in cents/bps).
 // Retired from production as the live decision in this same slice when the
-// family became Blood primary; `ops/backtest/replay/fee-decay.ts` keeps the exact
+// family became Blood primary; `scripts/blood/oracle-replay-fee-decay.ts` keeps the exact
 // synchronous replay copy. This copy backs fixture generation, parity and the
 // test-only serve shim.
 

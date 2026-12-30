@@ -5,10 +5,7 @@
 // keep that gate file under the repository file-size cap.
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
-import {
-  evaluateRiskReplay as evaluateRisk,
-  type RiskConfig,
-} from "../../ops/backtest/replay/risk.js";
+import { evaluateRiskReplay as evaluateRisk, type RiskConfig } from "./oracle-replay-risk.js";
 import type { RiskContext } from "../../engine/services.js";
 import type {
   ActionType,
@@ -25,9 +22,9 @@ import {
   replaySettlementRetryState,
   replayVolumeAuthFeeRateCeilingBps as volumeAuthFeeRateCeilingBps,
   replayVolumeAuthFeeRateOutlier as volumeAuthFeeRateOutlier,
-} from "../../ops/backtest/replay/ops-market-guards.js";
+} from "./oracle-replay-ops-market-guards.js";
 import { DLMMStrategy, volumeAuthFeeRateBandFacts } from "../../engine/strategy-service.js";
-import { replayVolumeAuthFeeBand } from "../../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBand } from "./oracle-replay-ops-market-guards.js";
 import { isTransientSettlementError } from "../../engine/autonomous/settlement-retry.js";
 import { outcomeName } from "./ops-market-guard-projection.js";
 

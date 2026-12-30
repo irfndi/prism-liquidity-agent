@@ -20,7 +20,7 @@ import {
   buildQuantizedPositionFacts,
 } from "../../../engine/cycle/quantized-pool-context.js";
 import { decidePool, decidePoolResultToReplayFields } from "./decide-pool.js";
-import { bloodReplayDecideGuards } from "./decide-guards-blood.js";
+import { bloodReplayKernels } from "./replay-kernels.js";
 import { ReplayKernelSession } from "./kernel-batch.js";
 
 export { trailingStopFires } from "../../../engine/cycle/decide-pool.js";
@@ -387,9 +387,7 @@ export async function evaluateReplayPool(
   session: ReplayKernelSession = new ReplayKernelSession(),
 ): Promise<ReplayEvaluation> {
   const context = buildReplayContext(input);
-  const result = await session.run((resolver) =>
-    decidePool(context, bloodReplayDecideGuards(resolver)),
-  );
+  const result = await session.run((resolver) => decidePool(context, bloodReplayKernels(resolver)));
   const fields = decidePoolResultToReplayFields(result);
   const decision: AgentDecision = {
     action: result.action,

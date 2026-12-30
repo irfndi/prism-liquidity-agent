@@ -25,10 +25,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { replayIsPositionLossCapBreached as isPositionLossCapBreached } from "../../engine/position-loss-cap-replay.js";
 import { oracleIsDustExit as isDustExit } from "./oracle-exit-ta-guards.js";
-import {
-  evaluateRiskReplay as evaluateRisk,
-  type RiskConfig,
-} from "../../ops/backtest/replay/risk.js";
+import { evaluateRiskReplay as evaluateRisk, type RiskConfig } from "./oracle-replay-risk.js";
 import type { RiskContext } from "../../engine/services.js";
 import type { ActionType, AgentDecision } from "../../engine/types.js";
 import {

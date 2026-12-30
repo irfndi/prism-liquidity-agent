@@ -10,13 +10,10 @@
  * fixture tables and the `ops-market-guards` parity entry pin it against
  * Blood.
  */
-import { isUsEquityMarketOpen } from "../../../engine/market-hours.js";
-import {
-  trailingRealizedPnlSumUsd,
-  type ClosedRealizedPnlEntry,
-} from "../../../engine/pnl-halt.js";
-import { volumeAuthFeeRateBandFacts } from "../../../engine/strategy-service.js";
-import type { PoolState } from "../../../engine/types.js";
+import { isUsEquityMarketOpen } from "../../engine/market-hours.js";
+import { trailingRealizedPnlSumUsd, type ClosedRealizedPnlEntry } from "../../engine/pnl-halt.js";
+import { volumeAuthFeeRateBandFacts } from "../../engine/strategy-service.js";
+import type { PoolState } from "../../engine/types.js";
 
 interface ReplayHaltOptions {
   readonly sinceClosedAtMs?: number | null | undefined;

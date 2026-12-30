@@ -18,10 +18,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  evaluateRiskReplay as evaluateRisk,
-  type RiskConfig,
-} from "../../ops/backtest/replay/risk.js";
+import { evaluateRiskReplay as evaluateRisk, type RiskConfig } from "./oracle-replay-risk.js";
 import type { RiskContext } from "../../engine/services.js";
 import type {
   ActionType,
@@ -38,9 +35,9 @@ import {
   replaySettlementRetryState,
   replayVolumeAuthFeeRateCeilingBps as volumeAuthFeeRateCeilingBps,
   replayVolumeAuthFeeRateOutlier as volumeAuthFeeRateOutlier,
-} from "../../ops/backtest/replay/ops-market-guards.js";
+} from "./oracle-replay-ops-market-guards.js";
 import { DLMMStrategy, volumeAuthFeeRateBandFacts } from "../../engine/strategy-service.js";
-import { replayVolumeAuthFeeBand } from "../../ops/backtest/replay/ops-market-guards.js";
+import { replayVolumeAuthFeeBand } from "./oracle-replay-ops-market-guards.js";
 import { isTransientSettlementError } from "../../engine/autonomous/settlement-retry.js";
 import { outcomeCode, outcomeName, type ProbeOutcomeName } from "./ops-market-guard-projection.js";
 

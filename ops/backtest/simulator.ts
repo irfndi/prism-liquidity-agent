@@ -18,13 +18,12 @@ import {
 } from "../../engine/execution-reality.js";
 import { exitReasonTag } from "../../engine/exit-reason.js";
 import { measureFeeDecayFees1h } from "../../engine/fee-decay-exit.js";
-import { replayUpdateFeeDecayPeak } from "./replay/fee-decay.js";
-import { replayVolumeAuthFeeBandForPool } from "./replay/ops-market-guards.js";
+
 import { stableDailyFeesUsd } from "../../engine/fee-capture.js";
 import { evaluateHotWindowEnter, hotWindowDayKey } from "../../engine/hot-window.js";
 import { createLogger } from "../../engine/logger.js";
 import { clmmPositionLegsUsd, clmmPositionValue } from "../../engine/pnl.js";
-import { replayStatsSourceComparable } from "./replay/provenance.js";
+import { bloodReplayKernels } from "./replay/replay-kernels.js";
 import { snapshotPriceDrift } from "../../engine/scan-set.js";
 import { DLMMStrategy } from "../../engine/strategy-service.js";
 import { hasMeasuredVolume } from "../../engine/types.js";
@@ -75,7 +74,8 @@ import type { BacktestConfig, BacktestResultWithPassiveBenchmarks, HistoryTick }
 const log = createLogger("Backtest");
 
 /** #575 replay fee-decay observation: normal-lane held positions only, measured datapi 1h fees. */
-function observeReplayFeeDecay(
+async function observeReplayFeeDecay(
+  kernelSession: ReplayKernelSession,
   tick: HistoryTick,
   hasHeldPosition: boolean,
   isHot: boolean,
@@ -87,8 +87,11 @@ function observeReplayFeeDecay(
     tick.pool.feeYieldWindows?.["1h"] ?? null,
     tick.pool.tvlUsd,
   );
+  const peakAfterObservation = await kernelSession.run((resolver) =>
+    bloodReplayKernels(resolver).updateFeeDecayPeak(peakFees1hUsd, currentFees1hUsd),
+  );
   return {
-    peakFees1hUsd: replayUpdateFeeDecayPeak(peakFees1hUsd, currentFees1hUsd),
+    peakFees1hUsd: peakAfterObservation,
     currentFees1hUsd,
   };
 }
@@ -862,14 +865,19 @@ export async function runBacktestFromTicks(
       { currentPrice: anchorTick!.pool.currentPrice, timestamp: anchorTick!.pool.timestamp },
     ];
     const previousTick = i > 0 ? ticks[i - 1]! : undefined;
-    const previousStatsComparable = replayStatsSourceComparable(
-      { source: tick.pool.statsSource, provider: tick.pool.statsProvider },
-      {
-        source: tickStatsSource(previousTick),
-        provider: previousTickStatsProvider(previousTick),
-      },
-    );
-    const feeRateBand = replayVolumeAuthFeeBandForPool(tick.pool);
+    const { previousStatsComparable, feeRateBand } = await kernelSession.run((resolver) => {
+      const kernels = bloodReplayKernels(resolver);
+      return {
+        previousStatsComparable: kernels.statsSourceComparable(
+          { source: tick.pool.statsSource, provider: tick.pool.statsProvider },
+          {
+            source: tickStatsSource(previousTick),
+            provider: previousTickStatsProvider(previousTick),
+          },
+        ),
+        feeRateBand: kernels.volumeAuthFeeBandForPool(tick.pool),
+      };
+    });
     const metrics = strategy.computeMetrics(
       tick.pool,
       tick.binArray,
@@ -901,7 +909,8 @@ export async function runBacktestFromTicks(
     const replayPosition = withAccruedFees(preAccrualPosition);
     // #575 fee-decay observation: normal-lane held positions only, measured
     // datapi 1h fees; the peak is updated before deciding this tick.
-    const feeDecayObservation = observeReplayFeeDecay(
+    const feeDecayObservation = await observeReplayFeeDecay(
+      kernelSession,
       tick,
       hasPosition,
       isHotHeld(),
