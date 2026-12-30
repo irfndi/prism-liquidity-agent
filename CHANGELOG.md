@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.31.2
+
+### Patch Changes
+
+- d338eb4: Wire the `quote_impact` Blood kernel into the production swap quote impact-cap path (`engine/adapter/live/swaps-and-quotes.ts` via `engine/quote-impact-cap.ts`), deleting the mirrored TypeScript cap arithmetic and refusal comparator; both impact gates fail closed when the kernel is unavailable.
+- f66ae09: Port the new risk/watchdog/settlement pure-integer predicates (payoff-ratio guard, severe and fresh-observation loss-cap confirmation, watchdog mark-cache bypass, and the bounded quote-impact cap clamp) into the Blood `small-predicates` family with Lean twins, law pins and fixture parity tests; the payoff and watchdog predicates dispatch through Blood primary with documented fail-safe policies. Settlement quote-impact wiring awaits the bounded EXIT ceiling request field from PR #1244.
+- 4fdbb5d: fix(exit-settlement): add bounded `EXIT_SETTLEMENT_MAX_IMPACT_BPS` unwind ceiling (100–500 bps, default 100 = off) for post-close settlement sales after the standard 100 bps full + dyadic chunk quotes all fail with `price_impact_exceeded`, while keeping the 100 bps hard cap strict for entries/rebalances/normal swaps; treat `price_impact_exceeded` as transient for settlement retries within job expiry.
+- 32c15a7: Fix orphan settlement revival persistence: revive signature-less terminal settlement jobs with an atomic terminal-only guarded UPDATE (`reviveTerminalSettlementJob`) that also resets `finalized_at`, `realized_pnl_usd`, and the claim lease, honor the actual boolean write result in `persistSweptSettlementJobs` with explicit create/revive plans (no hidden attempts inference), deduplicate revived jobs by id in the cycle's in-memory settlement list, and re-finalize settlement groups that mix an already-finalized sibling with a newly confirmed revived job so recovered sales update position realized PnL. Terminal rows that are signed, already credited, or concurrently left terminal are never overwritten.
+- e89a289: Allow the exact wallet-derived Pump.fun/PumpSwap `user_volume_accumulator` PDA in inner SystemProgram `createAccount` verification (owner must equal the pump program, lamports bounded) and credit verified wallet-paid rent outlays in `verifySimulatedSwapDeltas`, so Pump.fun AMM exits no longer fail swap simulation.
+- 5349402: Credit only verified wallet-owned ATA creation rent (`System::CreateAccount` into a wallet SPL/Token-2022 ATA, bounded by the inner createAccount cap) toward Token->SOL simulation `minimumOutAmountAtomic` in `verifySimulatedSwapDeltas`. The v1 adapter and Jupiter V2 verifiers now verify inner instructions before the balance delta and pass the proven rent outlay, so legitimate multi-hop Token->SOL swaps that initialize one or two recoverable intermediate ATAs no longer false-fail while hostile siphon or under-delivery still fails closed.
+- ae39e0d: Bypass the 60 s position mark and token-price caches in the risk watchdog when a held position is near its loss cap, out of range, or confirming a loss-cap breach.
+
 ## 0.31.1
 
 ### Patch Changes
