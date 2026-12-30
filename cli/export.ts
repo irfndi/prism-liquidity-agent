@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -25,6 +24,7 @@ import {
   type TaxExportReport,
   type TaxMode,
 } from "../engine/tax-export.js";
+import { loadTaxExportLedger } from "../engine/tax-export-ledger.js";
 
 interface ExportCliOptions {
   readonly tax?: boolean;
@@ -132,12 +132,7 @@ function validateExportFlags(options: ExportCliOptions): void {
 }
 
 function loadReport(dbPath: string, engineOptions: TaxExportOptions): TaxExportReport {
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    return buildTaxExport(db, engineOptions);
-  } finally {
-    db.close();
-  }
+  return buildTaxExport(loadTaxExportLedger(dbPath), engineOptions);
 }
 
 function emitArtifact(options: ExportCliOptions, artifact: TaxExportArtifact): void {

@@ -23,10 +23,19 @@ import {
   quantizeUsdToNano,
   type ScoringKernelDeps,
 } from "./blood-scoring-kernels.js";
+import {
+  readPromotionReadinessLedgerKernel,
+  type PromotionReadinessLedgerKernelDeps,
+} from "./blood-promotion-readiness-ledger-kernel.js";
 import { createLogger } from "./logger.js";
 import { existsSync } from "node:fs";
 import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
-import { auditRows, readClosedPositions, type AuditStatus } from "./pnl-audit.js";
+import {
+  auditRows,
+  readClosedPositions,
+  readClosedPositionsPrimary,
+  type AuditStatus,
+} from "./pnl-audit.js";
 import { isValidVersion } from "./semver-utils.js";
 
 const MS_PER_DAY = 86_400_000;
@@ -601,7 +610,30 @@ function toPromotionPosition(
   };
 }
 
-function collectPositionsAndAudit(db: Database): PromotionPositionsAndAudit {
+function collectPositionsAndAudit(
+  db: Database,
+  dbPath: string,
+  metaById: Map<string, PositionMetaRow>,
+  deps: PromotionReadinessLedgerKernelDeps,
+): PromotionPositionsAndAudit {
+  const closedRows = readClosedPositionsPrimary(db, dbPath, deps);
+  const audit = auditRows(closedRows);
+  const findingsById = new Map(audit.findings.map((finding) => [finding.positionId, finding]));
+  const positions = closedRows.map((row) =>
+    toPromotionPosition(row, metaById.get(row.positionId), findingsById.get(row.positionId)),
+  );
+  return {
+    positions,
+    auditCounts: {
+      ok: audit.counts.ok,
+      drift: audit.counts.drift,
+      unpriced: audit.counts.unpriced,
+      rentUnaccounted: audit.counts["rent-unaccounted"],
+    },
+  };
+}
+
+function collectPositionsAndAuditFallback(db: Database): PromotionPositionsAndAudit {
   const metaById = readPositionMeta(db);
   const closedRows = readClosedPositions(db);
   const audit = auditRows(closedRows);
@@ -620,7 +652,44 @@ function collectPositionsAndAudit(db: Database): PromotionPositionsAndAudit {
   };
 }
 
-function readPromotionInput(db: Database, binaryVersion: string): PromotionReadinessInput {
+function readPromotionInput(
+  db: Database,
+  dbPath: string,
+  binaryVersion: string,
+  deps: PromotionReadinessLedgerKernelDeps,
+): PromotionReadinessInput {
+  const kernel = readPromotionReadinessLedgerKernel(dbPath, deps);
+  if (kernel !== null) {
+    const present = new Set(kernel.tables);
+    const missingTables = REQUIRED_READINESS_TABLES.filter((table) => !present.has(table));
+    const schema: PromotionSchemaFacts = {
+      schemaVersion: kernel.schemaVersion,
+      userVersion: kernel.userVersion,
+      integrityOk: probeIntegrity(db),
+      requiredTablesPresent: missingTables.length === 0,
+      missingTables,
+    };
+    if (!schema.requiredTablesPresent) {
+      return {
+        ...unreadableInput(`missing tables: ${schema.missingTables.join(", ")}`, binaryVersion),
+        schema,
+      };
+    }
+    const metaById = new Map<string, PositionMetaRow>();
+    for (const row of kernel.positionMeta) {
+      if (row.position_id !== null) metaById.set(String(row.position_id), row);
+    }
+    const collected = collectPositionsAndAudit(db, dbPath, metaById, deps);
+    return {
+      sourceReadable: true,
+      sourceReason: null,
+      binaryVersion,
+      maxSupportedSchemaVersion: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+      schema,
+      positions: collected.positions,
+      auditCounts: collected.auditCounts,
+    };
+  }
   db.exec("PRAGMA busy_timeout = 5000;");
   const schema = probeSchemaFacts(db);
   if (!schema.requiredTablesPresent) {
@@ -629,7 +698,7 @@ function readPromotionInput(db: Database, binaryVersion: string): PromotionReadi
       schema,
     };
   }
-  const collected = collectPositionsAndAudit(db);
+  const collected = collectPositionsAndAuditFallback(db);
   return {
     sourceReadable: true,
     sourceReason: null,
@@ -644,6 +713,7 @@ function readPromotionInput(db: Database, binaryVersion: string): PromotionReadi
 export function loadPromotionReadinessInput(
   dbPath: string,
   binaryVersion: string,
+  deps: PromotionReadinessLedgerKernelDeps = {},
 ): PromotionReadinessInput {
   if (!existsSync(dbPath)) return unreadableInput("database not found", binaryVersion);
   let db: Database;
@@ -656,7 +726,7 @@ export function loadPromotionReadinessInput(
     );
   }
   try {
-    return readPromotionInput(db, binaryVersion);
+    return readPromotionInput(db, dbPath, binaryVersion, deps);
   } catch (error) {
     return unreadableInput(
       error instanceof Error ? error.message : "database read failed",

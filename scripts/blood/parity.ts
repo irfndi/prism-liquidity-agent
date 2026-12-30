@@ -89,12 +89,17 @@ import { analytics } from "./parity-analytics.js";
 import {
   LEDGER_FIXTURE_REL,
   auditReplayLedgerParityDiffs,
+  calibrationHoldoutLedgerParityDiffs,
   forensicsLedgerParityDiffs,
+  jupiterV2EvidenceParityDiffs,
   ledgerAuditParityDiffs,
   ledgerParityPixtureDiffs,
+  promotionReadinessLedgerParityDiffs,
   reportLedgerParityDiffs,
   reportSnapshotsParityDiffs,
+  taxExportLedgerParityDiffs,
 } from "./parity-ledger.js";
+import { JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD } from "../../engine/jupiter-v2-evidence.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1827,6 +1832,13 @@ const forensicsLedgerSelected = requested.length === 0 || requested.includes("fo
 const auditReplayLedgerSelected =
   requested.length === 0 || requested.includes("audit-replay-ledger");
 const reportLedgerSelected = requested.length === 0 || requested.includes("report-ledger");
+const jupiterV2EvidenceSelected =
+  requested.length === 0 || requested.includes("jupiter-v2-evidence");
+const calibrationHoldoutLedgerSelected =
+  requested.length === 0 || requested.includes("calibration-holdout-ledger");
+const promotionReadinessLedgerSelected =
+  requested.length === 0 || requested.includes("promotion-readiness-ledger");
+const taxExportLedgerSelected = requested.length === 0 || requested.includes("tax-export-ledger");
 if (
   selected.length === 0 &&
   selectedFrames.length === 0 &&
@@ -1835,7 +1847,11 @@ if (
   !ledgerAuditSelected &&
   !forensicsLedgerSelected &&
   !reportLedgerSelected &&
-  !auditReplayLedgerSelected
+  !auditReplayLedgerSelected &&
+  !jupiterV2EvidenceSelected &&
+  !calibrationHoldoutLedgerSelected &&
+  !promotionReadinessLedgerSelected &&
+  !taxExportLedgerSelected
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
@@ -1912,6 +1928,38 @@ if (reportLedgerSelected) {
       reportSnapshotsParityDiffs(bin, fixture, ["pool-a", "pool-b", "pool-e"], 0, 9999999999999),
     ) && ok;
 }
+if (jupiterV2EvidenceSelected) {
+  ok =
+    report(
+      "jupiter-v2-evidence blood parity",
+      jupiterV2EvidenceParityDiffs(
+        bin,
+        join(ROOT, LEDGER_FIXTURE_REL),
+        JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD,
+      ),
+    ) && ok;
+}
+if (calibrationHoldoutLedgerSelected) {
+  ok =
+    report(
+      "calibration-holdout-ledger blood parity",
+      calibrationHoldoutLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
+    ) && ok;
+}
+if (promotionReadinessLedgerSelected) {
+  ok =
+    report(
+      "promotion-readiness-ledger blood parity",
+      promotionReadinessLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
+    ) && ok;
+}
+if (taxExportLedgerSelected) {
+  ok =
+    report(
+      "tax-export-ledger blood parity",
+      taxExportLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
+    ) && ok;
+}
 
 if (ok) {
   const ids = [
@@ -1923,6 +1971,10 @@ if (ok) {
     ...(forensicsLedgerSelected ? ["forensics-ledger"] : []),
     ...(auditReplayLedgerSelected ? ["audit-replay-ledger"] : []),
     ...(reportLedgerSelected ? ["report-ledger"] : []),
+    ...(jupiterV2EvidenceSelected ? ["jupiter-v2-evidence"] : []),
+    ...(calibrationHoldoutLedgerSelected ? ["calibration-holdout-ledger"] : []),
+    ...(promotionReadinessLedgerSelected ? ["promotion-readiness-ledger"] : []),
+    ...(taxExportLedgerSelected ? ["tax-export-ledger"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);

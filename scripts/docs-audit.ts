@@ -1734,6 +1734,18 @@ function bloodAgentsCountViolations(agents: string, counts: BloodCounts): Violat
   return violations;
 }
 
+const BLOOD_LEDGER_ORIGINS: readonly string[] = [
+  "ledger-parity",
+  "ledger-audit",
+  "forensics-ledger",
+  "report-ledger",
+  "audit-replay-ledger",
+  "jupiter-v2-evidence",
+  "calibration-holdout-ledger",
+  "promotion-readiness-ledger",
+  "tax-export-ledger",
+];
+
 function bloodCountViolations(): Violation[] {
   const migration = readFileSync("docs/blood-migration.md", "utf8");
   const parity = readFileSync("scripts/blood/parity.ts", "utf8");
@@ -1743,16 +1755,11 @@ function bloodCountViolations(): Violation[] {
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0).length;
   const subcommands = bloodSubcommands();
+  const ledgerOrigins = new Set(BLOOD_LEDGER_ORIGINS);
   const counts: BloodCounts = {
     kernelCount,
     frameCount:
-      subcommands.length -
-      kernelCount -
-      (subcommands.includes("ledger-parity") ? 1 : 0) -
-      (subcommands.includes("ledger-audit") ? 1 : 0) -
-      (subcommands.includes("forensics-ledger") ? 1 : 0) -
-      (subcommands.includes("report-ledger") ? 1 : 0) -
-      (subcommands.includes("audit-replay-ledger") ? 1 : 0),
+      subcommands.filter((subcommand) => !ledgerOrigins.has(subcommand)).length - kernelCount,
     subcommandCount: subcommands.length,
     testCount: (readFileSync("native/blood/kernel_tests.blood", "utf8").match(/\btest\s+"/g) ?? [])
       .length,
