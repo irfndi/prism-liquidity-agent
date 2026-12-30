@@ -25,7 +25,7 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { bloodBinaryPath } from "./blood-binary-path.js";
 import {
@@ -86,6 +86,15 @@ export interface BloodSidecarSupervisorConfig {
   readonly shutdownGraceMs: number;
   readonly passEnvKeys: readonly string[];
   readonly capabilities: BloodSidecarCapabilities;
+}
+
+/** Read-only supervisor telemetry surfaced through `/v1/capabilities`. */
+export interface BloodSidecarSupervisorStatus {
+  readonly correlationId: string;
+  readonly circuitOpen: boolean;
+  readonly restarts: number;
+  readonly rejectedPending: number;
+  readonly sidecarRssKb: number | null;
 }
 
 export interface BloodSidecarConfigResult {
@@ -355,7 +364,7 @@ export class BloodSidecarSupervisor {
   private readonly config: BloodSidecarSupervisorConfig;
   private readonly requestTimeoutMs: number;
   private readonly maxStderrBytes: number;
-  private readonly correlationId: string;
+  private readonly correlationIdValue: string;
   private readonly logSink: ((line: string) => void) | undefined;
   private readonly onStderr: ((tail: string) => void) | undefined;
   private readonly nowMs: () => number;
@@ -368,6 +377,7 @@ export class BloodSidecarSupervisor {
   private nextId = 1;
   private pending = new Map<string, PendingRequest>();
   private restartCount = 0;
+  private rejectedPendingCount = 0;
   private consecutiveFailures = 0;
   private circuitOpenUntil: number | null = null;
   private restartWait: RestartWait | null = null;
@@ -399,7 +409,7 @@ export class BloodSidecarSupervisor {
     };
     this.requestTimeoutMs = this.config.requestTimeoutMs;
     this.maxStderrBytes = this.config.maxStderrBytes;
-    this.correlationId = options.correlationId ?? `blood-sidecar-${randomUUID()}`;
+    this.correlationIdValue = options.correlationId ?? `blood-sidecar-${randomUUID()}`;
     this.logSink = options.log;
     this.onStderr = options.onStderr;
     this.nowMs = options.nowMs ?? (() => Date.now());
@@ -426,6 +436,51 @@ export class BloodSidecarSupervisor {
   /** Validated effective configuration (env + overrides). */
   get activeConfig(): BloodSidecarSupervisorConfig {
     return this.config;
+  }
+
+  /** Stable correlation id stamped on every structured supervisor log line. */
+  get correlationId(): string {
+    return this.correlationIdValue;
+  }
+
+  /** True while the restart circuit breaker refuses new spawns. */
+  get circuitOpen(): boolean {
+    return this.circuitOpenUntil !== null && this.nowMs() < this.circuitOpenUntil;
+  }
+
+  /** Pending requests rejected in total (crash, timeout, protocol error, close). */
+  get rejectedPending(): number {
+    return this.rejectedPendingCount;
+  }
+
+  /** Resident set size of the live sidecar in KiB, or null when unreadable. */
+  get sidecarRssKb(): number | null {
+    return this.readChildRssKb();
+  }
+
+  /** Read-only telemetry snapshot for `/v1/capabilities`. */
+  status(): BloodSidecarSupervisorStatus {
+    return {
+      correlationId: this.correlationIdValue,
+      circuitOpen: this.circuitOpen,
+      restarts: this.restartCount,
+      rejectedPending: this.rejectedPendingCount,
+      sidecarRssKb: this.readChildRssKb(),
+    };
+  }
+
+  private readChildRssKb(): number | null {
+    const child = this.liveChild();
+    if (child === null || child.pid === undefined) return null;
+    try {
+      const statusText = readFileSync(`/proc/${child.pid}/status`, "utf8");
+      const match = /^VmRSS:\s+(\d+)\s+kB$/m.exec(statusText);
+      if (match === null) return null;
+      const kb = Number(match[1]);
+      return Number.isFinite(kb) ? kb : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -786,6 +841,7 @@ export class BloodSidecarSupervisor {
     return new Promise<PendingOutcome>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        this.rejectedPendingCount += 1;
         this.log("warn", "blood_sidecar_request_timeout", { requestId: id, family });
         reject(
           new BloodKernelWorkerError(
@@ -806,6 +862,7 @@ export class BloodSidecarSupervisor {
           this.pending.delete(id);
           clearTimeout(pending.timer);
           const message = this.redact(`sidecar write failed: ${error.message}`);
+          this.rejectedPendingCount += 1;
           this.log("warn", "blood_sidecar_write_error", { requestId: id, family });
           pending.reject(new BloodKernelWorkerError("worker_crashed", family, message));
         });
@@ -944,13 +1001,16 @@ export class BloodSidecarSupervisor {
     if (pending === undefined) return;
     this.pending.delete(id);
     clearTimeout(pending.timer);
-    if (outcome instanceof BloodKernelWorkerError) pending.reject(outcome);
-    else pending.resolve(outcome);
+    if (outcome instanceof BloodKernelWorkerError) {
+      this.rejectedPendingCount += 1;
+      pending.reject(outcome);
+    } else pending.resolve(outcome);
   }
 
   private failAll(code: BloodKernelWorkerErrorCode, message: string): void {
     if (this.pending.size === 0) return;
     const count = this.pending.size;
+    this.rejectedPendingCount += count;
     for (const [id, pending] of this.pending) {
       this.pending.delete(id);
       clearTimeout(pending.timer);
@@ -991,7 +1051,7 @@ export class BloodSidecarSupervisor {
     data: Readonly<Record<string, JsonValue | undefined>> = {},
   ): void {
     const line = this.redact(
-      JSON.stringify({ level, event, correlationId: this.correlationId, ...data }),
+      JSON.stringify({ level, event, correlationId: this.correlationIdValue, ...data }),
     );
     if (this.logSink !== undefined) {
       this.logSink(line);

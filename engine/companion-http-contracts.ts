@@ -193,6 +193,11 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
         latencySamples: num({ minimum: 0, integer: true }),
         loggedMismatches: num({ minimum: 0, integer: true }),
         suppressedMismatches: num({ minimum: 0, integer: true }),
+        supervisorEnabled: bool(),
+        correlationId: nullable(str()),
+        circuitOpen: bool(),
+        rejectedPending: num({ minimum: 0, integer: true }),
+        sidecarRssKb: nullable(num({ minimum: 0, integer: true })),
         families: recordOf(
           obj({
             calls: num({ minimum: 0, integer: true }),

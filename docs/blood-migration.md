@@ -4037,3 +4037,12 @@ comparison against the TypeScript oracles for a 3–4h paper soak, and assert
 events with a stable correlation id. Compare p95 kernel latency and sidecar RSS
 against the same box with only `PRISM_BLOOD_KERNEL_WORKER=1`. Rollback is
 unsetting the supervisor flag (no protocol or binary change is required).
+
+Supervisor telemetry in `/v1/capabilities` (read-only, `bloodKernel` object):
+`supervisorEnabled` (flag state), `correlationId` (supervisor correlation id, or
+null until a supervisor worker exists), `circuitOpen` (restart circuit breaker
+open right now), `restarts` (existing counter; under the supervisor it reports
+the supervisor's restarts), `rejectedPending` (pending requests rejected on
+crash/timeout/protocol error/close), and `sidecarRssKb` (live sidecar VmRSS
+read from `/proc/<pid>/status`, null when unreadable or not running). With the
+flag off every field reports the inert defaults and no process is spawned.

@@ -31,6 +31,7 @@ import {
 import {
   bloodSidecarSupervisorEnabled,
   BloodSidecarSupervisor,
+  type BloodSidecarSupervisorStatus,
 } from "./blood-sidecar-supervisor.js";
 import { createLogger } from "./logger.js";
 import type { JsonValue } from "./types.js";
@@ -143,6 +144,11 @@ export class BloodKernelWorker {
   /** Number of times a previously exited worker was replaced. */
   get restarts(): number {
     return this.supervisor === null ? this.restartCount : this.supervisor.restarts;
+  }
+
+  /** Read-only supervisor telemetry, or null when the supervisor flag is off. */
+  supervisorStatus(): BloodSidecarSupervisorStatus | null {
+    return this.supervisor === null ? null : this.supervisor.status();
   }
 
   get isRunning(): boolean {
@@ -544,6 +550,16 @@ export interface BloodKernelShadowStats {
   readonly latencySamples: number;
   readonly loggedMismatches: number;
   readonly suppressedMismatches: number;
+  /** True when `PRISM_BLOOD_SIDECAR_SUPERVISOR` opted into the DI sidecar supervisor. */
+  readonly supervisorEnabled: boolean;
+  /** Supervisor correlation id, or null when no supervisor worker exists yet. */
+  readonly correlationId: string | null;
+  /** True while the supervisor's restart circuit breaker refuses new spawns. */
+  readonly circuitOpen: boolean;
+  /** Pending sidecar requests rejected (crash, timeout, protocol error, close). */
+  readonly rejectedPending: number;
+  /** Live sidecar resident set size in KiB, or null when unreadable/not running. */
+  readonly sidecarRssKb: number | null;
   /** Per-family counters keyed by native family name; absent families never ran. */
   readonly families: Readonly<Record<string, BloodKernelFamilyStats>>;
 }
@@ -604,10 +620,41 @@ function familyStatsOf(state: BloodKernelFamilyShadowState): BloodKernelFamilySt
  * Snapshot of the worker/shadow soak counters exposed through
  * `/v1/capabilities` so a canary watch can assert zero mismatches.
  */
+type BloodSupervisorTelemetry = Pick<
+  BloodKernelShadowStats,
+  "supervisorEnabled" | "correlationId" | "circuitOpen" | "rejectedPending" | "sidecarRssKb"
+>;
+
+const SUPERVISOR_DISABLED: BloodSupervisorTelemetry = {
+  supervisorEnabled: false,
+  correlationId: null,
+  circuitOpen: false,
+  rejectedPending: 0,
+  sidecarRssKb: null,
+};
+
+function bloodSupervisorTelemetry(
+  env: Readonly<Record<string, string | undefined>>,
+): BloodSupervisorTelemetry {
+  if (!bloodSidecarSupervisorEnabled(env)) return SUPERVISOR_DISABLED;
+  const status = sharedWorker?.supervisorStatus();
+  if (status === null || status === undefined) {
+    return { ...SUPERVISOR_DISABLED, supervisorEnabled: true };
+  }
+  return {
+    supervisorEnabled: true,
+    correlationId: status.correlationId,
+    circuitOpen: status.circuitOpen,
+    rejectedPending: status.rejectedPending,
+    sidecarRssKb: status.sidecarRssKb,
+  };
+}
+
 export function bloodKernelShadowStats(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): BloodKernelShadowStats {
   const sorted = [...shadowState.latencies].sort((a, b) => a - b);
+  const supervisor = bloodSupervisorTelemetry(env);
   const families: Record<string, BloodKernelFamilyStats> = {};
   for (const name of [...shadowState.families.keys()].sort()) {
     const state = shadowState.families.get(name);
@@ -629,6 +676,7 @@ export function bloodKernelShadowStats(
     latencySamples: sorted.length,
     loggedMismatches: shadowState.loggedMismatches,
     suppressedMismatches: shadowState.suppressedMismatches,
+    ...supervisor,
     families,
   };
 }
