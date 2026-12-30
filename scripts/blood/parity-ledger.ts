@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Diff } from "./parity-types.js";
+import { JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD } from "../../engine/jupiter-v2-evidence.js";
 import {
   canonicalLedgerSections,
   ledgerParityDocSchema,
@@ -521,4 +522,113 @@ export function reportSnapshotsParityDiffs(
     ...reportSnapshotsDiffs(windowText, readReportSnapshotsDoc(dbPath, pools, startMs, endMs)),
     ...reportSnapshotsDiffs(latestText, readReportLatestSnapshotsDoc(dbPath, pools)),
   ];
+}
+
+/** Which read-only ledger parity checks the gate should run. */
+export interface LedgerParitySelection {
+  readonly ledger: boolean;
+  readonly ledgerAudit: boolean;
+  readonly forensicsLedger: boolean;
+  readonly auditReplayLedger: boolean;
+  readonly paperDriftLedger: boolean;
+  readonly harnessLedgerSnapshot: boolean;
+  readonly reportLedger: boolean;
+  readonly strategyScorecard: boolean;
+  readonly jupiterV2Evidence: boolean;
+  readonly calibrationHoldoutLedger: boolean;
+  readonly promotionReadinessLedger: boolean;
+  readonly taxExportLedger: boolean;
+}
+
+/** One labelled ledger parity check result. */
+export interface LedgerParityRun {
+  readonly label: string;
+  readonly diffs: Diff[];
+}
+
+/** Run the selected read-only ledger parity checks over one ledger fixture. */
+export function ledgerParityRuns(
+  bin: string,
+  dbPath: string,
+  selection: LedgerParitySelection,
+): LedgerParityRun[] {
+  const checks: ReadonlyArray<{
+    readonly selected: boolean;
+    readonly label: string;
+    readonly run: () => Diff[];
+  }> = [
+    {
+      selected: selection.ledger,
+      label: "ledger-parity blood parity",
+      run: () => ledgerParityPixtureDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.ledgerAudit,
+      label: "ledger-audit blood parity",
+      run: () => ledgerAuditParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.forensicsLedger,
+      label: "forensics-ledger blood parity",
+      run: () => forensicsLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.auditReplayLedger,
+      label: "audit-replay-ledger blood parity",
+      run: () => auditReplayLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.paperDriftLedger,
+      label: "paper-drift-ledger blood parity",
+      run: () => paperDriftLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.harnessLedgerSnapshot,
+      label: "harness-ledger-snapshot blood parity",
+      run: () => harnessLedgerSnapshotParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.reportLedger,
+      label: "report-ledger blood parity",
+      run: () => reportLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.reportLedger,
+      label: "report-ledger snapshots blood parity",
+      run: () =>
+        reportSnapshotsParityDiffs(bin, dbPath, ["pool-a", "pool-b", "pool-e"], 0, 9999999999999),
+    },
+    {
+      selected: selection.strategyScorecard,
+      label: "strategy-scorecard-ledger parity",
+      run: () => strategyScorecardLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.jupiterV2Evidence,
+      label: "jupiter-v2-evidence blood parity",
+      run: () =>
+        jupiterV2EvidenceParityDiffs(bin, dbPath, JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD),
+    },
+    {
+      selected: selection.calibrationHoldoutLedger,
+      label: "calibration-holdout-ledger blood parity",
+      run: () => calibrationHoldoutLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.promotionReadinessLedger,
+      label: "promotion-readiness-ledger blood parity",
+      run: () => promotionReadinessLedgerParityDiffs(bin, dbPath),
+    },
+    {
+      selected: selection.taxExportLedger,
+      label: "tax-export-ledger blood parity",
+      run: () => taxExportLedgerParityDiffs(bin, dbPath),
+    },
+  ];
+  return checks
+    .filter((check) => check.selected)
+    .map((check) => ({
+      label: check.label,
+      diffs: check.run(),
+    }));
 }

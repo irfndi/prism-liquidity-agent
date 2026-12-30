@@ -86,23 +86,7 @@ import { strategyGuard } from "./parity-strategy-guard.js";
 import { systemOne } from "./parity-systemone.js";
 import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
-import {
-  LEDGER_FIXTURE_REL,
-  auditReplayLedgerParityDiffs,
-  calibrationHoldoutLedgerParityDiffs,
-  paperDriftLedgerParityDiffs,
-  harnessLedgerSnapshotParityDiffs,
-  forensicsLedgerParityDiffs,
-  jupiterV2EvidenceParityDiffs,
-  strategyScorecardLedgerParityDiffs,
-  ledgerAuditParityDiffs,
-  ledgerParityPixtureDiffs,
-  promotionReadinessLedgerParityDiffs,
-  reportLedgerParityDiffs,
-  reportSnapshotsParityDiffs,
-  taxExportLedgerParityDiffs,
-} from "./parity-ledger.js";
-import { JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD } from "../../engine/jupiter-v2-evidence.js";
+import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1902,87 +1886,21 @@ if (companionCardSelected) {
   ok = report("companion-card golden frames", companionCardFrameDiffs(bin)) && ok;
 }
 const ledgerFixture = join(ROOT, LEDGER_FIXTURE_REL);
-const ledgerChecks: ReadonlyArray<{
-  readonly selected: boolean;
-  readonly label: string;
-  readonly run: () => Diff[];
-}> = [
-  {
-    selected: ledgerSelected,
-    label: "ledger-parity blood parity",
-    run: () => ledgerParityPixtureDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: ledgerAuditSelected,
-    label: "ledger-audit blood parity",
-    run: () => ledgerAuditParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: forensicsLedgerSelected,
-    label: "forensics-ledger blood parity",
-    run: () => forensicsLedgerParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: auditReplayLedgerSelected,
-    label: "audit-replay-ledger blood parity",
-    run: () => auditReplayLedgerParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: paperDriftLedgerSelected,
-    label: "paper-drift-ledger blood parity",
-    run: () => paperDriftLedgerParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: harnessLedgerSnapshotSelected,
-    label: "harness-ledger-snapshot blood parity",
-    run: () => harnessLedgerSnapshotParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: reportLedgerSelected,
-    label: "report-ledger blood parity",
-    run: () => reportLedgerParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: reportLedgerSelected,
-    label: "report-ledger snapshots blood parity",
-    run: () =>
-      reportSnapshotsParityDiffs(
-        bin,
-        ledgerFixture,
-        ["pool-a", "pool-b", "pool-e"],
-        0,
-        9999999999999,
-      ),
-  },
-  {
-    selected: scorecardSel,
-    label: "strategy-scorecard-ledger parity",
-    run: () => strategyScorecardLedgerParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: jupiterV2EvidenceSelected,
-    label: "jupiter-v2-evidence blood parity",
-    run: () =>
-      jupiterV2EvidenceParityDiffs(bin, ledgerFixture, JUPITER_V2_SHADOW_EVIDENCE_METADATA_FIELD),
-  },
-  {
-    selected: calibrationHoldoutLedgerSelected,
-    label: "calibration-holdout-ledger blood parity",
-    run: () => calibrationHoldoutLedgerParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: promotionReadinessLedgerSelected,
-    label: "promotion-readiness-ledger blood parity",
-    run: () => promotionReadinessLedgerParityDiffs(bin, ledgerFixture),
-  },
-  {
-    selected: taxExportLedgerSelected,
-    label: "tax-export-ledger blood parity",
-    run: () => taxExportLedgerParityDiffs(bin, ledgerFixture),
-  },
-];
-for (const check of ledgerChecks) {
-  if (check.selected) ok = report(check.label, check.run()) && ok;
+for (const check of ledgerParityRuns(bin, ledgerFixture, {
+  ledger: ledgerSelected,
+  ledgerAudit: ledgerAuditSelected,
+  forensicsLedger: forensicsLedgerSelected,
+  auditReplayLedger: auditReplayLedgerSelected,
+  paperDriftLedger: paperDriftLedgerSelected,
+  harnessLedgerSnapshot: harnessLedgerSnapshotSelected,
+  reportLedger: reportLedgerSelected,
+  strategyScorecard: scorecardSel,
+  jupiterV2Evidence: jupiterV2EvidenceSelected,
+  calibrationHoldoutLedger: calibrationHoldoutLedgerSelected,
+  promotionReadinessLedger: promotionReadinessLedgerSelected,
+  taxExportLedger: taxExportLedgerSelected,
+})) {
+  ok = report(check.label, check.diffs) && ok;
 }
 
 if (ok) {
