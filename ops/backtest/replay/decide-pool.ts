@@ -31,10 +31,12 @@ import {
 import { replayTrailingDrawdownBreached } from "./capital-exit.js";
 import {
   exitLadderWinnerFrozen,
+  holdBiasInRangeNonUnderwaterFrozen,
   ilDominanceFiresFrozen,
   lossCapBreachedFrozen,
   nextTrailingBreachCountFrozen,
   preCandidateRejectCodeFrozen,
+  trailingConfirmFiresFrozen,
   yieldRegressionDecisionForContext,
 } from "./decide-guards.js";
 import {
@@ -135,10 +137,20 @@ export function evaluateReplayVolumeAuthExit(context: QuantizedPoolContext): Exi
 }
 
 export function evaluateReplayFeeIlExit(context: QuantizedPoolContext): ExitGateVerdict {
-  const { pool } = context;
+  const { pool, policy, position } = context;
   const flags = feeIlExitGateFlags(context);
   const fires = pool.feeIlModel === null ? false : replayFeeIlExitFires(pool.feeIlModel, flags);
-  return evaluateFeeIlExit(context, fires);
+  const holdBiasSuppressed =
+    position === null
+      ? false
+      : holdBiasInRangeNonUnderwaterFrozen({
+          enabled: policy.holdBiasEnabled,
+          outOfRange: position.outOfRange,
+          known: position.currentValueMicro !== null && position.depositedMicro !== null,
+          currentMicro: position.currentValueMicro ?? 0n,
+          depositedMicro: position.depositedMicro ?? 0n,
+        });
+  return evaluateFeeIlExit(context, { fires, holdBiasSuppressed });
 }
 
 export function evaluateReplayTrailingStopExit(
@@ -147,12 +159,19 @@ export function evaluateReplayTrailingStopExit(
   const input = trailingDrawdownGuardInput(context);
   const breached = input === null ? false : replayTrailingDrawdownBreached(input);
   const position = context.position;
+  const isLaunch = position?.positionMode === "launch";
   const breachCount = nextTrailingBreachCountFrozen(
-    position?.positionMode === "launch",
+    isLaunch,
     breached,
     position?.trailingBreachCount ?? 0,
   );
-  return evaluateTrailingStopExit(context, { breached, breachCount });
+  const confirmFires = trailingConfirmFiresFrozen(
+    isLaunch,
+    breached,
+    breachCount,
+    context.policy.trailingStopConfirmCycles,
+  );
+  return evaluateTrailingStopExit(context, { breached, breachCount, confirmFires });
 }
 
 export function evaluateReplayFeeIlEnterFloorRejected(context: QuantizedPoolContext): boolean {

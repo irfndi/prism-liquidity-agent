@@ -10,8 +10,26 @@
  * Failure policy per gate:
  *  - [yield-regression] EXIT (`yield_regression_exit`) — fail SAFE: no EXIT is
  *    fabricated on a kernel outage (the position stays held).
+ *  - [fee-il] hold-bias suppression (`hold_bias`) — fail SAFE: an unavailable
+ *    kernel suppresses the economic EXIT instead of fabricating one.
  *  - trailing breach counter (`trailing_breach_next`) — fail SAFE: the counter is
  *    left untouched and no breach is counted, so no stop is fabricated.
+ *  - trailing confirm (`trailing_confirm_fires`) — fail SAFE: no trailing EXIT
+ *    is confirmed on a kernel outage.
+ *  - hot-window exit code (`hot_window`) — fail SAFE: no EXIT is fabricated on
+ *    a kernel outage.
+ *
+ * TS-only subkernels (kept as parity oracles with reasons):
+ *  - `loss_cap` — live loss-cap exit already dispatches Blood `exit-ta-guards`
+ *    `loss_magnitude` over the float-USD projection; the micro-USD kernel
+ *    pins the offline quantized replay mirror.
+ *  - `il_dominance` — live uses the float HODL/PnL projection
+ *    (`isIlDominant`); the quantized micro/ppm guard is replay-only.
+ *  - `exit_ladder` — live exit precedence is the imperative early-return gate
+ *    chain; the ordered code/confidence ladder is replay-only.
+ *  - `pre_candidate_reject` — live ENTER precedence is the sequenced
+ *    side-effecting gate chain in `live-entry-gates.ts`; the combined code is
+ *    replay-only.
  */
 import { z } from "zod";
 import { runBloodKernelPrimary, type BloodKernelWorker } from "../blood-kernels-worker.js";
@@ -205,6 +223,179 @@ export async function nextTrailingBreachCountKernel(
   } catch (error) {
     logger.warn(
       `[decide-guards] trailing_breach_next dispatch failed (${error instanceof Error ? error.message : String(error)}) — fail-safe: counter untouched`,
+    );
+    return null;
+  }
+}
+
+/**
+ * Blood-primary hold-bias suppression for a quantized position. Fail SAFE:
+ * an unavailable kernel or unprojectable micro operand reports suppression so
+ * an economic EXIT is never fabricated on a kernel outage.
+ */
+export async function evaluateHoldBiasSuppressionKernel(
+  context: QuantizedPoolContext,
+  deps: DecideGuardDeps = {},
+): Promise<boolean> {
+  const position = context.position;
+  if (position === null) return false;
+  const currentMicro = safeMicro(position.currentValueMicro);
+  const depositedMicro = safeMicro(position.depositedMicro);
+  const known = currentMicro !== null && depositedMicro !== null;
+  const args = emptyDecideGuardDoc();
+  args.hold_bias = [
+    {
+      name: "hold-bias",
+      enabled: context.policy.holdBiasEnabled,
+      out_of_range: position.outOfRange,
+      known,
+      current_micro: currentMicro ?? 0,
+      deposited_micro: depositedMicro ?? 0,
+      expected_suppressed: false,
+    },
+  ];
+  try {
+    const outcome = await runBloodKernelPrimary<DecideGuardRow[]>({
+      family: FAMILY,
+      args,
+      schema: decideGuardRowSchema,
+      worker: deps.worker,
+      env: deps.env,
+    });
+    if (!outcome.ok) {
+      logger.warn(
+        `[decide-guards] Blood hold_bias unavailable (${outcome.code}: ${outcome.message}) — fail-safe: suppress economic EXIT`,
+      );
+      return true;
+    }
+    const found = outcome.value.find(
+      (entry): entry is Extract<DecideGuardRow, { family: "hold_bias" }> =>
+        entry.family === "hold_bias" && entry.name === "hold-bias",
+    );
+    return found === undefined ? true : found.suppressed;
+  } catch (error) {
+    logger.warn(
+      `[decide-guards] hold_bias dispatch failed (${error instanceof Error ? error.message : String(error)}) — fail-safe: suppress economic EXIT`,
+    );
+    return true;
+  }
+}
+
+export interface TrailingConfirmInput {
+  readonly isLaunch: boolean;
+  readonly breached: boolean;
+  readonly breachCount: number;
+  readonly requiredCycles: number;
+}
+
+/** Blood-primary trailing-stop confirm predicate; null when unavailable. */
+export async function trailingConfirmFiresKernel(
+  input: TrailingConfirmInput,
+  deps: DecideGuardDeps = {},
+): Promise<boolean | null> {
+  if (
+    !Number.isSafeInteger(input.breachCount) ||
+    input.breachCount < 0 ||
+    !Number.isSafeInteger(input.requiredCycles) ||
+    input.requiredCycles < 0
+  ) {
+    return null;
+  }
+  const args = emptyDecideGuardDoc();
+  args.trailing_confirm_fires = [
+    {
+      name: "trailing-confirm",
+      is_launch: input.isLaunch,
+      breached: input.breached,
+      breach_count: input.breachCount,
+      required_cycles: input.requiredCycles,
+      expected_fires: false,
+    },
+  ];
+  try {
+    const outcome = await runBloodKernelPrimary<DecideGuardRow[]>({
+      family: FAMILY,
+      args,
+      schema: decideGuardRowSchema,
+      worker: deps.worker,
+      env: deps.env,
+    });
+    if (!outcome.ok) {
+      logger.warn(
+        `[decide-guards] Blood trailing_confirm_fires unavailable (${outcome.code}: ${outcome.message}) — fail-safe: no trailing EXIT`,
+      );
+      return null;
+    }
+    const found = outcome.value.find(
+      (entry): entry is Extract<DecideGuardRow, { family: "trailing_confirm_fires" }> =>
+        entry.family === "trailing_confirm_fires" && entry.name === "trailing-confirm",
+    );
+    return found === undefined ? null : found.fires;
+  } catch (error) {
+    logger.warn(
+      `[decide-guards] trailing_confirm_fires dispatch failed (${error instanceof Error ? error.message : String(error)}) — fail-safe: no trailing EXIT`,
+    );
+    return null;
+  }
+}
+
+export interface HotWindowExitCodeInput {
+  readonly modeHot: boolean;
+  readonly halted: boolean;
+  readonly outOfRange: boolean;
+  readonly ageKnown: boolean;
+  readonly ageMs: number;
+  readonly holdMaxKnown: boolean;
+  readonly holdMaxMs: number;
+}
+
+function safeNonNegativeInteger(value: number, known: boolean): number | null {
+  return known && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** Blood-primary hot-window exit code (0 none / 1 halt / 2 oor / 3 timebox). */
+export async function hotWindowExitCodeKernel(
+  input: HotWindowExitCodeInput,
+  deps: DecideGuardDeps = {},
+): Promise<number | null> {
+  const ageMs = safeNonNegativeInteger(input.ageMs, input.ageKnown);
+  const holdMaxMs = safeNonNegativeInteger(input.holdMaxMs, input.holdMaxKnown);
+  const args = emptyDecideGuardDoc();
+  args.hot_window = [
+    {
+      name: "hot-window",
+      mode_hot: input.modeHot,
+      halted: input.halted,
+      out_of_range: input.outOfRange,
+      age_known: ageMs !== null,
+      age_ms: ageMs ?? 0,
+      hold_max_known: holdMaxMs !== null,
+      hold_max_ms: holdMaxMs ?? 0,
+      expected_code: 0,
+    },
+  ];
+  try {
+    const outcome = await runBloodKernelPrimary<DecideGuardRow[]>({
+      family: FAMILY,
+      args,
+      schema: decideGuardRowSchema,
+      worker: deps.worker,
+      env: deps.env,
+    });
+    if (!outcome.ok) {
+      logger.warn(
+        `[decide-guards] Blood hot_window unavailable (${outcome.code}: ${outcome.message}) — fail-safe: no EXIT`,
+      );
+      return null;
+    }
+    const found = outcome.value.find(
+      (entry): entry is Extract<DecideGuardRow, { family: "hot_window" }> =>
+        entry.family === "hot_window" && entry.name === "hot-window",
+    );
+    return found === undefined ? null : found.code;
+  } catch (error) {
+    logger.warn(
+      `[decide-guards] hot_window dispatch failed (${error instanceof Error ? error.message : String(error)}) — fail-safe: no EXIT`,
     );
     return null;
   }

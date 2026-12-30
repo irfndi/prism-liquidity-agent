@@ -9,18 +9,26 @@ import {
   buildQuantizedPositionFacts,
   type QuantizedPoolContext,
 } from "../engine/cycle/quantized-pool-context.js";
-import { evaluateYieldRegressionExit } from "../engine/cycle/decide-pool.js";
+import { evaluateFeeIlExit, evaluateYieldRegressionExit } from "../engine/cycle/decide-pool.js";
 import {
+  evaluateHoldBiasSuppressionKernel,
   evaluateYieldRegressionDecisionKernel,
+  hotWindowExitCodeKernel,
   nextTrailingBreachCountKernel,
+  trailingConfirmFiresKernel,
 } from "../engine/cycle/decide-guards-kernels.js";
+import {
+  holdBiasInRangeNonUnderwaterFrozen,
+  hotWindowExitCodeFrozen,
+  trailingConfirmFiresFrozen,
+} from "../ops/backtest/replay/decide-guards.js";
 import { evaluateLiveTrailingStopExit } from "../engine/cycle/capital-exit-kernels.js";
 import {
   BloodKernelWorker,
   type BloodKernelBatchItem,
   type BloodKernelBatchOutcome,
 } from "../engine/blood-kernels-worker.js";
-import type { PoolMetrics, PoolState } from "../engine/types.js";
+import type { JsonValue, PoolMetrics, PoolState } from "../engine/types.js";
 import { makeBinArray, makePool } from "./helpers.js";
 
 const POOL = "PoolDecideGuards11111111111111111111111111111";
@@ -65,6 +73,7 @@ function yieldContext(input: {
   readonly statsSource?: PoolState["statsSource"];
   readonly positionMode?: "normal" | "launch";
   readonly holdBiasEnabled?: boolean;
+  readonly outOfRange?: boolean;
   readonly ageMs?: number;
 }): QuantizedPoolContext {
   const pool = scenarioPool({ statsSource: input.statsSource ?? "datapi" });
@@ -83,7 +92,7 @@ function yieldContext(input: {
       cumulativeFeesClaimedUsd: 100,
       ageMs: input.ageMs ?? 2 * 86_400_000,
       entryAprPct: input.entryAprPct,
-      outOfRange: false,
+      outOfRange: input.outOfRange ?? false,
     }),
     policy: buildQuantizedDecisionPolicy({
       ilProtectionEnabled: true,
@@ -118,6 +127,51 @@ function trailingContext(trailingBreachCount: number): QuantizedPoolContext {
       trailingStopConfirmCycles: 2,
     }),
   });
+}
+
+class ConfirmFailingTrailingWorker extends BloodKernelWorker {
+  constructor() {
+    super({ binary: null });
+  }
+
+  override request(family: string, args: JsonValue): Promise<string> {
+    if (family === "decide-guards") {
+      const text = JSON.stringify(args);
+      if (text.includes("trailing_breach_next")) {
+        return Promise.resolve(
+          JSON.stringify([{ family: "trailing_breach_next", name: "trailing-breach", next: 2 }]),
+        );
+      }
+      return Promise.reject(new Error("simulated confirm timeout"));
+    }
+    return Promise.reject(new Error("unexpected family"));
+  }
+
+  override requestBatch(
+    items: readonly BloodKernelBatchItem[],
+  ): Promise<BloodKernelBatchOutcome[]> {
+    return Promise.resolve(
+      items.map((item) =>
+        item.family === "capital"
+          ? {
+              family: "capital",
+              ok: true as const,
+              result: JSON.stringify([
+                {
+                  name: "trailing-drawdown",
+                  stop_fires: false,
+                  trailing_fires: true,
+                },
+              ]),
+            }
+          : {
+              family: item.family,
+              ok: false as const,
+              error: { code: "timeout", message: "simulated" },
+            },
+      ),
+    );
+  }
 }
 
 class CounterFailingTrailingWorker extends BloodKernelWorker {
@@ -276,5 +330,157 @@ describe("decide-guards Blood primary", () => {
     );
     expect(stillBreached.fires).toBe(false);
     expect(stillBreached.breachCount).toBe(1);
+  });
+
+  it("matches the frozen hold-bias oracle and drives the live fee-il EXIT gate", async () => {
+    const cases = [
+      { enabled: true, outOfRange: false, currentValueUsd: 900, expected: true },
+      { enabled: true, outOfRange: false, currentValueUsd: 899, expected: false },
+      { enabled: false, outOfRange: false, currentValueUsd: 1_000, expected: false },
+      { enabled: true, outOfRange: true, currentValueUsd: 1_000, expected: false },
+    ] as const;
+    for (const c of cases) {
+      const context = yieldContext({
+        currentAprPct: 183,
+        entryAprPct: 500,
+        currentValueUsd: c.currentValueUsd,
+        holdBiasEnabled: c.enabled,
+        outOfRange: c.outOfRange,
+      });
+      const expected = holdBiasInRangeNonUnderwaterFrozen({
+        enabled: c.enabled,
+        outOfRange: c.outOfRange,
+        known: true,
+        currentMicro: BigInt(Math.round(c.currentValueUsd * 1_000_000)),
+        depositedMicro: 1_000_000_000n,
+      });
+      expect(expected).toBe(c.expected);
+      expect(await evaluateHoldBiasSuppressionKernel(context)).toBe(expected);
+    }
+    const baseContext = yieldContext({
+      currentAprPct: 183,
+      entryAprPct: 500,
+      currentValueUsd: 900,
+      holdBiasEnabled: true,
+    });
+    expect(await evaluateHoldBiasSuppressionKernel(baseContext, { env: MISSING_BIN_ENV })).toBe(
+      true,
+    );
+
+    const suppressed = evaluateFeeIlExit(baseContext, {
+      fires: true,
+      holdBiasSuppressed: true,
+    });
+    expect(suppressed.fires).toBe(false);
+    expect(suppressed.suppressedByHoldBias).toBe(true);
+    expect(evaluateFeeIlExit(baseContext, { fires: true, holdBiasSuppressed: false }).fires).toBe(
+      true,
+    );
+    expect(evaluateFeeIlExit(baseContext, { fires: false, holdBiasSuppressed: false }).fires).toBe(
+      false,
+    );
+  });
+
+  it("matches the frozen trailing confirm oracle and fails safe on the live call site", async () => {
+    const cases = [
+      { isLaunch: false, breached: true, breachCount: 2, requiredCycles: 2, expected: true },
+      { isLaunch: false, breached: true, breachCount: 1, requiredCycles: 2, expected: false },
+      { isLaunch: false, breached: false, breachCount: 2, requiredCycles: 2, expected: false },
+      { isLaunch: true, breached: true, breachCount: 3, requiredCycles: 2, expected: false },
+    ] as const;
+    for (const c of cases) {
+      expect(
+        await trailingConfirmFiresKernel({
+          isLaunch: c.isLaunch,
+          breached: c.breached,
+          breachCount: c.breachCount,
+          requiredCycles: c.requiredCycles,
+        }),
+      ).toBe(trailingConfirmFiresFrozen(c.isLaunch, c.breached, c.breachCount, c.requiredCycles));
+    }
+    expect(
+      await trailingConfirmFiresKernel(
+        { isLaunch: false, breached: true, breachCount: 2, requiredCycles: 2 },
+        { env: MISSING_BIN_ENV },
+      ),
+    ).toBeNull();
+
+    const confirmed = await Effect.runPromise(
+      evaluateLiveTrailingStopExit(trailingContext(1), POOL),
+    );
+    expect(confirmed.fires).toBe(true);
+    expect(confirmed.breachCount).toBe(2);
+
+    const confirmUnavailable = await Effect.runPromise(
+      evaluateLiveTrailingStopExit(trailingContext(1), POOL, {
+        worker: new ConfirmFailingTrailingWorker(),
+      }),
+    );
+    expect(confirmUnavailable.fires).toBe(false);
+    expect(confirmUnavailable.breachCount).toBe(2);
+  });
+
+  it("matches the frozen hot-window exit code oracle and fails safe when unavailable", async () => {
+    const cases = [
+      {
+        modeHot: false,
+        halted: true,
+        outOfRange: true,
+        ageKnown: true,
+        ageMs: 9,
+        holdMaxKnown: true,
+        holdMaxMs: 1,
+      },
+      {
+        modeHot: true,
+        halted: true,
+        outOfRange: true,
+        ageKnown: true,
+        ageMs: 9,
+        holdMaxKnown: true,
+        holdMaxMs: 1,
+      },
+      {
+        modeHot: true,
+        halted: false,
+        outOfRange: true,
+        ageKnown: true,
+        ageMs: 9,
+        holdMaxKnown: true,
+        holdMaxMs: 1,
+      },
+      {
+        modeHot: true,
+        halted: false,
+        outOfRange: false,
+        ageKnown: false,
+        ageMs: 0,
+        holdMaxKnown: true,
+        holdMaxMs: 1,
+      },
+      {
+        modeHot: true,
+        halted: false,
+        outOfRange: false,
+        ageKnown: true,
+        ageMs: 5,
+        holdMaxKnown: true,
+        holdMaxMs: 5,
+      },
+      {
+        modeHot: true,
+        halted: false,
+        outOfRange: false,
+        ageKnown: true,
+        ageMs: 4,
+        holdMaxKnown: true,
+        holdMaxMs: 5,
+      },
+    ] as const;
+    for (const c of cases) {
+      const expected = hotWindowExitCodeFrozen(c);
+      expect(await hotWindowExitCodeKernel(c)).toBe(expected);
+    }
+    expect(await hotWindowExitCodeKernel(cases[1], { env: MISSING_BIN_ENV })).toBeNull();
   });
 });
