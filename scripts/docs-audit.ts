@@ -1752,7 +1752,8 @@ function bloodCountViolations(): Violation[] {
       (subcommands.includes("ledger-audit") ? 1 : 0) -
       (subcommands.includes("forensics-ledger") ? 1 : 0) -
       (subcommands.includes("report-ledger") ? 1 : 0) -
-      (subcommands.includes("audit-replay-ledger") ? 1 : 0),
+      (subcommands.includes("audit-replay-ledger") ? 1 : 0) -
+      (subcommands.includes("paper-drift-ledger") ? 1 : 0),
     subcommandCount: subcommands.length,
     testCount: (readFileSync("native/blood/kernel_tests.blood", "utf8").match(/\btest\s+"/g) ?? [])
       .length,
