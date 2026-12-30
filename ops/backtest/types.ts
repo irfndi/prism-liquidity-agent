@@ -1,7 +1,7 @@
 /** Shared types for the backtest CLI, replay driver, and reports. */
 import type { MetricBootstrapCi, StressScenario } from "../../engine/fidelity-calibration.js";
 import type { PnlDecomposition } from "../../engine/execution-reality.js";
-import type { BacktestResult, BinArray, PoolState } from "../../engine/types.js";
+import type { BacktestResult, BinArray, EntryStrategySpec, PoolState } from "../../engine/types.js";
 
 export interface HistoryTick {
   pool: PoolState;
@@ -240,6 +240,56 @@ export interface BacktestConfig {
   tpRearmDipPct?: number | undefined;
   /** Win-reentry realized-net floor gating both TP re-arm and its skipped cooldown. */
   winReentryMinNetUsd?: number | undefined;
+  /**
+   * Deposit distribution stamped on replay normal-lane ENTERs (live
+   * `ENTRY_STRATEGY_TYPE`). `bidask` is the input shape the bid-ask flip
+   * REBALANCE (`BIDASK_FLIP_ENABLED`) acts on. Replay resolves `auto` to
+   * `spot` (the live per-pool TA/volatility pick needs an external TA signal
+   * offline — documented divergence). Absent = `spot`, byte-identical to the
+   * pre-lane replay.
+   */
+  entryDistribution?: EntryStrategySpec | undefined;
+  /**
+   * Bid-ask flip-up REBALANCE (`BIDASK_FLIP_ENABLED`): an OOR-below
+   * `entryDistribution="bidask"` position is re-listed as an ask ladder
+   * wholly above the active bin (`evaluateBidaskFlip` / `planBidaskFlipRange`).
+   * Absent/false = no flip path, byte-identical to the pre-lane replay.
+   */
+  bidaskFlipEnabled?: boolean | undefined;
+  bidaskFlipHalfWidthBins?: number | undefined;
+  bidaskFlipGapBins?: number | undefined;
+  bidaskFlipMinFeeDensity?: number | undefined;
+  bidaskFlipMaxDrawdown24hPct?: number | undefined;
+  bidaskFlipCooldownMs?: number | undefined;
+  /**
+   * Paper-only SOL deep-bid research lane (`SOL_BID_RESEARCH_ENABLED`): a
+   * launch-lane single-sided SOL bid band below market
+   * (`resolveSolBidBand`), a sticky fill marker (active bin at/below the
+   * band's upper edge or booked fees), a chase-up reprice clock for an
+   * unfilled bid (`planRunnerChaseUp`), the launch lifecycle exits once
+   * filled (`launchPositionExit`), and the research close-cost model
+   * (`solBidPaperCloseCostsUsd`). Absent/false = no research lane,
+   * byte-identical to the pre-lane replay.
+   */
+  solBidResearchEnabled?: boolean | undefined;
+  solBidResearchDepthPct?: number | undefined;
+  solBidResearchExitSwapCostPct?: number | undefined;
+  /** Launch-lane sizing knobs for the research entry (`launchEntrySizeUsd`). */
+  launchPositionMaxSizeUsd?: number | undefined;
+  entrySizeWalletFraction?: number | undefined;
+  entrySizeTvlFraction?: number | undefined;
+  /** Replay launch-lane admission proxy: live needs the launch radar; see simulator. */
+  launchExecutionEnabled?: boolean | undefined;
+  launchTimeboxHours?: number | undefined;
+  launchVolumeDecayExitPct?: number | undefined;
+  launchRunnerDrawdownPct?: number | undefined;
+  launchExitDrawdownPct?: number | undefined;
+  launchStaleExitMinutes?: number | undefined;
+  launchTakeProfitPct?: number | undefined;
+  /** Runner chase-up reprice clock (research lane): every N bins above the anchor. */
+  runnerChaseUpEnabled?: boolean | undefined;
+  runnerChaseUpEveryBins?: number | undefined;
+  marketScanRunnerMinDriftBins?: number | undefined;
   /** W3-FIDELITY: execution-reality model knobs (shared with paper trading). */
   paperSwapCostPct?: number | undefined;
   paperTxCostUsd?: number | undefined;

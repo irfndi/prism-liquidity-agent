@@ -1361,6 +1361,182 @@ describe("backtest replay fidelity", () => {
     }, 15_000);
   });
 
+  describe("bid-ask flip REBALANCE (BIDASK_FLIP_ENABLED replay parity)", () => {
+    // 12 flat ticks (normal ENTER lands) then 80 bins down: the position is
+    // OOR-below (bag of token X) — the exact bid-ask flip shape.
+    const flipTicks = () => {
+      const snaps: PoolSnapshot[] = [];
+      for (let k = 0; k < 12; k++) {
+        snaps.push(
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            currentPrice: 150,
+            activeBinId: 5000,
+            binArray: makeBinArray(5000),
+          }),
+        );
+      }
+      for (let k = 0; k < 12; k++) {
+        snaps.push(
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + (12 + k) * 600_000,
+            currentPrice: 135,
+            activeBinId: 4920,
+            binArray: makeBinArray(4920),
+          }),
+        );
+      }
+      return snapshotsToTicks(snaps);
+    };
+    const flipConfig = (over: Partial<BacktestConfig> = {}): BacktestConfig => ({
+      ...BASE_CONFIG,
+      halfWidth: 60,
+      minHoldTicks: 1,
+      driftThreshold: 1000,
+      ilProtectionEnabled: false,
+      taExhaustionEnabled: false,
+      trailingStopPct: 0.99,
+      bidaskFlipMaxDrawdown24hPct: 0,
+      ...over,
+    });
+
+    it("reshapes an OOR-below bidask position only when enabled with a bidask entry distribution", async () => {
+      const on = await runBacktestFromTicks(
+        flipTicks(),
+        flipConfig({ entryDistribution: "bidask", bidaskFlipEnabled: true }),
+      );
+      expect(on.totalRebalances ?? 0).toBeGreaterThan(0);
+
+      const spot = await runBacktestFromTicks(
+        flipTicks(),
+        flipConfig({ entryDistribution: "spot", bidaskFlipEnabled: true }),
+      );
+      expect(spot.totalRebalances ?? 0).toBe(0);
+
+      const off = await runBacktestFromTicks(
+        flipTicks(),
+        flipConfig({ entryDistribution: "bidask", bidaskFlipEnabled: false }),
+      );
+      expect(off.totalRebalances ?? 0).toBe(0);
+    }, 15_000);
+  });
+
+  describe("paper SOL deep-bid research launch lane (SOL_BID_RESEARCH_ENABLED replay parity)", () => {
+    const SOL_BID = "So11111111111111111111111111111111111111112";
+    const MEME_BID = "MemeSolBidMint11111111111111111111111111111";
+
+    const researchSnapshot = (over: Partial<PoolSnapshot> = {}): PoolSnapshot =>
+      makeSnapshot({
+        tokenXSymbol: "MEME",
+        tokenYSymbol: "SOL",
+        tokenXMint: MEME_BID,
+        tokenYMint: SOL_BID,
+        binStep: 100,
+        ...over,
+      });
+
+    const snapAt = (k: number, at: Partial<PoolSnapshot>) =>
+      researchSnapshot({
+        timestamp: 1_800_000_000_000 + k * 600_000,
+        ...at,
+      });
+
+    const researchConfig = (over: Partial<BacktestConfig> = {}): BacktestConfig => ({
+      ...BASE_CONFIG,
+      halfWidth: 60,
+      minHoldTicks: 1,
+      driftThreshold: 1000,
+      ilProtectionEnabled: false,
+      taExhaustionEnabled: false,
+      trailingStopPct: 0.99,
+      solBidResearchEnabled: true,
+      launchExecutionEnabled: true,
+      launchPositionMaxSizeUsd: 100,
+      minEntrySizeUsd: 10,
+      entrySizeFloorUsd: 10,
+      runnerChaseUpEnabled: true,
+      runnerChaseUpEveryBins: 1,
+      ...over,
+    });
+
+    it("opens a launch-mode deep bid only when launch execution is enabled", async () => {
+      const flat = snapshotsToTicks(
+        Array.from({ length: 6 }, (_v, k) =>
+          snapAt(k, { activeBinId: 5000, currentPrice: 150, binArray: makeBinArray(5000) }),
+        ),
+      );
+      const on = await runBacktestFromTicks(flat, researchConfig());
+      expect(on.admitted ?? 0).toBeGreaterThanOrEqual(1);
+
+      const off = await runBacktestFromTicks(
+        flat,
+        researchConfig({ launchExecutionEnabled: false }),
+      );
+      expect(off.admitted ?? 0).toBe(0);
+    }, 15_000);
+
+    it("skips a non-SOL-quoted pool with the research rejection tag", async () => {
+      const ticks = snapshotsToTicks(
+        Array.from({ length: 4 }, (_v, k) =>
+          makeSnapshot({
+            timestamp: 1_800_000_000_000 + k * 600_000,
+            tokenXSymbol: "MEME",
+            tokenYSymbol: "USDC",
+            tokenXMint: MEME_BID,
+            tokenYMint: "UsdcQuoteMint111111111111111111111111111111",
+            binStep: 100,
+            activeBinId: 5000,
+            currentPrice: 150,
+            binArray: makeBinArray(5000),
+          }),
+        ),
+      );
+      const result = await runBacktestFromTicks(ticks, researchConfig());
+      expect(result.admitted ?? 0).toBe(0);
+      expect(result.rejectionsByReason?.["[sol-bid-research]"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
+    it("exits a filled deep bid on the launch drawdown lifecycle", async () => {
+      const snaps: PoolSnapshot[] = [
+        snapAt(0, { activeBinId: 5000, currentPrice: 150, binArray: makeBinArray(5000) }),
+        snapAt(1, { activeBinId: 5000, currentPrice: 150, binArray: makeBinArray(5000) }),
+        snapAt(2, {
+          activeBinId: 4880,
+          currentPrice: 150 * Math.pow(1.01, -120),
+          binArray: makeBinArray(4880),
+        }),
+        snapAt(3, {
+          activeBinId: 4880,
+          currentPrice: 150 * Math.pow(1.01, -120),
+          binArray: makeBinArray(4880),
+        }),
+      ];
+      const result = await runBacktestFromTicks(snapshotsToTicks(snaps), researchConfig());
+      expect(result.exitsByReason?.["launch-drawdown"] ?? 0).toBeGreaterThan(0);
+    }, 15_000);
+
+    it("chases an unfilled bid upward on the reprice clock instead of lifecycle-exiting", async () => {
+      const snaps: PoolSnapshot[] = [
+        snapAt(0, { activeBinId: 5000, currentPrice: 150, binArray: makeBinArray(5000) }),
+        snapAt(1, { activeBinId: 5000, currentPrice: 150, binArray: makeBinArray(5000) }),
+        snapAt(2, {
+          activeBinId: 5020,
+          currentPrice: 150 * Math.pow(1.01, 20),
+          binArray: makeBinArray(5020),
+        }),
+      ];
+      const on = await runBacktestFromTicks(snapshotsToTicks(snaps), researchConfig());
+      expect(on.totalRebalances ?? 0).toBeGreaterThan(0);
+      expect(Object.keys(on.exitsByReason ?? {})).toEqual([]);
+
+      const off = await runBacktestFromTicks(
+        snapshotsToTicks(snaps),
+        researchConfig({ runnerChaseUpEnabled: false }),
+      );
+      expect(off.totalRebalances ?? 0).toBe(0);
+    }, 15_000);
+  });
+
   describe("evolved-threshold inputs (AX-P replay parity)", () => {
     // Flat 6-tick strip (span <1h keeps the binStep-proxy IL): fees $4/day
     // at TVL $100k → feeIl ≈1.6 — above the evolved candidate floor

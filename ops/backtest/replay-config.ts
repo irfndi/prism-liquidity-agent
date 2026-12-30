@@ -174,7 +174,43 @@ export function backtestDefaultsFromAppConfig(app: AppConfig): Partial<BacktestC
     ["tpRearmWindowMs", app.tpRearmWindowMs],
     ["tpRearmDipPct", app.tpRearmDipPct],
     ["winReentryMinNetUsd", app.winReentryMinNetUsd],
+    ["entryDistribution", replayEntryDistribution(app.entryStrategyType)],
+    ["bidaskFlipEnabled", app.bidaskFlipEnabled],
+    ["bidaskFlipHalfWidthBins", app.bidaskFlipHalfWidthBins],
+    ["bidaskFlipGapBins", app.bidaskFlipGapBins],
+    ["bidaskFlipMinFeeDensity", app.bidaskFlipMinFeeDensity],
+    ["bidaskFlipMaxDrawdown24hPct", app.bidaskFlipMaxDrawdown24hPct],
+    ["bidaskFlipCooldownMs", app.bidaskFlipCooldownMs],
+    ["solBidResearchEnabled", app.solBidResearchEnabled],
+    ["solBidResearchDepthPct", app.solBidResearchDepthPct],
+    ["solBidResearchExitSwapCostPct", app.solBidResearchExitSwapCostPct],
+    ["launchPositionMaxSizeUsd", app.launchPositionMaxSizeUsd],
+    ["entrySizeWalletFraction", app.entrySizeWalletFraction],
+    ["entrySizeTvlFraction", app.entrySizeTvlFraction],
+    ["launchExecutionEnabled", app.launchExecutionEnabled],
+    ["launchTimeboxHours", app.launchTimeboxHours],
+    ["launchVolumeDecayExitPct", app.launchVolumeDecayExitPct],
+    ["launchRunnerDrawdownPct", app.launchRunnerDrawdownPct],
+    ["launchExitDrawdownPct", app.launchExitDrawdownPct],
+    ["launchStaleExitMinutes", app.launchStaleExitMinutes],
+    ["launchTakeProfitPct", app.launchTakeProfitPct],
+    ["runnerChaseUpEnabled", app.runnerChaseUpEnabled],
+    ["runnerChaseUpEveryBins", app.runnerChaseUpEveryBins],
+    ["marketScanRunnerMinDriftBins", app.marketScanRunnerMinDriftBins],
   ]);
+}
+
+/**
+ * Replay deposit distribution from the live entry strategy. Explicit
+ * `bidask`/`curve` shapes carry over; `auto` resolves to `spot` offline (the
+ * live pick needs the external TA signal).
+ */
+function replayEntryDistribution(
+  entryStrategyType: AppConfig["entryStrategyType"],
+): "spot" | "curve" | "bidask" {
+  return entryStrategyType === "bidask" || entryStrategyType === "curve"
+    ? entryStrategyType
+    : "spot";
 }
 
 /** Merge AppConfig defaults under explicit cfg fields (undefined cfg never shadows). */

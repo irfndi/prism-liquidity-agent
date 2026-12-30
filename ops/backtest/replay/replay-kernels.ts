@@ -124,6 +124,126 @@ export interface ReplayKernels {
   volumeAuthFeeBandForPool(pool: PoolState, measured?: boolean): VolumeAuthFeeRateBandVerdict;
   walletReserveDecisions(input: ReplayWalletReserveInput): ReplayWalletReserveDecisions;
   statsSourceComparable(current: ReplayStatsProvenance, reference: ReplayStatsProvenance): boolean;
+  launchExit(input: ReplayLaunchExitInput): ReplayLaunchExitVerdict;
+}
+
+/** Launch-mode lifecycle EXIT inputs (live `launchPositionExit` projection). */
+interface ReplayLaunchExitInput {
+  readonly createdAtMs: number;
+  readonly nowMs: number;
+  readonly timeboxHours: number;
+  readonly volumeDecayExitPct: number;
+  readonly drawdownPct: number;
+  readonly currentFees1hUsd: number | null;
+  readonly peakFees1hUsd: number | null;
+  readonly currentValueUsd: number;
+  readonly peakValueUsd: number | null;
+  readonly feeIlExitFires: boolean;
+  readonly staleExitMinutes: number;
+  readonly outOfRangeSinceMs: number | null;
+  readonly feesMeasuredFresh: boolean;
+}
+
+interface ReplayLaunchExitVerdict {
+  readonly exit: boolean;
+  readonly reason: "timebox" | "volume-decay" | "drawdown" | "fee-il" | "stale-no-fee" | null;
+}
+
+const INACTIVE_LAUNCH_EXIT: ReplayLaunchExitVerdict = { exit: false, reason: null };
+
+function launchExitReasonOf(code: number): ReplayLaunchExitVerdict["reason"] {
+  if (code === 1) return "timebox";
+  if (code === 2) return "volume-decay";
+  if (code === 3) return "drawdown";
+  if (code === 4) return "fee-il";
+  if (code === 5) return "stale-no-fee";
+  return null;
+}
+
+function launchExitReasonCode(reason: ReplayLaunchExitVerdict["reason"]): number {
+  if (reason === "timebox") return 1;
+  if (reason === "volume-decay") return 2;
+  if (reason === "drawdown") return 3;
+  if (reason === "fee-il") return 4;
+  if (reason === "stale-no-fee") return 5;
+  return 0;
+}
+
+const launchExitRowSchema = z
+  .array(z.object({ name: z.string(), exit: z.boolean(), reason: z.number().int() }))
+  .length(1)
+  .transform((rows) => rows[0]!);
+
+function launchCentsOf(value: number | null): number | null {
+  if (value === null) return 0;
+  if (!Number.isFinite(value) || value < 0) return null;
+  const cents = Math.round(value * 100);
+  return Number.isSafeInteger(cents) && cents >= 0 ? cents : null;
+}
+
+function launchBpsOf(fraction: number): number | null {
+  if (!Number.isFinite(fraction) || fraction < 0) return null;
+  const bps = Math.round(fraction * 10_000);
+  return Number.isSafeInteger(bps) && bps >= 0 ? bps : null;
+}
+
+function launchMsOf(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  const ms = Math.round(value);
+  return Number.isSafeInteger(ms) && ms >= 0 ? ms : null;
+}
+
+/** Worker-absent fallback: the same five ordered predicates as the kernel. */
+// oxlint-disable-next-line complexity -- five ordered launch-exit predicates.
+function launchExitFallback(input: {
+  readonly nowMs: number;
+  readonly createdAtMs: number;
+  readonly timeboxMs: number;
+  readonly peakFeesKnown: boolean;
+  readonly currentFeesKnown: boolean;
+  readonly peakFeesCents: number;
+  readonly currentFeesCents: number;
+  readonly volumeDecayBps: number;
+  readonly drawdownPeakKnown: boolean;
+  readonly drawdownBps: number;
+  readonly peakValueCents: number;
+  readonly currentValueCents: number;
+  readonly feeIlExitFires: boolean;
+  readonly staleOutOfRange: boolean;
+  readonly staleFeesFresh: boolean;
+  readonly staleOorSinceMs: number;
+  readonly staleExitMinutes: number;
+}): ReplayLaunchExitVerdict {
+  if (input.createdAtMs <= input.nowMs && input.timeboxMs <= input.nowMs - input.createdAtMs) {
+    return { exit: true, reason: "timebox" };
+  }
+  if (
+    input.peakFeesKnown &&
+    input.currentFeesKnown &&
+    input.peakFeesCents > 0 &&
+    input.currentFeesCents * 10_000 < input.peakFeesCents * input.volumeDecayBps
+  ) {
+    return { exit: true, reason: "volume-decay" };
+  }
+  if (
+    input.drawdownPeakKnown &&
+    input.drawdownBps > 0 &&
+    input.drawdownBps <= 10_000 &&
+    input.currentValueCents * 10_000 <= input.peakValueCents * (10_000 - input.drawdownBps)
+  ) {
+    return { exit: true, reason: "drawdown" };
+  }
+  if (input.feeIlExitFires) return { exit: true, reason: "fee-il" };
+  const staleFires =
+    input.staleOutOfRange &&
+    input.staleFeesFresh &&
+    input.currentFeesKnown &&
+    input.staleExitMinutes > 0 &&
+    input.nowMs >= input.staleOorSinceMs &&
+    input.currentFeesCents <= 1 &&
+    input.staleExitMinutes <= Math.floor((input.nowMs - input.staleOorSinceMs) / 60_000);
+  if (staleFires) return { exit: true, reason: "stale-no-fee" };
+  return INACTIVE_LAUNCH_EXIT;
 }
 
 function kernelRequest<T>(
@@ -902,6 +1022,107 @@ export function bloodReplayKernels(resolver: ReplayKernelResolver): ReplayKernel
         return current.provider === reference.provider;
       }
       return true;
+    },
+    // oxlint-disable-next-line complexity -- input domain projection + fail-safe branches.
+    launchExit(input) {
+      const nowMs = launchMsOf(input.nowMs);
+      const createdAtMs = launchMsOf(input.createdAtMs);
+      const timeboxMs = Number.isFinite(input.timeboxHours)
+        ? Math.ceil(Math.max(0, input.timeboxHours) * 3_600_000 - 1e-6)
+        : null;
+      const volumeDecayBps = launchBpsOf(input.volumeDecayExitPct);
+      const drawdownBps = launchBpsOf(input.drawdownPct);
+      const currentFeesCents = launchCentsOf(input.currentFees1hUsd);
+      const peakFeesCents = launchCentsOf(input.peakFees1hUsd);
+      const peakValueCents = launchCentsOf(input.peakValueUsd);
+      const currentValueCents = launchCentsOf(input.currentValueUsd);
+      const oorSinceMs = input.outOfRangeSinceMs === null ? 0 : launchMsOf(input.outOfRangeSinceMs);
+      const staleExitMinutes =
+        Number.isFinite(input.staleExitMinutes) &&
+        input.staleExitMinutes >= 0 &&
+        Number.isInteger(input.staleExitMinutes)
+          ? input.staleExitMinutes
+          : null;
+      if (
+        nowMs === null ||
+        createdAtMs === null ||
+        timeboxMs === null ||
+        !Number.isSafeInteger(timeboxMs) ||
+        volumeDecayBps === null ||
+        drawdownBps === null ||
+        currentFeesCents === null ||
+        peakFeesCents === null ||
+        peakValueCents === null ||
+        currentValueCents === null ||
+        oorSinceMs === null ||
+        staleExitMinutes === null
+      ) {
+        return INACTIVE_LAUNCH_EXIT;
+      }
+      const fees = input.currentFees1hUsd;
+      const staleFeesFresh =
+        input.feesMeasuredFresh &&
+        fees !== null &&
+        Number.isFinite(fees) &&
+        fees >= 0 &&
+        fees <= 0.01;
+      const fallbackArgs = {
+        nowMs,
+        createdAtMs,
+        timeboxMs,
+        peakFeesKnown: input.peakFees1hUsd !== null,
+        currentFeesKnown: input.currentFees1hUsd !== null,
+        peakFeesCents,
+        currentFeesCents,
+        volumeDecayBps,
+        drawdownPeakKnown: input.peakValueUsd !== null,
+        drawdownBps,
+        peakValueCents,
+        currentValueCents,
+        feeIlExitFires: input.feeIlExitFires,
+        staleOutOfRange: input.outOfRangeSinceMs !== null,
+        staleFeesFresh,
+        staleOorSinceMs: oorSinceMs,
+        staleExitMinutes,
+      };
+      const args: JsonValue = {
+        cases: [
+          {
+            name: "launch-exit",
+            peak_fees_known: fallbackArgs.peakFeesKnown,
+            current_fees_known: fallbackArgs.currentFeesKnown,
+            drawdown_peak_known: fallbackArgs.drawdownPeakKnown,
+            fee_il_exit_fires: input.feeIlExitFires,
+            stale_out_of_range: fallbackArgs.staleOutOfRange,
+            stale_fees_fresh: staleFeesFresh,
+            now_ms: nowMs,
+            created_at_ms: createdAtMs,
+            timebox_ms: timeboxMs,
+            peak_fees_cents: peakFeesCents,
+            current_fees_cents: currentFeesCents,
+            volume_decay_bps: volumeDecayBps,
+            peak_value_cents: peakValueCents,
+            current_value_cents: currentValueCents,
+            drawdown_bps: drawdownBps,
+            stale_oor_since_ms: oorSinceMs,
+            stale_exit_minutes: staleExitMinutes,
+            expected_reason: 0,
+            expected_exit: false,
+          },
+        ],
+      };
+      const row = resolver.resolve(
+        kernelRequest("launch-exit", args, launchExitRowSchema, () => {
+          const verdict = launchExitFallback(fallbackArgs);
+          return {
+            name: "launch-exit",
+            exit: verdict.exit,
+            reason: launchExitReasonCode(verdict.reason),
+          };
+        }),
+      );
+      if (!row.exit) return INACTIVE_LAUNCH_EXIT;
+      return { exit: true, reason: launchExitReasonOf(row.reason) };
     },
   };
 }
