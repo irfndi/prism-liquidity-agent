@@ -18,12 +18,27 @@
  */
 
 import { Database } from "bun:sqlite";
+import {
+  promotionThresholdsKernel,
+  quantizeUsdToNano,
+  type ScoringKernelDeps,
+} from "./blood-scoring-kernels.js";
+import { createLogger } from "./logger.js";
 import { existsSync } from "node:fs";
 import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
 import { auditRows, readClosedPositions, type AuditStatus } from "./pnl-audit.js";
 import { isValidVersion } from "./semver-utils.js";
 
 const MS_PER_DAY = 86_400_000;
+const logger = createLogger("promotion-readiness");
+
+interface PromotionThresholdDecisions {
+  readonly liveDaysPass: boolean;
+  readonly pricedClosesPass: boolean;
+  readonly profitFactorPass: boolean;
+  readonly meanNetPnlPass: boolean;
+  readonly maxDrawdownPass: boolean;
+}
 
 /** Documented #499 thresholds (ratify exact numbers on canary data before tagging 1.0.0). */
 const GRADUATION_MIN_LIVE_DAYS = 90;
@@ -292,6 +307,7 @@ function buildCoreChecks(
   metrics: MetricsSummary,
   schemaReason: string | null,
   binaryReason: string | null,
+  decisions?: PromotionThresholdDecisions,
 ): readonly PromotionCheck[] {
   return [
     {
@@ -314,13 +330,15 @@ function buildCoreChecks(
     },
     {
       name: "live_days",
-      pass: metrics.liveDays !== null && metrics.liveDays >= thresholds.minLiveDays,
+      pass:
+        decisions?.liveDaysPass ??
+        (metrics.liveDays !== null && metrics.liveDays >= thresholds.minLiveDays),
       actual: formatNumber(metrics.liveDays, 2),
       required: `>= ${thresholds.minLiveDays}`,
     },
     {
       name: "priced_closes",
-      pass: metrics.pricedCloses >= thresholds.minPricedCloses,
+      pass: decisions?.pricedClosesPass ?? metrics.pricedCloses >= thresholds.minPricedCloses,
       actual: String(metrics.pricedCloses),
       required: `>= ${thresholds.minPricedCloses}`,
     },
@@ -331,23 +349,28 @@ function buildMetricChecks(
   input: PromotionReadinessInput,
   thresholds: PromotionThresholds,
   metrics: MetricsSummary,
+  decisions?: PromotionThresholdDecisions,
 ): readonly PromotionCheck[] {
   return [
     {
       name: "profit_factor",
-      pass: profitFactorPass(metrics, thresholds),
+      pass: decisions?.profitFactorPass ?? profitFactorPass(metrics, thresholds),
       actual: profitFactorActual(metrics),
       required: `>= ${thresholds.minProfitFactor}`,
     },
     {
       name: "mean_net_pnl",
-      pass: metrics.meanNetPnlUsd !== null && metrics.meanNetPnlUsd > thresholds.minMeanNetPnlUsd,
+      pass:
+        decisions?.meanNetPnlPass ??
+        (metrics.meanNetPnlUsd !== null && metrics.meanNetPnlUsd > thresholds.minMeanNetPnlUsd),
       actual: formatNumber(metrics.meanNetPnlUsd, 2),
       required: `> ${thresholds.minMeanNetPnlUsd}`,
     },
     {
       name: "max_drawdown",
-      pass: metrics.maxDrawdownPct !== null && metrics.maxDrawdownPct <= thresholds.maxDrawdownPct,
+      pass:
+        decisions?.maxDrawdownPass ??
+        (metrics.maxDrawdownPct !== null && metrics.maxDrawdownPct <= thresholds.maxDrawdownPct),
       actual: metrics.maxDrawdownPct === null ? "unknown" : `${metrics.maxDrawdownPct.toFixed(2)}%`,
       required: `<= ${thresholds.maxDrawdownPct}% of deposited capital`,
     },
@@ -372,10 +395,11 @@ function buildChecks(
   metrics: MetricsSummary,
   schemaReason: string | null,
   binaryReason: string | null,
+  decisions?: PromotionThresholdDecisions,
 ): readonly PromotionCheck[] {
   return [
-    ...buildCoreChecks(input, thresholds, metrics, schemaReason, binaryReason),
-    ...buildMetricChecks(input, thresholds, metrics),
+    ...buildCoreChecks(input, thresholds, metrics, schemaReason, binaryReason, decisions),
+    ...buildMetricChecks(input, thresholds, metrics, decisions),
   ];
 }
 
@@ -400,12 +424,13 @@ export function evaluatePromotionReadiness(
   input: PromotionReadinessInput,
   thresholds: PromotionThresholds,
   nowMs: number,
+  decisions?: PromotionThresholdDecisions,
 ): PromotionReadinessReport {
   const metrics = computeMetrics(input.positions);
   const schemaReason = schemaCompatibilityReason(input);
   const binaryReason = binaryVersionReason(input.binaryVersion);
   const thresholdFailure = validateThresholds(thresholds);
-  const checks = buildChecks(input, thresholds, metrics, schemaReason, binaryReason);
+  const checks = buildChecks(input, thresholds, metrics, schemaReason, binaryReason, decisions);
   const failures = checks
     .filter((check) => !check.pass)
     .map((check) => `${check.name}: ${check.actual}`);
@@ -639,5 +664,68 @@ export function loadPromotionReadinessInput(
     );
   } finally {
     db.close();
+  }
+}
+
+function msExactFromDays(days: number): number {
+  const raw = days * MS_PER_DAY;
+  if (!Number.isFinite(raw)) throw new Error(`days ${days} is not finite`);
+  const rounded = Math.round(raw);
+  if (!Number.isSafeInteger(rounded) || Math.abs(raw - rounded) > 1e-6) {
+    throw new Error(`days ${days} is off the millisecond grid`);
+  }
+  return rounded;
+}
+
+/**
+ * Blood-primary promotion-readiness evaluation: the five metric threshold
+ * checks dispatch through the `scoring` kernel family over nano-USD sums and
+ * ppm limits. Kernel failure or an off-grid input falls back to the retained
+ * TypeScript oracle.
+ */
+export async function evaluatePromotionReadinessPrimary(
+  input: PromotionReadinessInput,
+  thresholds: PromotionThresholds,
+  nowMs: number,
+  deps: ScoringKernelDeps = {},
+): Promise<PromotionReadinessReport> {
+  try {
+    const metrics = computeMetrics(input.positions);
+    const liveDays = metrics.liveDays;
+    const liveSpanKnown = liveDays !== null && Number.isFinite(liveDays);
+    const liveSpanMs =
+      liveDays !== null && Number.isFinite(liveDays) ? msExactFromDays(liveDays) : 0;
+    const minLiveMs = msExactFromDays(thresholds.minLiveDays);
+    const netPnl = metrics.netPnlUsd;
+    const drawdownKnown = metrics.maxDrawdownUsd !== null && metrics.maxDrawdownPct !== null;
+    const decisions = await promotionThresholdsKernel(
+      {
+        liveSpanKnown,
+        liveSpanMs,
+        minLiveMs,
+        pricedCloses: metrics.pricedCloses,
+        minPricedCloses: thresholds.minPricedCloses,
+        grossWinsNano: quantizeUsdToNano(metrics.grossWinsUsd),
+        grossLossesNano: quantizeUsdToNano(metrics.grossLossesUsd),
+        minProfitFactorPpm: Math.round(thresholds.minProfitFactor * 1_000_000),
+        profitFactorUnbounded: metrics.profitFactorUnbounded,
+        netNegative: netPnl < 0,
+        netAbsNano: quantizeUsdToNano(Math.abs(netPnl)),
+        minMeanNetNano: quantizeUsdToNano(thresholds.minMeanNetPnlUsd),
+        drawdownKnown,
+        maxDrawdownNano: quantizeUsdToNano(metrics.maxDrawdownUsd ?? 0),
+        totalDepositedNano: quantizeUsdToNano(metrics.totalDepositedUsd),
+        maxDrawdownPpm: Math.round(thresholds.maxDrawdownPct * 10_000),
+      },
+      deps,
+    );
+    return evaluatePromotionReadiness(input, thresholds, nowMs, decisions);
+  } catch (error) {
+    logger.debug(
+      `[scoring] promotion-readiness primary kernel unavailable; using the TypeScript oracle (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    );
+    return evaluatePromotionReadiness(input, thresholds, nowMs);
   }
 }

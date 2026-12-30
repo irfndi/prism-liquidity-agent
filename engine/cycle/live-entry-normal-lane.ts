@@ -316,12 +316,18 @@ export function runNormalLaneStage(
       );
     }
 
-    function timeInRangePctForPosition(position: PositionRecord): number {
-      const realized = rt.resolvePositionRealizedTimeInRangePct(position.positionId);
-      if (realized !== null) return realized;
-      const series = rt.binHistory.get(position.poolAddress) ?? [];
-      const halfWidth = Math.max(1, Math.floor((position.upperBinId - position.lowerBinId) / 2));
-      return rt.resolveEmpiricalTimeInRangePct(series, halfWidth);
+    function timeInRangePctForPosition(position: PositionRecord): Effect.Effect<number> {
+      return Effect.gen(function* () {
+        const realized = yield* failOpenPromise(
+          "cycle.normal-lane-realized-time-in-range",
+          () => rt.resolvePositionRealizedTimeInRangePct(position.positionId),
+          () => null,
+        );
+        if (realized !== null) return realized;
+        const series = rt.binHistory.get(position.poolAddress) ?? [];
+        const halfWidth = Math.max(1, Math.floor((position.upperBinId - position.lowerBinId) / 2));
+        return rt.resolveEmpiricalTimeInRangePct(series, halfWidth);
+      });
     }
 
     interface NormalRotationVetting {
@@ -445,13 +451,20 @@ export function runNormalLaneStage(
           rt.config.feeCaptureConversionCostPct,
           rt.config.minYieldExitAgeMs,
         );
+        const timeInRangeByPositionId = new Map<string, number>();
+        for (const incumbent of rt.trackedPositions.values()) {
+          timeInRangeByPositionId.set(
+            incumbent.positionId,
+            yield* timeInRangePctForPosition(incumbent),
+          );
+        }
         const incumbentNetAprs = incumbentNetAprByPositionId(
           rt.trackedPositions.values(),
           frame.poolAddress,
           rt.poolFeeAprByAddress,
           rotationCosts.harvestCostUsd,
           rotationCosts.conversionCostPct,
-          timeInRangePctForPosition,
+          (position) => timeInRangeByPositionId.get(position.positionId) ?? 0,
         );
         const worst = lowestAprHeldPosition(
           normalIncumbents.map((position) => ({

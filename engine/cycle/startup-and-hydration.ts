@@ -39,9 +39,8 @@ import {
   DEFAULT_COLD_START_IN_RANGE_PCT,
   DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
   estimateEmpiricalTimeInRange,
-  resolveRealizedTimeInRangeMinTrackedMs,
-  timeInRangeFractionFromStats,
 } from "../range-stats.js";
+import { resolvePositionRealizedTimeInRangePrimary } from "../blood-range-stats-kernels.js";
 import {
   SHUTDOWN_DRAIN_DEADLINE_MS,
   interruptEngineFibers,
@@ -396,13 +395,16 @@ export function installStartupHelpers(rt: LiveProgramRuntime): void {
       halfWidthBins,
       coldStartPrior: rt.coldStartInRangePrior(),
     }).timeInRangePct;
-  rt.resolvePositionRealizedTimeInRangePct = (positionId: string): number | null => {
-    const minTrackedMs = resolveRealizedTimeInRangeMinTrackedMs({
-      scanIntervalMs: rt.config.scanIntervalMs,
-      defaultFloorMs: DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
-      overrideMs: rt.config.minYieldExitAgeMs,
-    });
-    return timeInRangeFractionFromStats(rt.positionRangeStatsCache.get(positionId), minTrackedMs);
+  rt.resolvePositionRealizedTimeInRangePct = async (positionId: string): Promise<number | null> => {
+    const resolved = await resolvePositionRealizedTimeInRangePrimary(
+      {
+        scanIntervalMs: rt.config.scanIntervalMs,
+        defaultFloorMs: DEFAULT_REALIZED_TIME_IN_RANGE_MIN_TRACKED_MS,
+        overrideMs: rt.config.minYieldExitAgeMs,
+      },
+      rt.positionRangeStatsCache.get(positionId),
+    );
+    return resolved.fraction;
   };
   /** Retry the latest absolute baseline snapshot until metadata persistence succeeds. */
   function flushPendingDailyBaselineWrite(): Effect.Effect<void, never> {

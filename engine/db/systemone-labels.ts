@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
-  deriveObservedEventLabels,
+  deriveObservedEventLabelsPrimary,
   SYSTEMONE_OBSERVED_LABELS_SOURCE,
   type SystemOneObservedEventLabels,
   type SystemOneSnapshotPoint,
@@ -35,11 +35,11 @@ function boolToColumn(value: boolean | null): number | null {
  * fail the close it annotates. Returns the derived labels when the position
  * exists, null when it does not.
  */
-export function stampSystemOneObservedLabelsForPosition(
+export async function stampSystemOneObservedLabelsForPosition(
   db: Database,
   positionId: string,
   closedAtMs: number = Date.now(),
-): SystemOneObservedEventLabels | null {
+): Promise<SystemOneObservedEventLabels | null> {
   try {
     const position = queryOne<PositionWindowRow>(
       db,
@@ -71,7 +71,7 @@ export function stampSystemOneObservedLabelsForPosition(
       fees24hUsd: row.fees_24h_usd === null ? null : Number(row.fees_24h_usd),
       statsSource: row.stats_source === null ? null : String(row.stats_source),
     }));
-    const labels = deriveObservedEventLabels({ openedAt, closedAt, snapshots });
+    const labels = await deriveObservedEventLabelsPrimary({ openedAt, closedAt, snapshots });
     runOne(
       db,
       `UPDATE systemone_verdicts

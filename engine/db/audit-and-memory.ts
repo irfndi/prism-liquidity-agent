@@ -771,83 +771,84 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
       }),
 
     linkSystemOneVerdictsToPosition: (input) =>
-      Effect.try({
-        try: () => {
-          const linked = runOne(
-            db,
-            `UPDATE systemone_verdicts
+      Effect.gen(function* () {
+        const linked = yield* Effect.try({
+          try: () =>
+            runOne(
+              db,
+              `UPDATE systemone_verdicts
                  SET position_id = ?, ladder_pair_id = COALESCE(?, ladder_pair_id)
                  WHERE id = ? AND position_id IS NULL`,
-            input.positionId,
-            input.ladderPairId ?? null,
-            input.verdictId,
-          );
-          // A delayed link may land after the position already closed; stamp
-          // observed labels now (no-op while open, idempotent when stamped).
-          stampSystemOneObservedLabelsForPosition(db, input.positionId);
-          return linked;
-        },
-        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+              input.positionId,
+              input.ladderPairId ?? null,
+              input.verdictId,
+            ),
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        });
+        // A delayed link may land after the position already closed; stamp
+        // observed labels now (no-op while open, idempotent when stamped).
+        yield* Effect.promise(() => stampSystemOneObservedLabelsForPosition(db, input.positionId));
+        return linked;
       }),
 
     // oxlint-disable-next-line complexity -- three-step link (already-linked / unlinked / consumption copy).
     linkSystemOneVerdictsByCyclePool: (input) =>
-      Effect.try({
+      Effect.gen(function* () {
         // oxlint-disable-next-line complexity -- three-step link (already-linked / unlinked / consumption copy).
-        try: () => {
-          const already = queryOne<{ id: number }>(
-            db,
-            `SELECT id FROM systemone_verdicts WHERE position_id = ? ORDER BY id DESC LIMIT 1`,
-            input.positionId,
-          );
-          if (already !== null) {
-            stampSystemOneObservedLabelsForPosition(db, input.positionId);
-            return Number(already.id);
-          }
-          const unlinked = queryOne<{ id: number }>(
-            db,
-            `SELECT id FROM systemone_verdicts
+        const linkedId = yield* Effect.try({
+          // oxlint-disable-next-line complexity -- three-step link (already-linked / unlinked / consumption copy).
+          try: () => {
+            const already = queryOne<{ id: number }>(
+              db,
+              `SELECT id FROM systemone_verdicts WHERE position_id = ? ORDER BY id DESC LIMIT 1`,
+              input.positionId,
+            );
+            if (already !== null) {
+              return Number(already.id);
+            }
+            const unlinked = queryOne<{ id: number }>(
+              db,
+              `SELECT id FROM systemone_verdicts
              WHERE cycle_id = ? AND pool_address = ? AND position_id IS NULL AND failure IS NULL
              ORDER BY id DESC LIMIT 1`,
-            input.cycleId,
-            input.poolAddress,
-          );
-          if (unlinked !== null) {
-            runOne(
-              db,
-              `UPDATE systemone_verdicts
+              input.cycleId,
+              input.poolAddress,
+            );
+            if (unlinked !== null) {
+              runOne(
+                db,
+                `UPDATE systemone_verdicts
                SET position_id = ?, ladder_pair_id = COALESCE(?, ladder_pair_id)
                WHERE id = ?`,
-              input.positionId,
-              input.ladderPairId ?? null,
-              Number(unlinked.id),
-            );
-            stampSystemOneObservedLabelsForPosition(db, input.positionId);
-            return Number(unlinked.id);
-          }
-          const source = queryOne<DbRow>(
-            db,
-            `SELECT * FROM systemone_verdicts
+                input.positionId,
+                input.ladderPairId ?? null,
+                Number(unlinked.id),
+              );
+              return Number(unlinked.id);
+            }
+            const source = queryOne<DbRow>(
+              db,
+              `SELECT * FROM systemone_verdicts
              WHERE cycle_id = ? AND pool_address = ? AND failure IS NULL
              ORDER BY id DESC LIMIT 1`,
-            input.cycleId,
-            input.poolAddress,
-          );
-          if (source === null) return null;
-          const columnNames = new Set(
-            queryAll<{ name: string }>(db, `PRAGMA table_info(systemone_verdicts)`).map(
-              (row) => row.name,
-            ),
-          );
-          const hasObserved = columnNames.has("observed_labels_at");
-          const nowMs = Date.now();
-          const cacheAgeMs = Math.max(0, nowMs - Number(source.timestamp ?? nowMs));
-          // SAFETY: bun:sqlite run returns {lastInsertRowid} at runtime; named helper shape.
-          const result = (
-            db.run as (sql: string, ...params: unknown[]) => { lastInsertRowid: number | bigint }
-          )(
-            hasObserved
-              ? `INSERT INTO systemone_verdicts (
+              input.cycleId,
+              input.poolAddress,
+            );
+            if (source === null) return null;
+            const columnNames = new Set(
+              queryAll<{ name: string }>(db, `PRAGMA table_info(systemone_verdicts)`).map(
+                (row) => row.name,
+              ),
+            );
+            const hasObserved = columnNames.has("observed_labels_at");
+            const nowMs = Date.now();
+            const cacheAgeMs = Math.max(0, nowMs - Number(source.timestamp ?? nowMs));
+            // SAFETY: bun:sqlite run returns {lastInsertRowid} at runtime; named helper shape.
+            const result = (
+              db.run as (sql: string, ...params: unknown[]) => { lastInsertRowid: number | bigint }
+            )(
+              hasObserved
+                ? `INSERT INTO systemone_verdicts (
                    timestamp, budget_reserved_at_ms, request_id, cycle_id, pool_address,
                    position_id, ladder_pair_id, provider, model, contract_version,
                    stats_source, fees_measured, from_cache, cache_age_ms, judgments_json, failure,
@@ -855,49 +856,52 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
                    observed_drain_risk, observed_wash_manipulation, observed_spike_exhaustion,
                    observed_labels_at, observed_labels_source
                  ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
-              : `INSERT INTO systemone_verdicts (
+                : `INSERT INTO systemone_verdicts (
                    timestamp, budget_reserved_at_ms, request_id, cycle_id, pool_address,
                    position_id, ladder_pair_id, provider, model, contract_version,
                    stats_source, fees_measured, from_cache, cache_age_ms, judgments_json, failure,
                    estimated_cost_usd, halve_applied, stress_score, threshold, provider_attempted
                  ) VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, 0, ?, ?, ?, ?)`,
-            nowMs,
-            source.cycle_id ?? input.cycleId,
-            source.pool_address ?? input.poolAddress,
-            input.positionId,
-            input.ladderPairId ?? source.ladder_pair_id ?? null,
-            source.provider ?? "",
-            source.model ?? "",
-            source.contract_version ?? "",
-            source.stats_source ?? null,
-            source.fees_measured ?? 0,
-            cacheAgeMs,
-            source.judgments_json ?? null,
-            source.stress_score ?? null,
-            source.threshold ?? null,
-            source.provider_attempted ?? 1,
-            ...(hasObserved
-              ? [
-                  source.observed_drain_risk ?? null,
-                  source.observed_wash_manipulation ?? null,
-                  source.observed_spike_exhaustion ?? null,
-                  source.observed_labels_at ?? null,
-                  source.observed_labels_source ?? null,
-                ]
-              : []),
+              nowMs,
+              source.cycle_id ?? input.cycleId,
+              source.pool_address ?? input.poolAddress,
+              input.positionId,
+              input.ladderPairId ?? source.ladder_pair_id ?? null,
+              source.provider ?? "",
+              source.model ?? "",
+              source.contract_version ?? "",
+              source.stats_source ?? null,
+              source.fees_measured ?? 0,
+              cacheAgeMs,
+              source.judgments_json ?? null,
+              source.stress_score ?? null,
+              source.threshold ?? null,
+              source.provider_attempted ?? 1,
+              ...(hasObserved
+                ? [
+                    source.observed_drain_risk ?? null,
+                    source.observed_wash_manipulation ?? null,
+                    source.observed_spike_exhaustion ?? null,
+                    source.observed_labels_at ?? null,
+                    source.observed_labels_source ?? null,
+                  ]
+                : []),
+            );
+            const insertedId = Number(result.lastInsertRowid);
+            return insertedId;
+          },
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        });
+        if (linkedId !== null) {
+          yield* Effect.promise(() =>
+            stampSystemOneObservedLabelsForPosition(db, input.positionId),
           );
-          const insertedId = Number(result.lastInsertRowid);
-          stampSystemOneObservedLabelsForPosition(db, input.positionId);
-          return insertedId;
-        },
-        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        }
+        return linkedId;
       }),
 
     stampSystemOneObservedLabels: (positionId) =>
-      Effect.try({
-        try: () => stampSystemOneObservedLabelsForPosition(db, positionId),
-        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-      }),
+      Effect.promise(() => stampSystemOneObservedLabelsForPosition(db, positionId)),
 
     pruneSystemOneVerdicts: (olderThanMs, chunkSize) =>
       Effect.try({

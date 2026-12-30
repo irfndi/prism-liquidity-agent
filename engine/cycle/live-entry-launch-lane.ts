@@ -42,6 +42,29 @@ import {
   type EnterLaneContext,
 } from "./live-entry-lane-context.js";
 
+function incumbentTimeInRangeByPositionId(
+  rt: LiveProgramRuntime,
+): Effect.Effect<Map<string, number>, never> {
+  return Effect.gen(function* () {
+    const timeInRange = new Map<string, number>();
+    for (const incumbent of rt.trackedPositions.values()) {
+      const realized = yield* failOpenPromise(
+        "cycle.launch-lane-realized-time-in-range",
+        () => rt.resolvePositionRealizedTimeInRangePct(incumbent.positionId),
+        () => null,
+      );
+      if (realized !== null) {
+        timeInRange.set(incumbent.positionId, realized);
+        continue;
+      }
+      const series = rt.binHistory.get(incumbent.poolAddress) ?? [];
+      const halfWidth = Math.max(1, Math.floor((incumbent.upperBinId - incumbent.lowerBinId) / 2));
+      timeInRange.set(incumbent.positionId, rt.resolveEmpiricalTimeInRangePct(series, halfWidth));
+    }
+    return timeInRange;
+  });
+}
+
 export function runLaunchLaneStage(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
@@ -97,22 +120,14 @@ export function runLaunchLaneStage(
         // position when fixed harvest costs make a small position's
         // net return worse than a larger position with a higher headline
         // APR. Only Data-API-measured incumbent APRs are eligible.
+        const incumbentTimeInRange = yield* incumbentTimeInRangeByPositionId(rt);
         const incumbentNetAprs = incumbentNetAprByPositionId(
           rt.trackedPositions.values(),
           frame.poolAddress,
           rt.poolFeeAprByAddress,
           harvestCostUsd,
           conversionCostPct,
-          (incumbent) => {
-            const realized = rt.resolvePositionRealizedTimeInRangePct(incumbent.positionId);
-            if (realized !== null) return realized;
-            const series = rt.binHistory.get(incumbent.poolAddress) ?? [];
-            const halfWidth = Math.max(
-              1,
-              Math.floor((incumbent.upperBinId - incumbent.lowerBinId) / 2),
-            );
-            return rt.resolveEmpiricalTimeInRangePct(series, halfWidth);
-          },
+          (incumbent) => incumbentTimeInRange.get(incumbent.positionId) ?? 0,
         );
         const worst = lowestAprHeldPosition(
           Array.from(rt.trackedPositions.values(), (p) => ({

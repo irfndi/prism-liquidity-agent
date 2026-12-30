@@ -14,6 +14,7 @@ import { getPrismDbPath } from "../engine/paths.js";
 import {
   DEFAULT_PROMOTION_THRESHOLDS,
   evaluatePromotionReadiness,
+  evaluatePromotionReadinessPrimary,
   loadPromotionReadinessInput,
   type PromotionReadinessReport,
   type PromotionThresholds,
@@ -105,7 +106,7 @@ function printHuman(report: PromotionReadinessReport): void {
   if (report.failures.length > 0) console.log(`failures: ${report.failures.join("; ")}`);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const wantsJson = process.argv.includes("--json") || process.argv.includes("-j");
   let args: Args;
   try {
@@ -121,10 +122,12 @@ function main(): void {
     return;
   }
   const input = loadPromotionReadinessInput(args.dbPath, getCurrentVersion());
-  const report = evaluatePromotionReadiness(input, args.thresholds, args.nowMs);
+  const report = await evaluatePromotionReadinessPrimary(input, args.thresholds, args.nowMs).catch(
+    () => evaluatePromotionReadiness(input, args.thresholds, args.nowMs),
+  );
   if (args.json) console.log(JSON.stringify(report, null, 2));
   else printHuman(report);
   process.exitCode = report.ready ? 0 : 1;
 }
 
-main();
+await main();
