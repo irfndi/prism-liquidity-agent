@@ -1365,7 +1365,7 @@ describe("agent-surface eval safety wiring", () => {
       // re-exports `program`/`buildLayer` from here, so the wiring assertions
       // read the module that actually holds them.
       "../engine/cycle/program-runtime.ts",
-      "../engine/cycle/live-pool-screening.ts",
+      "../engine/cycle/live-pool-safety-screening.ts",
       "../engine/cycle/live-pool-valuation.ts",
       "../engine/cycle/live-evaluate-pool.ts",
     ]

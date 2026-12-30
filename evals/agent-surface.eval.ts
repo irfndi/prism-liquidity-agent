@@ -825,7 +825,7 @@ function functionBody(blanked: string, name: string): string | undefined {
 }
 
 /**
- * Production pre-ENTER pool-safety screen invariants (`engine/cycle/live-pool-screening.ts`,
+ * Production pre-ENTER pool-safety screen invariants (`engine/cycle/live-pool-safety-screening.ts`,
  * `engine/cycle/live-pool-valuation.ts`, `engine/cycle/live-evaluate-pool.ts`).
  *
  * The gate lives in `screenPoolSafety` — there is no separate screener module:
@@ -856,7 +856,7 @@ export function assertSafetyScreenWiring(programSource: string): void {
   const screen = functionBody(blanked, "screenPoolSafety");
   assert(
     screen !== undefined,
-    "engine/cycle/live-pool-screening.ts must keep `screenPoolSafety(...)`: it is the only backstop that rejects a blacklisted pool before ENTER (AGENTS.md, decision-loop step 2)",
+    "engine/cycle/live-pool-safety-screening.ts must keep `screenPoolSafety(...)`: it is the only backstop that rejects a blacklisted pool before ENTER (AGENTS.md, decision-loop step 2)",
   );
   assertMatch(
     blanked,
@@ -1332,7 +1332,7 @@ export const agentSurfaceChecks: readonly EvalCheck[] = [
             // The scan-loop assembly lives beside its entrypoint module:
             // program.ts re-exports `program`/`buildLayer` from here.
             read("engine/cycle/program-runtime.ts"),
-            read("engine/cycle/live-pool-screening.ts"),
+            read("engine/cycle/live-pool-safety-screening.ts"),
             read("engine/cycle/live-pool-valuation.ts"),
             read("engine/cycle/live-evaluate-pool.ts"),
           ].join("\n"),
