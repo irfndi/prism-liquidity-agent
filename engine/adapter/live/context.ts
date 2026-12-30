@@ -434,6 +434,12 @@ export function createAdapterRuntimeContext(
     ): Connection {
       return new Connection(endpoint.url, {
         commitment: "confirmed",
+        // With another leg available the pool's own 429 handler trips the
+        // throttled endpoint's cooldown and rotates on the first refusal.
+        // web3.js would otherwise re-send to that same leg five times over
+        // ~7.5s before the pool ever sees the 429. A lone leg keeps web3's
+        // short in-place retry because there is nowhere to rotate.
+        disableRetryOnRateLimit: rpcEndpoints.length > 1,
         fetch: pacedFetch(endpoint, signal, queue),
       });
     }
