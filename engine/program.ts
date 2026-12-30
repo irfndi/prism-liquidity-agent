@@ -59,24 +59,9 @@ export {
   finalizeAppliedProposal,
   finalizeAppliedProposalOrBlock,
   recordAppliedProposalRiskDenial,
-  resolveNormalEnterSize,
   retryBlockedProposalConsumption,
   unconsumedBlockedProposalSet,
 } from "./cycle/proposal-dispatch.js";
-export type { NormalEnterSize, NormalEnterSizeInput } from "./cycle/proposal-dispatch.js";
 export { computeLedgerExitRealized, ledgerPricingUnresolved } from "./cycle/settlement-ledger.js";
-
-export {
-  buildSystemOneShadowState,
-  fetchSystemOneVerdict,
-  resolveSystemOneStressHalve,
-  systemOneStressHalvesSize,
-} from "./cycle/systemone-runtime.js";
-export type {
-  SystemOneFetchInput,
-  SystemOneShadowInputs,
-  SystemOneStressHalveInput,
-  SystemOneStressHalveResult,
-} from "./cycle/systemone-runtime.js";
 
 export { buildLayer, program } from "./cycle/program-runtime.js";

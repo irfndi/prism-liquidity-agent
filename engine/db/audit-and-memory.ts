@@ -10,9 +10,15 @@ import type {
   SystemOneVerdictRecord,
 } from "../types.js";
 import { getEmbedding } from "../embeddings.js";
-import type { SystemOneObservedEventLabels } from "../systemone-calibration.js";
 import { hasVecMemoryTable } from "../db.js";
-import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
+import { runPositionCloseHooks } from "./close-hooks.js";
+
+/** Observed-event calibration labels stamped on a closed verdict row. */
+interface SystemOneObservedEventLabels {
+  readonly drainRisk: boolean | null;
+  readonly washManipulation: boolean | null;
+  readonly spikeExhaustion: boolean | null;
+}
 import { ensureVecMemoryKeysReady } from "./vec-memory-keys.js";
 import {
   DbRow,
@@ -784,7 +790,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
           );
           // A delayed link may land after the position already closed; stamp
           // observed labels now (no-op while open, idempotent when stamped).
-          stampSystemOneObservedLabelsForPosition(db, input.positionId);
+          runPositionCloseHooks(db, input.positionId);
           return linked;
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
@@ -801,7 +807,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
             input.positionId,
           );
           if (already !== null) {
-            stampSystemOneObservedLabelsForPosition(db, input.positionId);
+            runPositionCloseHooks(db, input.positionId);
             return Number(already.id);
           }
           const unlinked = queryOne<{ id: number }>(
@@ -822,7 +828,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
               input.ladderPairId ?? null,
               Number(unlinked.id),
             );
-            stampSystemOneObservedLabelsForPosition(db, input.positionId);
+            runPositionCloseHooks(db, input.positionId);
             return Number(unlinked.id);
           }
           const source = queryOne<DbRow>(
@@ -887,7 +893,7 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
               : []),
           );
           const insertedId = Number(result.lastInsertRowid);
-          stampSystemOneObservedLabelsForPosition(db, input.positionId);
+          runPositionCloseHooks(db, input.positionId);
           return insertedId;
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
@@ -895,7 +901,10 @@ export function createAuditMemoryStore(db: Database): AuditMemoryStore {
 
     stampSystemOneObservedLabels: (positionId) =>
       Effect.try({
-        try: () => stampSystemOneObservedLabelsForPosition(db, positionId),
+        try: () => {
+          runPositionCloseHooks(db, positionId);
+          return null;
+        },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),
 

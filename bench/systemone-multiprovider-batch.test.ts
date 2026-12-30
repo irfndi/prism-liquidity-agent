@@ -39,12 +39,13 @@ import {
   systemOneCachedVerdict,
   systemOneStoreVerdict,
 } from "../engine/systemone-gate.js";
-import { buildSystemOneShadowState } from "../engine/program.js";
+import { buildSystemOneShadowState } from "../engine/cycle/systemone-runtime.js";
+import { createSystemOneAdvisoryHost } from "../engine/cycle/systemone-plugin.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { createDatabase } from "../engine/db.js";
 import type { SystemOneReport, SystemOneReportVerdictRow } from "../engine/systemone-report.js";
-import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
+import { buildSystemOneReportKernel } from "../engine/systemone-report-kernel.js";
 import { isolateSystemOneEnv, makeBinArray, makePool, makePosition } from "./helpers.js";
 import type { FetchLike } from "../engine/token-risk-service.js";
 
@@ -1512,6 +1513,8 @@ describe("single-pass multi-pool batching + guardrails", () => {
 
 describe("SQLite persistence + prism systemone report E2E", () => {
   it("stores verdicts, links closed positions, and computes exact Brier/buckets/PF lift", async () => {
+    // The close-annotation hook is registered by the advisory plugin host.
+    createSystemOneAdvisoryHost();
     const dir = mkdtempSync(join(tmpdir(), "prism-systemone-e2e-"));
     const dbPath = join(dir, "prism.db");
     const now = Date.now();

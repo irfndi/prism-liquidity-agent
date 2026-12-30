@@ -58,7 +58,6 @@ import type {
   PoolDriftMetrics,
   TailPosition,
 } from "./live-program-model.js";
-import { persistSystemOneVerdict } from "./systemone-runtime.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 type PoolSupportHelpers = Pick<
@@ -73,7 +72,6 @@ type PoolSupportHelpers = Pick<
   | "resolvePoolDriftMetrics"
   | "resolveEntryStrategySpec"
   | "resolveTailPosition"
-  | "recordEnteredPositionForSystemOne"
   | "processDecisionTail"
 >;
 
@@ -782,95 +780,6 @@ export function createPoolSupportHelpers(rt: LiveProgramRuntime): PoolSupportHel
    * is gone for the next, and executions mutate tracking deterministically
    * (per-position decisions first, ENTER last). An empty hold short-circuits.
    */
-  /**
-   * Fallback outcome linkage for executed ENTERs that never produced a
-   * sizing verdict (runner/launch/hot-window/fallen-angel lanes and the
-   * post-loop redeploy pass): link this cycle's persisted verdict for
-   * the pool (a fresh shadow row, or a from_cache consumption copy when the
-   * row is already linked to a sibling position), else persist the captured
-   * cache-hit consult as a linked from_cache row. When neither exists yet
-   * (batched shadow consult flushed after the scan loop) the entered-position
-   * map above lets the flush link its row. Fail-open throughout.
-   */
-  function linkEnteredPositionForSystemOne(input: {
-    readonly cycleId: string;
-    readonly poolAddress: string;
-    readonly positionId: string;
-    readonly ladderPairId: string | null;
-  }): Effect.Effect<void, never> {
-    return Effect.gen(function* () {
-      const linkByCyclePool = rt.db.linkSystemOneVerdictsByCyclePool;
-      if (linkByCyclePool !== undefined) {
-        const linkedId = yield* linkByCyclePool({
-          cycleId: input.cycleId,
-          poolAddress: input.poolAddress,
-          positionId: input.positionId,
-          ladderPairId: input.ladderPairId,
-        }).pipe(Effect.catch(() => Effect.succeed(null)));
-        if (linkedId !== null) return;
-      }
-      const cached = rt.systemOneCycleCachedConsults.get(`${input.cycleId}:${input.poolAddress}`);
-      if (cached === undefined || !cached.judgments.ok) return;
-      const verdictId = yield* persistSystemOneVerdict(
-        {
-          db: rt.db,
-          cycleId: input.cycleId,
-          poolAddress: input.poolAddress,
-          statsSource: cached.statsSource,
-          feesMeasured: cached.feesMeasured,
-          fromCache: true,
-          cacheAgeMs: cached.cacheAgeMs,
-          judgments: cached.judgments,
-          halveApplied: false,
-          threshold: cached.threshold,
-          cacheKey: cached.cacheKey,
-        },
-        rt.config,
-      );
-      if (verdictId === null || rt.db.linkSystemOneVerdictsToPosition === undefined) return;
-      yield* rt.db
-        .linkSystemOneVerdictsToPosition({
-          verdictId,
-          positionId: input.positionId,
-          ladderPairId: input.ladderPairId,
-        })
-        .pipe(Effect.catch(() => Effect.void));
-    });
-  }
-  function recordEnteredPositionForSystemOne(input: {
-    readonly cycleId: string;
-    readonly poolAddress: string;
-    readonly positionIds: readonly string[];
-    readonly ladderPairId: string | undefined;
-    readonly sizingVerdictId: number | null;
-  }): Effect.Effect<void, never> {
-    const enteredPositionId = input.positionIds[0];
-    if (enteredPositionId === undefined) return Effect.void;
-    const ladderPairId = input.ladderPairId ?? null;
-    rt.systemOneCycleEnteredPositions.set(`${input.cycleId}:${input.poolAddress}`, {
-      positionId: enteredPositionId,
-      ladderPairId,
-    });
-    if (input.sizingVerdictId !== null) {
-      if (rt.db.linkSystemOneVerdictsToPosition === undefined) return Effect.void;
-      return rt.db
-        .linkSystemOneVerdictsToPosition({
-          verdictId: input.sizingVerdictId,
-          positionId: enteredPositionId,
-          ladderPairId,
-        })
-        .pipe(
-          Effect.map(() => undefined),
-          Effect.catch(() => Effect.void),
-        );
-    }
-    return linkEnteredPositionForSystemOne({
-      cycleId: input.cycleId,
-      poolAddress: input.poolAddress,
-      positionId: enteredPositionId,
-      ladderPairId,
-    });
-  }
   function processDecisionTail(
     rawDecisions: ReadonlyArray<AgentDecision>,
     _poolAddress: string,
@@ -988,8 +897,8 @@ export function createPoolSupportHelpers(rt: LiveProgramRuntime): PoolSupportHel
           execResult.targetPool,
           execResult.pendingVerification,
         );
-        if (execResult.executed && decision.action === "ENTER") {
-          yield* rt.recordEnteredPositionForSystemOne({
+        if (execResult.executed && decision.action === "ENTER" && rt.advisoryHost !== null) {
+          yield* rt.advisoryHost.recordEnteredPosition(rt, {
             cycleId,
             poolAddress: decision.poolAddress,
             positionIds: execResult.positionIds,
@@ -1012,7 +921,6 @@ export function createPoolSupportHelpers(rt: LiveProgramRuntime): PoolSupportHel
     resolvePoolDriftMetrics,
     resolveEntryStrategySpec,
     resolveTailPosition,
-    recordEnteredPositionForSystemOne,
     processDecisionTail,
   };
 }

@@ -536,28 +536,20 @@
         "REWARD_CLAIM_ATA_RENT_COUNT": {},
         "avgTrackedPositionAgeMin": {},
         "capEntrySizeToPercentageCeiling": {},
-        "fetchSystemOneVerdict": {},
         "isSafetyBinsSkippable": {},
         "resizeEnterToFreeSol": {},
-        "resolveSystemOneStressHalve": {},
         "snapshotPriceDrift": {},
         "unconsumedBlockedProposalSet": {}
       },
       "types": {
         "HarvestGateConfig": {},
         "HarvestGateDecision": {},
-        "NormalEnterSize": {},
-        "NormalEnterSizeInput": {},
         "PaperAccrualEventMetadata": {},
         "PaperFeeAccrualDetail": {},
         "PaperFeeAccrualInput": {},
         "PaperLadderSplit": {},
         "RebalanceBenefitEstimate": {},
         "RewardClaimRentFloorDecision": {},
-        "SystemOneFetchInput": {},
-        "SystemOneShadowInputs": {},
-        "SystemOneStressHalveInput": {},
-        "SystemOneStressHalveResult": {},
         "TokenPriceMap": {}
       }
     },

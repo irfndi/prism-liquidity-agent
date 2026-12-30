@@ -72,13 +72,11 @@ export { INTENTIONAL_EMPTY_KEYS };
 import {
   defaultSystemOneModelForProvider,
   normalizeSystemOneProvider,
-} from "./systemone-models.js";
-import {
   parseSystemOneDailyBudgetUsd,
+  resolveSystemOneTarget,
   SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
   SYSTEMONE_MAX_DAILY_BUDGET_USD,
-} from "./systemone-contract.js";
-import { resolveSystemOneTarget } from "./systemone-service.js";
+} from "./config/advisory-settings.js";
 import type { AppConfig } from "./config/types.js";
 import { ConfigService } from "./contracts/core.js";
 export { ConfigService } from "./contracts/core.js";

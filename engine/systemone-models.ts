@@ -18,11 +18,18 @@ import { getPrismDataDir } from "./paths.js";
 import type { FetchLike } from "./token-risk-service.js";
 import type { JsonValue } from "./types.js";
 
-export type SystemOneProtocol =
-  | "cloudflare-workers-ai"
-  | "gemini-decisions"
-  | "opencode-go"
-  | "systemone-compat";
+import {
+  isSystemOneModelAlias,
+  normalizeSystemOneModelId,
+  normalizeSystemOneProvider,
+  type SystemOneProtocol,
+} from "./config/advisory-settings.js";
+
+export {
+  defaultSystemOneModelForProvider,
+  normalizeSystemOneProvider,
+  type SystemOneProtocol,
+} from "./config/advisory-settings.js";
 
 export const SYSTEMONE_MODELS_DEV_URL = "https://models.dev/api.json";
 const SYSTEMONE_MODELS_DEV_TTL_MS = 24 * 60 * 60_000;
@@ -224,16 +231,6 @@ const BUILT_IN_PROFILES = new Map<string, SystemOneModelProfile>([
   ],
 ]);
 
-const MODEL_ALIASES = new Map<string, string>([
-  ["@cf/cloudflare/clef-2", "clef-2"],
-  ["@cf/cloudflare/clef-flash", "clef-flash"],
-  ["@cf/cloudflare/clef-omni", "clef-omni"],
-  ["clef2", "clef-2"],
-  ["gemini-decision-2", "gemini-decision-2"],
-  ["gemini-decision-1", "gemini-decision-1"],
-  ["jev-latest", "jev-1.14"],
-]);
-
 interface ModelsDevModelInfo {
   readonly providerId: string;
   readonly modelId: string;
@@ -261,57 +258,6 @@ export interface SystemOneResolvedCapabilities extends SystemOneModelProfile {
   readonly overriddenContextWindow: boolean;
   /** Where USD rates came from; local-profile pricing is only valid on-device. */
   readonly pricingSource: "built-in" | "models.dev" | "none";
-}
-
-const CLOUDFLARE_PROVIDER_ALIASES = new Set([
-  "cloudflare",
-  "cf",
-  "workers-ai",
-  "cloudflare-workers-ai",
-]);
-const GEMINI_PROVIDER_ALIASES = new Set(["gemini", "google", "gemini-decisions"]);
-/** OpenCode Go subscription decision models (`gemini-decision-2`, etc.) via the
- *  OpenCode Go System One endpoint. */
-const OPENCODE_GO_PROVIDER_ALIASES = new Set([
-  "opencode-go",
-  "opencode",
-  "opencode-subs",
-  "opencode-go-decisions",
-]);
-const COMPAT_PROVIDER_ALIASES = new Set([
-  "compat",
-  "systemone-compat",
-  "openrouter",
-  "ollama",
-  "typesafe",
-  "openai",
-  "openai-compatible",
-]);
-
-export function normalizeSystemOneProvider(raw: string | undefined | null): SystemOneProtocol {
-  const value = (raw ?? "").trim().toLowerCase().replace(/_/g, "-");
-  if (CLOUDFLARE_PROVIDER_ALIASES.has(value)) return "cloudflare-workers-ai";
-  if (GEMINI_PROVIDER_ALIASES.has(value)) return "gemini-decisions";
-  if (OPENCODE_GO_PROVIDER_ALIASES.has(value)) return "opencode-go";
-  if (COMPAT_PROVIDER_ALIASES.has(value)) return "systemone-compat";
-  return "cloudflare-workers-ai";
-}
-
-export function defaultSystemOneModelForProvider(provider: SystemOneProtocol): string {
-  if (provider === "opencode-go") return "gemini-decision-2";
-  if (provider === "gemini-decisions") return "gemini-decision-2";
-  if (provider === "systemone-compat") return "jev-1.14";
-  return "clef-2";
-}
-
-export function normalizeSystemOneModelId(model: string): string {
-  const trimmed = model.trim();
-  const lower = trimmed.toLowerCase();
-  const alias = MODEL_ALIASES.get(lower);
-  if (alias !== undefined) return alias;
-  const lastSlash = lower.lastIndexOf("/");
-  const suffix = lastSlash >= 0 ? lower.slice(lastSlash + 1) : lower;
-  return suffix;
 }
 
 function builtInSystemOneModelProfile(model: string): SystemOneModelProfile | null {
@@ -646,7 +592,7 @@ function shouldPreserveQualifiedModelId(model: string): boolean {
   // Explicit aliases (e.g. @cf/cloudflare/clef-2) are rewritten to the
   // built-in profile id; other qualified ids (acme/jev-1.14) are the actual
   // provider model and must survive normalization.
-  return !MODEL_ALIASES.has(lower);
+  return !isSystemOneModelAlias(lower);
 }
 
 // oxlint-disable-next-line complexity -- layered resolution: built-in + models.dev + operator overrides.

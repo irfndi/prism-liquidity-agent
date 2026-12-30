@@ -7,13 +7,11 @@ import * as Effect from "effect/Effect";
 import type { DbApi } from "../contracts/db.js";
 import { computeLedgerKellyInputs, type LedgerKellyInputs } from "../lp-position-sizing.js";
 import type { PoolPnlObservation } from "../pool-pnl-kill-switch.js";
-import { systemOneTargetReady } from "./systemone-runtime.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
-function closedLedgerReadPlan(config: LiveProgramRuntime["config"]) {
+function closedLedgerReadPlan(config: LiveProgramRuntime["config"], systemOneNeedsLedger: boolean) {
   const needsTrailing = config.poolPnlKillSwitchEnabled ?? false;
   const maxConsec = Math.floor(config.poolPnlKillSwitchMaxConsecLosses ?? 0);
-  const systemOneNeedsLedger = systemOneTargetReady(config);
   return {
     required: needsTrailing || maxConsec > 0 || systemOneNeedsLedger,
     minClosed: Math.max(1, Math.floor(config.poolPnlKillSwitchMinClosedPositions ?? 10)),
@@ -109,6 +107,7 @@ export function readClosedLedgerForCycle(args: {
   readonly db: DbApi;
   readonly config: LiveProgramRuntime["config"];
   readonly poolsToScan: ReadonlyArray<string>;
+  readonly advisoryNeedsLedger?: boolean | undefined;
 }): Effect.Effect<
   {
     readonly rows: ReadonlyArray<PoolPnlObservation>;
@@ -130,6 +129,7 @@ function readClosedRowsForCycle(args: {
   readonly db: DbApi;
   readonly config: LiveProgramRuntime["config"];
   readonly poolsToScan: ReadonlyArray<string>;
+  readonly advisoryNeedsLedger?: boolean | undefined;
 }): Effect.Effect<
   {
     readonly rows: ReadonlyArray<PoolPnlObservation>;
@@ -144,7 +144,7 @@ function readClosedRowsForCycle(args: {
   // use the streak. A read failure fails open here (and marks the streak
   // unavailable/unknown); it must not prevent positions reaching EXIT
   // evaluation.
-  const plan = closedLedgerReadPlan(args.config);
+  const plan = closedLedgerReadPlan(args.config, args.advisoryNeedsLedger === true);
   if (!plan.required) {
     return Effect.succeed({ rows: [], available: false });
   }

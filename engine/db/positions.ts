@@ -23,7 +23,7 @@ import {
   tryDb,
   writeBooleanColumn,
 } from "./context.js";
-import { stampSystemOneObservedLabelsForPosition } from "./systemone-labels.js";
+import { runPositionCloseHooks } from "./close-hooks.js";
 import { createLogger } from "../logger.js";
 import { venueById } from "../venue.js";
 const log = createLogger("db/positions");
@@ -835,7 +835,7 @@ export function createPositionStore(db: Database): PositionStore {
           exitedAt,
           positionId,
         );
-        stampSystemOneObservedLabelsForPosition(db, positionId, exitedAt);
+        runPositionCloseHooks(db, positionId, exitedAt);
       }),
 
     closePosition: (positionId, realizedPnlUsd, realizedPnlSol, currentValueUsd) =>
@@ -873,7 +873,7 @@ export function createPositionStore(db: Database): PositionStore {
             ),
             `closePosition ${positionId}`,
           );
-          stampSystemOneObservedLabelsForPosition(db, positionId, closedAtMs);
+          runPositionCloseHooks(db, positionId, closedAtMs);
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
       }),

@@ -25,8 +25,8 @@ import {
   systemOneCachedVerdictWithAge,
   systemOneStoreVerdict,
 } from "../engine/systemone-gate.js";
-import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
-import { resolveNormalEnterSize } from "../engine/program.js";
+import { buildSystemOneReportKernel } from "../engine/systemone-report-kernel.js";
+import { resolveSystemOneNormalEnterSize } from "../engine/cycle/systemone-plugin.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
 import { SYSTEMONE_CONTRACT_VERSION } from "../engine/systemone-contract.js";
 import { isolateSystemOneEnv, makeBinArray, makePool, makePosition } from "./helpers.js";
@@ -573,7 +573,7 @@ describe("resolveNormalEnterSize failed refresh fallback", () => {
       providerAttempted: true,
     } as const;
     const result = await Effect.runPromise(
-      resolveNormalEnterSize({
+      resolveSystemOneNormalEnterSize({
         poolAddress: pool.address,
         pool,
         metrics,
@@ -665,7 +665,7 @@ describe("resolveNormalEnterSize failed refresh fallback", () => {
     const startedAt = Date.now();
     systemOneStoreVerdict(cacheKey, cachedJudgments, startedAt);
     const result = await Effect.runPromise(
-      resolveNormalEnterSize({
+      resolveSystemOneNormalEnterSize({
         poolAddress: pool.address,
         pool,
         metrics,

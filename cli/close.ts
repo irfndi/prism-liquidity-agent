@@ -18,6 +18,7 @@ import { SOL_MINT } from "../engine/constants.js";
 import { createLogger } from "../engine/logger.js";
 import { activeDaemonLock } from "./lockfile.js";
 import { buildCliPortfolioLayer } from "./runtime-adapter.js";
+import { loadAdvisoryHost } from "../engine/cycle/advisory-host.js";
 import { resolveCliDbPath } from "./runtime.js";
 
 const logger = createLogger("close-cli");
@@ -606,6 +607,9 @@ closeCommand.action(async function (this: Command, positionId: string) {
       const db = yield* DbService;
       const adapter = yield* AdapterService;
       const config = yield* ConfigService;
+      // Advisory plugin host (default-off): when enabled, loads the plugin so
+      // its DB close-annotation hook stamps calibration labels on the close.
+      yield* loadAdvisoryHost(config);
 
       const activeLock = activeDaemonLock();
       if (activeLock !== null) {

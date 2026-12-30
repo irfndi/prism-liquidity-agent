@@ -206,7 +206,7 @@ export function systemOneShadowDisagrees(
 /** Paper-only soft gate: halve (never veto) on validated stress threshold.
  *  A-tune→B-validate: stress>=0.35 kept PF 3.53 vs base 1.74 on split B.
  *  Fail-open: !ok or null stress never halves. Pure — unit-tested directly. */
-export function systemOneStressHalvesSize(
+function systemOneStressHalvesSize(
   judgments: Pick<SystemOneJudgments, "ok" | "regimeStressNoul"> | null,
   threshold: number,
 ): boolean {

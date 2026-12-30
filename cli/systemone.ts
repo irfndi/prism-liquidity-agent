@@ -23,7 +23,7 @@ import {
   type SystemOneReport,
 } from "../engine/systemone-report.js";
 import { resolveSystemOneTarget } from "../engine/systemone-service.js";
-import { buildSystemOneReportKernel } from "../engine/blood-policy-kernels.js";
+import { buildSystemOneReportKernel } from "../engine/systemone-report-kernel.js";
 import { createBloodKernelWorker } from "../engine/blood-kernels-worker.js";
 
 const DESCRIPTION = "Inspect System One shadow judgments and outcome report";

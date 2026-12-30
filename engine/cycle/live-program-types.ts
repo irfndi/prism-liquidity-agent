@@ -7,7 +7,9 @@
 import type { DailyBaselineSeedContributions, DailyEquityBaseline } from "../autonomous-runtime.js";
 import type { CapitalPolicy } from "../capital-policy.js";
 import type { AppConfig } from "../config-service.js";
+import type { AdvisoryConsult } from "./advisory-plugin.js";
 import type { AutonomousExecutionContext } from "./execution-context.js";
+import type { LivePoolFrame } from "./live-pool-types.js";
 import type { evaluateHolderClusterGate } from "./holder-cluster-gate.js";
 import type {
   FreezeLegStatus,
@@ -15,12 +17,10 @@ import type {
   HotWindowCycleConfig,
   PoolDriftMetrics,
   PoolStatsOutcome,
-  SystemOneCachedConsultContext,
   TailPosition,
 } from "./live-program-model.js";
 import type { PositionReconcileResult } from "./position-reconcile.js";
 import type { RunnerSlotClaim } from "./runner-slot-claim.js";
-import type { PendingSystemOneConsult, SystemOneGateHydration } from "./systemone-runtime.js";
 import type { PositionRecord } from "../db-service.js";
 import type { DlmmProPoolObservation } from "../dlmm-pro-market-service.js";
 import type { evaluateDlmmProPaperLane } from "../dlmm-pro-paper-service.js";
@@ -51,14 +51,67 @@ import type {
   RaydiumMarketApi,
   RiskResult,
 } from "../services.js";
+/** Normal-lane ENTER sizing facts handed to an advisory host (no plugin types). */
+export interface NormalEnterAdvisoryFacts {
+  readonly fullSizeUsd: number;
+  readonly minSizeUsd?: number | undefined;
+  readonly checkExpectedProfit: (sizeUsd: number) => Effect.Effect<boolean, never>;
+}
+
+/** Normal-lane ENTER sizing result: null = expected-profit blocked. */
+export interface NormalEnterAdvisoryResult {
+  readonly positionSizeUsd: number;
+  readonly halved: boolean;
+  readonly stress: number;
+}
+
+/** Placement evidence for an executed ENTER, linked back to its verdict row. */
+export interface EnteredPositionLink {
+  readonly cycleId: string;
+  readonly poolAddress: string;
+  readonly positionIds: readonly string[];
+  readonly ladderPairId: string | undefined;
+  readonly sizingVerdictId: number | null;
+}
+
+/** Advisory host contract owned by a plugin (e.g. System One). */
+export interface AdvisoryHost {
+  readonly id: string;
+  /** Startup state: clear every plugin-owned per-process/per-cycle field. */
+  resetCycleState(rt: LiveProgramRuntime): void;
+  /** Per-cycle clears (entered positions, cached consults). */
+  clearCycleBookkeeping(rt: LiveProgramRuntime): void;
+  /** Hydrate persisted gate/budget/verdict-cache state when enabled+ready. */
+  hydrate(rt: LiveProgramRuntime): Effect.Effect<void, never>;
+  /** True when the advisory target is configured and needs the closed ledger. */
+  needsClosedLedger(rt: LiveProgramRuntime): boolean;
+  /** Per-pool shadow consult; records the consult on the frame's advisory state. */
+  runShadowLog(rt: LiveProgramRuntime, frame: LivePoolFrame): Effect.Effect<AdvisoryConsult, never>;
+  /** Start a scan cycle's deferred-consult queue for the given pool count. */
+  beginScanCycle(rt: LiveProgramRuntime, poolCount: number): void;
+  /** Flush deferred batch consults at the scan boundary. */
+  flushBatch(rt: LiveProgramRuntime, cycleId: string): Effect.Effect<void, never>;
+  /** Normal-lane ENTER sizing (expected-profit gate + advisory sizing). */
+  resolveNormalEnter(
+    rt: LiveProgramRuntime,
+    frame: LivePoolFrame,
+    facts: NormalEnterAdvisoryFacts,
+  ): Effect.Effect<NormalEnterAdvisoryResult | null, never>;
+  /** Record an executed ENTER for advisory verdict linkage. */
+  recordEnteredPosition(
+    rt: LiveProgramRuntime,
+    link: EnteredPositionLink,
+  ): Effect.Effect<void, never>;
+  /** Daily retention prune of plugin-owned persisted rows. */
+  pruneRetention(rt: LiveProgramRuntime, nowForPrune: number): Effect.Effect<void, never>;
+}
+
 import type {
   StalePositionReadThresholds,
   StalePositionReadTracker,
 } from "../stale-position-read.js";
 import type { EvolvableThresholds, LaneId, LaneOutcomeRecord } from "../strategy-service.js";
-import type { SystemOneJudgments } from "../systemone-contract.js";
 import type { UniverseSafetyExclusion } from "../universe-safety-exclusion.js";
-import type { SystemOneBudgetReservationNotice } from "../systemone-service.js";
 import type { TaSignal } from "../ta-signals.js";
 import type { TokenRiskSignal } from "../token-risk-service.js";
 import type { TxHistoryDb } from "../tx-history-reconcile.js";
@@ -647,44 +700,11 @@ export interface LiveProgramRuntime {
   dlmmProPaperRefreshInFlight: boolean;
   refreshDlmmProPaperLane: (now: number, intervalMs: number) => Effect.Effect<void, never>;
   scheduleDlmmProPaperRefresh: (now: number) => Effect.Effect<void, never>;
-  pruneSystemOneReservationsIfSupported: (
-    cutoffMs: number,
-    retentionDays: number,
-  ) => Effect.Effect<void, never>;
   runDueSnapshotRetention: (nowForPrune: number) => Effect.Effect<void, never>;
   sessionEntriesExecuted: number;
   sessionExitsExecuted: number;
-  systemOneGateHydration: SystemOneGateHydration;
-  systemOneBatchQueue: Map<string, PendingSystemOneConsult> | null;
-  systemOneCycleEnteredPositions: Map<
-    string,
-    {
-      readonly positionId: string;
-      readonly ladderPairId: string | null;
-    }
-  >;
-  systemOneCycleCachedConsults: Map<string, SystemOneCachedConsultContext>;
-  persistSystemOneGateStateIfReady: () => Effect.Effect<void, never>;
-  reserveSystemOneBudget: (notice: SystemOneBudgetReservationNotice) => Promise<void>;
-  discardSystemOneBudgetReservation: (requestId: string) => Promise<void>;
-  logPendingSystemOneFailure: (
-    item: PendingSystemOneConsult,
-    judgments: SystemOneJudgments,
-    outcome: {
-      readonly provider: string;
-      readonly model: string;
-    },
-  ) => void;
-  persistAndLinkFlushedVerdict: (input: {
-    readonly cycleId: string;
-    readonly item: PendingSystemOneConsult;
-    readonly judgments: SystemOneJudgments;
-  }) => Effect.Effect<void, never>;
-  logFlushedSystemOneSuccess: (
-    item: PendingSystemOneConsult,
-    judgments: SystemOneJudgments,
-  ) => Effect.Effect<void, never>;
-  flushSystemOneBatchQueue: (cycleId: string) => Effect.Effect<void, never>;
+  /** Optional advisory plugin host (default-off: null, no plugin imported). */
+  advisoryHost: AdvisoryHost | null;
   readClosedLedgerForCycle: () => Effect.Effect<
     {
       readonly rows: ReadonlyArray<PoolPnlObservation>;
@@ -1008,13 +1028,6 @@ export interface LiveProgramRuntime {
     decision: AgentDecision,
     poolAddress: string,
   ) => TailPosition;
-  recordEnteredPositionForSystemOne: (input: {
-    readonly cycleId: string;
-    readonly poolAddress: string;
-    readonly positionIds: readonly string[];
-    readonly ladderPairId: string | undefined;
-    readonly sizingVerdictId: number | null;
-  }) => Effect.Effect<void, never>;
   processDecisionTail: (
     rawDecisions: ReadonlyArray<AgentDecision>,
     _poolAddress: string,

@@ -8,7 +8,7 @@ import type { AppConfig } from "./config/types.js";
 import {
   defaultSystemOneModelForProvider,
   normalizeSystemOneProvider,
-} from "./systemone-models.js";
+} from "./config/advisory-settings.js";
 
 /**
  * DB-backed config sidecar (env > DB > defaults).

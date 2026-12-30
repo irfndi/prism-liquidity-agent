@@ -8,43 +8,15 @@ import { CYCLE_HEALTH_METADATA_KEY, serializeCycleHealth } from "../cycle-health
 import { takeCycleRpcDegradation } from "./cycle-rpc-telemetry.js";
 import { persistMetadataIfSupported } from "../execution-helpers.js";
 import { initialAgentPolicyFromConfig, initialSnapshot } from "../state-service.js";
-import { shouldLogSystemOneFailure, systemOneStoreVerdicts } from "../systemone-gate.js";
-import { SYSTEMONE_VERDICT_RETENTION_DAYS } from "../systemone-report.js";
-import {
-  consultSystemOneBatch,
-  consultSystemOneJudgments,
-  resolveSystemOneTarget,
-} from "../systemone-service.js";
 import { AgentCycle, AgentProposal } from "../types.js";
 import { SNAPSHOT_PRUNE_INTERVAL_MS, logger } from "./cycle-support.js";
 import { buildPositionSnapshots } from "./pool-state-hydration.js";
-import {
-  PendingSystemOneConsult,
-  logSystemOneShadowVerdict,
-  persistSystemOneGateState,
-  persistSystemOneVerdict,
-  systemOneBreakerStateKeyForConfig,
-  systemOneGateNeedsHydration,
-  systemOneShadowDisagrees,
-} from "./systemone-runtime.js";
 import * as Effect from "effect/Effect";
-import type { SystemOneJudgments } from "../systemone-contract.js";
-import type { SystemOneBudgetReservationNotice } from "../systemone-service.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 type PostCycleAgentStateHelpers = Pick<
   LiveProgramRuntime,
-  | "refreshAgentState"
-  | "persistCycleHealth"
-  | "pruneSystemOneReservationsIfSupported"
-  | "runDueSnapshotRetention"
-  | "persistSystemOneGateStateIfReady"
-  | "reserveSystemOneBudget"
-  | "discardSystemOneBudgetReservation"
-  | "flushSystemOneBatchQueue"
-  | "logPendingSystemOneFailure"
-  | "persistAndLinkFlushedVerdict"
-  | "logFlushedSystemOneSuccess"
+  "refreshAgentState" | "persistCycleHealth" | "runDueSnapshotRetention"
 >;
 
 export function createPostCycleAgentStateHelpers(
@@ -191,26 +163,6 @@ export function createPostCycleAgentStateHelpers(
         }),
       ),
     );
-  const pruneSystemOneReservationsIfSupported = (
-    cutoffMs: number,
-    retentionDays: number,
-  ): Effect.Effect<void, never> => {
-    const prune = rt.db.pruneSystemOneBudgetReservations;
-    if (prune === undefined) return Effect.void;
-    return prune(cutoffMs).pipe(
-      Effect.tap((pruned) =>
-        pruned > 0
-          ? Effect.sync(() =>
-              logger.info("[systemone-retention] Pruned old System One budget reservations", {
-                pruned,
-                retentionDays,
-              }),
-            )
-          : Effect.void,
-      ),
-      Effect.catch(() => Effect.void),
-    );
-  };
   // Daily retention block shared by finalizing cycles and the empty-scan
   // early return. Prunes expired memories, both snapshot tables (Meteora +
   // isolated Raydium), and old audit rows at most once per day.
@@ -264,20 +216,8 @@ export function createPostCycleAgentStateHelpers(
         });
       }
       yield* rt.db.runLifecycleMaintenance().pipe(Effect.catch(() => Effect.void));
-      const pruneSystemOne = rt.db.pruneSystemOneVerdicts;
-      if (pruneSystemOne !== undefined) {
-        const systemOneRetentionDays = SYSTEMONE_VERDICT_RETENTION_DAYS;
-        const systemOneCutoff = nowForPrune - systemOneRetentionDays * 86_400_000;
-        const systemOnePruned = yield* pruneSystemOne(systemOneCutoff).pipe(
-          Effect.catch(() => Effect.succeed(0)),
-        );
-        if (systemOnePruned > 0) {
-          logger.info("[systemone-retention] Pruned old System One verdicts", {
-            pruned: systemOnePruned,
-            retentionDays: systemOneRetentionDays,
-          });
-        }
-        yield* rt.pruneSystemOneReservationsIfSupported(systemOneCutoff, systemOneRetentionDays);
+      if (rt.advisoryHost !== null) {
+        yield* rt.advisoryHost.pruneRetention(rt, nowForPrune);
       }
       // Bun 1.5.0's explicit synchronous GC: the prune chunking keeps
       // transactions small, but the freed pages stay resident until a
@@ -290,168 +230,9 @@ export function createPostCycleAgentStateHelpers(
         Bun.gc(true);
       }
     });
-  const persistSystemOneGateStateIfReady = (): Effect.Effect<void, never> =>
-    rt.systemOneGateHydration.breakerRestored
-      ? persistSystemOneGateState(rt.db, systemOneBreakerStateKeyForConfig(rt.config))
-      : Effect.void;
-  const reserveSystemOneBudget = (notice: SystemOneBudgetReservationNotice): Promise<void> => {
-    const save = rt.db.saveSystemOneBudgetReservation;
-    if (save === undefined) return Promise.resolve();
-    // A failed write rejects so the service defers the paid call instead of
-    // dispatching spend it cannot restore after a restart.
-    return Effect.runPromise(save({ ...notice, loggedAt: Date.now() })).then(() => undefined);
-  };
-  const discardSystemOneBudgetReservation = (requestId: string): Promise<void> => {
-    const drop = rt.db.deleteSystemOneBudgetReservation;
-    if (drop === undefined) return Promise.resolve();
-    // Let the service retry/report a failed cleanup; a refused call must not
-    // silently survive as a billable reservation after restart.
-    return Effect.runPromise(drop(requestId)).then(() => undefined);
-  };
-  function logPendingSystemOneFailure(
-    item: PendingSystemOneConsult,
-    judgments: SystemOneJudgments,
-    outcome: { readonly provider: string; readonly model: string },
-  ): void {
-    if (judgments.ok || judgments.providerAttempted !== true) return;
-    const failure = judgments.failure ?? "error";
-    if (!shouldLogSystemOneFailure(`fresh:${item.poolAddress}:${failure}`)) return;
-    logger.info("SystemOne shadow consult skipped/failed", {
-      pool: item.poolAddress,
-      provider: outcome.provider,
-      model: outcome.model,
-      failure,
-    });
-  }
-  function persistAndLinkFlushedVerdict(input: {
-    readonly cycleId: string;
-    readonly item: PendingSystemOneConsult;
-    readonly judgments: SystemOneJudgments;
-  }): Effect.Effect<void, never> {
-    return Effect.gen(function* () {
-      const savedId = yield* persistSystemOneVerdict(
-        {
-          db: rt.db,
-          cycleId: input.cycleId,
-          poolAddress: input.item.poolAddress,
-          statsSource: input.item.statsSource,
-          feesMeasured: input.item.feesMeasured,
-          fromCache: false,
-          cacheAgeMs: null,
-          judgments: input.judgments,
-          halveApplied: false,
-          threshold: input.item.threshold,
-          cacheKey: input.item.cacheKey,
-        },
-        rt.config,
-      );
-      if (
-        !input.judgments.ok ||
-        savedId === null ||
-        rt.db.linkSystemOneVerdictsToPosition === undefined
-      ) {
-        return;
-      }
-      const entered = rt.systemOneCycleEnteredPositions.get(
-        `${input.cycleId}:${input.item.poolAddress}`,
-      );
-      if (entered === undefined) return;
-      yield* rt.db
-        .linkSystemOneVerdictsToPosition({
-          verdictId: savedId,
-          positionId: entered.positionId,
-          ladderPairId: entered.ladderPairId,
-        })
-        .pipe(Effect.catch(() => Effect.void));
-    });
-  }
-  function logFlushedSystemOneSuccess(
-    item: PendingSystemOneConsult,
-    judgments: SystemOneJudgments,
-  ): Effect.Effect<void, never> {
-    if (!judgments.ok) return Effect.void;
-    const disagrees = systemOneShadowDisagrees(judgments, item.heuristic);
-    logSystemOneShadowVerdict(item.poolAddress, judgments, item.heuristic, item.metrics, disagrees);
-    if (!disagrees) return Effect.void;
-    return rt.memory
-      .upsert({
-        category: "pattern",
-        content: `SystemOne shadow disagree ${item.poolAddress}: systemOne-deposit=${judgments.depositPick} heuristic-deposit=${item.heuristic.deposit} toxic=${judgments.toxicFlowNoul} stress=${judgments.regimeStressNoul}`,
-        poolAddress: item.poolAddress,
-      })
-      .pipe(Effect.catch(() => Effect.void));
-  }
-  const flushSystemOneBatchQueue = (cycleId: string): Effect.Effect<void, never> =>
-    Effect.gen(function* () {
-      const pending = rt.systemOneBatchQueue;
-      rt.systemOneBatchQueue = null;
-      if (pending === null || pending.size === 0) return;
-      if (
-        systemOneGateNeedsHydration(
-          rt.systemOneGateHydration,
-          systemOneBreakerStateKeyForConfig(rt.config),
-        )
-      ) {
-        return;
-      }
-      const items = [...pending.values()];
-      const target = resolveSystemOneTarget(rt.config);
-      const outcome = yield* Effect.tryPromise(async () => {
-        const consultOptions = {
-          reserveBudget: rt.reserveSystemOneBudget,
-          releaseBudgetReservation: rt.discardSystemOneBudgetReservation,
-        };
-        if (items.length === 1 && items[0] !== undefined) {
-          const single = await consultSystemOneJudgments(
-            items[0].state,
-            {
-              ...rt.config,
-              systemOneEnabled: true,
-            },
-            consultOptions,
-          );
-          return { results: [single], provider: target.provider, model: target.model };
-        }
-        return consultSystemOneBatch(
-          items.map((item) => item.state),
-          { ...rt.config, systemOneEnabled: true },
-          consultOptions,
-        );
-      }).pipe(Effect.catch(() => Effect.succeed(null)));
-      if (outcome === null) return;
-      // One shared-cache write for the whole flushed batch (coalesced).
-      const flushedAtMs = Date.now();
-      systemOneStoreVerdicts(
-        items.flatMap((item, index) => {
-          const judgments = outcome.results[index];
-          return judgments === undefined
-            ? []
-            : [{ key: item.cacheKey, judgments, nowMs: flushedAtMs }];
-        }),
-        rt.config.systemOneSharedCachePath,
-      );
-      for (let index = 0; index < items.length; index++) {
-        const item = items[index];
-        const judgments = outcome.results[index];
-        if (item === undefined || judgments === undefined) continue;
-        rt.logPendingSystemOneFailure(item, judgments, outcome);
-        yield* rt.persistAndLinkFlushedVerdict({ cycleId, item, judgments });
-        yield* rt.logFlushedSystemOneSuccess(item, judgments);
-      }
-      yield* rt.persistSystemOneGateStateIfReady();
-    });
-
   return {
     refreshAgentState,
     persistCycleHealth,
-    pruneSystemOneReservationsIfSupported,
     runDueSnapshotRetention,
-    persistSystemOneGateStateIfReady,
-    reserveSystemOneBudget,
-    discardSystemOneBudgetReservation,
-    flushSystemOneBatchQueue,
-    logPendingSystemOneFailure,
-    persistAndLinkFlushedVerdict,
-    logFlushedSystemOneSuccess,
   };
 }

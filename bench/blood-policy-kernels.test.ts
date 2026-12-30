@@ -26,7 +26,6 @@ import {
   paperFeeAccrualAllowedKernel,
   rebalanceDirectionOkKernel,
   resolveRiskWalletReserveKernel,
-  buildSystemOneReportKernel,
   screenToken2022MintsKernel,
   shouldHoldForSupervisedApprovalKernel,
   versionPolicyBlocksActionKernel,
@@ -34,6 +33,7 @@ import {
   WALLET_RESERVE_FAIL_CLOSED_DECISIONS,
   WALLET_RESERVE_FAIL_CLOSED_LAMPORTS,
 } from "../engine/blood-policy-kernels.js";
+import { buildSystemOneReportKernel } from "../engine/systemone-report-kernel.js";
 import type { CompanionCommandRequest } from "../engine/companion-guard.js";
 import { authorizeCompanionCommand } from "../scripts/blood/oracle-companion-guard.js";
 import {

@@ -15,21 +15,10 @@ import type { JsonValue } from "./types.js";
 export const SYSTEMONE_CONTRACT_VERSION = "2026-12-20.v3";
 const SYSTEMONE_STATE_SCHEMA_VERSION = 3;
 export const SYSTEMONE_DEFAULT_HALVE_THRESHOLD = 0.35;
-export const SYSTEMONE_DEFAULT_DAILY_BUDGET_USD = 5;
-export const SYSTEMONE_MAX_DAILY_BUDGET_USD = 1_000;
-
-/**
- * Shared daily-budget rule (env loader, DB sidecar, and the CLI report):
- * blank/invalid/negative -> null (caller keeps the finite default); an
- * explicit `0` is the only unlimited opt-in.
- */
-export function parseSystemOneDailyBudgetUsd(raw: string | undefined): number | null {
-  const trimmed = (raw ?? "").trim();
-  if (trimmed === "") return null;
-  const value = Number(trimmed);
-  if (!Number.isFinite(value) || value < 0) return null;
-  return Math.min(SYSTEMONE_MAX_DAILY_BUDGET_USD, value);
-}
+export {
+  parseSystemOneDailyBudgetUsd,
+  SYSTEMONE_DEFAULT_DAILY_BUDGET_USD,
+} from "./config/advisory-settings.js";
 
 export const SYSTEMONE_THRESHOLDS = {
   toxicFlowDisagree: 0.2,

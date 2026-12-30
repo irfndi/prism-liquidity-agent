@@ -1,5 +1,4 @@
 import type * as Effect from "effect/Effect";
-import type { SystemOneObservedEventLabels } from "../systemone-calibration.js";
 import type {
   PoolCooldown,
   SignalSnapshot,
@@ -10,6 +9,13 @@ import type {
   SystemOneVerdictRecord,
 } from "../types.js";
 import type { EvolvableThresholds, LaneOutcomeRecord } from "./strategy-and-risk.js";
+
+/** Observed-event calibration labels stamped on a closed verdict row. */
+interface SystemOneObservedEventLabels {
+  readonly drainRisk: boolean | null;
+  readonly washManipulation: boolean | null;
+  readonly spikeExhaustion: boolean | null;
+}
 
 /** Signal snapshots, threshold/weight evolution, cooldowns, and System One rows. */
 export interface DbSignalsApi {

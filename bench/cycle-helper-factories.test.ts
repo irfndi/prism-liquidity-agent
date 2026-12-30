@@ -179,7 +179,6 @@ const POOL_SUPPORT_KEYS = [
   "resolvePoolDriftMetrics",
   "resolveEntryStrategySpec",
   "resolveTailPosition",
-  "recordEnteredPositionForSystemOne",
   "processDecisionTail",
 ] as const;
 
@@ -297,15 +296,7 @@ const POOL_SCREENING_KEYS = [
 const POST_CYCLE_KEYS = [
   "refreshAgentState",
   "persistCycleHealth",
-  "pruneSystemOneReservationsIfSupported",
   "runDueSnapshotRetention",
-  "persistSystemOneGateStateIfReady",
-  "reserveSystemOneBudget",
-  "discardSystemOneBudgetReservation",
-  "flushSystemOneBatchQueue",
-  "logPendingSystemOneFailure",
-  "persistAndLinkFlushedVerdict",
-  "logFlushedSystemOneSuccess",
   "readClosedLedgerForCycle",
   "assessCycleHerding",
   "evaluateCycleRealizedPnlHalt",

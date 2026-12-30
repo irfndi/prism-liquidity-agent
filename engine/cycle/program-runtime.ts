@@ -14,6 +14,7 @@ import { AuditLive } from "../audit-service.js";
 import { BlacklistLive } from "../blacklist-service.js";
 import { ConfigService, ConfigLive } from "../config-service.js";
 import type { AppConfig } from "../config-service.js";
+import { loadAdvisoryHost } from "./advisory-host.js";
 import { recordConfigHistory } from "../config-history.js";
 import { recordDeployEpoch } from "../deploy-epochs.js";
 import { CopySignalLive } from "../copy-trading-signals.js";
@@ -231,6 +232,7 @@ export const program = Effect.gen(function* () {
   // the explicit helper installers below and startupLiveRuntime before any
   // scan cycle reads a field; it mirrors the original closure bindings exactly.
   const rt = {
+    advisoryHost: null,
     config,
     adapter,
     executionWalletAddress,
@@ -254,6 +256,10 @@ export const program = Effect.gen(function* () {
     alertSvc,
     copySignalsOption,
   } as LiveProgramRuntime;
+
+  // Advisory plugins are default-off: with the plugin off this resolves
+  // null without importing any plugin module.
+  rt.advisoryHost = yield* loadAdvisoryHost(config);
 
   Object.assign(rt, createStartupHelpers(rt));
   Object.assign(rt, createScanUniverseHelpers(rt));

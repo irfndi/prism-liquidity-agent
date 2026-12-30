@@ -5,6 +5,7 @@ import {
   type SystemOneObservedEventLabels,
   type SystemOneSnapshotPoint,
 } from "../systemone-calibration.js";
+import { registerPositionCloseHook } from "./close-hooks.js";
 import { queryAll, queryOne, runOne } from "./context.js";
 
 interface PositionWindowRow {
@@ -35,7 +36,7 @@ function boolToColumn(value: boolean | null): number | null {
  * fail the close it annotates. Returns the derived labels when the position
  * exists, null when it does not.
  */
-export function stampSystemOneObservedLabelsForPosition(
+function stampSystemOneObservedLabelsForPosition(
   db: Database,
   positionId: string,
   closedAtMs: number = Date.now(),
@@ -90,4 +91,12 @@ export function stampSystemOneObservedLabelsForPosition(
   } catch {
     return null;
   }
+}
+
+/** Register the System One observed-label stamping as a position-close hook.
+ *  Called by the advisory plugin host when it loads (idempotent). */
+export function registerSystemOneObservedLabelsHook(): void {
+  registerPositionCloseHook((db, positionId, closedAtMs) => {
+    stampSystemOneObservedLabelsForPosition(db, positionId, closedAtMs ?? Date.now());
+  });
 }
