@@ -274,9 +274,15 @@ export function backfillSolDailyRing(
 ): MarketStageSolDailyPoint[] {
   const existing = validSolDailyPoints(ring);
   if (existing.length >= MARKET_STAGE_SOL_BACKFILL_MIN_DAYS) return existing;
+  const todayMs = Date.parse(`${todayDayKey}T00:00:00.000Z`);
+  if (!Number.isFinite(todayMs)) return existing;
+  const earliestDayKey = utcDayKey(
+    todayMs - (MARKET_STAGE_SOL_DAILY_LIMIT - 1) * 24 * 60 * 60 * 1000,
+  );
   const existingDays = new Set(existing.map((point) => point.day));
   const additions = validSolDailyPoints(measured).filter(
-    (point) => point.day < todayDayKey && !existingDays.has(point.day),
+    (point) =>
+      point.day >= earliestDayKey && point.day < todayDayKey && !existingDays.has(point.day),
   );
   return validSolDailyPoints([...existing, ...additions]);
 }

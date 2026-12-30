@@ -91,10 +91,11 @@ zero extra per-pool RPC and zero network reads:
   SOL price (`liveCycleSolPriceUsd` or the paper measured
   `cycleSolPriceUsdForEquity`). Missing/non-positive price leaves the ring
   unchanged; the classifier resolves `known.solTrend: false` until 7 days exist.
-  When fewer than 7 UTC days are present, strictly prior UTC days are backfilled
-  from already-measured ledger closes (`positions.entry_sol_price_usd`, the
-  latest finite positive close per day) — existing ring entries always win,
-  and values are never synthetic/interpolated (a fresh empty DB stays
+  When fewer than 7 UTC days are present, strictly prior UTC days within the
+  ring's recent 14-day window are backfilled from already-measured ledger closes
+  (`positions.entry_sol_price_usd`, the latest finite positive close per day) —
+  existing ring entries always win, stale closes older than the window are
+  ignored, and values are never synthetic/interpolated (a fresh empty DB stays
   fail-closed `known.solTrend: false`).
 - **Measured datapi aggregate fee altitude** — TVL-weighted aggregate of the
   scan set's datapi-measured fee APR (`poolFeeAprByAddress` entries with

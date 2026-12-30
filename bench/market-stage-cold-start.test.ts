@@ -134,20 +134,22 @@ describe("market-stage SOL daily backfill (pure)", () => {
     expect(filled).toEqual(ring);
   });
 
-  it("drops non-finite and non-positive measured closes and caps the ring", () => {
+  it("drops non-finite/non-positive closes and stale closes outside the recent ring window", () => {
     const measured = [
+      { day: "2026-11-01", close: 200 },
       { day: "2026-12-01", close: Number.NaN },
       { day: "2026-12-02", close: 0 },
       { day: "2026-12-03", close: -5 },
-      ...Array.from({ length: 20 }, (_, i) => ({
-        day: `2026-12-${String(i + 1).padStart(2, "0")}`,
+      ...Array.from({ length: 13 }, (_, i) => ({
+        day: `2026-12-${String(17 + i).padStart(2, "0")}`,
         close: 100 + i,
       })),
     ];
     const filled = backfillSolDailyRing([], measured, "2026-12-30");
-    expect(filled).toHaveLength(14);
+    expect(filled).toHaveLength(13);
+    expect(filled[0]?.day).toBe("2026-12-17");
     expect(filled.every((point) => point.close > 0)).toBe(true);
-    expect(filled[filled.length - 1]?.day).toBe("2026-12-20");
+    expect(filled.some((point) => point.day === "2026-11-01")).toBe(false);
   });
 });
 
