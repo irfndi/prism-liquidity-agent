@@ -142,6 +142,24 @@ DUPLICATE=second
 URL_WITHOUT_HASH=https://rpc.example.test/path
 `;
 
+const EDGE_ADAPTERS_TOML = `# f64 formatting adapter coverage
+[floats]
+INTEGRAL_FLOAT = 2.0
+NEGATIVE_FLOAT = -1.5
+EXPONENT_FLOAT = 1e21
+SMALL_FLOAT = 1e-7
+FRACTION_FLOAT = 0.1
+`;
+
+const EDGE_ADAPTERS_DOTENV = `# dotenv '#'-in-value and escape adapter coverage
+URL_WITH_HASH=https://rpc.example.test/path#frag
+HASH_ONLY=#only
+TRAILING_HASH=value#
+INLINE_COMMENT=value # note
+DQ_ESCAPES="a\\nb\\rc\\td\\"e\\\\f"
+SQ_LITERAL='literal\\n\\t" # keep'
+`;
+
 const cases: ConfigLayersCase[] = [
   {
     name: "profiles-default",
@@ -195,6 +213,12 @@ const cases: ConfigLayersCase[] = [
       { key: "DUPLICATE", value: "env-wins" },
       { key: "EMPTY", value: "filled-from-env" },
     ],
+  },
+  {
+    name: "edge-adapters",
+    config_toml: EDGE_ADAPTERS_TOML,
+    dotenv: EDGE_ADAPTERS_DOTENV,
+    env: [],
   },
   {
     name: "precedence-empty",

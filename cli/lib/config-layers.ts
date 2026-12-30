@@ -2,20 +2,21 @@
  * Config layer helpers: key registry lookups, layer loading, show-row
  * provenance, and display-only config-conflict warnings.
  */
-import { existsSync, readFileSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
+  admitConfigTomlValues,
   configTomlPath,
   configValueContainsSecret,
   isEnvOnlyConfigTomlKey,
   loadConfigTomlValues,
-  parseDotEnvText,
+  readConfigFile,
   PROCESS_ENV_AT_STARTUP,
   redactConfigValue,
   resolveConfigKeySource,
   type ConfigLayerMaps,
 } from "../../engine/config-toml.js";
+import { normalizeConfigLayersDocument } from "../../engine/config-document.js";
 import { DbLive } from "../../engine/db-service.js";
 import { DbService } from "../../engine/services.js";
 import { getPrismConfigDir, getPrismDbPath, getPrismEnvPath } from "../../engine/paths.js";
@@ -175,12 +176,31 @@ export interface LoadedFileLayerMaps {
   readonly prismWarnings: ReadonlyArray<string>;
 }
 
+function loadParsedFileLayers(configDir: string, envPath: string) {
+  const envRead = readConfigFile(envPath);
+  const tomlRead = readConfigFile(configTomlPath(configDir));
+  const document = normalizeConfigLayersDocument({
+    name: "file-layer-maps",
+    config_toml: tomlRead.kind === "text" ? tomlRead.text : null,
+    dotenv: envRead.kind === "text" ? envRead.text : null,
+    env: [],
+  });
+  const dotEnv = new Map<string, string>(Object.entries(document.dotenv));
+  const parsedToml = new Map<string, string>(Object.entries(document.toml));
+  const admissionWarnings = new Set(admitConfigTomlValues(parsedToml).warnings);
+  const tomlLayer =
+    tomlRead.kind === "text" && !document.toml_parse_error
+      ? {
+          values: parsedToml,
+          warnings: document.warnings.filter((warning) => !admissionWarnings.has(warning)),
+          parseError: null,
+        }
+      : loadConfigTomlValues(configDir);
+  return { dotEnv, tomlLayer };
+}
+
 export function loadFileLayerMaps(): LoadedFileLayerMaps {
-  const envPath = getPrismEnvPath();
-  const dotEnv = existsSync(envPath)
-    ? parseDotEnvText(readFileSync(envPath, "utf8"))
-    : new Map<string, string>();
-  const tomlLayer = loadConfigTomlValues(getPrismConfigDir());
+  const { dotEnv, tomlLayer } = loadParsedFileLayers(getPrismConfigDir(), getPrismEnvPath());
   // Mirror the runtime TOML layer: env-only keys and credential-bearing
   // values are refused by the engine, so they must not appear as the
   // effective value in `config show/get`.
