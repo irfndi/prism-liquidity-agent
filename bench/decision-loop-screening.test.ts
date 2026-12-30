@@ -294,6 +294,32 @@ async function runOneCycle(layer: ReturnType<typeof makeTestLayer>) {
 }
 
 describe("safety screening + blacklist enforcement (Wave 2)", () => {
+  it("rejects exotic quote legs with an audited [quote-allowlist] decision", async () => {
+    writeBlacklistFiles([], []);
+    const HYPE_MINT = "HypeMint11111111111111111111111111111111111";
+    const layer = makeTestLayer({
+      adapter: makeAdapter({
+        getPoolState: () =>
+          Effect.succeed(makePool({ address: POOL, tokenY: HYPE_MINT, tokenYSymbol: "HYPE" })),
+      }),
+      blacklist: Effect.runSync(
+        Effect.provide(
+          Effect.gen(function* () {
+            return yield* BlacklistService;
+          }),
+          BlacklistLive({ deployerBlacklistPath: deployerPath, tokenBlacklistPath: tokenPath }),
+        ),
+      ),
+      configOverrides: { allowedQuoteMints: new Set([TOKEN_X]) },
+    });
+
+    const decisions = await runOneCycle(layer);
+    const forPool = decisions.filter((d) => d.poolAddress === POOL);
+    expect(forPool).toHaveLength(1);
+    expect(forPool[0]!.riskResult.approved).toBe(false);
+    expect(forPool[0]!.reasoning).toContain("[quote-allowlist]");
+  }, 15_000);
+
   it("rejects a pool whose token mint is blacklisted (fail-closed, recorded)", async () => {
     writeBlacklistFiles([], [TOKEN_Y]);
     const layer = makeTestLayer({

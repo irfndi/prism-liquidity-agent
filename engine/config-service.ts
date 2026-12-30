@@ -1057,6 +1057,7 @@ const loadConfig = Effect.gen(function* () {
     configLoadHelpers,
     core.watchlistPoolsRaw,
     core.stablecoinMintsRaw,
+    core.allowedQuoteMintsRaw,
     launchVenues.orcaPaperPoolsRaw,
   );
 

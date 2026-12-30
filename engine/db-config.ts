@@ -256,6 +256,32 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 0.5,
     default: 0.25,
   },
+  { envKey: "ALLOWED_QUOTE_MINTS", kind: "pubkey-list", field: "allowedQuoteMints" },
+  { envKey: "NET_EV_ENTRY_GATE_ENABLED", kind: "boolean", field: "netEvEntryGateEnabled" },
+  {
+    envKey: "NET_EV_HOLD_HOURS",
+    kind: "number",
+    field: "netEvHoldHours",
+    min: 1,
+    max: 4,
+    default: 4,
+  },
+  {
+    envKey: "NET_EV_MIN_FEE_TO_COST_RATIO",
+    kind: "number",
+    field: "netEvMinFeeToCostRatio",
+    min: 0,
+    max: 100,
+    default: 1.5,
+  },
+  {
+    envKey: "NET_EV_MIN_USD",
+    kind: "number",
+    field: "netEvMinUsd",
+    min: 0,
+    max: 100,
+    default: 0.05,
+  },
   { envKey: "EXIT_IMPACT_ENABLED", kind: "boolean", field: "exitImpactEnabled" },
   {
     envKey: "EXIT_IMPACT_MAX_PCT",
@@ -1496,7 +1522,9 @@ function writeDbConfigValue(
 ): AppConfig {
   if (Array.isArray(value)) {
     const listValue: string[] | ReadonlySet<string> =
-      spec.field === "stablecoinMints" ? new Set(value) : value;
+      spec.field === "stablecoinMints" || spec.field === "allowedQuoteMints"
+        ? new Set(value)
+        : value;
     return { ...next, [spec.field]: listValue };
   }
   const tag = Object.prototype.toString.call(value);

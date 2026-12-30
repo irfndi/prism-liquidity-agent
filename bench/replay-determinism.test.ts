@@ -85,7 +85,7 @@ function makePoolState(binStep = 100) {
   return {
     address: POOL,
     tokenX: SOL_MINT,
-    tokenY: "FakeToken1111111111111111111111111111111111",
+    tokenY: USDC_MINT,
     tokenXSymbol: "SOL",
     tokenYSymbol: "USDC",
     tvlUsd: 200_000,
@@ -1067,3 +1067,4 @@ function reverseObjectKeyOrder<T>(value: T): T {
   }
   return out as T;
 }
+import { USDC_MINT } from "../engine/constants.js";

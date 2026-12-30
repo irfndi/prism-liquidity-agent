@@ -68,6 +68,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
     "Execution, risk and safety",
     "execution-risk-and-safety",
     [
+      "ALLOWED_QUOTE_MINTS",
       "ALLOW_TRANSFER_FEE_TOKENS",
       "AUTO_SWAP_ENTRY",
       "BLOCK_STOCK_LOOKALIKES",
@@ -115,6 +116,10 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "MAX_SWAP_SLIPPAGE_BPS",
       "MIN_BIN_UTILIZATION",
       "MIN_FEE_TO_LVR_RATIO",
+      "NET_EV_ENTRY_GATE_ENABLED",
+      "NET_EV_HOLD_HOURS",
+      "NET_EV_MIN_FEE_TO_COST_RATIO",
+      "NET_EV_MIN_USD",
       "MIN_REBALANCE_NET_BENEFIT_USD",
       "OOR_GRACE_PERIOD_CYCLES",
       "OOR_GRACE_PERIOD_MS",

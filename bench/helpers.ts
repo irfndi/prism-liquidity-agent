@@ -415,6 +415,14 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
       "https://dlmm.datapi.meteora.ag/pools?page=1&page_size=1000&filter_by=is_blacklisted=false&sort_by=tvl:desc",
     meteoraDatapiBaseUrl: "https://dlmm.datapi.meteora.ag",
     stablecoinMints: new Set<string>(),
+    // Pinned empty (production default is the SOL/USDC/USDT/PYUSD/EURC
+    // allowlist) so the existing fixtures with synthetic quote mints keep
+    // their admission behavior; quote-allowlist tests opt in explicitly.
+    allowedQuoteMints: new Set<string>(),
+    netEvEntryGateEnabled: false,
+    netEvMinUsd: 0.05,
+    netEvMinFeeToCostRatio: 1.5,
+    netEvHoldHours: 4,
     // No curated tokenized-equity mints and the stock-lookalike screen off:
     // the default admission chain is unchanged; screening tests opt in.
     rwaMints: new Set<string>(),

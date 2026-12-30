@@ -75,6 +75,10 @@ export interface ExitImpactProbeInput {
   readonly exitImpactNormalLaneEnabled?: boolean | undefined;
   /** Alias for callers preferring an allow-style flag. */
   readonly allowNormalLane?: boolean | undefined;
+  /** Probe even when BOTH legs are major (e.g. SOL/USDC): Net-EV needs a
+   *  measured exit cost for those pools too. Default false preserves the
+   *  exit-impact gate's "both-major needs no probe" behavior. */
+  readonly probeBothMajor?: boolean | undefined;
   /** Finalized entry size in USD (post risk-cap / allocation / SOL resize). */
   readonly positionSizeUsd: number | undefined;
   /** Forced single-sided entry shape (runner dip / TA limit proxy). */
@@ -137,6 +141,7 @@ function pickSellLeg(input: ExitImpactProbeInput): { sell: "x" | "y"; buy: "x" |
   const yMajor = input.majorMints.has(input.tokenYMint);
   if (!xMajor) return { sell: "x", buy: "y" };
   if (!yMajor) return { sell: "y", buy: "x" };
+  if (input.probeBothMajor === true) return { sell: "x", buy: "y" };
   return null;
 }
 

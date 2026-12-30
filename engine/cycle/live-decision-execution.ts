@@ -37,7 +37,11 @@ import {
 import { saveSignalSnapshotForDecision } from "./execution-context.js";
 import { finalAuditPositionIds } from "./live-exit-settlement.js";
 import { executeLive } from "./live-rebalance-dispatch.js";
-import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
+import {
+  evaluateExpectedProfitGate,
+  evaluateLaunchEntryNetGate,
+  evaluateNetEvEntryGate,
+} from "./entry-economic-gates.js";
 import { executePaper } from "./paper-execution.js";
 import { resolveNonMajorLegMarketCapUsd } from "../thesis-break.js";
 import { clearRebalanceRangeStatsCache } from "./pool-state-hydration.js";
@@ -246,6 +250,11 @@ export function createDecisionExecutionHelpers(
       let pendingVerification = false;
       let positionIds: readonly string[] = [];
       let ladderPairId: string | undefined = undefined;
+      // MEASURED exit shortfall from the exit-impact quote, scaled to
+      // TICKET-level cost fraction (the two-sided probe sells half the
+      // ticket). Null until a probe measures it — feeds the opt-in Net-EV
+      // scorer's round-trip cost.
+      let measuredExitTicketCostPct: number | null = null;
 
       // F6: paper-trading validation gate — only blocks ENTER, runs only in live mode
       const enterPrep = yield* frame.prepareEnterExecution(decision, appliedQueuedProposalId);
@@ -621,13 +630,16 @@ export function createDecisionExecutionHelpers(
       }
 
       function checkExitImpactGate(): Effect.Effect<{ done: boolean }, never> {
+        // oxlint-disable-next-line complexity -- probe gate chain (enablement, shadow, measurement, exceed branches).
         return Effect.gen(function* () {
           if (decision.action !== "ENTER") return { done: false };
-          if (rt.config.exitImpactEnabled === false) return { done: false };
+          const netEvEnabled = rt.config.netEvEntryGateEnabled === true;
+          if (rt.config.exitImpactEnabled === false && !netEvEnabled) return { done: false };
           if (rt.config.autonomousTokenMode === "shadow") return { done: false };
           const probe = resolveExitImpactProbe({
             lane: decision.positionMode,
-            normalLaneEnabled: rt.config.exitImpactNormalLaneEnabled === true,
+            normalLaneEnabled: rt.config.exitImpactNormalLaneEnabled === true || netEvEnabled,
+            probeBothMajor: netEvEnabled,
             positionSizeUsd: decision.positionSizeUsd,
             singleSided: entrySingleSidedSide !== undefined,
             solFundedQuoteDeposit: rt.solFundedEntryMode && hasNativeSolLeg(frame.pool),
@@ -663,6 +675,15 @@ export function createDecisionExecutionHelpers(
           if (outcome.status === "within") {
             // The probe measured the real Jupiter exit shortfall for this
             // finalized ticket; reject when it turns expected net negative.
+            // Scale the sell-leg impact to ticket-level cost: a two-sided
+            // deposit sells half the ticket, so its 2% shortfall costs the
+            // ticket 1%. A premium quote (negative impact) clamps to 0 —
+            // a measured zero cost, never unknown.
+            measuredExitTicketCostPct = ticketLevelExitCostPct(
+              outcome.impactPct,
+              probe.sellAmountUsd,
+              decision.positionSizeUsd ?? 0,
+            );
             return { done: yield* checkMeasuredExitImpactEconomics(outcome.impactPct) };
           }
           const reason = exitImpactExceededReason(outcome, probe, maxPctDerivation.value);
@@ -684,6 +705,54 @@ export function createDecisionExecutionHelpers(
             .upsert({
               category: "warning",
               content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+              poolAddress: frame.poolAddress,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          yield* finalizeAppliedProposalOrBlock(
+            rt.db,
+            unconsumedBlockedProposalSet(rt),
+            appliedQueuedProposalId,
+            false,
+            decision.action,
+          );
+          frame.finalDecisions.push(decision);
+          return { done: true };
+        });
+      }
+
+      function ticketLevelExitCostPct(
+        impactPct: number,
+        sellAmountUsd: number,
+        ticketSizeUsd: number,
+      ): number | null {
+        if (!(ticketSizeUsd > 0)) return null;
+        const scaled = Math.max(0, impactPct) * (sellAmountUsd / ticketSizeUsd);
+        return Number.isFinite(scaled) ? scaled : null;
+      }
+
+      // Wave 5 unified Net-EV ENTER scorer gate (opt-in, default off): scores
+      // expected fee capture − expected IL − measured round-trip cost in USD.
+      // Capacity-style skip (audited, no execution failure/backoff), mirroring
+      // the exit-impact gate. Fails CLOSED (`unknown-ev`) when measured fees,
+      // volatility or costs are unavailable.
+      function checkNetEvGate(): Effect.Effect<{ done: boolean }, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return { done: false };
+          if (rt.config.netEvEntryGateEnabled !== true) return { done: false };
+          if (rt.config.autonomousTokenMode === "shadow") return { done: false };
+          const verdict = yield* evaluateNetEvEntryGate(
+            rt,
+            frame,
+            decision.positionSizeUsd ?? 0,
+            measuredExitTicketCostPct,
+            effectiveEntryHalfWidth,
+            entryRangeBounds ?? null,
+          );
+          if (!verdict.blocked) return { done: false };
+          yield* rt.memory
+            .upsert({
+              category: "warning",
+              content: `Entry skipped for ${frame.poolAddress}: ${verdict.reason}`,
               poolAddress: frame.poolAddress,
             })
             .pipe(Effect.catch(() => Effect.void));
@@ -728,6 +797,19 @@ export function createDecisionExecutionHelpers(
 
       const exitImpactGate = yield* checkExitImpactGate();
       if (exitImpactGate.done)
+        return {
+          done: true,
+          executed: false,
+          executionError: undefined,
+          executionSkipped: false,
+          movedLiveFunds: false,
+          pendingVerification: false,
+          positionIds: [],
+          targetPool,
+        };
+
+      const netEvGate = yield* checkNetEvGate();
+      if (netEvGate.done)
         return {
           done: true,
           executed: false,

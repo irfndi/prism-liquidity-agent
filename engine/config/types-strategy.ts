@@ -201,6 +201,20 @@ export interface AppConfigStrategy {
    *  impact strictly above this skips the entry with an audited
    *  [exit-impact] decision (capacity-style skip, no backoff). */
   readonly exitImpactMaxPct?: number;
+  /** Opt-in Net-EV entry scorer gate (default false). When enabled, every
+   *  finalized ENTER is scored in USD:
+   *  netEvUsd = expectedFeeCaptureUsd − expectedIlUsd − measuredRoundTripCostUsd,
+   *  rejecting when netEvUsd < NET_EV_MIN_USD or the fee/cost ratio <
+   *  NET_EV_MIN_FEE_TO_COST_RATIO; fails closed (`unknown-ev`) when fees or
+   *  costs are unmeasured. Shipped off for paper A/B first. */
+  readonly netEvEntryGateEnabled?: boolean;
+  /** Minimum net EV (USD) the opt-in Net-EV entry scorer requires. */
+  readonly netEvMinUsd?: number;
+  /** Minimum expectedFeeCaptureUsd / measuredRoundTripCostUsd ratio the
+   *  opt-in Net-EV entry scorer requires. */
+  readonly netEvMinFeeToCostRatio?: number;
+  /** Hold hours (1..4) the Net-EV scorer prices fee capture and IL over. */
+  readonly netEvHoldHours?: number;
   /** SOL entry floor in lamports (default 180_000_000 = 0.18 SOL).
    *  AX-DERIVE: an absolute FLOOR only — the live reserve is derived each cycle
    *  from the measured entry overhead (see `engine/derived-money-path.ts`). */

@@ -17,6 +17,7 @@ export function loadStorageAndLanesSection(
   helpers: ConfigLoadHelpers,
   watchlistPoolsRaw: string,
   stablecoinMintsRaw: string,
+  allowedQuoteMintsRaw: string,
   orcaPaperPoolsRaw: string,
 ) {
   const { validatedNumber, validatedBoolean, validatedEnum, parsePublicKeyList } = helpers;
@@ -93,6 +94,13 @@ export function loadStorageAndLanesSection(
 
     const stablecoinMints = new Set(
       yield* parsePublicKeyList(stablecoinMintsRaw, "STABLECOIN_MINTS"),
+    );
+    // Quote-token allowlist (default SOL + USDC + USDT + PYUSD + EURC): a
+    // pool with no allowlisted leg is rejected at screening with an audited
+    // `[quote-allowlist]` decision. Explicit ALLOWED_QUOTE_MINTS="" disables
+    // the allowlist (empty set) — warn so the legacy escape hatch is visible.
+    const allowedQuoteMints = new Set(
+      yield* parsePublicKeyList(allowedQuoteMintsRaw, "ALLOWED_QUOTE_MINTS"),
     );
     // Opt-in RWA / tokenized-equities market-hours guard (default OFF). The
     // pure gate lives in engine/market-hours.ts; config carries the switch,
@@ -324,6 +332,7 @@ export function loadStorageAndLanesSection(
         meteoraPoolsUrl,
         meteoraDatapiBaseUrl,
         stablecoinMints,
+        allowedQuoteMints,
       },
     };
   });

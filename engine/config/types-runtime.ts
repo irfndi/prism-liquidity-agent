@@ -289,6 +289,14 @@ export interface AppConfigRuntime {
    *  USDC/USDT/PYUSD/EURC; explicit STABLECOIN_MINTS="" yields an empty Set,
    *  never undefined). Required so callers never treat undefined as "no stables". */
   readonly stablecoinMints: ReadonlySet<string>;
+  /** Allowlisted quote-token mints (parser-populated: ALLOWED_QUOTE_MINTS
+   *  default SOL + USDC + USDT + PYUSD + EURC; explicit ALLOWED_QUOTE_MINTS=""
+   *  yields an empty Set, which DISABLES the allowlist). A pool is rejected at
+   *  safety screening with `[quote-allowlist]` when its quote leg (token Y)
+   *  is not in this set, so exotic quote legs (SOL/HYPE, memecoin/SPCX,
+   *  meme/meme) never risk capital. Optional for fixture compatibility;
+   *  absent = allowlist active with the built-in default majors. */
+  readonly allowedQuoteMints?: ReadonlySet<string>;
   readonly depegAbsoluteUsd: number;
   readonly depegRelativePct: number;
   readonly liquidityDrainPct: number;

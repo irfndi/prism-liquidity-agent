@@ -14,6 +14,7 @@ import {
   rangeActiveShare,
   resolveEnterDailyFeesUsd,
 } from "../fee-capture.js";
+import { scoreNetEvEntry, type NetEvBreakdown } from "../net-ev-entry.js";
 import { evaluateRiskRewardPayoff, type MaxPositionLossPctConfig } from "../position-loss-cap.js";
 import type { BelowSpotBidAskPlan } from "../types.js";
 import { effectiveEntrySwapCostPct } from "../exit-impact.js";
@@ -480,5 +481,126 @@ export function evaluateExpectedProfitGate(
       minRiskRewardRatio: rt.config.expectedProfitMinRiskRewardRatio ?? 0,
     });
     return floorVerdict ?? PASS;
+  });
+}
+
+/**
+ * `[net-ev]` — opt-in unified Net-EV ENTER scorer (`NET_EV_ENTRY_GATE_ENABLED`,
+ * default false for paper A/B first). Prices the expected fee capture over
+ * `NET_EV_HOLD_HOURS` from MEASURED (datapi) stable daily fees and the
+ * position's range share, minus the expected concentrated-liquidity IL from
+ * the measured daily volatility and the FINALIZED entry band geometry
+ * (geometric DLMM ratio), minus the MEASURED round-trip cost from the
+ * exit-impact quote (scaled to ticket-level notional) plus the entry swap
+ * cost. Rejects under `NET_EV_MIN_USD` or under
+ * `NET_EV_MIN_FEE_TO_COST_RATIO`; fails CLOSED (`unknown-ev`) when fees,
+ * volatility, range geometry or costs are unmeasured. The audit row names
+ * netEvUsd, expectedFeesUsd, expectedIlUsd and roundTripCostUsd.
+ *
+ * `measuredExitTicketCostPct` is the exit quote's shortfall as a fraction of
+ * the WHOLE ticket (the caller scales the sell-leg impact by
+ * `sellAmountUsd / ticketSizeUsd`); a premium quote clamps to 0 (a measured
+ * zero cost, never unknown). `entryHalfWidthBins` / `entryRangeBounds` are
+ * the finalized dispatch band (runner geometry / support range), not the
+ * symmetric frame range.
+ */
+export function evaluateNetEvEntryGate(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  positionSizeUsd: number,
+  measuredExitTicketCostPct: number | null | undefined,
+  entryHalfWidthBins?: number | null,
+  entryRangeBounds?: { readonly lowerBinId: number; readonly upperBinId: number } | null,
+): Effect.Effect<EntryEconomicGateResult, never> {
+  // oxlint-disable-next-line complexity -- measured-input assembly + fail-closed scorer.
+  return Effect.gen(function* () {
+    if (rt.config.netEvEntryGateEnabled !== true) return PASS;
+    if (!(positionSizeUsd > 0)) return PASS;
+    const holdHours = rt.config.netEvHoldHours ?? 4;
+    const measuredFeesUsd = feesMeasuredOf(frame.metrics)
+      ? resolveEnterDailyFeesUsd(
+          frame.datapiStats,
+          frame.pool.tvlUsd,
+          frame.pool.statsSource,
+          frame.pool.fees24hUsd,
+        )
+      : null;
+    const realizedDailyVol = computeRealizedDailyVol({
+      binIds: frame.recentBins,
+      binStep: frame.pool.binStep,
+      stepMs: rt.config.scanIntervalMs,
+    });
+    const priceVolBps = realizedDailyVol === null ? null : realizedDailyVol * 10_000;
+    const boundsWidthBins =
+      entryRangeBounds != null && entryRangeBounds.upperBinId > entryRangeBounds.lowerBinId
+        ? entryRangeBounds.upperBinId - entryRangeBounds.lowerBinId
+        : null;
+    const halfWidthBins =
+      boundsWidthBins !== null
+        ? Math.round(boundsWidthBins / 2)
+        : Math.round(entryHalfWidthBins ?? frame.rangeHalfWidth);
+    const rangeWidthBins =
+      Number.isFinite(halfWidthBins) && halfWidthBins > 0 ? halfWidthBins * 2 : null;
+    const valuedBins = yield* resolveFrameValuedBins(rt, frame);
+    const rangeShare =
+      rangeWidthBins === null
+        ? 0
+        : rangeActiveShare({
+            positionSizeUsd,
+            poolTvlUsd: frame.pool.tvlUsd,
+            binStep: frame.pool.binStep,
+            activeBinId: frame.pool.activeBinId,
+            lowerBinId: frame.pool.activeBinId - halfWidthBins,
+            upperBinId: frame.pool.activeBinId + halfWidthBins,
+            valuedBins,
+          });
+    const measuredExit =
+      measuredExitTicketCostPct === null || measuredExitTicketCostPct === undefined
+        ? null
+        : measuredExitTicketCostPct;
+    const clampedExit =
+      measuredExit !== null && Number.isFinite(measuredExit) ? Math.max(0, measuredExit) : null;
+    const roundTripCostBps =
+      clampedExit === null
+        ? null
+        : (clampedExit + effectiveEntrySwapCostPct(rt.config.runnerSwapCostPct, clampedExit)) *
+          10_000;
+    const verdict = scoreNetEvEntry({
+      measuredStableDailyFeesUsd: measuredFeesUsd,
+      rangeShare,
+      holdHours,
+      priceVolBps,
+      binStepBps: frame.pool.binStep,
+      rangeWidthBins,
+      ticketSizeUsd: positionSizeUsd,
+      roundTripCostBps,
+      minNetUsd: rt.config.netEvMinUsd ?? 0.05,
+      minFeeToCostRatio: rt.config.netEvMinFeeToCostRatio ?? 1.5,
+    });
+    const breakdown: NetEvBreakdown = verdict.breakdown;
+    const fmt = (value: number | null) => (value === null ? "unknown" : value.toFixed(4));
+    logger.info(
+      `[net-ev] ${frame.poolAddress} ${verdict.outcome} netEvUsd=${fmt(breakdown.netEvUsd)} expectedFeesUsd=${fmt(breakdown.expectedFeesUsd)} expectedIlUsd=${fmt(breakdown.expectedIlUsd)} roundTripCostUsd=${fmt(breakdown.roundTripCostUsd)}`,
+    );
+    if (verdict.outcome === "allow") return PASS;
+    const reason = verdict.reason;
+    yield* rt.audit
+      .recordDecision({
+        timestamp: Date.now(),
+        cycleId: frame.cycleId,
+        poolAddress: frame.poolAddress,
+        action: "ENTER",
+        confidence: 0,
+        reasoning: reason,
+        metrics: frame.metrics,
+        riskResult: {
+          approved: false,
+          reason,
+        },
+        executed: false,
+        paperTrading: rt.config.paperTrading,
+      })
+      .pipe(Effect.catch(() => Effect.void));
+    return { blocked: true, reason };
   });
 }
