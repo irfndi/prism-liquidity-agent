@@ -23,18 +23,24 @@ import {
   EARLY_TOKEN_GATE_IDS,
   evaluateEarlyToken8Gates,
   formatEarlyTokenGateSummary,
+  type EarlyTokenGateAggregateStatus,
   type EarlyTokenGateConfig,
   type EarlyTokenGateResult,
   type EarlyTokenGateSnapshot,
+  type EarlyTokenGateStatus,
   type EarlyTokenGateVerdict,
 } from "../engine/early-token-gates.js";
 import {
   DEFAULT_WAVE_RIDING_CONFIG,
   createWaveRidingState,
   stepWaveRidingExit,
+  type WaveRidingAction,
   type WaveRidingConfig,
+  type WaveRidingDetailCode,
+  type WaveRidingExitReason,
   type WaveRidingObservation,
   type WaveRidingState,
+  type WaveRidingStepStatus,
 } from "../engine/wave-riding-exit.js";
 
 const T0 = 1_700_000_000_000;
@@ -424,20 +430,83 @@ describe("early-token 8-gate filter — fail-closed defaults", () => {
     }
   });
 
-  it("invalid config fails that gate with invalid-config instead of passing", () => {
-    const inverted = evaluateEarlyToken8Gates(passingSnapshot(), {
+  it("invalid config is separated from candidate gate failures", () => {
+    const inverted = evaluateEarlyToken8Gates(passingSnapshot({ tvlUsd: 1_000 }), {
       ...CUSTOM_CONFIG,
       minMcapUsd: 60_000_000,
       maxPriceChange1hPct: -20,
       minPriceChange5mPct: -10,
     });
-    expect(gateOf(inverted, "market-cap-band").reasons).toEqual([
-      "fail:market-cap-band:invalid-config",
-    ]);
-    expect(gateOf(inverted, "overextension").reasons).toEqual([
-      "fail:overextension:invalid-config",
-    ]);
+    const status: EarlyTokenGateAggregateStatus = inverted.status;
     expect(inverted.passed).toBe(false);
+    expect(status).toBe("invalid-config");
+    expect(inverted.invalidConfig).toEqual(["market-cap-band", "overextension"]);
+    expect(inverted.failedGates).toEqual([]);
+    expect(inverted.unknownGates).toEqual([]);
+    expect(inverted.gates).toEqual([]);
+    expect(inverted.reasons).toEqual([
+      "invalid-config:market-cap-band",
+      "invalid-config:overextension",
+    ]);
+  });
+
+  it("invalid gate config lists every misconfigured gate and keeps failedGates empty", () => {
+    const result = evaluateEarlyToken8Gates(passingSnapshot({ tvlUsd: 1_000 }), {
+      ...CUSTOM_CONFIG,
+      minTvlUsd: Number.POSITIVE_INFINITY,
+      maxTop10HolderPct: 150,
+      minTradeCount: 1.5,
+    });
+    expect(result.passed).toBe(false);
+    expect(result.status).toBe("invalid-config");
+    expect(result.invalidConfig).toEqual(["liquidity", "holder-concentration", "order-flow"]);
+    expect(result.failedGates).toEqual([]);
+    expect(result.unknownGates).toEqual([]);
+    expect(result.gates).toEqual([]);
+  });
+
+  it("rejects non-safe-integer quantization bounds as invalid config", () => {
+    const cases: Array<[string, Partial<EarlyTokenGateConfig>, string]> = [
+      ["age-window ms", { minAgeMinutes: 1e12, maxAgeMinutes: 2e12 }, "age-window"],
+      ["turnover ppm", { minTurnover: 1e10, maxTurnover: 2e10 }, "turnover-authenticity"],
+      ["order-flow ratio ppm", { minBuySellRatio: 1e10 }, "order-flow"],
+      ["overextension bps", { maxPriceChange1hPct: 1e14, minPriceChange5mPct: 0 }, "overextension"],
+      [
+        "holder count non-safe integer",
+        { minHolders: Number.MAX_SAFE_INTEGER + 1 },
+        "holder-concentration",
+      ],
+      [
+        "trade count non-safe integer",
+        { minTradeCount: Number.MAX_SAFE_INTEGER + 1 },
+        "order-flow",
+      ],
+    ];
+    for (const [label, overrides, expectedGate] of cases) {
+      const result = evaluateEarlyToken8Gates(passingSnapshot({ tvlUsd: 1_000 }), {
+        ...CUSTOM_CONFIG,
+        ...overrides,
+      });
+      expect(result.passed, label).toBe(false);
+      expect(result.status, label).toBe("invalid-config");
+      expect(result.invalidConfig, label).toEqual([expectedGate]);
+      expect(result.failedGates, label).toEqual([]);
+    }
+  });
+
+  it("uses safe-integer validation for percent-point and boolean config bounds", () => {
+    const badTop10 = evaluateEarlyToken8Gates(passingSnapshot(), {
+      ...CUSTOM_CONFIG,
+      maxTop10HolderPct: 100.5,
+    });
+    expect(badTop10.status).toBe("invalid-config");
+    expect(badTop10.invalidConfig).toEqual(["holder-concentration"]);
+
+    const badAuthorityConfig: EarlyTokenGateConfig = { ...CUSTOM_CONFIG };
+    Object.defineProperty(badAuthorityConfig, "allowMintAuthority", { value: "yes" });
+    const badAuthority = evaluateEarlyToken8Gates(passingSnapshot(), badAuthorityConfig);
+    expect(badAuthority.status).toBe("invalid-config");
+    expect(badAuthority.invalidConfig).toEqual(["authority-safety"]);
   });
 
   it("aggregate status is fail when any gate fails, even alongside unknowns", () => {
@@ -480,6 +549,34 @@ describe("formatEarlyTokenGateSummary", () => {
     const unknown = formatEarlyTokenGateSummary(evaluateEarlyToken8Gates({}, CUSTOM_CONFIG));
     expect(unknown).toContain("early-token 8-gate: UNKNOWN-FAIL-CLOSED (0/8 pass)");
     expect(unknown).toContain("reasons: unknown:liquidity");
+
+    const invalid = formatEarlyTokenGateSummary(
+      evaluateEarlyToken8Gates(passingSnapshot(), {
+        ...CUSTOM_CONFIG,
+        maxTop10HolderPct: 150,
+      }),
+    );
+    expect(invalid).toContain("early-token 8-gate: INVALID-CONFIG");
+    expect(invalid).toContain("holder-concentration");
+  });
+});
+
+describe("public union type exports", () => {
+  it("exposes status, action, reason, step-status, and detail-code unions", () => {
+    const gateStatus: EarlyTokenGateStatus = "pass";
+    const aggregateStatus: EarlyTokenGateAggregateStatus = "invalid-config";
+    const action: WaveRidingAction = "EXIT";
+    const exitReason: WaveRidingExitReason = "EXIT:max-hold";
+    const stepStatus: WaveRidingStepStatus = "hold-unknown";
+    const detailCode: WaveRidingDetailCode = "max-hold";
+    expect([gateStatus, aggregateStatus, action, exitReason, stepStatus, detailCode]).toEqual([
+      "pass",
+      "invalid-config",
+      "EXIT",
+      "EXIT:max-hold",
+      "hold-unknown",
+      "max-hold",
+    ]);
   });
 });
 
@@ -511,6 +608,159 @@ describe("stepWaveRidingExit — state machine invariants", () => {
       waveArmed: false,
       openedAtMs: T0,
     });
+  });
+
+  it("createWaveRidingState throws RangeError on invalid config or openedAtMs", () => {
+    const badConfigs: WaveRidingConfig[] = [
+      { ...DEFAULT_WAVE_RIDING_CONFIG, hardLossCapBps: Number.NaN },
+      { ...DEFAULT_WAVE_RIDING_CONFIG, hardLossCapBps: 10_001 },
+      { ...DEFAULT_WAVE_RIDING_CONFIG, hardLossCapBps: 0.4 },
+      { ...DEFAULT_WAVE_RIDING_CONFIG, armProfitBps: 1_500.5 },
+      { ...DEFAULT_WAVE_RIDING_CONFIG, softGivebackBps: 1_000.25 },
+      { ...DEFAULT_WAVE_RIDING_CONFIG, minHoldMs: Number.MAX_SAFE_INTEGER + 1 },
+      { ...DEFAULT_WAVE_RIDING_CONFIG, maxHoldMs: Number.NaN },
+    ];
+    for (const badConfig of badConfigs) {
+      expect(() => createWaveRidingState(T0, badConfig)).toThrow(RangeError);
+    }
+    expect(() => createWaveRidingState(T0, badConfigs[0]!)).toThrow(/invalid config/);
+    expect(() => createWaveRidingState(Number.NaN, DEFAULT_WAVE_RIDING_CONFIG)).toThrow(RangeError);
+    expect(() =>
+      createWaveRidingState(Number.POSITIVE_INFINITY, DEFAULT_WAVE_RIDING_CONFIG),
+    ).toThrow(RangeError);
+  });
+
+  it("does not ratchet floorBps on a losing tick before the wave is armed", () => {
+    const config = DEFAULT_WAVE_RIDING_CONFIG;
+    const losing = stepWaveRidingExit(
+      freshState(),
+      observation({ pnlBps: -100, nowMs: T0 + MIN }),
+      config,
+    );
+    expect(losing.action).toBe("HOLD");
+    expect(losing.status).toBe("ok");
+    expect(losing.detailCode).toBe("ok");
+    expect(losing.state).toEqual({
+      peakPnlBps: 0,
+      floorBps: -1_200,
+      waveArmed: false,
+      openedAtMs: T0,
+    });
+
+    const flat = stepWaveRidingExit(freshState(), observation({ pnlBps: 0 }), config);
+    expect(flat.state.floorBps).toBe(-1_200);
+
+    const profitable = stepWaveRidingExit(freshState(), observation({ pnlBps: 100 }), config);
+    expect(profitable.state.peakPnlBps).toBe(100);
+    expect(profitable.state.floorBps).toBe(-900); // 100 - 1000 soft, peak > 0 now ratchets
+    expect(profitable.state.waveArmed).toBe(false);
+  });
+
+  it("accepts pnlBps alone without priceUsd or depositedUsd", () => {
+    const result = stepWaveRidingExit(
+      freshState(),
+      { pnlBps: 800, nowMs: T0 + MIN },
+      DEFAULT_WAVE_RIDING_CONFIG,
+    );
+    expect(result.action).toBe("HOLD");
+    expect(result.status).toBe("ok");
+    expect(result.detailCode).toBe("ok");
+    expect(result.state).toEqual({
+      peakPnlBps: 800,
+      floorBps: -200,
+      waveArmed: false,
+      openedAtMs: T0,
+    });
+  });
+
+  it("derives pnlBps from currentValueUsd + depositedUsd and a total rug trips hard-loss-cap", () => {
+    const config = DEFAULT_WAVE_RIDING_CONFIG;
+    const derived = stepWaveRidingExit(
+      freshState(),
+      { currentValueUsd: 130, depositedUsd: 100, nowMs: T0 + MIN },
+      config,
+    );
+    expect(derived.action).toBe("HOLD");
+    expect(derived.status).toBe("ok");
+    expect(derived.state).toEqual({
+      peakPnlBps: 3_000,
+      floorBps: 2_500,
+      waveArmed: true,
+      openedAtMs: T0,
+    });
+
+    const rug = stepWaveRidingExit(
+      freshState(),
+      { currentValueUsd: 0, depositedUsd: 100, nowMs: T0 + MIN },
+      config,
+    );
+    expect(rug.action).toBe("EXIT");
+    expect(rug.status).toBe("ok");
+    expect(rug.exitReason).toBe("EXIT:hard-loss-cap");
+    expect(rug.detailCode).toBe("hard-loss-cap");
+    expect(rug.reasoning).toContain("pnl -10000bps <= -1200bps hard loss cap");
+  });
+
+  it("validates observation fields only when provided and reports precise detail codes", () => {
+    const config = DEFAULT_WAVE_RIDING_CONFIG;
+    const missingDeposit = stepWaveRidingExit(
+      freshState(),
+      { currentValueUsd: 50, nowMs: T0 + MIN },
+      config,
+    );
+    expect(missingDeposit.status).toBe("hold-unknown");
+    expect(missingDeposit.detailCode).toBe("invalid-deposit");
+
+    const badCurrentValue = stepWaveRidingExit(
+      freshState(),
+      { currentValueUsd: Number.NaN, depositedUsd: 100, nowMs: T0 + MIN },
+      config,
+    );
+    expect(badCurrentValue.detailCode).toBe("invalid-pnl");
+
+    const overflowPnl = stepWaveRidingExit(
+      freshState(),
+      { currentValueUsd: Number.MAX_VALUE, depositedUsd: 0.1, nowMs: T0 + MIN },
+      config,
+    );
+    expect(overflowPnl.detailCode).toBe("invalid-pnl");
+
+    const missingPnl = stepWaveRidingExit(freshState(), { nowMs: T0 + MIN }, config);
+    expect(missingPnl.detailCode).toBe("invalid-observation");
+  });
+
+  it("assigns a distinct machine-readable detailCode to every refusal branch", () => {
+    const config = DEFAULT_WAVE_RIDING_CONFIG;
+    const armed = freshState({ peakPnlBps: 3_000, floorBps: 2_500, waveArmed: true });
+    const cases: Array<[string, WaveRidingObservation, WaveRidingDetailCode]> = [
+      ["invalid-observation", { nowMs: T0 + MIN }, "invalid-observation"],
+      ["invalid-price", observation({ priceUsd: Number.NaN }), "invalid-price"],
+      ["invalid-price-zero", observation({ priceUsd: 0 }), "invalid-price"],
+      ["invalid-deposit", observation({ depositedUsd: 0 }), "invalid-deposit"],
+      ["invalid-pnl", observation({ pnlBps: Number.NaN }), "invalid-pnl"],
+      ["invalid-timestamp", observation({ nowMs: Number.NaN }), "invalid-timestamp"],
+      ["time-before-open", observation({ nowMs: T0 - 1 }), "time-before-open"],
+    ];
+    for (const [label, obs, expected] of cases) {
+      const result = stepWaveRidingExit(armed, obs, config);
+      expect(result.action, label).toBe("HOLD");
+      expect(result.status, label).toBe("hold-unknown");
+      expect(result.detailCode, label).toBe(expected);
+      expect(result.state, label).toBe(armed);
+    }
+
+    const invalidState = stepWaveRidingExit(
+      freshState({ peakPnlBps: 100, floorBps: 500 }),
+      observation(),
+      config,
+    );
+    expect(invalidState.detailCode).toBe("invalid-state");
+
+    const invalidConfig = stepWaveRidingExit(freshState(), observation(), {
+      ...config,
+      hardLossCapBps: 0,
+    });
+    expect(invalidConfig.detailCode).toBe("invalid-config");
   });
 
   it("advances peak monotonically, arms at threshold, and holds otherwise", () => {
@@ -583,6 +833,7 @@ describe("stepWaveRidingExit — state machine invariants", () => {
     );
     expect(exit.action).toBe("EXIT");
     expect(exit.exitReason).toBe("EXIT:wave-trailing-floor");
+    expect(exit.detailCode).toBe("wave-trailing-floor");
     expect(exit.reasoning).toContain("EXIT:wave-trailing-floor");
     // peak/floor are still updated monotonically before the exit verdict.
     expect(exit.state.peakPnlBps).toBe(1_500);
@@ -605,6 +856,7 @@ describe("stepWaveRidingExit — state machine invariants", () => {
     );
     expect(capped.action).toBe("EXIT");
     expect(capped.exitReason).toBe("EXIT:hard-loss-cap");
+    expect(capped.detailCode).toBe("hard-loss-cap");
   });
 
   it("wave exhaustion requires min hold and a flow or volume-decay breach when armed", () => {
@@ -626,6 +878,9 @@ describe("stepWaveRidingExit — state machine invariants", () => {
       config,
     );
     expect(flowExit.exitReason).toBe("EXIT:wave-exhaustion");
+    expect(flowExit.detailCode).toBe("wave-exhaustion");
+    expect(flowExit.reasoning).toContain("flow 0.20 < 0.35");
+    expect(flowExit.reasoning).not.toContain("volume decay");
 
     // After min hold, volume decay breach fires without a flow value.
     const decayExit = stepWaveRidingExit(
@@ -634,6 +889,38 @@ describe("stepWaveRidingExit — state machine invariants", () => {
       config,
     );
     expect(decayExit.exitReason).toBe("EXIT:wave-exhaustion");
+    expect(decayExit.detailCode).toBe("wave-exhaustion");
+    expect(decayExit.reasoning).toContain("volume decay 7000bps >= 7000bps");
+    expect(decayExit.reasoning).not.toContain("flow ");
+
+    // Only the breached condition is named when both values are supplied.
+    const flowOnlyBreach = stepWaveRidingExit(
+      armed.state,
+      observation({
+        pnlBps: 1_800,
+        nowMs: T0 + 5 * MIN,
+        flowRatio: 0.2,
+        volumeDecayBps: 100,
+      }),
+      config,
+    );
+    expect(flowOnlyBreach.exitReason).toBe("EXIT:wave-exhaustion");
+    expect(flowOnlyBreach.reasoning).toContain("flow 0.20 < 0.35");
+    expect(flowOnlyBreach.reasoning).not.toContain("volume decay");
+
+    const decayOnlyBreach = stepWaveRidingExit(
+      armed.state,
+      observation({
+        pnlBps: 1_800,
+        nowMs: T0 + 5 * MIN,
+        flowRatio: 1.0,
+        volumeDecayBps: 7_000,
+      }),
+      config,
+    );
+    expect(decayOnlyBreach.exitReason).toBe("EXIT:wave-exhaustion");
+    expect(decayOnlyBreach.reasoning).toContain("volume decay 7000bps >= 7000bps");
+    expect(decayOnlyBreach.reasoning).not.toContain("flow ");
 
     // Healthy flow and volume: holds.
     const healthy = stepWaveRidingExit(
@@ -642,6 +929,7 @@ describe("stepWaveRidingExit — state machine invariants", () => {
       config,
     );
     expect(healthy.action).toBe("HOLD");
+    expect(healthy.detailCode).toBe("ok");
   });
 
   it("wave exhaustion can also fire while stalling underwater before arming", () => {
@@ -665,6 +953,7 @@ describe("stepWaveRidingExit — state machine invariants", () => {
     );
     expect(timedOut.action).toBe("EXIT");
     expect(timedOut.exitReason).toBe("EXIT:max-hold");
+    expect(timedOut.detailCode).toBe("max-hold");
 
     const hardCapAtTimeout = stepWaveRidingExit(
       freshState(),
@@ -672,6 +961,7 @@ describe("stepWaveRidingExit — state machine invariants", () => {
       config,
     );
     expect(hardCapAtTimeout.exitReason).toBe("EXIT:hard-loss-cap");
+    expect(hardCapAtTimeout.detailCode).toBe("hard-loss-cap");
   });
 
   it("invalid observations return hold-unknown without mutating peak or lowering floor", () => {
@@ -681,24 +971,25 @@ describe("stepWaveRidingExit — state machine invariants", () => {
       floorBps: 2_500,
       waveArmed: true,
     });
-    const invalidObservations: WaveRidingObservation[] = [
-      observation({ priceUsd: Number.NaN }),
-      observation({ priceUsd: -1 }),
-      observation({ priceUsd: 0 }),
-      observation({ priceUsd: Number.POSITIVE_INFINITY }),
-      observation({ depositedUsd: Number.NaN }),
-      observation({ depositedUsd: 0 }),
-      observation({ depositedUsd: -100 }),
-      observation({ pnlBps: Number.NaN }),
-      observation({ pnlBps: Number.NEGATIVE_INFINITY }),
-      observation({ nowMs: Number.NaN }),
-      observation({ nowMs: T0 - 1 }),
+    const invalidObservations: Array<[WaveRidingObservation, WaveRidingDetailCode]> = [
+      [observation({ priceUsd: Number.NaN }), "invalid-price"],
+      [observation({ priceUsd: -1 }), "invalid-price"],
+      [observation({ priceUsd: 0 }), "invalid-price"],
+      [observation({ priceUsd: Number.POSITIVE_INFINITY }), "invalid-price"],
+      [observation({ depositedUsd: Number.NaN }), "invalid-deposit"],
+      [observation({ depositedUsd: 0 }), "invalid-deposit"],
+      [observation({ depositedUsd: -100 }), "invalid-deposit"],
+      [observation({ pnlBps: Number.NaN }), "invalid-pnl"],
+      [observation({ pnlBps: Number.NEGATIVE_INFINITY }), "invalid-pnl"],
+      [observation({ nowMs: Number.NaN }), "invalid-timestamp"],
+      [observation({ nowMs: T0 - 1 }), "time-before-open"],
     ];
-    for (const obs of invalidObservations) {
+    for (const [obs, expectedDetailCode] of invalidObservations) {
       const result = stepWaveRidingExit(armed, obs, config);
       expect(result.action).toBe("HOLD");
       expect(result.status).toBe("hold-unknown");
       expect(result.exitReason).toBeNull();
+      expect(result.detailCode).toBe(expectedDetailCode);
       expect(result.state).toBe(armed);
       expect(result.state.peakPnlBps).toBe(3_000);
       expect(result.state.floorBps).toBe(2_500);
@@ -713,6 +1004,7 @@ describe("stepWaveRidingExit — state machine invariants", () => {
       DEFAULT_WAVE_RIDING_CONFIG,
     );
     expect(result.status).toBe("hold-unknown");
+    expect(result.detailCode).toBe("invalid-state");
     expect(result.state).toBe(corrupted);
 
     const badConfig: WaveRidingConfig = {
@@ -726,6 +1018,7 @@ describe("stepWaveRidingExit — state machine invariants", () => {
       badConfig,
     );
     expect(configResult.status).toBe("hold-unknown");
+    expect(configResult.detailCode).toBe("invalid-config");
   });
 
   it("floorBps never decreases and peakPnlBps never decreases over arbitrary valid trajectories", async () => {

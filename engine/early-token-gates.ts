@@ -19,6 +19,11 @@
  * required input makes that gate `unknown-fail-closed` with an explicit
  * `unknown:<gate>` reason. A gate never silently defaults to pass.
  *
+ * Invalid config is separated from candidate gate failures: all 8 gate
+ * thresholds are validated up front and an invalid threshold returns
+ * `status: "invalid-config"` with `invalidConfig` naming every misconfigured
+ * gate, `failedGates: []`, and no candidate verdicts (`gates: []`).
+ *
  * Integer/bps-safe comparisons:
  *   - USD thresholds compare quantized micro-USD integers (`fixed-usd.ts`);
  *   - percent-point inputs (top-10 hold, 1h/5m price change) quantize to
@@ -56,7 +61,9 @@ export const EARLY_TOKEN_GATE_IDS: ReadonlyArray<EarlyTokenGateId> = [
   "overextension",
 ];
 
-type EarlyTokenGateStatus = "pass" | "fail" | "unknown-fail-closed";
+export type EarlyTokenGateStatus = "pass" | "fail" | "unknown-fail-closed";
+
+export type EarlyTokenGateAggregateStatus = EarlyTokenGateStatus | "invalid-config";
 
 export interface EarlyTokenGateVerdict {
   readonly gate: EarlyTokenGateId;
@@ -160,16 +167,22 @@ export interface EarlyTokenGateResult {
   /** True only when all 8 gates are `pass`. */
   readonly passed: boolean;
   /**
-   * Aggregate: `fail` if any gate failed, else `unknown-fail-closed` if any
-   * gate is unknown, else `pass`.
+   * Aggregate: `invalid-config` if any gate config threshold is invalid, else
+   * `fail` if any gate failed, else `unknown-fail-closed` if any gate is
+   * unknown, else `pass`.
    */
-  readonly status: EarlyTokenGateStatus;
-  /** One verdict per gate, fixed 1..8 order. */
+  readonly status: EarlyTokenGateAggregateStatus;
+  /**
+   * One verdict per gate, fixed 1..8 order. Empty when `status` is
+   * `invalid-config` because no candidate gate was evaluated.
+   */
   readonly gates: ReadonlyArray<EarlyTokenGateVerdict>;
   /** Flat union of every gate reason in gate order. */
   readonly reasons: ReadonlyArray<string>;
   readonly failedGates: ReadonlyArray<EarlyTokenGateId>;
   readonly unknownGates: ReadonlyArray<EarlyTokenGateId>;
+  /** Misconfigured gate ids in fixed order; empty when config is valid. */
+  readonly invalidConfig: ReadonlyArray<EarlyTokenGateId>;
 }
 
 function isFiniteNumber(value: number | null | undefined): value is number {
@@ -177,7 +190,7 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 }
 
 function isNonNegativeInteger(value: number | null | undefined): value is number {
-  return value !== null && value !== undefined && Number.isInteger(value) && value >= 0;
+  return value !== null && value !== undefined && Number.isSafeInteger(value) && value >= 0;
 }
 
 function isNonNegativeFinite(value: number | null | undefined): value is number {
@@ -204,6 +217,76 @@ function percentPointsToBps(value: number): number {
 
 function isSafeBps(value: number): boolean {
   return Number.isSafeInteger(value);
+}
+
+function isLiquidityConfigValid(config: EarlyTokenGateConfig): boolean {
+  return isNonNegativeFinite(config.minTvlUsd);
+}
+
+function isMarketCapConfigValid(config: EarlyTokenGateConfig): boolean {
+  return (
+    isValidRange(config.minMcapUsd, config.maxMcapUsd, true) &&
+    usdToMicroUsd(config.minMcapUsd) !== null &&
+    usdToMicroUsd(config.maxMcapUsd) !== null
+  );
+}
+
+function isAgeWindowConfigValid(config: EarlyTokenGateConfig): boolean {
+  if (!isValidRange(config.minAgeMinutes, config.maxAgeMinutes, true)) return false;
+  const minMs = Math.round(config.minAgeMinutes * 60_000);
+  const maxMs = Math.round(config.maxAgeMinutes * 60_000);
+  return Number.isSafeInteger(minMs) && Number.isSafeInteger(maxMs);
+}
+
+function isHolderConfigValid(config: EarlyTokenGateConfig): boolean {
+  if (!isNonNegativeInteger(config.minHolders) || !isPercentPoint(config.maxTop10HolderPct)) {
+    return false;
+  }
+  return Number.isSafeInteger(percentPointsToBps(config.maxTop10HolderPct));
+}
+
+function isAuthorityConfigValid(config: EarlyTokenGateConfig): boolean {
+  return config.allowMintAuthority === true || config.allowMintAuthority === false;
+}
+
+function isTurnoverConfigValid(config: EarlyTokenGateConfig): boolean {
+  if (!isValidRange(config.minTurnover, config.maxTurnover, true)) return false;
+  const minPpm = Math.round(config.minTurnover * 1_000_000);
+  const maxPpm = Math.round(config.maxTurnover * 1_000_000);
+  return Number.isSafeInteger(minPpm) && Number.isSafeInteger(maxPpm);
+}
+
+function isOrderFlowConfigValid(config: EarlyTokenGateConfig): boolean {
+  if (!isNonNegativeFinite(config.minBuySellRatio) || !isNonNegativeInteger(config.minTradeCount)) {
+    return false;
+  }
+  return Number.isSafeInteger(Math.round(config.minBuySellRatio * 1_000_000));
+}
+
+function isOverextensionConfigValid(config: EarlyTokenGateConfig): boolean {
+  if (!isFiniteNumber(config.maxPriceChange1hPct) || !isFiniteNumber(config.minPriceChange5mPct)) {
+    return false;
+  }
+  if (config.maxPriceChange1hPct < config.minPriceChange5mPct) return false;
+  const max1hBps = percentPointsToBps(config.maxPriceChange1hPct);
+  const min5mBps = percentPointsToBps(config.minPriceChange5mPct);
+  return isSafeBps(max1hBps) && isSafeBps(min5mBps);
+}
+
+const GATE_CONFIG_VALIDATORS: Record<EarlyTokenGateId, (config: EarlyTokenGateConfig) => boolean> =
+  {
+    liquidity: isLiquidityConfigValid,
+    "market-cap-band": isMarketCapConfigValid,
+    "age-window": isAgeWindowConfigValid,
+    "holder-concentration": isHolderConfigValid,
+    "authority-safety": isAuthorityConfigValid,
+    "turnover-authenticity": isTurnoverConfigValid,
+    "order-flow": isOrderFlowConfigValid,
+    overextension: isOverextensionConfigValid,
+  };
+
+function invalidConfigGates(config: EarlyTokenGateConfig): ReadonlyArray<EarlyTokenGateId> {
+  return EARLY_TOKEN_GATE_IDS.filter((gate) => !GATE_CONFIG_VALIDATORS[gate](config));
 }
 
 function passVerdict(gate: EarlyTokenGateId, index: number): EarlyTokenGateVerdict {
@@ -233,9 +316,6 @@ function evaluateLiquidityGate(
 ): EarlyTokenGateVerdict {
   const gate: EarlyTokenGateId = "liquidity";
   const index = 1;
-  if (!isNonNegativeFinite(config.minTvlUsd)) {
-    return failVerdict(gate, index, ["invalid-config"]);
-  }
   const source = snapshot.statsSource;
   if (source === undefined || source === null) return unknownVerdict(gate, index);
   if (source !== "datapi" && source !== "geckoterminal") {
@@ -255,9 +335,6 @@ function evaluateMarketCapGate(
 ): EarlyTokenGateVerdict {
   const gate: EarlyTokenGateId = "market-cap-band";
   const index = 2;
-  if (!isValidRange(config.minMcapUsd, config.maxMcapUsd, true)) {
-    return failVerdict(gate, index, ["invalid-config"]);
-  }
   if (!isPositiveFinite(snapshot.mcapUsd)) return unknownVerdict(gate, index);
   const mcapMicro = usdToMicroUsd(snapshot.mcapUsd);
   const minMicro = usdToMicroUsd(config.minMcapUsd);
@@ -277,9 +354,6 @@ function evaluateAgeWindowGate(
 ): EarlyTokenGateVerdict {
   const gate: EarlyTokenGateId = "age-window";
   const index = 3;
-  if (!isValidRange(config.minAgeMinutes, config.maxAgeMinutes, true)) {
-    return failVerdict(gate, index, ["invalid-config"]);
-  }
   if (!isNonNegativeFinite(snapshot.ageMinutes)) return unknownVerdict(gate, index);
   const ageMs = Math.round(snapshot.ageMinutes * 60_000);
   const minMs = Math.round(config.minAgeMinutes * 60_000);
@@ -297,9 +371,6 @@ function evaluateHolderGate(
 ): EarlyTokenGateVerdict {
   const gate: EarlyTokenGateId = "holder-concentration";
   const index = 4;
-  if (!isNonNegativeInteger(config.minHolders) || !isPercentPoint(config.maxTop10HolderPct)) {
-    return failVerdict(gate, index, ["invalid-config"]);
-  }
   if (!isNonNegativeInteger(snapshot.holders) || !isPercentPoint(snapshot.top10HolderPct)) {
     return unknownVerdict(gate, index);
   }
@@ -343,9 +414,6 @@ function evaluateAuthorityGate(
 ): EarlyTokenGateVerdict {
   const gate: EarlyTokenGateId = "authority-safety";
   const index = 5;
-  if (config.allowMintAuthority !== true && config.allowMintAuthority !== false) {
-    return failVerdict(gate, index, ["invalid-config"]);
-  }
   const requireMintRenounced = config.allowMintAuthority !== true;
   if (hasUnknownAuthorityInput(snapshot, requireMintRenounced)) {
     return unknownVerdict(gate, index);
@@ -360,9 +428,6 @@ function evaluateTurnoverGate(
 ): EarlyTokenGateVerdict {
   const gate: EarlyTokenGateId = "turnover-authenticity";
   const index = 6;
-  if (!isValidRange(config.minTurnover, config.maxTurnover, true)) {
-    return failVerdict(gate, index, ["invalid-config"]);
-  }
   if (!isPositiveFinite(snapshot.tvlUsd) || !isNonNegativeFinite(snapshot.volume24hUsd)) {
     return unknownVerdict(gate, index);
   }
@@ -382,9 +447,6 @@ function evaluateOrderFlowGate(
 ): EarlyTokenGateVerdict {
   const gate: EarlyTokenGateId = "order-flow";
   const index = 7;
-  if (!isNonNegativeFinite(config.minBuySellRatio) || !isNonNegativeInteger(config.minTradeCount)) {
-    return failVerdict(gate, index, ["invalid-config"]);
-  }
   if (!isNonNegativeFinite(snapshot.buySellRatio) || !isNonNegativeInteger(snapshot.tradeCount)) {
     return unknownVerdict(gate, index);
   }
@@ -397,22 +459,12 @@ function evaluateOrderFlowGate(
   return failures.length > 0 ? failVerdict(gate, index, failures) : passVerdict(gate, index);
 }
 
-function isValidOverextensionConfig(config: EarlyTokenGateConfig): boolean {
-  if (!isFiniteNumber(config.maxPriceChange1hPct) || !isFiniteNumber(config.minPriceChange5mPct)) {
-    return false;
-  }
-  return config.maxPriceChange1hPct >= config.minPriceChange5mPct;
-}
-
 function evaluateOverextensionGate(
   snapshot: EarlyTokenGateSnapshot,
   config: EarlyTokenGateConfig,
 ): EarlyTokenGateVerdict {
   const gate: EarlyTokenGateId = "overextension";
   const index = 8;
-  if (!isValidOverextensionConfig(config)) {
-    return failVerdict(gate, index, ["invalid-config"]);
-  }
   if (!isFiniteNumber(snapshot.priceChange1hPct) || !isFiniteNumber(snapshot.priceChange5mPct)) {
     return unknownVerdict(gate, index);
   }
@@ -436,6 +488,18 @@ export function evaluateEarlyToken8Gates(
   snapshot: EarlyTokenGateSnapshot,
   config: EarlyTokenGateConfig = DEFAULT_EARLY_TOKEN_GATE_CONFIG,
 ): EarlyTokenGateResult {
+  const invalidConfig = invalidConfigGates(config);
+  if (invalidConfig.length > 0) {
+    return {
+      passed: false,
+      status: "invalid-config",
+      gates: [],
+      reasons: invalidConfig.map((gate) => `invalid-config:${gate}`),
+      failedGates: [],
+      unknownGates: [],
+      invalidConfig,
+    };
+  }
   const gates: ReadonlyArray<EarlyTokenGateVerdict> = [
     evaluateLiquidityGate(snapshot, config),
     evaluateMarketCapGate(snapshot, config),
@@ -453,7 +517,7 @@ export function evaluateEarlyToken8Gates(
   const unknownGates = gates
     .filter((verdict) => verdict.status === "unknown-fail-closed")
     .map((verdict) => verdict.gate);
-  const status: EarlyTokenGateStatus =
+  const status: EarlyTokenGateAggregateStatus =
     failedGates.length > 0 ? "fail" : unknownGates.length > 0 ? "unknown-fail-closed" : "pass";
   return {
     passed: status === "pass",
@@ -462,11 +526,15 @@ export function evaluateEarlyToken8Gates(
     reasons,
     failedGates,
     unknownGates,
+    invalidConfig: [],
   };
 }
 
 /** Crisp single-line deterministic summary for logs and audit rows. */
 export function formatEarlyTokenGateSummary(result: EarlyTokenGateResult): string {
+  if (result.status === "invalid-config") {
+    return `early-token 8-gate: INVALID-CONFIG — invalid gates: ${result.invalidConfig.join(", ")}`;
+  }
   const passedCount = result.gates.filter((verdict) => verdict.status === "pass").length;
   const gateList = result.gates
     .map((verdict) => `${verdict.index}.${verdict.gate}=${verdict.status}`)

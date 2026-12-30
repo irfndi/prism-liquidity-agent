@@ -3,13 +3,15 @@
  *
  * Zero IO: the caller feeds a pre-fetched `WaveRidingObservation` and the
  * persisted immutable `WaveRidingState`; the step returns the next action,
- * exit reason, and immutable next state.
+ * exit reason, machine-readable detail code, and immutable next state.
  *
  * State invariants:
  *   - `peakPnlBps` never decreases;
  *   - `waveArmed` latches true once `pnlBps >= armProfitBps`;
- *   - `floorBps` ratchets monotonically: `floorBps = max(prevFloorBps,
- *     peakPnlBps - trailGivebackBps)`, with `trailGivebackBps` tightening from
+ *   - `floorBps` ratchets monotonically ONLY once `peakPnlBps > 0` or
+ *     `waveArmed` (a losing tick before the wave arms leaves the floor at
+ *     `-hardLossCapBps`): `floorBps = max(prevFloorBps, peakPnlBps -
+ *     trailGivebackBps)`, with `trailGivebackBps` tightening from
  *     `softGivebackBps` to `tightGivebackBps` once `peakPnlBps >=
  *     surgeProfitBps`.
  *
@@ -23,25 +25,41 @@
  *
  * Fail-closed contract: a non-finite / non-positive price, invalid deposit,
  * non-finite PnL or timestamp, malformed state, or invalid config returns
- * `status: "hold-unknown"` with the PRIOR state unchanged — `peakPnlBps` is
- * never corrupted and `floorBps` is never lowered.
+ * `status: "hold-unknown"` with the PRIOR state unchanged and an explicit
+ * `detailCode` naming the refusal — `peakPnlBps` is never corrupted and
+ * `floorBps` is never lowered.
  *
  * This module has no production consumer yet (standalone parity/test
  * surface; see `scripts/check-unused-exports.ts` SURFACE_EXCLUSIONS).
  */
 
-type WaveRidingAction = "HOLD" | "EXIT";
+export type WaveRidingAction = "HOLD" | "EXIT";
 
-type WaveRidingExitReason =
+export type WaveRidingExitReason =
   | "EXIT:hard-loss-cap"
   | "EXIT:wave-exhaustion"
   | "EXIT:wave-trailing-floor"
   | "EXIT:max-hold";
 
-type WaveRidingStepStatus = "ok" | "hold-unknown";
+export type WaveRidingStepStatus = "ok" | "hold-unknown";
+
+export type WaveRidingDetailCode =
+  | "ok"
+  | "hard-loss-cap"
+  | "wave-exhaustion"
+  | "wave-trailing-floor"
+  | "max-hold"
+  | "invalid-config"
+  | "invalid-state"
+  | "invalid-observation"
+  | "invalid-price"
+  | "invalid-deposit"
+  | "invalid-pnl"
+  | "invalid-timestamp"
+  | "time-before-open";
 
 export interface WaveRidingConfig {
-  /** Positive loss-cap magnitude in bps (1200 = -12%). */
+  /** Positive loss-cap magnitude in bps (1..10_000; 1200 = -12%). */
   readonly hardLossCapBps: number;
   /** Profit bps at which the wave arms (1500 = +15%). */
   readonly armProfitBps: number;
@@ -53,7 +71,7 @@ export interface WaveRidingConfig {
   readonly tightGivebackBps: number;
   /** Buy/sell flow ratio floor for the wave-exhaustion exit. */
   readonly minFlowRatio: number;
-  /** Volume-decay breach in bps (7000 = 70% decay from peak). */
+  /** Volume-decay breach in bps (0..10_000; 7000 = 70% decay from peak). */
   readonly exhaustionVolumeDecayBps: number;
   /** Minimum hold (ms) before wave-exhaustion can fire. */
   readonly minHoldMs: number;
@@ -85,12 +103,33 @@ export interface WaveRidingState {
 }
 
 export interface WaveRidingObservation {
-  /** Current mark price in USD; non-finite or <= 0 is invalid. */
-  readonly priceUsd: number | null | undefined;
-  /** Cost basis (deposit) in USD; non-finite or <= 0 is invalid. */
-  readonly depositedUsd: number | null | undefined;
-  /** Position PnL in bps (10000 = +100%); non-finite is invalid. */
-  readonly pnlBps: number | null | undefined;
+  /**
+   * Current mark price in USD. Optional; when provided (not null/undefined)
+   * it must be finite and > 0, else the step returns `invalid-price`.
+   */
+  readonly priceUsd?: number | null | undefined;
+  /**
+   * Cost basis (deposit) in USD. Optional when `pnlBps` is supplied, required
+   * to derive PnL from `currentValueUsd`. When provided (not null/undefined)
+   * it must be finite and > 0, else the step returns `invalid-deposit`.
+   */
+  readonly depositedUsd?: number | null | undefined;
+  /**
+   * Explicit position PnL in bps (10000 = +100%). Optional when
+   * `currentValueUsd` + `depositedUsd` are supplied; when provided it must be
+   * finite and rounds to a safe integer, else the step returns `invalid-pnl`.
+   * Takes precedence over `currentValueUsd`.
+   */
+  readonly pnlBps?: number | null | undefined;
+  /**
+   * Current position value in USD. Optional; with `depositedUsd` derives
+   * `pnlBps = Math.round(((currentValueUsd - depositedUsd) / depositedUsd) *
+   * 10_000)`. `currentValueUsd === 0` with `depositedUsd > 0` yields
+   * `-10_000` so a total rug still triggers `EXIT:hard-loss-cap`. When
+   * provided (not null/undefined) it must be finite and >= 0, else the step
+   * returns `invalid-pnl`.
+   */
+  readonly currentValueUsd?: number | null | undefined;
   /** Wall-clock observation timestamp (ms). */
   readonly nowMs: number | null | undefined;
   /** Optional buy/sell flow ratio; unknown values are ignored. */
@@ -104,21 +143,33 @@ export interface WaveRidingStepResult {
   readonly status: WaveRidingStepStatus;
   readonly exitReason: WaveRidingExitReason | null;
   readonly state: WaveRidingState;
+  /** Machine-readable outcome/refusal code paired with `reasoning`. */
+  readonly detailCode: WaveRidingDetailCode;
   readonly reasoning: string | null;
 }
 
-/** Fresh state at position open: peak 0, unarmed, floor at the loss cap. */
+/**
+ * Fresh state at position open: peak 0, unarmed, floor at the loss cap.
+ * Throws a `RangeError` when `config` fails `isValidConfig` or `openedAtMs`
+ * is not a finite timestamp — never silently substitutes defaults.
+ */
 export function createWaveRidingState(
   openedAtMs: number,
   config: WaveRidingConfig = DEFAULT_WAVE_RIDING_CONFIG,
 ): WaveRidingState {
-  const cap =
-    Number.isFinite(config.hardLossCapBps) && config.hardLossCapBps > 0
-      ? Math.abs(Math.round(config.hardLossCapBps))
-      : Math.abs(DEFAULT_WAVE_RIDING_CONFIG.hardLossCapBps);
+  if (!isValidConfig(config)) {
+    throw new RangeError(
+      `[wave-riding] invalid config: ${validateConfig(config) ?? "unknown error"}`,
+    );
+  }
+  if (!Number.isFinite(openedAtMs)) {
+    throw new RangeError(
+      `[wave-riding] invalid openedAtMs: ${String(openedAtMs)} (must be a finite timestamp in ms)`,
+    );
+  }
   return {
     peakPnlBps: 0,
-    floorBps: -cap,
+    floorBps: -config.hardLossCapBps,
     waveArmed: false,
     openedAtMs,
   };
@@ -128,8 +179,24 @@ function isFiniteNumber(value: number | null | undefined): value is number {
   return value !== null && value !== undefined && Number.isFinite(value);
 }
 
+function isNonNegativeFinite(value: number | null | undefined): value is number {
+  return isFiniteNumber(value) && value >= 0;
+}
+
 function isPositiveFinite(value: number | null | undefined): value is number {
   return isFiniteNumber(value) && value > 0;
+}
+
+function isPresent<T>(value: T | null | undefined): value is T {
+  return value !== undefined && value !== null;
+}
+
+function isSafeIntegerAtLeast(value: number, min: number): boolean {
+  return Number.isSafeInteger(value) && value >= min;
+}
+
+function isSafeIntegerInRange(value: number, min: number, max: number): boolean {
+  return Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
 interface ValidatedWaveRidingObservation {
@@ -137,25 +204,69 @@ interface ValidatedWaveRidingObservation {
   readonly pnlBps: number;
 }
 
+type ObservationValidation =
+  | { readonly ok: true; readonly value: ValidatedWaveRidingObservation }
+  | { readonly ok: false; readonly detailCode: WaveRidingDetailCode };
+
+type PnlResolution =
+  | { readonly ok: true; readonly pnlBps: number }
+  | { readonly ok: false; readonly detailCode: WaveRidingDetailCode };
+
+function invalidObservation(detailCode: WaveRidingDetailCode): ObservationValidation {
+  return { ok: false, detailCode };
+}
+
+function validateProfitBpsConfig(config: WaveRidingConfig): string | null {
+  if (!isSafeIntegerInRange(config.hardLossCapBps, 1, 10_000)) {
+    return `hardLossCapBps must be a safe integer in 1..10000 (got ${String(config.hardLossCapBps)})`;
+  }
+  if (!isSafeIntegerAtLeast(config.armProfitBps, 0)) {
+    return `armProfitBps must be a non-negative safe integer (got ${String(config.armProfitBps)})`;
+  }
+  if (!isSafeIntegerAtLeast(config.surgeProfitBps, config.armProfitBps)) {
+    return `surgeProfitBps must be a safe integer >= armProfitBps (got ${String(config.surgeProfitBps)})`;
+  }
+  if (!isSafeIntegerAtLeast(config.softGivebackBps, 1)) {
+    return `softGivebackBps must be a positive safe integer (got ${String(config.softGivebackBps)})`;
+  }
+  if (!isSafeIntegerAtLeast(config.tightGivebackBps, 1)) {
+    return `tightGivebackBps must be a positive safe integer (got ${String(config.tightGivebackBps)})`;
+  }
+  if (config.tightGivebackBps > config.softGivebackBps) {
+    return `tightGivebackBps (${config.tightGivebackBps}) must be <= softGivebackBps (${config.softGivebackBps})`;
+  }
+  return null;
+}
+
+function validateFlowConfig(config: WaveRidingConfig): string | null {
+  if (!isNonNegativeFinite(config.minFlowRatio)) {
+    return `minFlowRatio must be a finite non-negative number (got ${String(config.minFlowRatio)})`;
+  }
+  if (!isSafeIntegerInRange(config.exhaustionVolumeDecayBps, 0, 10_000)) {
+    return `exhaustionVolumeDecayBps must be a safe integer in 0..10000 (got ${String(config.exhaustionVolumeDecayBps)})`;
+  }
+  return null;
+}
+
+function validateTimingConfig(config: WaveRidingConfig): string | null {
+  if (!isSafeIntegerAtLeast(config.minHoldMs, 0)) {
+    return `minHoldMs must be a non-negative safe integer (got ${String(config.minHoldMs)})`;
+  }
+  if (!isSafeIntegerAtLeast(config.maxHoldMs, config.minHoldMs)) {
+    return `maxHoldMs must be a safe integer >= minHoldMs (got ${String(config.maxHoldMs)})`;
+  }
+  return null;
+}
+
+/** Returns a descriptive error for the first invalid config field, else null. */
+function validateConfig(config: WaveRidingConfig): string | null {
+  return (
+    validateProfitBpsConfig(config) ?? validateFlowConfig(config) ?? validateTimingConfig(config)
+  );
+}
+
 function isValidConfig(config: WaveRidingConfig): boolean {
-  const values = [
-    config.hardLossCapBps,
-    config.armProfitBps,
-    config.surgeProfitBps,
-    config.softGivebackBps,
-    config.tightGivebackBps,
-    config.minFlowRatio,
-    config.exhaustionVolumeDecayBps,
-    config.minHoldMs,
-    config.maxHoldMs,
-  ];
-  if (values.some((value) => !Number.isFinite(value) || value < 0)) return false;
-  if (config.hardLossCapBps <= 0) return false;
-  if (config.softGivebackBps <= 0 || config.tightGivebackBps <= 0) return false;
-  if (config.tightGivebackBps > config.softGivebackBps) return false;
-  if (config.surgeProfitBps < config.armProfitBps) return false;
-  if (config.exhaustionVolumeDecayBps > 10_000) return false;
-  return config.maxHoldMs >= config.minHoldMs;
+  return validateConfig(config) === null;
 }
 
 function isValidState(state: WaveRidingState): boolean {
@@ -167,26 +278,83 @@ function isValidState(state: WaveRidingState): boolean {
   );
 }
 
+function validateProvidedObservationValues(
+  observation: WaveRidingObservation,
+): WaveRidingDetailCode | null {
+  if (isPresent(observation.priceUsd) && !isPositiveFinite(observation.priceUsd)) {
+    return "invalid-price";
+  }
+  if (isPresent(observation.depositedUsd) && !isPositiveFinite(observation.depositedUsd)) {
+    return "invalid-deposit";
+  }
+  if (isPresent(observation.currentValueUsd) && !isNonNegativeFinite(observation.currentValueUsd)) {
+    return "invalid-pnl";
+  }
+  return null;
+}
+
+function resolvePnlBps(observation: WaveRidingObservation): PnlResolution {
+  if (isPresent(observation.pnlBps)) {
+    if (!isFiniteNumber(observation.pnlBps)) return { ok: false, detailCode: "invalid-pnl" };
+    return { ok: true, pnlBps: Math.round(observation.pnlBps) };
+  }
+  if (!isPresent(observation.currentValueUsd)) {
+    return { ok: false, detailCode: "invalid-observation" };
+  }
+  if (!isPresent(observation.depositedUsd)) {
+    return { ok: false, detailCode: "invalid-deposit" };
+  }
+  const currentValueUsd = observation.currentValueUsd;
+  const depositedUsd = observation.depositedUsd;
+  if (currentValueUsd === 0) return { ok: true, pnlBps: -10_000 };
+  const rawPnlBps = ((currentValueUsd - depositedUsd) / depositedUsd) * 10_000;
+  return { ok: true, pnlBps: Math.round(rawPnlBps) };
+}
+
 function validateObservation(
   observation: WaveRidingObservation,
   openedAtMs: number,
-): ValidatedWaveRidingObservation | null {
-  if (!isFiniteNumber(observation.nowMs)) return null;
-  if (!isPositiveFinite(observation.priceUsd)) return null;
-  if (!isPositiveFinite(observation.depositedUsd)) return null;
-  if (!isFiniteNumber(observation.pnlBps)) return null;
-  const pnlBps = Math.round(observation.pnlBps);
-  if (!Number.isSafeInteger(pnlBps)) return null;
-  if (observation.nowMs < openedAtMs) return null;
-  return { nowMs: observation.nowMs, pnlBps };
+): ObservationValidation {
+  if (!isFiniteNumber(observation.nowMs)) return invalidObservation("invalid-timestamp");
+  const valueError = validateProvidedObservationValues(observation);
+  if (valueError !== null) return invalidObservation(valueError);
+  const pnl = resolvePnlBps(observation);
+  if (!pnl.ok) return invalidObservation(pnl.detailCode);
+  if (!Number.isSafeInteger(pnl.pnlBps)) return invalidObservation("invalid-pnl");
+  if (observation.nowMs < openedAtMs) return invalidObservation("time-before-open");
+  return { ok: true, value: { nowMs: observation.nowMs, pnlBps: pnl.pnlBps } };
 }
 
-function holdUnknown(state: WaveRidingState, detail: string): WaveRidingStepResult {
+function observationFailureDetail(detailCode: WaveRidingDetailCode): string {
+  switch (detailCode) {
+    case "invalid-price":
+      return "invalid observation — priceUsd must be finite and > 0";
+    case "invalid-deposit":
+      return "invalid observation — depositedUsd must be finite and > 0";
+    case "invalid-pnl":
+      return "invalid observation — pnl must resolve to a safe integer";
+    case "invalid-timestamp":
+      return "invalid observation — nowMs must be finite";
+    case "time-before-open":
+      return "invalid observation — nowMs precedes openedAtMs";
+    case "invalid-observation":
+      return "invalid observation — missing pnlBps or currentValueUsd+depositedUsd";
+    default:
+      return "invalid observation";
+  }
+}
+
+function holdUnknown(
+  state: WaveRidingState,
+  detailCode: WaveRidingDetailCode,
+  detail: string,
+): WaveRidingStepResult {
   return {
     action: "HOLD",
     status: "hold-unknown",
     exitReason: null,
     state,
+    detailCode,
     reasoning: `[wave-riding] hold-unknown — ${detail}`,
   };
 }
@@ -202,9 +370,25 @@ function advanceState(
 ): WaveRidingState {
   const peakPnlBps = Math.max(state.peakPnlBps, pnlBps);
   const waveArmed = state.waveArmed || pnlBps >= config.armProfitBps;
+  const shouldRatchetFloor = waveArmed || peakPnlBps > 0;
   const candidateFloor = peakPnlBps - trailGivebackBps(peakPnlBps, config);
-  const floorBps = Math.max(state.floorBps, candidateFloor);
+  const floorBps = shouldRatchetFloor ? Math.max(state.floorBps, candidateFloor) : state.floorBps;
   return { peakPnlBps, floorBps, waveArmed, openedAtMs: state.openedAtMs };
+}
+
+function isFlowBreach(flowRatio: number | null | undefined, config: WaveRidingConfig): boolean {
+  return isFiniteNumber(flowRatio) && flowRatio >= 0 && flowRatio < config.minFlowRatio;
+}
+
+function isVolumeDecayBreach(
+  volumeDecayBps: number | null | undefined,
+  config: WaveRidingConfig,
+): boolean {
+  return (
+    isFiniteNumber(volumeDecayBps) &&
+    volumeDecayBps >= 0 &&
+    volumeDecayBps >= config.exhaustionVolumeDecayBps
+  );
 }
 
 function isExhausted(
@@ -215,16 +399,18 @@ function isExhausted(
 ): boolean {
   if (!armedOrStalling) return false;
   if (holdMs < config.minHoldMs) return false;
-  const flowBreach =
-    isFiniteNumber(observation.flowRatio) &&
-    observation.flowRatio >= 0 &&
-    observation.flowRatio < config.minFlowRatio;
-  const decayBreach =
-    isFiniteNumber(observation.volumeDecayBps) &&
-    observation.volumeDecayBps >= 0 &&
-    observation.volumeDecayBps >= config.exhaustionVolumeDecayBps;
-  return flowBreach || decayBreach;
+  return (
+    isFlowBreach(observation.flowRatio, config) ||
+    isVolumeDecayBreach(observation.volumeDecayBps, config)
+  );
 }
+
+const EXIT_DETAIL_CODES: Record<WaveRidingExitReason, WaveRidingDetailCode> = {
+  "EXIT:hard-loss-cap": "hard-loss-cap",
+  "EXIT:wave-exhaustion": "wave-exhaustion",
+  "EXIT:wave-trailing-floor": "wave-trailing-floor",
+  "EXIT:max-hold": "max-hold",
+};
 
 function exitResult(
   exitReason: WaveRidingExitReason,
@@ -236,6 +422,7 @@ function exitResult(
     status: "ok",
     exitReason,
     state,
+    detailCode: EXIT_DETAIL_CODES[exitReason],
     reasoning: `[wave-riding] ${exitReason} — ${detail}`,
   };
 }
@@ -246,13 +433,13 @@ function exhaustionDetail(
   config: WaveRidingConfig,
 ): string {
   const parts: string[] = [];
-  if (isFiniteNumber(observation.flowRatio)) {
-    parts.push(`flow ${observation.flowRatio.toFixed(2)} < ${config.minFlowRatio}`);
+  const flowRatio = observation.flowRatio;
+  if (isFlowBreach(flowRatio, config) && isFiniteNumber(flowRatio)) {
+    parts.push(`flow ${flowRatio.toFixed(2)} < ${config.minFlowRatio}`);
   }
-  if (isFiniteNumber(observation.volumeDecayBps)) {
-    parts.push(
-      `volume decay ${observation.volumeDecayBps}bps >= ${config.exhaustionVolumeDecayBps}bps`,
-    );
+  const volumeDecayBps = observation.volumeDecayBps;
+  if (isVolumeDecayBreach(volumeDecayBps, config) && isFiniteNumber(volumeDecayBps)) {
+    parts.push(`volume decay ${volumeDecayBps}bps >= ${config.exhaustionVolumeDecayBps}bps`);
   }
   parts.push(`hold ${Math.floor(holdMs / 60_000)}m >= ${Math.floor(config.minHoldMs / 60_000)}m`);
   return parts.join(", ");
@@ -300,20 +487,29 @@ function exitVerdict(
 
 /**
  * One deterministic wave-riding step. Pure and fail-closed: invalid config,
- * state, or observation returns `hold-unknown` with the prior state unchanged.
+ * state, or observation returns `hold-unknown` with the prior state unchanged
+ * and a machine-readable `detailCode`.
  */
 export function stepWaveRidingExit(
   state: WaveRidingState,
   observation: WaveRidingObservation,
   config: WaveRidingConfig = DEFAULT_WAVE_RIDING_CONFIG,
 ): WaveRidingStepResult {
-  if (!isValidConfig(config)) return holdUnknown(state, "invalid config");
-  if (!isValidState(state)) return holdUnknown(state, "invalid state");
+  if (!isValidConfig(config)) {
+    return holdUnknown(
+      state,
+      "invalid-config",
+      `invalid config — ${validateConfig(config) ?? "unknown error"}`,
+    );
+  }
+  if (!isValidState(state)) return holdUnknown(state, "invalid-state", "invalid state");
   const validated = validateObservation(observation, state.openedAtMs);
-  if (validated === null) return holdUnknown(state, "invalid observation");
+  if (!validated.ok) {
+    return holdUnknown(state, validated.detailCode, observationFailureDetail(validated.detailCode));
+  }
 
-  const nextState = advanceState(state, validated.pnlBps, config);
-  const exit = exitVerdict(nextState, observation, validated, config);
+  const nextState = advanceState(state, validated.value.pnlBps, config);
+  const exit = exitVerdict(nextState, observation, validated.value, config);
   if (exit !== null) return exit;
 
   return {
@@ -321,6 +517,7 @@ export function stepWaveRidingExit(
     status: "ok",
     exitReason: null,
     state: nextState,
+    detailCode: "ok",
     reasoning: null,
   };
 }
