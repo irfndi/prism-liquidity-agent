@@ -161,6 +161,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "engine/venues/robinhood-evm-readonly.ts",
     "read-only Robinhood Chain EVM pool adapter behind the read-only VenueAdapter subset awaiting engine wiring (test/parity surface)",
   ],
+  [
+    "engine/capital-policy.ts",
+    "derived capital policy pure module — the additive integer micro-USD Lean/Blood parity oracle (`deriveCapitalPolicyInteger`) is pinned by Lean parity tests",
+  ],
 ]);
 
 /**
