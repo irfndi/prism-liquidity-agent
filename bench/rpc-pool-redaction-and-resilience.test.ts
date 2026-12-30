@@ -1605,9 +1605,11 @@ describe("graceful SIGTERM cycle drain", () => {
     // is the entrypoint shim that re-exports them.
     const programSource = readFileSync("engine/cycle/program-runtime.ts", "utf8");
     const startupSource = readFileSync("engine/cycle/startup-and-hydration.ts", "utf8");
+    const shutdownSource = readFileSync("engine/cycle/shutdown-stage.ts", "utf8");
     const lifecycleSource = readFileSync("engine/cycle/program-lifecycle.ts", "utf8");
-    const handlerIndex = startupSource.indexOf('process.on("SIGTERM"');
+    const handlerIndex = shutdownSource.indexOf('process.on("SIGTERM"');
     expect(handlerIndex).toBeGreaterThan(-1);
+    expect(startupSource).toContain("rt.shutdownSignalBinding = installShutdownListeners(rt)");
     // program.ts must run startup (which installs the handlers) before the
     // lifecycle (which starts the initial scan cycle).
     const startupCall = programSource.indexOf("yield* startupLiveRuntime(rt)");
@@ -1617,9 +1619,9 @@ describe("graceful SIGTERM cycle drain", () => {
     expect(lifecycleSource).toContain("yield* rt.runScanCycle();");
     // The drain callback must include the startup reconcile + initial scan
     // fiber, not only the scheduler created after the first cycle.
-    expect(startupSource).toContain("rt.startupReconcileFiber,");
-    expect(startupSource).toContain("rt.initialCycleFiber,");
-    expect(startupSource).toContain("rt.schedulerFiber,");
+    expect(shutdownSource).toContain("state.startupReconcileFiber,");
+    expect(shutdownSource).toContain("state.initialCycleFiber,");
+    expect(shutdownSource).toContain("state.schedulerFiber,");
     expect(startupSource).toContain("rt.startupReconcileFiber = rt.startupReconcile;");
     expect(startupSource).toContain("Fiber.join(rt.startupReconcile)");
     // A shutdown signal during startup reconcile must stop progression before
@@ -1643,7 +1645,7 @@ describe("graceful SIGTERM cycle drain", () => {
   it("forks all venue paper refresh loops from the program fiber, not inside the initial cycle", () => {
     const programSource = readFileSync("engine/cycle/program-runtime.ts", "utf8");
     const lifecycleSource = readFileSync("engine/cycle/program-lifecycle.ts", "utf8");
-    const startupSource = readFileSync("engine/cycle/startup-and-hydration.ts", "utf8");
+    const shutdownSource = readFileSync("engine/cycle/shutdown-stage.ts", "utf8");
     const programStart = programSource.indexOf("export const program = Effect.gen");
     expect(programStart).toBeGreaterThan(-1);
     expect(programSource).toContain("yield* runLiveProgramLifecycle(rt)");
@@ -1660,7 +1662,9 @@ describe("graceful SIGTERM cycle drain", () => {
       );
       expect(forkIndex, `${lane} loop fork`).toBeGreaterThan(-1);
       expect(forkIndex, `${lane} fork before initial cycle`).toBeLessThan(initialCycleIndex);
-      expect(startupSource).toContain(`interruptOrcaPaperRefreshLoop(rt.${lane}PaperRefreshFiber)`);
+      expect(shutdownSource).toContain(
+        `interruptOrcaPaperRefreshLoop(state.${lane}PaperRefreshFiber)`,
+      );
     }
     // forkChild ties the loop to its parent: inside the short-lived initial
     // cycle it would die after the first scan.

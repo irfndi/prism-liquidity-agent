@@ -58,6 +58,7 @@ import {
 import { resolveTaEntryDip } from "../ta-signals.js";
 import { serializeTpLadder } from "../tp-ladder.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
+import { findBlockedToken } from "./token-block-stage.js";
 import {
   resolveSolBidBand,
   solBidBandCandidate,
@@ -696,7 +697,7 @@ export function createEntryGateHelpers(
   function checkEnterTokenBlockGate(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
     return Effect.gen(function* () {
-      const blockedToken = yield* rt.findBlockedToken(frame.pool);
+      const blockedToken = yield* findBlockedToken(rt, frame.pool);
       if (blockedToken === null) return false;
       frame.cycle.poolsDecided++;
       const reason =

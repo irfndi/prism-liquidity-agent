@@ -11,6 +11,11 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { logger } from "./cycle-support.js";
+import {
+  pruneRouteProbeCache,
+  readRouteProbeCache,
+  writeRouteProbeCache,
+} from "./route-probe-cache-stage.js";
 import { collectRoutableMints } from "./program-policy.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
@@ -34,8 +39,8 @@ function readCachedRouteProbeDirections(
   const pendingMints: string[] = [];
   for (const mint of nonSolMints) {
     const cached = {
-      solToToken: rt.readRouteProbeCache(`sol-to-token:${mint}`),
-      tokenToSol: rt.readRouteProbeCache(`token-to-sol:${mint}`),
+      solToToken: readRouteProbeCache(rt, `sol-to-token:${mint}`),
+      tokenToSol: readRouteProbeCache(rt, `token-to-sol:${mint}`),
     };
     cachedByDirection.set(mint, cached);
     const knownFalse = cached.solToToken === false || cached.tokenToSol === false;
@@ -105,7 +110,7 @@ function probeRouteDirection(
     }),
     Effect.tap((outcome) =>
       Effect.sync(() => {
-        if (outcome.cacheable) rt.writeRouteProbeCache(`${direction}:${mint}`, outcome.available);
+        if (outcome.cacheable) writeRouteProbeCache(rt, `${direction}:${mint}`, outcome.available);
       }),
     ),
   );
@@ -181,7 +186,7 @@ export function refreshCandidateRouteAvailability(args: {
     // Sweep expired route-probe cache entries once per refresh: discovery
     // keeps finding new mints, so without pruning expired keys would
     // accumulate for the process lifetime.
-    rt.pruneRouteProbeCache();
+    pruneRouteProbeCache(rt);
     // Read cached route verdicts synchronously for EVERY candidate mint:
     // both directions cached resolves without any Jupiter quote, and a
     // cached negative (either direction unavailable) resolves false.

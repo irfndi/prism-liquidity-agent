@@ -48,6 +48,7 @@ import {
 import type { PreFilterKernelDecisions } from "../strategy-service.js";
 import { supportRangeActive } from "../support-range.js";
 import { consultTokenRisks } from "../token-risk-service.js";
+import { pushBinHistory } from "./bin-history-stage.js";
 import {
   buildUniverseSafetyExclusion,
   type UniverseSafetyExclusion,
@@ -678,7 +679,7 @@ export function createPoolScreeningHelpers(rt: LiveProgramRuntime): PoolScreenin
       // Bins are fetched by the caller AFTER the safety screen: a
       // safety-rejected pool with no held positions needs no bins,
       // snapshot, or metrics (saves 1-2 Solana RPC per rejected pool).
-      rt.pushBinHistory(poolAddress, rawPool.activeBinId);
+      pushBinHistory(rt, poolAddress, rawPool.activeBinId);
       setBoundedMap(rt.binStepByAddress, poolAddress, rawPool.binStep, MAX_TRACKED_POOL_STATE);
       // DexScreener has 10× the keyless quota and a 30s edge cache, so it is
       // the first secondary. GeckoTerminal is only consumed when DexScreener

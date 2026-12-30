@@ -7,19 +7,10 @@ import {
   loadDailyBaselineSeedContributions,
   loadDailyEquityBaseline,
 } from "../autonomous-runtime.js";
-import { setBoundedMap } from "../bounded-collections.js";
 import { PositionRecord } from "../db-service.js";
 import { classifyMarketStage } from "../market-stage.js";
 import { initialDerivedMoney, initialDerivedMoneySnapshot } from "./runtime-capital.js";
-import { errorReporter } from "../error-reporter.js";
-import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
-import { tokenBlockRowBlocksEnter } from "../execution-helpers.js";
 import { routeProbeNegativeTtlMs, routeProbePositiveTtlMs } from "../route-probe.js";
-import {
-  SHUTDOWN_DRAIN_DEADLINE_MS,
-  interruptEngineFibers,
-  runGracefulShutdown,
-} from "../shutdown-drain.js";
 import { StalePositionReadTracker } from "../stale-position-read.js";
 import { FallingKnifeHysteresisTracker } from "../falling-knife.js";
 import { EquityPeakSpikeCorroborator } from "../pnl.js";
@@ -43,8 +34,9 @@ import {
   parseSignalWeightsJson,
   todayIso,
 } from "./runtime-lane-helpers.js";
-import { MAX_TRACKED_POOL_STATE, logger } from "./cycle-support.js";
+import { logger } from "./cycle-support.js";
 import { evolveLaneSignalWeights, evolveLaneThresholds } from "./lane-evolution-stage.js";
+import { installShutdownListeners } from "./shutdown-stage.js";
 import { loadPaperCashLedger } from "./paper-execution.js";
 import {
   buildPositionSnapshots,
@@ -56,11 +48,9 @@ import { initPostCycleState } from "./post-cycle-state.js";
 import { refreshDerivedMoney } from "./derived-money-audit.js";
 import {
   baselineFigureOrNull,
-  computeCycleUnrealizedPnl,
   isSolFundedEntryMode,
   resolveCandidateWallet,
 } from "./program-policy.js";
-import { postEngineStatus } from "./proposal-dispatch.js";
 import { initScanUniverseState } from "./scan-universe.js";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -80,21 +70,7 @@ function resolveMicroSolConfig(cfg: AppConfig) {
   };
 }
 
-type StartupHelpers = Pick<
-  LiveProgramRuntime,
-  | "derivedMoney"
-  | "derivedMoneySnapshot"
-  | "handleShutdownSignal"
-  | "onSigint"
-  | "onSigterm"
-  | "removeShutdownListeners"
-  | "recordExecutionOutcome"
-  | "findBlockedToken"
-  | "readRouteProbeCache"
-  | "pruneRouteProbeCache"
-  | "writeRouteProbeCache"
-  | "pushBinHistory"
->;
+type StartupHelpers = Pick<LiveProgramRuntime, "derivedMoney" | "derivedMoneySnapshot">;
 
 export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
   // AX-DERIVE: the cycle's derived money-path inputs and snapshot. Seeded here
@@ -103,178 +79,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
   // them with measurements at cycle start and when the SOL price lands.
   const derivedMoney = initialDerivedMoney(rt.config);
   const derivedMoneySnapshot = initialDerivedMoneySnapshot(rt.config);
-  const handleShutdownSignal = (signal: string): void => {
-    rt.shutdownSignalCount += 1;
-    if (rt.shutdownStarted) {
-      logger.warn("Second shutdown signal — forcing immediate exit", {
-        signal,
-        signalCount: rt.shutdownSignalCount,
-      });
-      process.exit(1);
-    }
-    rt.shutdownStarted = true;
-    rt.shuttingDown = true;
-    logger.warn("Received shutdown signal — draining active cycle", {
-      signal,
-      deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
-      cycleInFlight: rt.cycleInFlight,
-    });
-    Effect.runFork(
-      runGracefulShutdown({
-        signal,
-        isCycleInFlight: () => rt.cycleInFlight,
-        deadlineMs: SHUTDOWN_DRAIN_DEADLINE_MS,
-        pollIntervalMs: 100,
-        log: (message, data) => logger.warn(message, data ?? {}),
-        // The startup wallet reconcile runs in its own fiber (tracked from
-        // signal install): include it so a SIGTERM during RPC startup either
-        // drains or is interrupted + joined before resources close.
-        interruptScheduler: () =>
-          interruptEngineFibers([
-            rt.startupReconcileFiber,
-            rt.initialCycleFiber,
-            rt.schedulerFiber,
-          ]),
-        interruptOrca: () =>
-          Effect.gen(function* () {
-            yield* interruptOrcaPaperRefreshLoop(rt.raydiumPaperRefreshFiber);
-            yield* interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshFiber);
-            yield* interruptOrcaPaperRefreshLoop(rt.dlmmProPaperRefreshFiber);
-            yield* interruptOrcaPaperRefreshLoop(rt.raydiumPaperRefreshTaskFiber);
-            yield* interruptOrcaPaperRefreshLoop(rt.orcaPaperRefreshTaskFiber);
-            yield* interruptOrcaPaperRefreshLoop(rt.dlmmProPaperRefreshTaskFiber);
-          }),
-        // Compute the status INSIDE the callback: the drain may have closed a
-        // position after this handler was installed, so both the count and the
-        // unrealized PnL must be read post-interrupt.
-        postStoppedStatus: () =>
-          Effect.sync(() => ({
-            count: rt.trackedPositions.size,
-            pnl: computeCycleUnrealizedPnl(rt.trackedPositions),
-          })).pipe(
-            Effect.flatMap(({ count, pnl: stoppedPnl }) =>
-              postEngineStatus("stopped", count, stoppedPnl, {
-                apiBaseUrl: rt.config.prismApiUrl,
-                credentialsFile: rt.config.prismCredentialsFile,
-                mode: rt.config.paperTrading ? "paper" : "live",
-              }),
-            ),
-            Effect.timeout("4 seconds"),
-            Effect.asVoid,
-            Effect.catchCause(() => Effect.void),
-          ),
-        stopHttp: () => rt.httpStatusServer.stop().pipe(Effect.catch(() => Effect.void)),
-        stopErrorReporter: () =>
-          errorReporter.disposeEffect().pipe(
-            Effect.timeout("2 seconds"),
-            Effect.asVoid,
-            Effect.catchCause(() => Effect.void),
-          ),
-        closeDb: () => (rt.db.closeCleanly !== undefined ? rt.db.closeCleanly() : Effect.void),
-        exit: (code) => process.exit(code),
-      }),
-    );
-  };
-  const onSigint = (): void => rt.handleShutdownSignal("SIGINT");
-  const onSigterm = (): void => rt.handleShutdownSignal("SIGTERM");
-  const removeShutdownListeners = (): void => {
-    process.off("SIGINT", rt.onSigint);
-    process.off("SIGTERM", rt.onSigterm);
-  };
-  const recordExecutionOutcome = (executed: boolean): void => {
-    rt.consecutiveExecutionFailures = executed ? 0 : rt.consecutiveExecutionFailures + 1;
-    if (!executed) rt.executionFailuresThisCycle++;
-  };
-  // Token-level breaker: a genuine live EXIT failure arms `token_block:<mint>`
-  // and a catastrophic realized loss (rug/drain) arms `token_rug_block:<mint>`.
-  // Every ENTER gate checks both legs against active blocks, so a broken exit
-  // route or a drained token blocks new deployment into that TOKEN (any pool
-  // holding it), not just into the pool that failed/rugged. Both keys store an
-  // EXPIRY timestamp (now + window) so each block reason can carry its own
-  // window (failure = tokenFailureBlockMs, rug = rugTokenBlockMs). Reads fail
-  // open (null on error) — a broken read must never freeze entry; a set block
-  // fails closed. Base legs (SOL + allowlisted stablecoins) are skipped on
-  // READ as well as write: a stale/legacy token_block or token_rug_block row
-  // on USDC/USDT/PYUSD/SOL (e.g. written under STABLECOIN_MINTS="" before the
-  // operator restored defaults) must never freeze every pool holding it.
-  const findBlockedToken = (pool: {
-    readonly tokenX: string;
-    readonly tokenY: string;
-  }): Effect.Effect<{ mint: string; kind: "execution-failure" | "rug" } | null, never> =>
-    Effect.gen(function* () {
-      const now = Date.now();
-      // One point-read query serves both legs' block + rug keys (same keys,
-      // same freshness); legacy mocks fall back to per-key reads.
-      const keys = [
-        `token_block:${pool.tokenX}`,
-        `token_rug_block:${pool.tokenX}`,
-        `token_block:${pool.tokenY}`,
-        `token_rug_block:${pool.tokenY}`,
-      ];
-      const many = rt.db.getMetadataMany;
-      const batch =
-        many === undefined
-          ? null
-          : yield* many.call(rt.db, keys).pipe(Effect.catch(() => Effect.succeed(null)));
-      for (const mint of [pool.tokenX, pool.tokenY]) {
-        const failureRaw =
-          batch !== null
-            ? (batch.get(`token_block:${mint}`) ?? null)
-            : yield* rt.db
-                .getMetadata(`token_block:${mint}`)
-                .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (tokenBlockRowBlocksEnter(mint, failureRaw, now, rt.config.stablecoinMints)) {
-          return { mint, kind: "execution-failure" };
-        }
-        const rugRaw =
-          batch !== null
-            ? (batch.get(`token_rug_block:${mint}`) ?? null)
-            : yield* rt.db
-                .getMetadata(`token_rug_block:${mint}`)
-                .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (tokenBlockRowBlocksEnter(mint, rugRaw, now, rt.config.stablecoinMints)) {
-          return { mint, kind: "rug" };
-        }
-      }
-      return null;
-    });
-  const readRouteProbeCache = (key: string): boolean | null => {
-    const entry = rt.routeProbeResults.get(key);
-    if (entry === undefined) return null;
-    if (entry.expiresAt > Date.now()) return entry.available;
-    rt.routeProbeResults.delete(key);
-    return null;
-  };
-  const pruneRouteProbeCache = (): void => {
-    // Discovery keeps finding new mints; without a sweep, expired entries for
-    // old mints would accumulate for the process lifetime.
-    const now = Date.now();
-    for (const [key, entry] of rt.routeProbeResults) {
-      if (entry.expiresAt <= now) rt.routeProbeResults.delete(key);
-    }
-  };
-  const writeRouteProbeCache = (key: string, available: boolean): void => {
-    // Positive routes cache for the full scan TTL; negative results cache for
-    // the shorter bounded negative TTL. Callers only write definitive verdicts
-    // here — transient quote failures skip the cache so healthy mints recover
-    // on the very next cycle.
-    const ttlMs = available ? rt.routeProbeCacheTtlMs : rt.routeProbeNegativeTtlMs;
-    setBoundedMap(rt.routeProbeResults, key, { available, expiresAt: Date.now() + ttlMs }, 5000);
-  };
-  const pushBinHistory = (poolAddress: string, activeBinId: number): void => {
-    const now = Date.now();
-    const arr = rt.binHistory.get(poolAddress) ?? [];
-    // A long gap between successful pool-state reads (RPC 429 outage) must
-    // not splice stale pre-outage bins into a fresh sigma window — reset the
-    // ring so the next observation is a cold start instead of false volatility.
-    const maxGapMs = Math.max(15 * 60_000, (rt.config.scanIntervalMs ?? 600_000) * 3);
-    const lastPushAt = rt.binHistoryLastPushAt.get(poolAddress);
-    if (lastPushAt !== undefined && now - lastPushAt > maxGapMs) arr.length = 0;
-    arr.push(activeBinId);
-    while (arr.length > rt.binHistoryCap) arr.shift();
-    setBoundedMap(rt.binHistory, poolAddress, arr, MAX_TRACKED_POOL_STATE);
-    setBoundedMap(rt.binHistoryLastPushAt, poolAddress, now, MAX_TRACKED_POOL_STATE);
-  };
   // ─── Per-lane evolved thresholds + signal weights (AX-I, AX-L) ─────────
   // Outcomes carry the producing lane (signal_snapshots.position_mode);
   // each lane evolves its own thresholds/weights so launch-runner outcomes
@@ -285,16 +89,6 @@ export function createStartupHelpers(rt: LiveProgramRuntime): StartupHelpers {
   return {
     derivedMoney,
     derivedMoneySnapshot,
-    handleShutdownSignal,
-    onSigint,
-    onSigterm,
-    removeShutdownListeners,
-    recordExecutionOutcome,
-    findBlockedToken,
-    readRouteProbeCache,
-    pruneRouteProbeCache,
-    writeRouteProbeCache,
-    pushBinHistory,
   };
 }
 
@@ -358,8 +152,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.raydiumPaperRefreshTaskFiber = null;
     rt.orcaPaperRefreshTaskFiber = null;
     rt.dlmmProPaperRefreshTaskFiber = null;
-    process.on("SIGINT", rt.onSigint);
-    process.on("SIGTERM", rt.onSigterm);
+    rt.shutdownSignalBinding = installShutdownListeners(rt);
     // Realized lifetime time-in-range counters (metadata-persisted); hydrated
     // lazily from the DB on each position's first trackPositionRange cycle.
     rt.positionRangeStatsCache = new Map<string, PositionRangeStats>();
