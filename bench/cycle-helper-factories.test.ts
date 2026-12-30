@@ -69,6 +69,7 @@ const EXIT_KEYS = [
   "checkVolumeAuthExit",
   "economicExitMature",
   "checkFeeDecayExit",
+  "checkWaveRidingExit",
   "checkFeeDeathExit",
   "checkFeeIlExit",
   "checkYieldRegressionExit",
