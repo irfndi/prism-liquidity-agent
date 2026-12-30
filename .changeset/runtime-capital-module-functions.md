@@ -1,3 +1,4 @@
+---
 "prism-liquidity-agent": patch
 ---
 
