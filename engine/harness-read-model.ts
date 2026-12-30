@@ -624,21 +624,29 @@ interface PositionSnapshotReadOptions {
   readonly kernelDeps?: HarnessLedgerSnapshotKernelDeps | undefined;
 }
 
-function isBloodLedgerBacked(db: DbApi): boolean {
+function isBloodLedgerBacked(db: DbApi, dbPath: string): boolean {
   const descriptor = Object.getOwnPropertyDescriptor(db, BLOOD_LEDGER_BACKED);
-  return descriptor?.value === true;
+  return descriptor?.value === dbPath;
 }
 
 /**
- * Only a real `DbLive` handle is backed by the file the Blood kernel opens;
- * spread/override test doubles stay on the TypeScript read path.
+ * Only a real `DbLive` handle opened on this exact file is safe for the Blood
+ * kernel to read; spread/override test doubles stay on the TypeScript path.
  */
 function positionSnapshotReadOptions(
   db: DbApi,
   dbPath: string,
   kernelDeps: HarnessLedgerSnapshotKernelDeps | undefined,
 ): PositionSnapshotReadOptions {
-  return isBloodLedgerBacked(db) ? { dbPath, kernelDeps } : { kernelDeps };
+  return isBloodLedgerBacked(db, dbPath) ? { dbPath, kernelDeps } : { kernelDeps };
+}
+
+function readPositionSnapshotLocal(db: DbApi): Effect.Effect<HarnessPositionSnapshot, never> {
+  const atomic = db.readHarnessPositionSnapshot;
+  if (atomic !== undefined) {
+    return atomic().pipe(Effect.catch(() => readPositionSnapshotFallback(db)));
+  }
+  return readPositionSnapshotFallback(db);
 }
 
 export function readPositionSnapshot(
@@ -646,17 +654,19 @@ export function readPositionSnapshot(
   options: PositionSnapshotReadOptions = {},
 ): Effect.Effect<HarnessPositionSnapshot, never> {
   const dbPath = options.dbPath;
-  if (dbPath !== undefined && dbPath !== "" && dbPath !== ":memory:") {
-    // Blood primary: any kernel outage/error/malformed document returns null
-    // and falls through to the TS snapshot read below (fail-safe, zero writes).
-    const kernel = readHarnessLedgerSnapshotKernel(dbPath, options.kernelDeps ?? {});
-    if (kernel !== null) return Effect.succeed(kernel);
+  if (dbPath === undefined || dbPath === "" || dbPath === ":memory:") {
+    return readPositionSnapshotLocal(db);
   }
-  const atomic = db.readHarnessPositionSnapshot;
-  if (atomic !== undefined) {
-    return atomic().pipe(Effect.catch(() => readPositionSnapshotFallback(db)));
-  }
-  return readPositionSnapshotFallback(db);
+  // Blood primary: any kernel outage/error/malformed document returns null
+  // and falls through to the TS snapshot read below (fail-safe, zero writes).
+  // The async spawn keeps a hung kernel off the live HTTP event loop.
+  return Effect.gen(function* () {
+    const kernel = yield* Effect.promise(() =>
+      readHarnessLedgerSnapshotKernel(dbPath, options.kernelDeps ?? {}),
+    );
+    if (kernel !== null) return kernel;
+    return yield* readPositionSnapshotLocal(db);
+  });
 }
 
 type SnapshotRead<T> =

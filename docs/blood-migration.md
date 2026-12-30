@@ -251,15 +251,20 @@ snapshot backs `prism status`, `prism mcp`, and the `/v1/summary`,
 opens the ledger database reader-only with `bsqlite` and returns one snapshot:
 the active rows (neither closed, paper-exited nor pending close), the
 pending-close rows, and the closed-ledger realized PnL totals in USD and SOL.
-Every numeric cell is projected as `printf('%!.17g', ...)` text so the
-IEEE-754 doubles round-trip exactly through JS `Number`.
+All four queries share one read transaction so a concurrent close cannot
+double-count or vanish mid-read. Every numeric cell is projected as
+`printf('%!.17g', ...)` text so the IEEE-754 doubles round-trip exactly through
+JS `Number`.
 
 Because this read backs live HTTP endpoints, the failure policy is strictly
-fail-safe: `readPositionSnapshot` takes the Blood snapshot only when the kernel
-returns a valid document (matching column set, finite numerics, `launch_runner`
-numeric) and otherwise falls through to the unchanged TypeScript
-`readHarnessPositionSnapshot` transaction read (and its failure-recording
-fallback), logging at debug. A `:memory:` DB path skips Blood entirely. The
+fail-safe: the live path spawns the kernel asynchronously with a tight 2s
+timeout (never blocking the event loop), and `readPositionSnapshot` takes the
+Blood snapshot only when the kernel returns a valid document (matching column
+set, every numeric column finite, `rowToPosition` not throwing) and otherwise
+falls through to the unchanged TypeScript `readHarnessPositionSnapshot`
+transaction read (and its failure-recording fallback), logging at debug. A
+`:memory:` DB path or a handle not bound to that exact file skips Blood
+entirely. The
 TypeScript snapshot read stays the fallback and the parity oracle
 (`scripts/blood/oracle-harness-ledger-snapshot.ts` runs the same SQL through
 `bun:sqlite`); `scripts/blood/parity-ledger.ts`

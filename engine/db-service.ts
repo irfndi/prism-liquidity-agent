@@ -156,9 +156,10 @@ export const DbLive = (dbPath?: string) =>
           }),
       };
 
-      // Non-enumerable so spread/override test doubles stay on the TS read.
+      // Non-enumerable so spread/override test doubles stay on the TS read;
+      // the value binds the handle to the exact file the Blood kernel may open.
       Object.defineProperty(api, BLOOD_LEDGER_BACKED, {
-        value: true,
+        value: dbPath ?? "./prism.db",
         enumerable: false,
       });
       return api;

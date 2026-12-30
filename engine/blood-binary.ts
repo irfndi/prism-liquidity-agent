@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bloodBinaryPath } from "./blood-binary-path.js";
@@ -86,6 +87,49 @@ export function bloodSqliteQueryText(
       // Best effort: a leftover temp directory must not fail a fallback read.
     }
   }
+}
+
+/**
+ * Async sibling of `bloodSqliteQueryText`: spawns the binary without blocking
+ * the event loop. Used by the live HTTP read path so a hung kernel cannot
+ * stall the Bun server; a missing binary, spawn error, non-zero exit or
+ * timeout resolves `null` so the caller falls back.
+ */
+export function bloodSqliteQueryTextAsync(
+  binary: string,
+  subcommand: string,
+  dbPath: string,
+  timeoutMs = 2_000,
+  extraArgs: ReadonlyArray<string> = [],
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    let dir: string;
+    try {
+      dir = mkdtempSync(join(tmpdir(), "prism-blood-query-"));
+    } catch {
+      resolve(null);
+      return;
+    }
+    const output = join(dir, "rows.json");
+    execFile(
+      binary,
+      [subcommand, dbPath, output, ...extraArgs],
+      { timeout: timeoutMs, encoding: "utf8" },
+      (error) => {
+        if (error) {
+          rm(dir, { recursive: true, force: true }).catch(() => {});
+          resolve(null);
+          return;
+        }
+        readFile(output, "utf8")
+          .then((text) => resolve(text.length > 0 ? text : null))
+          .catch(() => resolve(null))
+          .finally(() => {
+            rm(dir, { recursive: true, force: true }).catch(() => {});
+          });
+      },
+    );
+  });
 }
 
 export const BLOOD_BINARY_ACTIONS =

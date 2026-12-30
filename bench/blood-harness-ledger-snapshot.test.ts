@@ -35,6 +35,7 @@ import {
   LEDGER_FIXTURE_REL,
   harnessLedgerSnapshotParityDiffs,
 } from "../scripts/blood/parity-ledger.js";
+import { readHarnessLedgerSnapshotDoc } from "../scripts/blood/oracle-harness-ledger-snapshot.js";
 import type { PrismStateSnapshot } from "../engine/state-service.js";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
@@ -83,25 +84,65 @@ function writeScript(dir: string, name: string, body: string): string {
 }
 
 describe("harness-ledger-snapshot kernel client (TS fallback)", () => {
-  it("returns null when the Blood binary is unavailable", () => {
-    expect(readHarnessLedgerSnapshotKernel(FIXTURE, { binary: null })).toBeNull();
+  it("returns null when the Blood binary is unavailable", async () => {
+    expect(await readHarnessLedgerSnapshotKernel(FIXTURE, { binary: null })).toBeNull();
   });
 
-  it("returns null when the Blood binary fails", () => {
+  it("returns null when the Blood binary fails", async () => {
     const { dir } = workingCopy();
     try {
       const broken = writeScript(dir, "broken-kernel", "#!/bin/sh\nexit 1\n");
-      expect(readHarnessLedgerSnapshotKernel(FIXTURE, { binary: broken })).toBeNull();
+      expect(await readHarnessLedgerSnapshotKernel(FIXTURE, { binary: broken })).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("returns null when the Blood document is malformed", () => {
+  it("returns null when the Blood document is malformed", async () => {
     const { dir } = workingCopy();
     try {
       const garbage = writeScript(dir, "garbage-kernel", '#!/bin/sh\nprintf "not-json" > "$3"\n');
-      expect(readHarnessLedgerSnapshotKernel(FIXTURE, { binary: garbage })).toBeNull();
+      expect(await readHarnessLedgerSnapshotKernel(FIXTURE, { binary: garbage })).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns null when a numeric cell is non-finite and rejects unknown venues", async () => {
+    const { dir } = workingCopy();
+    try {
+      const doc = readHarnessLedgerSnapshotDoc(FIXTURE);
+      const columnIndex = doc.active_positions.columns.indexOf("deposited_usd");
+      expect(columnIndex).toBeGreaterThanOrEqual(0);
+
+      const badNumeric = structuredClone(doc);
+      const activeRow = badNumeric.active_positions.rows[0];
+      expect(activeRow).toBeDefined();
+      if (activeRow !== undefined) activeRow[columnIndex] = "NaN";
+      const badNumericPath = join(dir, "bad-numeric.json");
+      writeFileSync(badNumericPath, JSON.stringify(badNumeric));
+      const badNumericKernel = writeScript(
+        dir,
+        "bad-numeric-kernel",
+        `#!/bin/sh\ncp "${badNumericPath}" "$3"\n`,
+      );
+      expect(
+        await readHarnessLedgerSnapshotKernel(FIXTURE, { binary: badNumericKernel }),
+      ).toBeNull();
+
+      const venueIndex = doc.active_positions.columns.indexOf("venue");
+      const badVenue = structuredClone(doc);
+      const venueRow = badVenue.active_positions.rows[0];
+      expect(venueRow).toBeDefined();
+      if (venueRow !== undefined) venueRow[venueIndex] = "not-a-venue";
+      const badVenuePath = join(dir, "bad-venue.json");
+      writeFileSync(badVenuePath, JSON.stringify(badVenue));
+      const badVenueKernel = writeScript(
+        dir,
+        "bad-venue-kernel",
+        `#!/bin/sh\ncp "${badVenuePath}" "$3"\n`,
+      );
+      expect(await readHarnessLedgerSnapshotKernel(FIXTURE, { binary: badVenueKernel })).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -109,9 +150,9 @@ describe("harness-ledger-snapshot kernel client (TS fallback)", () => {
 });
 
 describe.skipIf(bloodBinary === null)("harness-ledger-snapshot (Blood primary)", () => {
-  it("reads the active position and closed realized totals", () => {
+  it("reads the active position and closed realized totals", async () => {
     if (bloodBinary === null) return;
-    const snapshot = readHarnessLedgerSnapshotKernel(FIXTURE, { binary: bloodBinary });
+    const snapshot = await readHarnessLedgerSnapshotKernel(FIXTURE, { binary: bloodBinary });
     expect(snapshot).not.toBeNull();
     expect(snapshot?.activePositions.map((p) => p.positionId)).toEqual(["pos-5"]);
     expect(snapshot?.pendingClosePositions).toEqual([]);
@@ -127,7 +168,7 @@ describe.skipIf(bloodBinary === null)("harness-ledger-snapshot (Blood primary)",
     expect(readFileSync(FIXTURE).equals(before)).toBe(true);
   });
 
-  it("reads pending-close rows byte-identically to the TS oracle", () => {
+  it("reads pending-close rows byte-identically to the TS oracle", async () => {
     if (bloodBinary === null) return;
     const { dir, dbPath } = workingCopy();
     try {
@@ -139,7 +180,7 @@ describe.skipIf(bloodBinary === null)("harness-ledger-snapshot (Blood primary)",
       } finally {
         db.close();
       }
-      const snapshot = readHarnessLedgerSnapshotKernel(dbPath, { binary: bloodBinary });
+      const snapshot = await readHarnessLedgerSnapshotKernel(dbPath, { binary: bloodBinary });
       expect(snapshot?.activePositions).toEqual([]);
       expect(snapshot?.pendingClosePositions.map((p) => p.positionId)).toEqual(["pos-5"]);
       expect(harnessLedgerSnapshotParityDiffs(bloodBinary, dbPath)).toEqual([]);
@@ -160,7 +201,7 @@ describe.skipIf(bloodBinary === null)("harness-ledger-snapshot (Blood primary)",
       } finally {
         db.close();
       }
-      const kernel = readHarnessLedgerSnapshotKernel(dbPath, { binary: bloodBinary });
+      const kernel = await readHarnessLedgerSnapshotKernel(dbPath, { binary: bloodBinary });
       expect(kernel).not.toBeNull();
       await withRealDb(dbPath, async (realDb) => {
         const blood = await snapshotJson(realDb, {

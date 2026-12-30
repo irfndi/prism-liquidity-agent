@@ -57,31 +57,54 @@ fn read_rows(rs: bsqlite.RowSet) -> Vec<Vec<Option<str>>> {
     rows
 }
 
+struct SnapshotRows {
+    active: Vec<Vec<Option<str>>>,
+    pending: Vec<Vec<Option<str>>>,
+    closed_usd: str,
+    closed_sol: Option<str>,
+}
+
 pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
     let db = bsqlite.Database.open(path) ?? { return .None }
     defer bsqlite.Database.close(move db)
 
-    let active_rs = db.query(ACTIVE_POSITIONS_SQL) ?? { return .None }
-    let active = TableDoc { columns: position_columns(), rows: read_rows(active_rs) }
+    // All four queries share one read transaction so the active rows, the
+    // pending-close rows and the closed totals come from the same snapshot
+    // (matching TS `readHarnessPositionSnapshot`'s `db.transaction`).
+    let rows = try {
+        db.transaction(|mut tx: bsqlite.Database| -> SnapshotRows {
+            let active_rs = tx.query(ACTIVE_POSITIONS_SQL)?
+            let active = read_rows(active_rs)
 
-    let pending_rs = db.query(PENDING_CLOSE_POSITIONS_SQL) ?? { return .None }
-    let pending = TableDoc { columns: position_columns(), rows: read_rows(pending_rs) }
+            let pending_rs = tx.query(PENDING_CLOSE_POSITIONS_SQL)?
+            let pending = read_rows(pending_rs)
 
-    let usd_rs = db.query(CLOSED_REALIZED_USD_SQL) ?? { return .None }
-    let usd_row = usd_rs.rows.get_view(0) ?? { return .None }
-    let usd_cell = usd_row.vals.get_view(0) ?? { return .None }
-    let closed_realized_pnl_usd = usd_cell.as_str() ?? { return .None }
+            let usd_rs = tx.query(CLOSED_REALIZED_USD_SQL)?
+            let usd_row = usd_rs.rows.get_view(0) ?? { fail bsqlite.Error.Corrupt }
+            let usd_cell = usd_row.vals.get_view(0) ?? { fail bsqlite.Error.Corrupt }
+            let closed_usd = usd_cell.as_str() ?? { fail bsqlite.Error.Corrupt }
 
-    let sol_rs = db.query(CLOSED_REALIZED_SOL_SQL) ?? { return .None }
-    let sol_row = sol_rs.rows.get_view(0) ?? { return .None }
-    let sol_cell = sol_row.vals.get_view(0) ?? { return .None }
-    let closed_realized_pnl_sol = sol_cell.as_str()
+            let sol_rs = tx.query(CLOSED_REALIZED_SOL_SQL)?
+            let sol_row = sol_rs.rows.get_view(0) ?? { fail bsqlite.Error.Corrupt }
+            let sol_cell = sol_row.vals.get_view(0) ?? { fail bsqlite.Error.Corrupt }
+            let closed_sol = sol_cell.as_str()
+
+            SnapshotRows {
+                active: active,
+                pending: pending,
+                closed_usd: closed_usd,
+                closed_sol: closed_sol,
+            }
+        })?
+    } catch {
+        _ => { return .None }
+    }
 
     let doc = SnapshotDoc {
-        active_positions: active,
-        pending_close_positions: pending,
-        closed_realized_pnl_usd: closed_realized_pnl_usd,
-        closed_realized_pnl_sol: closed_realized_pnl_sol,
+        active_positions: TableDoc { columns: position_columns(), rows: rows.active },
+        pending_close_positions: TableDoc { columns: position_columns(), rows: rows.pending },
+        closed_realized_pnl_usd: rows.closed_usd,
+        closed_realized_pnl_sol: rows.closed_sol,
     }
     .Some(std.json.encode(doc))
 }

@@ -20,7 +20,7 @@ import type { DbRow } from "./db/context.js";
 import { rowToPosition } from "./db/position-types.js";
 import type { HarnessPositionSnapshot, PositionRecord } from "./db/position-types.js";
 import { bloodBinaryPath } from "./blood-binary-path.js";
-import { bloodSqliteQueryText } from "./blood-binary.js";
+import { bloodSqliteQueryTextAsync } from "./blood-binary.js";
 import { createLogger } from "./logger.js";
 
 const FAMILY = "harness-ledger-snapshot";
@@ -92,6 +92,52 @@ const HARNESS_SNAPSHOT_POSITION_COLUMNS = [
   "chain_id",
 ] as const;
 
+const HARNESS_SNAPSHOT_NUMERIC_COLUMNS = new Set<string>([
+  "deposited_usd",
+  "current_value_usd",
+  "active_bin_id",
+  "lower_bin_id",
+  "upper_bin_id",
+  "timestamp",
+  "out_of_range_since",
+  "oor_cycle_count",
+  "last_fee_claim_at",
+  "trailing_stop_threshold",
+  "highest_value_usd",
+  "last_rebalance_at",
+  "paper_exited_at",
+  "entry_signal_timestamp",
+  "entry_signal_snapshot_id",
+  "entry_price_usd",
+  "entry_amount_x_usd",
+  "entry_amount_y_usd",
+  "cumulative_fees_claimed_usd",
+  "cumulative_rewards_claimed_usd",
+  "closed_at",
+  "realized_pnl_usd",
+  "invalidation_stop_price",
+  "launch_runner",
+  "launch_runner_steps",
+  "launch_runner_anchor_price",
+  "valuation_anchor_price_usd",
+  "valuation_anchor_bin_id",
+  "valuation_anchor_value_usd",
+  "entry_overhead_usd",
+  "close_pending_verification_at",
+  "entry_sol_price_usd",
+  "realized_pnl_sol",
+  "settlement_close_sol_proceeds_usd",
+  "valuation_anchor_quote_price_usd",
+  "settlement_direct_leg_proceeds_usd",
+  "redistribution_anchor_bin_id",
+  "lower_tick",
+  "upper_tick",
+  "tick_spacing",
+  "cumulative_fees_claimed_sol",
+  "cumulative_rewards_claimed_sol",
+  "entry_mcap_usd",
+]);
+
 const tableDocSchema = z.object({
   columns: z.array(z.string()),
   rows: z.array(z.array(z.string().nullable())),
@@ -147,17 +193,23 @@ function parsePositionRows(table: TableDoc, invalid: { ok: boolean }): PositionR
     const dbRow: DbRow = {};
     for (let i = 0; i < HARNESS_SNAPSHOT_POSITION_COLUMNS.length; i += 1) {
       const column = HARNESS_SNAPSHOT_POSITION_COLUMNS[i]!;
-      dbRow[column] = cells[i] ?? null;
+      const cell = cells[i] ?? null;
+      if (HARNESS_SNAPSHOT_NUMERIC_COLUMNS.has(column)) {
+        // Every numeric column must parse as a finite number; an empty/NaN/Inf
+        // cell marks the document invalid so the caller takes the TS fallback
+        // instead of letting `Number("")` become 0.
+        const parsed = parseNumber(cell, invalid);
+        if (!invalid.ok) return null;
+        dbRow[column] = parsed;
+      } else {
+        dbRow[column] = cell;
+      }
     }
-    // `launch_runner` is a 0/1 boolean column; `nullableBooleanColumn` compares
-    // the raw cell against 0, so recover the numeric value from the text first.
-    const launchRunner = dbRow["launch_runner"] ?? null;
-    if (launchRunner !== null) {
-      const parsed = parseNumber(String(launchRunner), invalid);
-      if (!invalid.ok || parsed === null) return null;
-      dbRow["launch_runner"] = parsed;
+    try {
+      positions.push(rowToPosition(dbRow));
+    } catch {
+      return null;
     }
-    positions.push(rowToPosition(dbRow));
   }
   return positions;
 }
@@ -190,21 +242,30 @@ function parseSnapshotDoc(text: string): HarnessPositionSnapshot | null {
   };
 }
 
+/** Live-path default: short timeout so a hung kernel never stalls an HTTP read. */
+const LIVE_SNAPSHOT_TIMEOUT_MS = 2_000;
+
 /**
- * Read the harness position-ledger snapshot through the Blood kernel. Returns
- * null when the kernel is unavailable, fails, or emits a malformed document so
- * the caller can fall back to the TypeScript DB read.
+ * Read the harness position-ledger snapshot through the Blood kernel. Spawns
+ * the binary off the event loop with a tight timeout and resolves null when
+ * the kernel is unavailable, fails, times out, or emits a malformed document
+ * so the caller can fall back to the TypeScript DB read.
  */
-export function readHarnessLedgerSnapshotKernel(
+export async function readHarnessLedgerSnapshotKernel(
   dbPath: string,
   deps: HarnessLedgerSnapshotKernelDeps = {},
-): HarnessPositionSnapshot | null {
+): Promise<HarnessPositionSnapshot | null> {
   const binary = resolveBinary(deps);
   if (binary === null) {
     logger.debug(`[${FAMILY}] Blood binary unavailable — using the TS position snapshot read`);
     return null;
   }
-  const text = bloodSqliteQueryText(binary, FAMILY, dbPath, deps.timeoutMs ?? 30_000);
+  const text = await bloodSqliteQueryTextAsync(
+    binary,
+    FAMILY,
+    dbPath,
+    deps.timeoutMs ?? LIVE_SNAPSHOT_TIMEOUT_MS,
+  );
   if (text === null) {
     logger.debug(`[${FAMILY}] Blood position snapshot read failed — using the TS read`);
     return null;
