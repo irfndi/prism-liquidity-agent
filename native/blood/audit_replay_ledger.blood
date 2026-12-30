@@ -1,0 +1,89 @@
+// Read-only SQLite ledger read for `prism audit-replay` ("audit-replay-ledger"
+// family).
+//
+// Opens the Prism ledger database with bsqlite (reader only) and emits every
+// closed position — live (`closed_at`) or paper (`paper_exited_at`) — with the
+// columns the replay calibration needs plus the first EXIT event's value and
+// metadata. Every numeric cell is projected as text with printf('%.17g', ...)
+// so the transport document round-trips IEEE-754 doubles exactly through JS
+// Number. The trailing-window filter (`days`) runs in TypeScript over these
+// rows; the ordering is total (`COALESCE(closed_at, paper_exited_at) DESC`
+// then `rowid ASC`) so filtering preserves the TS query's row order exactly.
+//
+// The TypeScript read in `cli/audit-replay.ts` stays the fallback on any
+// kernel outage, bsqlite error or malformed document, and the parity oracle
+// is `scripts/blood/oracle-audit-replay-ledger.ts` (same SQL over bun:sqlite).
+// No writes, no schema change.
+namespace audit_replay_ledger
+
+@derive(std.Json)
+pub struct PositionRow {
+    pub position_id: str,
+    pub position_pubkey: Option<str>,
+    pub deposited_usd: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub cumulative_fees_claimed_usd: Option<str>,
+    pub closed_at_ms: Option<str>,
+    pub paper_exited_at: Option<str>,
+    pub exit_value_usd: Option<str>,
+    pub exit_metadata: Option<str>,
+}
+
+@derive(std.Json)
+pub struct AuditReplayLedgerDoc {
+    pub positions: Vec<PositionRow>,
+}
+
+const POSITIONS_SQL: str = "SELECT
+  p.position_id,
+  p.position_pubkey,
+  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%.17g', p.deposited_usd) END AS deposited_usd,
+  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
+  CASE WHEN p.cumulative_fees_claimed_usd IS NULL THEN NULL ELSE printf('%.17g', p.cumulative_fees_claimed_usd) END AS cumulative_fees_claimed_usd,
+  CASE WHEN p.closed_at IS NULL THEN NULL ELSE printf('%.17g', p.closed_at) END AS closed_at_ms,
+  CASE WHEN p.paper_exited_at IS NULL THEN NULL ELSE printf('%.17g', p.paper_exited_at) END AS paper_exited_at,
+  (SELECT CASE WHEN e.value_usd IS NULL THEN NULL ELSE printf('%.17g', e.value_usd) END
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS exit_value_usd,
+  (SELECT e.metadata
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at LIMIT 1) AS exit_metadata
+FROM positions p
+WHERE p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL
+ORDER BY COALESCE(p.closed_at, p.paper_exited_at) DESC, p.rowid ASC"
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let rs = db.query(POSITIONS_SQL) ?? { return .None }
+    let positions: Vec<PositionRow> = Vec.new()
+    for i in 0..rs.rows.len() {
+        let row = rs.rows.get_view(i) ?? { continue }
+        let p0 = row.vals.get_view(0) ?? { continue }
+        let p1 = row.vals.get_view(1) ?? { continue }
+        let p2 = row.vals.get_view(2) ?? { continue }
+        let p3 = row.vals.get_view(3) ?? { continue }
+        let p4 = row.vals.get_view(4) ?? { continue }
+        let p5 = row.vals.get_view(5) ?? { continue }
+        let p6 = row.vals.get_view(6) ?? { continue }
+        let p7 = row.vals.get_view(7) ?? { continue }
+        let p8 = row.vals.get_view(8) ?? { continue }
+        positions.push(PositionRow {
+            position_id: p0.as_str() ?? "",
+            position_pubkey: p1.as_str(),
+            deposited_usd: p2.as_str(),
+            realized_pnl_usd: p3.as_str(),
+            cumulative_fees_claimed_usd: p4.as_str(),
+            closed_at_ms: p5.as_str(),
+            paper_exited_at: p6.as_str(),
+            exit_value_usd: p7.as_str(),
+            exit_metadata: p8.as_str(),
+        })
+    }
+
+    let doc = AuditReplayLedgerDoc { positions: positions }
+    .Some(std.json.encode(doc))
+}

@@ -28,6 +28,12 @@ import {
   readForensicsLedgerDoc,
   type ForensicsLedgerDoc,
 } from "./oracle-forensics-ledger.js";
+import {
+  auditReplayLedgerDocSchema,
+  canonicalAuditReplayLedgerDocument,
+  readAuditReplayLedgerDoc,
+  type AuditReplayLedgerDoc,
+} from "./oracle-audit-replay-ledger.js";
 
 export const LEDGER_FIXTURE_REL = "bench/fixtures/ledger-parity-fixture.sqlite";
 
@@ -132,4 +138,34 @@ export function forensicsLedgerParityDiffs(bin: string, dbPath: string): Diff[] 
   });
   const docText = readFileSync(out, "utf8");
   return forensicsLedgerDiffs(docText, readForensicsLedgerDoc(dbPath));
+}
+
+/** Compare a Blood audit-replay-ledger document against the TS oracle document. */
+export function auditReplayLedgerDiffs(docText: string, want: AuditReplayLedgerDoc): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = auditReplayLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the audit-replay-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalAuditReplayLedgerDocument(parsed.data);
+  const wantText = canonicalAuditReplayLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Run the Blood audit-replay-ledger subcommand over a database and diff it against the TS oracle. */
+export function auditReplayLedgerParityDiffs(bin: string, dbPath: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-audit-replay-ledger-parity-"));
+  const out = join(dir, "rows.json");
+  execFileSync(bin, ["audit-replay-ledger", dbPath, out], {
+    encoding: "utf8",
+    timeout: 120_000,
+    stdio: "pipe",
+  });
+  const docText = readFileSync(out, "utf8");
+  return auditReplayLedgerDiffs(docText, readAuditReplayLedgerDoc(dbPath));
 }

@@ -14,6 +14,11 @@ import {
 } from "../engine/fidelity-calibration.js";
 import { getPrismDbPath } from "../engine/paths.js";
 import { requireBloodFrame } from "../engine/blood-binary.js";
+import {
+  readAuditReplayLedgerRowsKernel,
+  type AuditReplayLedgerKernelDeps,
+  type AuditReplayLedgerPositionRow,
+} from "../engine/blood-audit-replay-ledger-kernel.js";
 
 interface AuditReplayArgs {
   readonly dbPath: string;
@@ -56,7 +61,62 @@ interface ObservationReadResult {
   readonly readError: string | null;
 }
 
-function readObservations(dbPath: string, days: number, nowMs: number): ObservationReadResult {
+function observationFromRow(
+  row: {
+    readonly position_id: string;
+    readonly position_pubkey: string | null;
+    readonly deposited_usd: number | null;
+    readonly realized_pnl_usd: number | null;
+    readonly cumulative_fees_claimed_usd: number | null;
+    readonly closed_at_ms: number | null;
+    readonly paper_exited_at: number | null;
+    readonly exit_value_usd: number | null;
+    readonly exit_metadata: string | null;
+  },
+  closedAtMs: number,
+): CalibrationObservation {
+  const isLive = row.position_pubkey !== null && row.closed_at_ms !== null;
+  return {
+    positionId: row.position_id,
+    kind: isLive ? "live" : "paper",
+    realizedPnlUsd: row.realized_pnl_usd,
+    feesClaimedUsd: row.cumulative_fees_claimed_usd ?? 0,
+    depositedUsd: row.deposited_usd,
+    exitValueUsd: row.exit_value_usd,
+    exitMetadata: row.exit_metadata,
+    closedAtMs,
+  };
+}
+
+function observationsFromKernelRows(
+  rows: ReadonlyArray<AuditReplayLedgerPositionRow>,
+  cutoff: number,
+): CalibrationObservation[] {
+  const observations: CalibrationObservation[] = [];
+  for (const row of rows) {
+    const closedAtMs = row.closed_at_ms ?? row.paper_exited_at;
+    if (closedAtMs === null || closedAtMs < cutoff) continue;
+    observations.push(observationFromRow(row, closedAtMs));
+  }
+  return observations;
+}
+
+function readObservations(
+  dbPath: string,
+  days: number,
+  nowMs: number,
+  deps: AuditReplayLedgerKernelDeps = {},
+): ObservationReadResult {
+  const cutoff = nowMs - days * 24 * 60 * 60 * 1000;
+  const kernelRows = readAuditReplayLedgerRowsKernel(dbPath, deps);
+  if (kernelRows !== null) {
+    return {
+      observations: observationsFromKernelRows(kernelRows.positions, cutoff),
+      missing: false,
+      hadTable: true,
+      readError: null,
+    };
+  }
   if (!existsSync(dbPath)) {
     return { observations: [], missing: true, hadTable: false, readError: null };
   }
@@ -75,7 +135,6 @@ function readObservations(dbPath: string, days: number, nowMs: number): Observat
     if (!tableExists(db, "positions")) {
       return { observations: [], missing: false, hadTable: false, readError: null };
     }
-    const cutoff = nowMs - days * 24 * 60 * 60 * 1000;
     // SAFETY: the SELECT projection matches ClosedPositionRow column names/types.
     const rows = db
       .query(
@@ -91,21 +150,25 @@ function readObservations(dbPath: string, days: number, nowMs: number): Observat
            FROM positions p
           WHERE (p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL)
             AND COALESCE(p.closed_at, p.paper_exited_at) >= ?
-          ORDER BY COALESCE(p.closed_at, p.paper_exited_at) DESC`,
+          ORDER BY COALESCE(p.closed_at, p.paper_exited_at) DESC, p.rowid ASC`,
       )
       .all(cutoff) as ClosedPositionRow[];
     const observations: CalibrationObservation[] = rows.map((row) => {
-      const isLive = row.position_pubkey !== null && row.closed_at_ms !== null;
-      return {
-        positionId: row.position_id,
-        kind: isLive ? "live" : "paper",
-        realizedPnlUsd: row.realized_pnl_usd,
-        feesClaimedUsd: row.cumulative_fees_claimed_usd ?? 0,
-        depositedUsd: row.deposited_usd,
-        exitValueUsd: row.exit_value_usd,
-        exitMetadata: row.exit_metadata,
-        closedAtMs: row.closed_at_ms ?? row.paper_exited_at,
-      };
+      const closedAtMs = row.closed_at_ms ?? row.paper_exited_at;
+      return observationFromRow(
+        {
+          position_id: row.position_id,
+          position_pubkey: row.position_pubkey,
+          deposited_usd: row.deposited_usd,
+          realized_pnl_usd: row.realized_pnl_usd,
+          cumulative_fees_claimed_usd: row.cumulative_fees_claimed_usd,
+          closed_at_ms: row.closed_at_ms,
+          paper_exited_at: row.paper_exited_at,
+          exit_value_usd: row.exit_value_usd,
+          exit_metadata: row.exit_metadata,
+        },
+        closedAtMs ?? 0,
+      );
     });
     return { observations, missing: false, hadTable: true, readError: null };
   } catch (err) {
@@ -145,15 +208,16 @@ export interface AuditReplayOutput {
   readonly report: ReturnType<typeof computeFidelityCalibration>;
 }
 
-async function buildAuditReplayOutput(input: {
+export async function buildAuditReplayOutput(input: {
   readonly dbPath: string;
   readonly days: number;
   readonly nowMs?: number;
+  readonly kernelDeps?: AuditReplayLedgerKernelDeps;
 }): Promise<AuditReplayOutput> {
   const nowMs = input.nowMs ?? Date.now();
   const parityConfig = await loadParityProfile();
   const parity = isPaperParityProfile(parityConfig);
-  const read = readObservations(input.dbPath, input.days, nowMs);
+  const read = readObservations(input.dbPath, input.days, nowMs, input.kernelDeps ?? {});
   const calibrated = computeFidelityCalibration(read.observations, {
     days: input.days,
     nowMs,
