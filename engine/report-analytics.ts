@@ -1786,9 +1786,10 @@ export function buildReportAnalytics(
     const daily = dailyPnlRows(closed, 30, nowMs);
     const binStepsByPool = yield* readClosedPoolBinSteps(input.db, closed, index);
     const modeledCostsByPosition = modeledCostsByPositionFrom(closed, ledgerMetadataByPosition);
-    const tradeExtras = yield* Effect.promise(() =>
-      summarizeReportTradeExtrasKernelPrimary(closed),
-    );
+    const tradeExtras = yield* Effect.tryPromise({
+      try: () => summarizeReportTradeExtrasKernelPrimary(closed),
+      catch: (cause) => new Error(cause instanceof Error ? cause.message : String(cause)),
+    }).pipe(Effect.orDie);
     const performance = computePerformanceSummary(
       closed,
       binStepsByPool,
