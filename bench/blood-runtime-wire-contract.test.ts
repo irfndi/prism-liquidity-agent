@@ -18,7 +18,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bloodBinaryPath } from "../engine/blood-binary-path.js";
@@ -70,16 +70,23 @@ function hasBloodToolchain(): boolean {
   }
 }
 
-/** Existing binary from env or the local parity build, else null. */
+/** The vitest setup substitutes this TS shim when no real Blood binary exists. */
+function isTestShim(path: string): boolean {
+  return path.endsWith(".ts") || path.includes(`${sep}fixtures${sep}`);
+}
+
+/** Existing real binary from env, the local parity build or PATH, else null. */
 function existingBinary(): string | null {
   for (const key of ["BLOOD_BIN", "PRISM_BLOOD_BIN"]) {
     const explicit = process.env[key];
     if (explicit !== undefined && explicit.length > 0) {
-      return existsSync(explicit) ? explicit : null;
+      if (!existsSync(explicit) || isTestShim(explicit)) continue;
+      return explicit;
     }
   }
   if (existsSync(BUILT_BIN)) return BUILT_BIN;
-  return bloodBinaryPath();
+  const resolved = bloodBinaryPath({ ...process.env, PRISM_BLOOD_BIN: "" });
+  return resolved !== null && !isTestShim(resolved) ? resolved : null;
 }
 
 function raydiumObservation(): RaydiumPoolObservation {
