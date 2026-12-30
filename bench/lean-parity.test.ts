@@ -133,7 +133,17 @@ import {
 } from "../engine/blood-rebalance-force-kernels.js";
 import { applyMinReentryFloor, redistributionDue } from "../scripts/blood/oracle-policy-guards.js";
 import { trailingStopFires } from "../ops/backtest/replay/evaluate-pool.js";
-import { nextTrailingBreachCountFrozen as nextTrailingBreachCount } from "../ops/backtest/replay/decide-guards.js";
+import {
+  exitLadderWinnerFrozen,
+  holdBiasInRangeNonUnderwaterFrozen,
+  hotWindowExitCodeFrozen,
+  ilDominanceFiresFrozen,
+  lossCapBreachedFrozen,
+  nextTrailingBreachCountFrozen as nextTrailingBreachCount,
+  preCandidateRejectCodeFrozen,
+  trailingConfirmFiresFrozen,
+  yieldRegressionDecisionFrozen,
+} from "../ops/backtest/replay/decide-guards.js";
 import {
   binVolatilityPriceBps,
   isHighVolatilityForPool,
@@ -10501,5 +10511,299 @@ describeIf("lean parity route intermediate spend authorization", () => {
     expect(runLeanBool("K.intermediate_spend_allowed(2000n, 500n, 1500n)")).toBe(true);
     expect(intermediateSpendAllowed(2000n, 500n, 1501n)).toBe(false);
     expect(runLeanBool("K.intermediate_spend_allowed(2000n, 500n, 1501n)")).toBe(false);
+  });
+});
+
+describeIf("lean parity decide-guards", () => {
+  const lb = (b: boolean): string => (b ? "True{}" : "False{}");
+
+  it("matches the hold-bias, yield-regression and trailing-confirm guards", () => {
+    const holdVectors = [
+      { enabled: true, outOfRange: false, known: true, current: 900n, deposited: 1_000n },
+      { enabled: true, outOfRange: false, known: true, current: 899n, deposited: 1_000n },
+      { enabled: true, outOfRange: true, known: true, current: 1_000n, deposited: 1_000n },
+      { enabled: false, outOfRange: false, known: true, current: 1_000n, deposited: 1_000n },
+    ];
+    for (const v of holdVectors) {
+      const expected = holdBiasInRangeNonUnderwaterFrozen({
+        enabled: v.enabled,
+        outOfRange: v.outOfRange,
+        known: v.known,
+        currentMicro: v.current,
+        depositedMicro: v.deposited,
+      });
+      const lean = runLeanBool(
+        `K.hold_bias_in_range_non_underwater(${lb(v.enabled)}, ${lb(v.outOfRange)}, ${lb(v.known)}, ${v.current}n, ${v.deposited}n)`,
+      );
+      expect(lean).toBe(expected);
+    }
+
+    const yieldVectors = [
+      {
+        mature: true,
+        launch: false,
+        datapi: true,
+        hb: false,
+        oor: false,
+        hbKnown: true,
+        curApr: 18_300,
+        entryApr: 50_000,
+        reg: 500_000,
+        cur: 900_000_000,
+        dep: 1_000_000_000,
+      },
+      {
+        mature: true,
+        launch: false,
+        datapi: true,
+        hb: true,
+        oor: false,
+        hbKnown: true,
+        curApr: 18_300,
+        entryApr: 50_000,
+        reg: 500_000,
+        cur: 1_000_000_000,
+        dep: 1_000_000_000,
+      },
+      {
+        mature: true,
+        launch: false,
+        datapi: true,
+        hb: false,
+        oor: false,
+        hbKnown: true,
+        curApr: 25_000,
+        entryApr: 50_000,
+        reg: 500_000,
+        cur: 900_000_000,
+        dep: 1_000_000_000,
+      },
+      {
+        mature: false,
+        launch: false,
+        datapi: true,
+        hb: false,
+        oor: false,
+        hbKnown: true,
+        curApr: 18_300,
+        entryApr: 50_000,
+        reg: 500_000,
+        cur: 900_000_000,
+        dep: 1_000_000_000,
+      },
+    ];
+    for (const v of yieldVectors) {
+      const decision = yieldRegressionDecisionFrozen({
+        mature: v.mature,
+        isLaunch: v.launch,
+        datapi: v.datapi,
+        currentAprBps: v.curApr,
+        entryAprBps: v.entryApr,
+        regressionPpm: v.reg,
+        holdBias: {
+          enabled: v.hb,
+          outOfRange: v.oor,
+          known: v.hbKnown,
+          currentMicro: BigInt(v.cur),
+          depositedMicro: BigInt(v.dep),
+        },
+      });
+      const expected = decision.fires ? 1n : decision.suppressedByHoldBias ? 2n : 0n;
+      const lean = runLeanNat(
+        `K.yield_regression_code(${lb(v.mature)}, ${lb(v.launch)}, ${lb(v.datapi)}, ${lb(v.hb)}, ${lb(v.oor)}, ${lb(v.hbKnown)}, ${v.curApr}n, ${v.entryApr}n, ${v.reg}n, ${v.cur}n, ${v.dep}n)`,
+      );
+      expect(lean).toBe(expected);
+    }
+
+    for (const [breached, count, required] of [
+      [true, 1, 2],
+      [true, 2, 2],
+      [false, 5, 2],
+    ] as const) {
+      expect(
+        runLeanBool(`K.trailing_confirm_fires(False{}, ${lb(breached)}, ${count}n, ${required}n)`),
+      ).toBe(trailingConfirmFiresFrozen(false, breached, count, required));
+    }
+  });
+
+  it("matches the hot-window, loss-cap and IL-dominance guards", () => {
+    const hotVectors = [
+      {
+        modeHot: true,
+        halted: true,
+        oor: true,
+        ageKnown: true,
+        age: 90_000,
+        holdKnown: true,
+        holdMax: 60_000,
+      },
+      {
+        modeHot: true,
+        halted: false,
+        oor: false,
+        ageKnown: true,
+        age: 60_000,
+        holdKnown: true,
+        holdMax: 60_000,
+      },
+      {
+        modeHot: true,
+        halted: false,
+        oor: false,
+        ageKnown: true,
+        age: 59_999,
+        holdKnown: true,
+        holdMax: 60_000,
+      },
+      {
+        modeHot: false,
+        halted: true,
+        oor: true,
+        ageKnown: false,
+        age: 0,
+        holdKnown: false,
+        holdMax: 0,
+      },
+    ];
+    for (const v of hotVectors) {
+      const expected = hotWindowExitCodeFrozen({
+        modeHot: v.modeHot,
+        halted: v.halted,
+        outOfRange: v.oor,
+        ageKnown: v.ageKnown,
+        ageMs: v.age,
+        holdMaxKnown: v.holdKnown,
+        holdMaxMs: v.holdMax,
+      });
+      const lean = runLeanNat(
+        `K.hot_window_exit_code(${lb(v.modeHot)}, ${lb(v.halted)}, ${lb(v.oor)}, ${lb(v.ageKnown)}, ${lb(v.holdKnown)}, ${v.age}n, ${v.holdMax}n)`,
+      );
+      expect(lean).toBe(BigInt(expected));
+    }
+
+    const lossVectors = [
+      {
+        valid: true,
+        deposited: 1_000_000_000n,
+        current: 650_000_000n,
+        fees: 0n,
+        rewards: 0n,
+        floor: 3_500,
+      },
+      {
+        valid: true,
+        deposited: 1_000_000_000n,
+        current: 650_000_001n,
+        fees: 0n,
+        rewards: 0n,
+        floor: 3_500,
+      },
+      { valid: false, deposited: 1_000_000_000n, current: 0n, fees: 0n, rewards: 0n, floor: 3_500 },
+    ];
+    for (const v of lossVectors) {
+      const expected = lossCapBreachedFrozen({
+        valid: v.valid,
+        depositedMicro: v.deposited,
+        currentMicro: v.current,
+        feesMicro: v.fees,
+        rewardsMicro: v.rewards,
+        floorBps: v.floor,
+      });
+      const lean = runLeanBool(
+        `K.loss_cap_breached(${lb(v.valid)}, ${v.deposited}n, ${v.current}n, ${v.fees}n, ${v.rewards}n, ${v.floor}n)`,
+      );
+      expect(lean).toBe(expected);
+    }
+
+    const ilVectors = [
+      {
+        hodl: 1_000_000_000n,
+        current: 850_000_000n,
+        fees: 50_000_000n,
+        factor: 2_000_000,
+        min: 5_000_000n,
+      },
+      {
+        hodl: 1_000_000_000n,
+        current: 850_000_000n,
+        fees: 75_000_000n,
+        factor: 2_000_000,
+        min: 5_000_000n,
+      },
+      { hodl: 1_000_000_000n, current: 850_000_000n, fees: 0n, factor: 2_000_000, min: 5_000_000n },
+    ];
+    for (const v of ilVectors) {
+      const expected = ilDominanceFiresFrozen({
+        enabled: true,
+        outOfRange: true,
+        known: true,
+        hodlMicro: v.hodl,
+        currentMicro: v.current,
+        feesMicro: v.fees,
+        factorPpm: v.factor,
+        minMicro: v.min,
+      });
+      const lean = runLeanBool(
+        `K.il_dominance_fires(True{}, True{}, True{}, ${v.hodl}n, ${v.current}n, ${v.fees}n, ${v.factor}n, ${v.min}n)`,
+      );
+      expect(lean).toBe(expected);
+    }
+  });
+
+  it("matches the exit ladder and pre-candidate reject precedence", () => {
+    const ladderVectors = [
+      { lossCap: true, ta: true, il: true, yr: true, fd: true, fi: true, va: true, tr: true },
+      { lossCap: false, ta: false, il: false, yr: true, fd: true, fi: true, va: true, tr: true },
+      { lossCap: false, ta: false, il: false, yr: false, fd: false, fi: false, va: true, tr: true },
+      {
+        lossCap: false,
+        ta: false,
+        il: false,
+        yr: false,
+        fd: false,
+        fi: false,
+        va: false,
+        tr: true,
+      },
+      {
+        lossCap: false,
+        ta: false,
+        il: false,
+        yr: false,
+        fd: false,
+        fi: false,
+        va: false,
+        tr: false,
+      },
+    ];
+    for (const v of ladderVectors) {
+      const winner = exitLadderWinnerFrozen({
+        lossCap: v.lossCap,
+        ta: v.ta,
+        ilDominance: v.il,
+        yieldRegression: v.yr,
+        feeDecay: v.fd,
+        feeIl: v.fi,
+        volumeAuth: v.va,
+        trailing: v.tr,
+      });
+      const lean = runLeanNat(
+        `K.exit_ladder_code(${lb(v.lossCap)}, ${lb(v.ta)}, ${lb(v.il)}, ${lb(v.yr)}, ${lb(v.fd)}, ${lb(v.fi)}, ${lb(v.va)}, ${lb(v.tr)})`,
+      );
+      expect(lean).toBe(BigInt(winner.code));
+      expect(runLeanNat(`K.exit_ladder_confidence_ppm(${winner.code}n)`)).toBe(
+        BigInt(winner.confidencePpm),
+      );
+    }
+    for (const [ta, drift, feeIl] of [
+      [true, true, true],
+      [false, true, true],
+      [false, false, true],
+      [false, false, false],
+    ] as const) {
+      expect(runLeanNat(`K.pre_candidate_reject_code(${lb(ta)}, ${lb(drift)}, ${lb(feeIl)})`)).toBe(
+        BigInt(preCandidateRejectCodeFrozen(ta, drift, feeIl)),
+      );
+    }
   });
 });

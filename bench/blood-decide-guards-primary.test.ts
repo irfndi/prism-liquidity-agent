@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
+import * as Effect from "effect/Effect";
 import {
   buildQuantizedDecisionPolicy,
   buildQuantizedPoolContext,
@@ -13,6 +14,12 @@ import {
   evaluateYieldRegressionDecisionKernel,
   nextTrailingBreachCountKernel,
 } from "../engine/cycle/decide-guards-kernels.js";
+import { evaluateLiveTrailingStopExit } from "../engine/cycle/capital-exit-kernels.js";
+import {
+  BloodKernelWorker,
+  type BloodKernelBatchItem,
+  type BloodKernelBatchOutcome,
+} from "../engine/blood-kernels-worker.js";
 import type { PoolMetrics, PoolState } from "../engine/types.js";
 import { makeBinArray, makePool } from "./helpers.js";
 
@@ -87,6 +94,69 @@ function yieldContext(input: {
       trailingStopConfirmCycles: 2,
     }),
   });
+}
+
+function trailingContext(trailingBreachCount: number): QuantizedPoolContext {
+  const pool = scenarioPool();
+  return buildQuantizedPoolContext({
+    pool: buildQuantizedPoolFacts({
+      poolAddress: POOL,
+      pool,
+      metrics: metricsFixture(pool),
+      feeAprPct: 300,
+    }),
+    position: buildQuantizedPositionFacts({
+      positionId: "pos-trail",
+      depositedUsd: 1_000,
+      currentValueUsd: 800,
+      highestValueUsd: 1_000,
+      ageMs: 1_000,
+      trailingBreachCount,
+    }),
+    policy: buildQuantizedDecisionPolicy({
+      trailingStopPct: 0.1,
+      trailingStopConfirmCycles: 2,
+    }),
+  });
+}
+
+class CounterFailingTrailingWorker extends BloodKernelWorker {
+  private readonly trailingFires: boolean;
+
+  constructor(trailingFires: boolean) {
+    super({ binary: null });
+    this.trailingFires = trailingFires;
+  }
+
+  override requestBatch(
+    items: readonly BloodKernelBatchItem[],
+  ): Promise<BloodKernelBatchOutcome[]> {
+    return Promise.resolve(
+      items.map((item) =>
+        item.family === "capital"
+          ? {
+              family: "capital",
+              ok: true as const,
+              result: JSON.stringify([
+                {
+                  name: "trailing-drawdown",
+                  stop_fires: false,
+                  trailing_fires: this.trailingFires,
+                },
+              ]),
+            }
+          : {
+              family: item.family,
+              ok: false as const,
+              error: { code: "timeout", message: "simulated" },
+            },
+      ),
+    );
+  }
+
+  override request(): Promise<string> {
+    return Promise.reject(new Error("simulated counter timeout"));
+  }
 }
 
 describe("decide-guards Blood primary", () => {
@@ -187,5 +257,24 @@ describe("decide-guards Blood primary", () => {
         { env: MISSING_BIN_ENV },
       ),
     ).toBeNull();
+  });
+
+  it("resets the trailing counter on a known recovery even when the counter kernel fails", async () => {
+    const context = trailingContext(1);
+    const recovery = await Effect.runPromise(
+      evaluateLiveTrailingStopExit(context, POOL, {
+        worker: new CounterFailingTrailingWorker(false),
+      }),
+    );
+    expect(recovery.fires).toBe(false);
+    expect(recovery.breachCount).toBe(0);
+
+    const stillBreached = await Effect.runPromise(
+      evaluateLiveTrailingStopExit(context, POOL, {
+        worker: new CounterFailingTrailingWorker(true),
+      }),
+    );
+    expect(stillBreached.fires).toBe(false);
+    expect(stillBreached.breachCount).toBe(1);
   });
 });

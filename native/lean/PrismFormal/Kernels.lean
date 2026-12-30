@@ -536,6 +536,94 @@ def yield_regression_fires (current_milli entry_milli pct_milli : Nat) : Bool :=
   decide (0 < entry_milli) &&
     (decide (0 < current_milli) && decide (current_milli * 1000 < entry_milli * pct_milli))
 
+/-! ## Quantized decision-core guards (`decide-guards` family) -/
+
+/-- Hold-bias suppression: enabled, in range, priced, at/above 90% of deposit. -/
+def hold_bias_in_range_non_underwater
+    (enabled out_of_range known : Bool) (current_micro deposited_micro : Int) : Bool :=
+  enabled && !out_of_range && known &&
+    decide (deposited_micro * 9 ≤ current_micro * 10)
+
+/-- Yield-regression code: 0 none, 1 fires, 2 hold-bias suppressed. -/
+def yield_regression_code
+    (mature is_launch datapi hold_bias_enabled out_of_range hold_bias_known : Bool)
+    (current_apr_bps entry_apr_bps regression_ppm current_micro deposited_micro : Int) : Nat :=
+  if !mature || is_launch || !datapi then 0
+  else if decide (current_apr_bps ≤ 0) then 0
+  else if decide (entry_apr_bps ≤ 0) then 0
+  else if decide (regression_ppm ≤ 0) then 0
+  else if !decide (current_apr_bps * 1000000 < entry_apr_bps * regression_ppm) then 0
+  else if hold_bias_in_range_non_underwater hold_bias_enabled out_of_range hold_bias_known
+      current_micro deposited_micro then 2
+  else 1
+
+/-- Confirmed trailing-stop predicate over the integer counter. -/
+def trailing_confirm_fires
+    (is_launch breached : Bool) (breach_count required_cycles : Nat) : Bool :=
+  !is_launch && breached && decide (required_cycles ≤ breach_count)
+
+/-- Hot-window exit code: 0 none, 1 halt, 2 oor, 3 timebox. -/
+def hot_window_exit_code
+    (mode_hot halted out_of_range age_known hold_max_known : Bool)
+    (age_ms hold_max_ms : Nat) : Nat :=
+  if !mode_hot then 0
+  else if halted then 1
+  else if out_of_range then 2
+  else if !age_known then 3
+  else if hold_max_known && decide (hold_max_ms ≤ age_ms) then 3
+  else 0
+
+/-- Loss-cap breach over micro-USD: loss × 10000 ≥ deposited × floor (floor ≤ 10000). -/
+def loss_cap_breached
+    (valid : Bool) (deposited_micro : Nat) (current_micro : Int)
+    (fees_micro rewards_micro floor_bps : Nat) : Bool :=
+  let floor := min floor_bps 10000
+  if !valid || floor = 0 then false
+  else
+    let loss := Int.ofNat deposited_micro - current_micro - Int.ofNat fees_micro -
+      Int.ofNat rewards_micro
+    decide (0 < loss) &&
+      decide (Int.ofNat deposited_micro * Int.ofNat floor ≤ loss * 10000)
+
+/-- IL-dominance gate over micro-USD + ppm factor. -/
+def il_dominance_fires
+    (enabled out_of_range known : Bool) (hodl_micro current_micro fees_micro : Int)
+    (factor_ppm min_micro : Nat) : Bool :=
+  if !enabled || !out_of_range || !known then false
+  else
+    let il := hodl_micro - current_micro
+    if !decide (0 < il) then false
+    else if !decide (Int.ofNat min_micro < il) then false
+    else if !decide (0 < fees_micro) then true
+    else decide (Int.ofNat factor_ppm * fees_micro < il * 1000000)
+
+/-- Ordered exit-reason ladder: first present flag wins. -/
+def exit_ladder_code
+    (loss_cap ta il_dominance yield_regression fee_decay fee_il volume_auth trailing : Bool) : Nat :=
+  if loss_cap then 1
+  else if ta then 2
+  else if il_dominance then 3
+  else if yield_regression then 4
+  else if fee_decay then 5
+  else if fee_il then 6
+  else if volume_auth then 7
+  else if trailing then 8
+  else 0
+
+def exit_ladder_confidence_ppm (code : Nat) : Nat :=
+  if code = 0 then 0
+  else if code ≤ 4 then 1000000
+  else if code = 6 then 750000
+  else 800000
+
+/-- Pre-candidate reject precedence: 0 none, 1 ta, 2 drift, 3 fee-IL floor. -/
+def pre_candidate_reject_code
+    (ta_blocked drift_rejected fee_il_floor_rejected : Bool) : Nat :=
+  if ta_blocked then 1
+  else if drift_rejected then 2
+  else if fee_il_floor_rejected then 3
+  else 0
+
 /-! ## Expected-profit ENTER gate (money in whole CENTS) -/
 
 /-- Blocks iff measurable AND gross <= roundtrip cost + min-net allowance. -/

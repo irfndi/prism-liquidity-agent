@@ -59,6 +59,7 @@ import { robinhoodKernels } from "./blood-robinhood-kernels.js";
 import { evaluateTaProfitFloorKernel } from "./blood-ta-profit-floor-kernels.js";
 import { evaluateTrailingTakeProfit } from "./blood-trailing-tp-kernels.js";
 import { launchPositionExit } from "./blood-launch-exit-kernels.js";
+import { nextTrailingBreachCountKernel } from "./cycle/decide-guards-kernels.js";
 import { evaluateTaEnterBlocked } from "./cycle/blood-ta-enter-guard.js";
 import { isMaxPositionAgeBreached } from "./max-position-age.js";
 import {
@@ -120,6 +121,7 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "small-predicates",
   "trailing-tp",
   "launch-exit",
+  "decide-guards",
 ] as const;
 
 type ProbedBloodKernelFamily = (typeof PROBED_BLOOD_KERNEL_FAMILIES)[number];
@@ -745,6 +747,13 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       deps,
     );
     return verdict.exit === true && verdict.armed === true;
+  },
+  "decide-guards": async (deps) => {
+    const next = await nextTrailingBreachCountKernel(
+      { isLaunch: false, breached: true, previous: 0 },
+      { worker: deps.worker, env: deps.env },
+    );
+    return next === 1;
   },
   "launch-exit": async (deps) => {
     const now = 1_800_000_000_000;

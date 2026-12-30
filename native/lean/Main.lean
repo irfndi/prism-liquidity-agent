@@ -2028,6 +2028,80 @@ private def runKernel : String → List String → Option String
       let spent ← parseNat b
       let amount ← parseNat c
       return toString (intermediate_spend_allowed budget spent amount)
+  -- Quantized decision-core guards (decide-guards family).
+  | "hold_bias_in_range_non_underwater", [a, b, c, d, e] => do
+      let enabled ← parseBool a
+      let outOfRange ← parseBool b
+      let known ← parseBool c
+      let current ← parseSigned d
+      let deposited ← parseSigned e
+      return toString (hold_bias_in_range_non_underwater enabled outOfRange known current deposited)
+  | "yield_regression_code",
+      a :: b :: c :: d :: e :: f :: g :: h :: i :: j :: k :: [] => do
+      let mature ← parseBool a
+      let isLaunch ← parseBool b
+      let datapi ← parseBool c
+      let hbEnabled ← parseBool d
+      let outOfRange ← parseBool e
+      let hbKnown ← parseBool f
+      let currentApr ← parseSigned g
+      let entryApr ← parseSigned h
+      let regression ← parseSigned i
+      let currentMicro ← parseSigned j
+      let depositedMicro ← parseSigned k
+      return toString (yield_regression_code mature isLaunch datapi hbEnabled outOfRange hbKnown
+        currentApr entryApr regression currentMicro depositedMicro)
+  | "trailing_confirm_fires", [a, b, c, d] => do
+      let isLaunch ← parseBool a
+      let breached ← parseBool b
+      let count ← parseNat c
+      let required ← parseNat d
+      return toString (trailing_confirm_fires isLaunch breached count required)
+  | "hot_window_exit_code", [a, b, c, d, e, f, g] => do
+      let modeHot ← parseBool a
+      let halted ← parseBool b
+      let outOfRange ← parseBool c
+      let ageKnown ← parseBool d
+      let holdKnown ← parseBool e
+      let ageMs ← parseNat f
+      let holdMaxMs ← parseNat g
+      return toString (hot_window_exit_code modeHot halted outOfRange ageKnown holdKnown ageMs holdMaxMs)
+  | "loss_cap_breached", [a, b, c, d, e, f] => do
+      let valid ← parseBool a
+      let deposited ← parseNat b
+      let current ← parseSigned c
+      let fees ← parseNat d
+      let rewards ← parseNat e
+      let floorBps ← parseNat f
+      return toString (loss_cap_breached valid deposited current fees rewards floorBps)
+  | "il_dominance_fires", [a, b, c, d, e, f, g, h] => do
+      let enabled ← parseBool a
+      let outOfRange ← parseBool b
+      let known ← parseBool c
+      let hodl ← parseSigned d
+      let current ← parseSigned e
+      let fees ← parseSigned f
+      let factor ← parseNat g
+      let minMicro ← parseNat h
+      return toString (il_dominance_fires enabled outOfRange known hodl current fees factor minMicro)
+  | "exit_ladder_code", [a, b, c, d, e, f, g, h] => do
+      let lossCap ← parseBool a
+      let ta ← parseBool b
+      let ilDom ← parseBool c
+      let yieldReg ← parseBool d
+      let feeDecay ← parseBool e
+      let feeIl ← parseBool f
+      let volumeAuth ← parseBool g
+      let trailing ← parseBool h
+      return toString (exit_ladder_code lossCap ta ilDom yieldReg feeDecay feeIl volumeAuth trailing)
+  | "exit_ladder_confidence_ppm", [a] => do
+      let code ← parseNat a
+      return toString (exit_ladder_confidence_ppm code)
+  | "pre_candidate_reject_code", [a, b, c] => do
+      let ta ← parseBool a
+      let drift ← parseBool b
+      let feeIl ← parseBool c
+      return toString (pre_candidate_reject_code ta drift feeIl)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

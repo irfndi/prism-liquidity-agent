@@ -108,7 +108,7 @@ export function evaluateLiveTrailingStopExit(
       if (batch === null) {
         logger.warn("Blood capital trailing-drawdown kernel unavailable — failing safe");
         return Effect.succeed(
-          evaluateTrailingStopExit(context, { breached: false, breachCount: previous }),
+          evaluateTrailingStopExit(context, { breached: false, breachCount: 0 }),
         );
       }
       const decisionRow = request.read(batch)["trailing-drawdown"];
@@ -130,7 +130,7 @@ export function evaluateLiveTrailingStopExit(
           evaluateTrailingStopExit(
             context,
             breachCount === null
-              ? { breached: false, breachCount: previous }
+              ? { breached: false, breachCount: breached ? previous : 0 }
               : { breached, breachCount },
           ),
         ),

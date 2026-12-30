@@ -3496,6 +3496,12 @@ the pre-candidate reject precedence.
 - **Failure policy:** fail SAFE for both live gates — a kernel outage returns no
   yield-regression EXIT and leaves the trailing breach counter untouched (never a
   fabricated exit or stop trigger).
+- **Lean twins:** `native/lean/PrismFormal/Kernels.lean` adds
+  `hold_bias_in_range_non_underwater`, `yield_regression_code`,
+  `trailing_confirm_fires`, `hot_window_exit_code`, `loss_cap_breached`,
+  `il_dominance_fires`, `exit_ladder_code`, `exit_ladder_confidence_ppm` and
+  `pre_candidate_reject_code`; `Laws.lean` adds boundary laws and `Main.lean`
+  the parity probes, with `bench/lean-parity.test.ts` covering them.
 - **Skipped (stay TS):** float maturity/cost projections (`economicExitMature`),
   APR/fee formatting and reasoning strings, float-PnL host inputs for
   `isIlDominant`, and the synchronous offline replay driver (it still consumes
