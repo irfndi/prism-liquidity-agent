@@ -10,6 +10,11 @@ import {
   resolveLaunchDrawdownPct,
 } from "../../engine/cycle/launch-helpers.js";
 import { evaluateBidaskFlip } from "../../engine/bidask-flip.js";
+import {
+  normalBidAskAboveRangeExitReason,
+  shouldSkipGenericRebalanceForNormalBidAsk,
+} from "../../engine/normal-bidask-lifecycle.js";
+import { replayNormalBidAskPlan, replayNormalBidAskQuoteSkip } from "./replay/normal-bidask.js";
 import { resolveFeeDensityPerDay } from "../../engine/cycle/program-policy.js";
 import { SOL_MINT } from "../../engine/constants.js";
 import { DEFAULT_RUNNER_MIN_DRIFT_BINS } from "../../engine/market-runner.js";
@@ -203,7 +208,7 @@ export async function runBacktestFromTicks(
   // and its closed-hot realized sum (readHotWindowDayState), at tick granularity.
   const hotCfg = resolveReplayHotWindowConfig(cfg);
   const hotSolBidCfg = resolveReplayHotWindowSolBidConfig(cfg);
-  let positionMode: "normal" | "hot-window" | "launch" = "normal";
+  let positionMode: "normal" | "normal-bidask" | "hot-window" | "launch" = "normal";
   // Single-sided Y funding: the hot-window SOL bid band, a TP re-arm bid and
   // the paper SOL deep-bid research lane; single-sided X funding: a flipped
   // bid-ask ask ladder (token bag re-listed above market).
@@ -211,6 +216,8 @@ export async function runBacktestFromTicks(
   let positionSingleSidedX = false;
   let positionEntryActiveBinId = 0;
   let hotSolBidFilled = false;
+  // Below-spot BidAsk resting-bid fill evidence: an in-range tick after entry.
+  let normalBidaskEverInRange = false;
   // Entry deposit distribution (live `entryDistribution`): `bidask` positions
   // are the input shape the bid-ask flip REBALANCE acts on. `spot` default
   // keeps every pre-lane replay byte-identical.
@@ -921,6 +928,11 @@ export async function runBacktestFromTicks(
     return portfolioValueUsd - totalCashOutUsd;
   }
 
+  /** Below-spot BidAsk fill evidence: an in-range tick while holding the bid. */
+  function updateNormalBidAskFill(inRange: boolean): void {
+    if (hasPosition && inRange && positionMode === "normal-bidask") normalBidaskEverInRange = true;
+  }
+
   /** Sticky paper fill marker: fees booked or the active bin reached the band. */
   function updateSolBidFill(tick: HistoryTick): void {
     if (!researchActive || !hasPosition || positionMode !== "launch") return;
@@ -1010,7 +1022,8 @@ export async function runBacktestFromTicks(
     known24hChange: number | null,
     portfolioValueUsd: number,
   ): number | null {
-    if (cfg.bidaskFlipEnabled !== true || !hasPosition || positionMode !== "normal") return null;
+    const flipMode = positionMode === "normal" || positionMode === "normal-bidask";
+    if (cfg.bidaskFlipEnabled !== true || !hasPosition || !flipMode) return null;
     const decision = evaluateBidaskFlip({
       enabled: true,
       entryDistribution: positionEntryDistribution,
@@ -1169,6 +1182,39 @@ export async function runBacktestFromTicks(
   }
 
   /**
+   * Resting-bid lifecycle EXIT override for the opt-in below-spot BidAsk lane
+   * (live `normalBidAskAboveRangeExitReason`): an UNFILLED bid left above its
+   * band exits on runaway (`NORMAL_BIDASK_RUNAWAY_PCT`) or timebox
+   * (`NORMAL_BIDASK_MAX_HOLD_HOURS`). The single-sided above-range profit lock
+   * is off in replay, so a filled bid keeps the existing exit chain.
+   */
+  async function normalBidAskLifecycleExitReason(tick: HistoryTick): Promise<string | null> {
+    if (!hasPosition || positionMode !== "normal-bidask") return null;
+    return normalBidAskAboveRangeExitReason({
+      config: {
+        normalBidaskRunawayPct: cfg.normalBidaskRunawayPct ?? 0,
+        normalBidaskMaxHoldHours: cfg.normalBidaskMaxHoldHours ?? 0,
+        singleSidedOorAboveExitEnabled: false,
+        oorGracePeriodMs: undefined,
+      },
+      pos: {
+        positionMode,
+        upperBinId: currentUpperBinId,
+        timestamp: entryTimestamp,
+        outOfRangeSince: outOfRangeSinceMs,
+        entryAmountXUsd: 0,
+        entryAmountYUsd: positionSizeUsd,
+        cumulativeFeesClaimedUsd: positionFeesUsd,
+        cumulativeRewardsClaimedUsd: 0,
+      },
+      activeBinId: tick.pool.activeBinId,
+      binStep: tick.pool.binStep,
+      nowMs: tick.pool.timestamp,
+      everInRange: normalBidaskEverInRange,
+    });
+  }
+
+  /**
    * Projected net PnL of the open position at this tick's mark, the input the
    * live `[tp-target]` profit gate reads (`projectPositionNetPnlUsd`): mark +
    * banked fees − deployed size − prior entry/rebalance debits − modeled
@@ -1205,7 +1251,8 @@ export async function runBacktestFromTicks(
     tick: HistoryTick,
     replayPosition: ReturnType<typeof buildReplayPosition>,
   ): string | null {
-    if (positionTpTargetPrice === null || positionMode !== "normal") return null;
+    const tpMode = positionMode === "normal" || positionMode === "normal-bidask";
+    if (positionTpTargetPrice === null || !tpMode) return null;
     const price = tick.pool.currentPrice;
     if (!(price >= positionTpTargetPrice)) return null;
     const baseReason = `[tp-target] Price ${price.toFixed(6)} reached target ${positionTpTargetPrice.toFixed(6)} — take profit`;
@@ -1393,6 +1440,21 @@ export async function runBacktestFromTicks(
     if (hasPosition && positionMode === "launch") {
       return maybeChaseResearchBid(tick, tickIndex, portfolioValueUsd) ?? portfolioValueUsd;
     }
+    if (
+      hasPosition &&
+      shouldSkipGenericRebalanceForNormalBidAsk(
+        {
+          positionMode,
+          upperBinId: currentUpperBinId,
+          timestamp: entryTimestamp,
+          outOfRangeSince: outOfRangeSinceMs,
+        },
+        tick.pool.activeBinId,
+      )
+    ) {
+      // A resting bid above its band is never recentered onto spot.
+      return portfolioValueUsd;
+    }
     const flipped = maybeApplyBidaskFlip(tick, tickIndex, known24hChange, portfolioValueUsd);
     if (flipped !== null) return flipped;
     return applyRebalanceDriftOrReenter(tick, tickIndex, feesThisTick, portfolioValueUsd);
@@ -1520,6 +1582,7 @@ export async function runBacktestFromTicks(
       if (!inRange && outOfRangeSinceMs === null) outOfRangeSinceMs = tick.pool.timestamp;
       else if (inRange) outOfRangeSinceMs = null;
     }
+    updateNormalBidAskFill(inRange);
     // Live order (refreshPositionValue): ratchet the EQUITY peak on the
     // PRE-accrual equity first, THEN accrue this tick's paper fees. Ratcheting
     // post-accrual would record fee-driven peaks live never records and could
@@ -1554,7 +1617,9 @@ export async function runBacktestFromTicks(
     // economic gates).
     const launchLifecycleReason = await launchLifecycleExitReason(tick, metrics, replayPosition);
     const withLaunchExit = withLifecycleExit(kernelReplay, launchLifecycleReason);
-    const replay = withLifecycleExit(withLaunchExit, tpTargetExitReason(tick, replayPosition));
+    const normalBidAskReason = await normalBidAskLifecycleExitReason(tick);
+    const withBidAskExit = withLifecycleExit(withLaunchExit, normalBidAskReason);
+    const replay = withLifecycleExit(withBidAskExit, tpTargetExitReason(tick, replayPosition));
     trailingBreachCount = replay.trailingBreachCount;
     if (!replay.riskApproved) {
       recordRejection(replay.rejectTag ?? "[risk-gate]");
@@ -1597,6 +1662,13 @@ export async function runBacktestFromTicks(
         skipTick(tick);
         return portfolioValueUsd;
       }
+      if (replayNormalBidAskQuoteSkip(tick, cfg) !== null) {
+        // Live quote guard: a below-spot SOL bid never falls back to a
+        // centered Spot entry on a non-SOL quote.
+        recordRejection("[normal-bidask]");
+        skipTick(tick);
+        return portfolioValueUsd;
+      }
       return enterReplayPosition(replay, tick, portfolioValueUsd);
     }
     if (replay.decision.action === "EXIT") {
@@ -1613,15 +1685,21 @@ export async function runBacktestFromTicks(
     tick: HistoryTick,
     portfolioValueUsd: number,
   ): number {
+    // Below-spot one-sided BidAsk entry (opt-in): a resting SOL bid wholly
+    // below the active bin, stamped `normal-bidask` + `bidask` distribution.
+    // Null (lane off, major pair, non-SOL quote, unusable geometry) keeps the
+    // standard centered entry.
+    const belowSpot = replayNormalBidAskPlan(tick, cfg, effectiveHalfWidth);
     hasPosition = true;
-    positionMode = "normal";
+    positionMode = belowSpot !== null ? "normal-bidask" : "normal";
     // TP re-arm: inside the window after a winning `[tp-target]` close the
     // ENTER is a below-market single-sided Y bid ladder (live `planTpRearm`
     // dip offset + `[tp-rearm]` shape).
     const tpRearm = resolveTpRearmPlanForTick(tick);
-    positionSingleSidedY = tpRearm !== null;
+    positionSingleSidedY = belowSpot !== null || tpRearm !== null;
     positionSingleSidedX = false;
-    positionEntryDistribution = cfg.entryDistribution ?? "spot";
+    positionEntryDistribution = belowSpot !== null ? "bidask" : (cfg.entryDistribution ?? "spot");
+    normalBidaskEverInRange = false;
     lastRangeChangeAtMs = tick.pool.timestamp;
     outOfRangeSinceMs = null;
     launchPeakFees1hUsd = null;
@@ -1635,9 +1713,14 @@ export async function runBacktestFromTicks(
     // re-entry days later was marked/accrued against a stale range around
     // an old price — instant-OOR or wrong-shape IL arbitrarily far from live.
     const dipOffsetBins = tpRearm?.dipOffsetBins ?? 0;
-    currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth + dipOffsetBins;
-    currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth + dipOffsetBins;
-    const totalCashOutUsd = bookEntryAccounting(tick, positionSizeUsd, tpRearm !== null);
+    if (belowSpot !== null) {
+      currentLowerBinId = belowSpot.lowerBinId;
+      currentUpperBinId = belowSpot.upperBinId;
+    } else {
+      currentLowerBinId = tick.pool.activeBinId - effectiveHalfWidth + dipOffsetBins;
+      currentUpperBinId = tick.pool.activeBinId + effectiveHalfWidth + dipOffsetBins;
+    }
+    const totalCashOutUsd = bookEntryAccounting(tick, positionSizeUsd, positionSingleSidedY);
     positionTpTargetPrice = armedTpTargetPrice(tick);
     entryAprPct = captureEntryAprPct(tick);
     admitted++;

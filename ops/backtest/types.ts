@@ -262,6 +262,22 @@ export interface BacktestConfig {
   bidaskFlipMaxDrawdown24hPct?: number | undefined;
   bidaskFlipCooldownMs?: number | undefined;
   /**
+   * Normal-lane below-spot one-sided BidAsk entry
+   * (`NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED`): a non-major SOL-quoted pool's
+   * normal ENTER is a resting single-sided Y bid whose band sits wholly below
+   * the active bin (`resolveNormalBelowSpotBidAskPlanKernel` geometry), stamped
+   * `positionMode: "normal-bidask"` and `entryDistribution: "bidask"`. An
+   * unfilled resting bid stays above its band (no generic recenter/drift
+   * artifact) and exits only via the resting-bid lifecycle (runaway /
+   * timebox). Absent/false = the centered Spot entry, byte-identical to the
+   * pre-lane replay.
+   */
+  normalEntryBelowSpotBidaskEnabled?: boolean | undefined;
+  normalBidaskTopOffsetPct?: number | undefined;
+  normalBidaskMinBandBins?: number | undefined;
+  normalBidaskRunawayPct?: number | undefined;
+  normalBidaskMaxHoldHours?: number | undefined;
+  /**
    * Paper-only SOL deep-bid research lane (`SOL_BID_RESEARCH_ENABLED`): a
    * launch-lane single-sided SOL bid band below market
    * (`resolveSolBidBand`), a sticky fill marker (active bin at/below the
