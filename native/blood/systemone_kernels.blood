@@ -46,6 +46,248 @@ pub fn systemone_promotion_ready(values: PromotionValues, checks: PromotionCheck
         checks.single_provider
 }
 
+// ── System One pure advisory math (fixed-point; plugin wiring stays TS) ─────
+
+/// Observed-event label tri-state: 0 unknown, 1 false, 2 true.
+pub fn systemone_drain_label(
+    entry_tvl_micro: u64,
+    peak_tvl_micro: u64,
+    last_tvl_micro: u64,
+    sample_count: u64,
+) -> u64 {
+    if sample_count < 2 || entry_tvl_micro == 0 || peak_tvl_micro == 0 || last_tvl_micro == 0 {
+        return 0
+    }
+    if 2 * last_tvl_micro < peak_tvl_micro {
+        return 2
+    }
+    if 5 * last_tvl_micro >= 4 * entry_tvl_micro && 5 * last_tvl_micro >= 4 * peak_tvl_micro {
+        return 1
+    }
+    0
+}
+
+/// Wash label over ppm-quantized turnover (`volume/tvl`): peak >= 5x with
+/// last <= 25% of peak -> true; peak < 2x -> false; else unknown.
+pub fn systemone_wash_label(
+    peak_turnover_ppm: u64,
+    last_turnover_ppm: u64,
+    sample_count: u64,
+) -> u64 {
+    if sample_count < 2 {
+        return 0
+    }
+    if 5_000_000 <= peak_turnover_ppm && 4 * last_turnover_ppm <= peak_turnover_ppm {
+        return 2
+    }
+    if peak_turnover_ppm < 2_000_000 {
+        return 1
+    }
+    0
+}
+
+/// Spike label over bps-quantized annualized fee APR (`percent x 100`):
+/// peak >= 500% with last <= 25% of peak -> true; peak < 100% -> false.
+pub fn systemone_spike_label(peak_apr_bps: u64, last_apr_bps: u64, sample_count: u64) -> u64 {
+    if sample_count < 2 {
+        return 0
+    }
+    if 50_000 <= peak_apr_bps && 4 * last_apr_bps <= peak_apr_bps {
+        return 2
+    }
+    if peak_apr_bps < 10_000 {
+        return 1
+    }
+    0
+}
+
+@derive(Copy)
+pub struct CohortSummary {
+    pub count: u64,
+    pub wins: u64,
+    pub gross_wins: i64,
+    pub gross_losses: i64,
+    pub net: i64,
+}
+
+fn cohort_summary(pnls: [i64]) -> CohortSummary {
+    let count: u64 = 0
+    let wins: u64 = 0
+    let gross_wins: i64 = 0
+    let gross_losses: i64 = 0
+    let net: i64 = 0
+    for p in pnls {
+        count = count + 1
+        if p > 0 {
+            wins = wins + 1
+            gross_wins = gross_wins + p
+        } else {
+            gross_losses = gross_losses - p
+        }
+        net = net + p
+    }
+    CohortSummary {
+        count,
+        wins,
+        gross_wins,
+        gross_losses,
+        net,
+    }
+}
+
+fn cohort_pf_gt(h: CohortSummary, l: CohortSummary) -> bool {
+    let h_inf = h.gross_losses == 0 && h.gross_wins > 0
+    let l_inf = l.gross_losses == 0 && l.gross_wins > 0
+    if h_inf && l_inf {
+        false
+    } else if h_inf {
+        true
+    } else if l_inf {
+        false
+    } else if h.gross_losses == 0 {
+        false
+    } else if l.gross_losses == 0 {
+        h.gross_wins > 0
+    } else {
+        h.gross_wins * l.gross_losses > l.gross_wins * h.gross_losses
+    }
+}
+
+@derive(Copy)
+pub struct CohortFlags {
+    pub high_count: u64,
+    pub low_count: u64,
+    pub both_present: bool,
+    pub positive_high_net_pnl: bool,
+    pub positive_high_avg_pnl: bool,
+    pub avg_pnl_lift: bool,
+    pub win_rate_nonnegative: bool,
+    pub profit_factor_lift: bool,
+    pub expectancy_lift: bool,
+}
+
+/// Expectancy-lift flags over micro-USD PnL vectors (`computeCohort` +
+/// `pfComparable` + the `buildSystemOneReport` promotion checks), exact
+/// rational cross-multiplications.
+pub fn systemone_cohort_pair(high: [i64], low: [i64]) -> CohortFlags {
+    let h = cohort_summary(high)
+    let l = cohort_summary(low)
+    let both = 0 < h.count && 0 < l.count
+    let positive_net = 0 < h.count && 0 < h.net
+    let avg_lift = both && h.net * l.count.to_i64() > l.net * h.count.to_i64()
+    let win_rate_nonneg = both && h.wins * l.count >= l.wins * h.count
+    let pf_lift = both && cohort_pf_gt(h, l)
+    CohortFlags {
+        high_count: h.count,
+        low_count: l.count,
+        both_present: both,
+        positive_high_net_pnl: positive_net,
+        positive_high_avg_pnl: positive_net,
+        avg_pnl_lift: avg_lift,
+        win_rate_nonnegative: win_rate_nonneg,
+        profit_factor_lift: pf_lift,
+        expectancy_lift: both && avg_lift && win_rate_nonneg && pf_lift,
+    }
+}
+
+@derive(Copy)
+pub struct StressHalveResult {
+    pub halved: bool,
+    pub floored: bool,
+    pub size_micro: u64,
+}
+
+/// `resolveSystemOneStressHalve` over micro-USD sizing and micro-quantized
+/// stress/threshold: paper-only + enabled + ok stress at/over threshold halves
+/// the size, floored at `min(minSize, fullSize)` (never halving UP).
+pub fn systemone_stress_halve(
+    paper_trading: bool,
+    halve_enabled: bool,
+    judgements_ok: bool,
+    stress_micro: u64,
+    threshold_micro: u64,
+    full_size_micro: u64,
+    min_size_micro: u64,
+) -> StressHalveResult {
+    let halved =
+        paper_trading && halve_enabled && judgements_ok && threshold_micro <= stress_micro
+    if !halved {
+        return StressHalveResult {
+            halved: false,
+            floored: false,
+            size_micro: full_size_micro,
+        }
+    }
+    let floor = if min_size_micro < full_size_micro {
+        min_size_micro
+    } else {
+        full_size_micro
+    }
+    let floored = full_size_micro < 2 * floor
+    let half = (full_size_micro + 1) / 2
+    StressHalveResult {
+        halved: true,
+        floored,
+        size_micro: if floored { floor } else { half },
+    }
+}
+
+/// `withinDailyBudget`: a zero (off) budget always passes.
+pub fn systemone_within_daily_budget(budget_micro: u64, spend_micro: u64) -> bool {
+    budget_micro == 0 || spend_micro <= budget_micro
+}
+
+/// `chunkSystemOneQuestions` chunk count: ceil(count / max(1, limit)).
+pub fn systemone_chunk_count(count: u64, max_per_call: u64) -> u64 {
+    let limit = if 1 <= max_per_call { max_per_call } else { 1 }
+    if count == 0 {
+        0
+    } else {
+        (count + limit - 1) / limit
+    }
+}
+
+/// Coarse cache-key volatility bucket: 0 unknown, 1 v0 (<2), 2 v1 (<6),
+/// 3 v2 (<15), 4 v3 (>=15) over milli-quantized stddev.
+pub fn systemone_volatility_bucket(has_value: bool, volatility_milli: i64) -> u64 {
+    if !has_value {
+        return 0
+    }
+    let value = if volatility_milli < 0 { 0 } else { volatility_milli }
+    if value < 2000 {
+        1
+    } else if value < 6000 {
+        2
+    } else if value < 15_000 {
+        3
+    } else {
+        4
+    }
+}
+
+/// Coarse cache-key drift bucket: 0 cold, 1 d-3 (<=-20), 2 d-2 (<=-8),
+/// 3 d-1 (<-3), 4 d0 (<=3), 5 d+1 (<8), 6 d+2 (<=20), 7 d+3.
+pub fn systemone_drift_bucket(has_value: bool, net_drift_bins: i64) -> u64 {
+    if !has_value {
+        return 0
+    }
+    if net_drift_bins <= -20 {
+        1
+    } else if net_drift_bins <= -8 {
+        2
+    } else if net_drift_bins < -3 {
+        3
+    } else if net_drift_bins <= 3 {
+        4
+    } else if net_drift_bins < 8 {
+        5
+    } else if net_drift_bins <= 20 {
+        6
+    } else {
+        7
+    }
+}
+
 @derive(std.Json)
 pub struct FloorCase {
     pub name: str,
@@ -71,9 +313,109 @@ pub struct PromotionCase {
 }
 
 @derive(std.Json)
+pub struct DrainCase {
+    pub name: str,
+    pub entry_tvl_micro: u64,
+    pub peak_tvl_micro: u64,
+    pub last_tvl_micro: u64,
+    pub sample_count: u64,
+    pub expected_code: u64,
+}
+
+@derive(std.Json)
+pub struct WashCase {
+    pub name: str,
+    pub peak_turnover_ppm: u64,
+    pub last_turnover_ppm: u64,
+    pub sample_count: u64,
+    pub expected_code: u64,
+}
+
+@derive(std.Json)
+pub struct SpikeCase {
+    pub name: str,
+    pub peak_apr_bps: u64,
+    pub last_apr_bps: u64,
+    pub sample_count: u64,
+    pub expected_code: u64,
+}
+
+@derive(std.Json)
+pub struct CohortCase {
+    pub name: str,
+    pub high_pnls: Vec<i64>,
+    pub low_pnls: Vec<i64>,
+    pub expected_high_count: u64,
+    pub expected_low_count: u64,
+    pub expected_both_present: bool,
+    pub expected_positive_high_net_pnl: bool,
+    pub expected_positive_high_avg_pnl: bool,
+    pub expected_avg_pnl_lift: bool,
+    pub expected_win_rate_nonnegative: bool,
+    pub expected_profit_factor_lift: bool,
+    pub expected_expectancy_lift: bool,
+}
+
+@derive(std.Json)
+pub struct StressHalveCase {
+    pub name: str,
+    pub paper_trading: bool,
+    pub halve_enabled: bool,
+    pub judgements_ok: bool,
+    pub stress_micro: u64,
+    pub threshold_micro: u64,
+    pub full_size_micro: u64,
+    pub min_size_micro: u64,
+    pub expected_halved: bool,
+    pub expected_floored: bool,
+    pub expected_size_micro: u64,
+}
+
+@derive(std.Json)
+pub struct DailyBudgetCase {
+    pub name: str,
+    pub budget_micro: u64,
+    pub spend_micro: u64,
+    pub expected_ok: bool,
+}
+
+@derive(std.Json)
+pub struct ChunkCase {
+    pub name: str,
+    pub count: u64,
+    pub max_per_call: u64,
+    pub expected_chunks: u64,
+}
+
+@derive(std.Json)
+pub struct VolatilityBucketCase {
+    pub name: str,
+    pub has_value: bool,
+    pub volatility_milli: i64,
+    pub expected_bucket: u64,
+}
+
+@derive(std.Json)
+pub struct DriftBucketCase {
+    pub name: str,
+    pub has_value: bool,
+    pub net_drift_bins: i64,
+    pub expected_bucket: u64,
+}
+
+@derive(std.Json)
 pub struct SystemOneFile {
     pub floor: Vec<FloorCase>,
     pub promotion: Vec<PromotionCase>,
+    pub drain: Option<Vec<DrainCase>>,
+    pub wash: Option<Vec<WashCase>>,
+    pub spike: Option<Vec<SpikeCase>>,
+    pub cohort: Option<Vec<CohortCase>>,
+    pub stress_halve: Option<Vec<StressHalveCase>>,
+    pub daily_budget: Option<Vec<DailyBudgetCase>>,
+    pub chunk: Option<Vec<ChunkCase>>,
+    pub volatility_bucket: Option<Vec<VolatilityBucketCase>>,
+    pub drift_bucket: Option<Vec<DriftBucketCase>>,
 }
 
 priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
@@ -108,6 +450,68 @@ priv fn emit_number(family: str, name: str, verdict: u64, first: bool, mut out: 
     out.push_str(",\"verdict\":")
     out.push_u64(verdict)
     out.push_str("}")
+}
+
+priv fn begin_struct_row(
+    mut out: std.bytes.Bytes,
+    first: bool,
+    family: str,
+    name: str,
+) -> bool {
+    if !first {
+        out.push_str(",")
+    }
+    out.push_str("{\"family\":\"")
+    out.push_str(family)
+    out.push_str("\",\"name\":")
+    out.push_str(std.json.encode(name))
+    false
+}
+
+priv fn emit_cohort_row(c: CohortCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_struct_row(mut out, first, "systemone_cohort", c.name)
+    let flags = systemone_cohort_pair(c.high_pnls, c.low_pnls)
+    out.push_str(",\"high_count\":")
+    out.push_u64(flags.high_count)
+    out.push_str(",\"low_count\":")
+    out.push_u64(flags.low_count)
+    out.push_str(",\"both_present\":")
+    push_bool(mut out, flags.both_present)
+    out.push_str(",\"positive_high_net_pnl\":")
+    push_bool(mut out, flags.positive_high_net_pnl)
+    out.push_str(",\"positive_high_avg_pnl\":")
+    push_bool(mut out, flags.positive_high_avg_pnl)
+    out.push_str(",\"avg_pnl_lift\":")
+    push_bool(mut out, flags.avg_pnl_lift)
+    out.push_str(",\"win_rate_nonnegative\":")
+    push_bool(mut out, flags.win_rate_nonnegative)
+    out.push_str(",\"profit_factor_lift\":")
+    push_bool(mut out, flags.profit_factor_lift)
+    out.push_str(",\"expectancy_lift\":")
+    push_bool(mut out, flags.expectancy_lift)
+    out.push_str("}")
+    next
+}
+
+priv fn emit_stress_halve_row(c: StressHalveCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_struct_row(mut out, first, "systemone_stress_halve", c.name)
+    let result = systemone_stress_halve(
+        c.paper_trading,
+        c.halve_enabled,
+        c.judgements_ok,
+        c.stress_micro,
+        c.threshold_micro,
+        c.full_size_micro,
+        c.min_size_micro,
+    )
+    out.push_str(",\"halved\":")
+    push_bool(mut out, result.halved)
+    out.push_str(",\"floored\":")
+    push_bool(mut out, result.floored)
+    out.push_str(",\"size_micro\":")
+    out.push_u64(result.size_micro)
+    out.push_str("}")
+    next
 }
 
 pub fn run(text: str) -> Option<str> {
@@ -148,6 +552,125 @@ pub fn run(text: str) -> Option<str> {
             },
         )
         emit_bool("systemone_promotion", c.name, ready, first, mut out)
+        first = false
+    }
+    let drain_cases = match file.drain {
+        .Some(v) => v,
+        .None => Vec.new<DrainCase>(),
+    }
+    for i in 0..drain_cases.len() {
+        let c = drain_cases[i]
+        emit_number(
+            "systemone_drain",
+            c.name,
+            systemone_drain_label(c.entry_tvl_micro, c.peak_tvl_micro, c.last_tvl_micro, c.sample_count),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    let wash_cases = match file.wash {
+        .Some(v) => v,
+        .None => Vec.new<WashCase>(),
+    }
+    for i in 0..wash_cases.len() {
+        let c = wash_cases[i]
+        emit_number(
+            "systemone_wash",
+            c.name,
+            systemone_wash_label(c.peak_turnover_ppm, c.last_turnover_ppm, c.sample_count),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    let spike_cases = match file.spike {
+        .Some(v) => v,
+        .None => Vec.new<SpikeCase>(),
+    }
+    for i in 0..spike_cases.len() {
+        let c = spike_cases[i]
+        emit_number(
+            "systemone_spike",
+            c.name,
+            systemone_spike_label(c.peak_apr_bps, c.last_apr_bps, c.sample_count),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    let cohort_cases = match file.cohort {
+        .Some(v) => v,
+        .None => Vec.new<CohortCase>(),
+    }
+    for i in 0..cohort_cases.len() {
+        first = emit_cohort_row(cohort_cases[i], mut out, first)
+    }
+    let stress_cases = match file.stress_halve {
+        .Some(v) => v,
+        .None => Vec.new<StressHalveCase>(),
+    }
+    for i in 0..stress_cases.len() {
+        first = emit_stress_halve_row(stress_cases[i], mut out, first)
+    }
+    let budget_cases = match file.daily_budget {
+        .Some(v) => v,
+        .None => Vec.new<DailyBudgetCase>(),
+    }
+    for i in 0..budget_cases.len() {
+        let c = budget_cases[i]
+        emit_bool(
+            "systemone_daily_budget",
+            c.name,
+            systemone_within_daily_budget(c.budget_micro, c.spend_micro),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    let chunk_cases = match file.chunk {
+        .Some(v) => v,
+        .None => Vec.new<ChunkCase>(),
+    }
+    for i in 0..chunk_cases.len() {
+        let c = chunk_cases[i]
+        emit_number(
+            "systemone_chunk",
+            c.name,
+            systemone_chunk_count(c.count, c.max_per_call),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    let vol_cases = match file.volatility_bucket {
+        .Some(v) => v,
+        .None => Vec.new<VolatilityBucketCase>(),
+    }
+    for i in 0..vol_cases.len() {
+        let c = vol_cases[i]
+        emit_number(
+            "systemone_volatility_bucket",
+            c.name,
+            systemone_volatility_bucket(c.has_value, c.volatility_milli),
+            first,
+            mut out,
+        )
+        first = false
+    }
+    let drift_cases = match file.drift_bucket {
+        .Some(v) => v,
+        .None => Vec.new<DriftBucketCase>(),
+    }
+    for i in 0..drift_cases.len() {
+        let c = drift_cases[i]
+        emit_number(
+            "systemone_drift_bucket",
+            c.name,
+            systemone_drift_bucket(c.has_value, c.net_drift_bins),
+            first,
+            mut out,
+        )
         first = false
     }
     out.push_str("]")

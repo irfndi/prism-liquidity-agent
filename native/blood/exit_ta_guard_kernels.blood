@@ -322,6 +322,184 @@ pub fn ta_pnl_gate_min(flags: TaPnlGateMinFlags, net_mag: u64, min_buffer_c: u64
     flags.known && signed_loss == 0 && min_buffer_c <= net_mag
 }
 
+// ── TA indicator decisions (fixed-point, TA slice) ───────────────────────────
+
+const TA_BPS_SCALE: u64 = 10_000
+const TA_FIB_LEVELS: [u64; 4] = [3820, 5000, 6180, 7860]
+
+@derive(Copy)
+pub struct TaSupportState {
+    pub support_r_bps: u64,
+    pub broken: bool,
+    pub at_fib: bool,
+    pub at_support: bool,
+}
+
+/// Fixed-point Fibonacci support state over micro-USD swing extremes:
+/// mirrors `fibonacciSupportPrice` + `isAtFibSupport` + `assessTaSignal`'s
+/// brokenSupport/atSupport. Level for ratio `r` is
+/// `(10000*high - r*(high-low))/10000`; `level <= current` and the 2% support
+/// tolerance (`current/support - 1 <= 0.02` => `50*current <= 51*support`) are
+/// exact cross-multiplied integer compares.
+pub fn ta_fib_support_state(
+    swing_high_micro: u64,
+    swing_low_micro: u64,
+    current_micro: u64,
+    percent_b_nonpositive: bool,
+) -> TaSupportState {
+    if swing_high_micro <= swing_low_micro || swing_low_micro == 0 {
+        return TaSupportState {
+            support_r_bps: 0,
+            broken: false,
+            at_fib: false,
+            at_support: false,
+        }
+    }
+    let range = swing_high_micro - swing_low_micro
+    let high_scaled = swing_high_micro * TA_BPS_SCALE
+    let current_scaled = current_micro * TA_BPS_SCALE
+    let deepest = high_scaled - 7860 * range
+    let broken = current_scaled < deepest
+    let support_r: u64 = 0
+    let support_num: u64 = 0
+    for i in 0..4 {
+        let r = TA_FIB_LEVELS[i]
+        let num = high_scaled - r * range
+        if support_r == 0 && num <= current_scaled {
+            support_r = r
+            support_num = num
+        }
+    }
+    let at_fib = support_r != 0 && 500_000 * current_micro <= 51 * support_num
+    TaSupportState {
+        support_r_bps: support_r,
+        broken,
+        at_fib,
+        at_support: !broken && (at_fib || percent_b_nonpositive),
+    }
+}
+
+/// `athProximity >= TA_ATH_BIDASK_PROXIMITY` (0.95): `current/ath >= 19/20`.
+pub fn ta_ath_bidask_proximity(current_micro: u64, ath_micro: u64, ath_known: bool) -> bool {
+    ath_known && 0 < ath_micro && 19 * ath_micro <= 20 * current_micro
+}
+
+@derive(Copy)
+pub struct TaExhaustionPolicyResult {
+    pub enabled: bool,
+    pub rsi_threshold: i64,
+    pub min_hold_ms: u64,
+    pub min_net_cents: u64,
+    pub min_net_bps: u64,
+}
+
+/// `resolveTaExhaustionPolicy` over presence-flagged integer overrides
+/// (rsi threshold in whole points, holds in ms, net buffers in cents, the
+/// relative floor in bps). Absent overrides take the documented defaults
+/// (enabled, RSI 90, 0 ms, 0 cents, 1% = 100 bps); negatives clamp to 0 and
+/// the bps floor clamps to [0, 5000].
+pub fn ta_exhaustion_policy(
+    has_enabled: bool,
+    enabled: bool,
+    has_rsi_threshold: bool,
+    rsi_threshold: i64,
+    has_min_hold_ms: bool,
+    min_hold_ms: i64,
+    has_min_net_cents: bool,
+    min_net_cents: i64,
+    has_min_net_bps: bool,
+    min_net_bps: i64,
+) -> TaExhaustionPolicyResult {
+    let enabled_out = if has_enabled { enabled } else { true }
+    let rsi_out = if has_rsi_threshold { rsi_threshold } else { 90 }
+    let hold_raw = if has_min_hold_ms { min_hold_ms } else { 0 }
+    let hold = if hold_raw > 0 { hold_raw } else { 0 }
+    let net_raw = if has_min_net_cents { min_net_cents } else { 0 }
+    let net = if net_raw > 0 { net_raw } else { 0 }
+    let bps_raw = if has_min_net_bps { min_net_bps } else { 100 }
+    let bps_floor = if bps_raw > 0 { bps_raw } else { 0 }
+    let bps_cap = if bps_floor < 5000 { bps_floor } else { 5000 }
+    TaExhaustionPolicyResult {
+        enabled: enabled_out,
+        rsi_threshold: rsi_out,
+        min_hold_ms: hold.to_u64(),
+        min_net_cents: net.to_u64(),
+        min_net_bps: bps_cap.to_u64(),
+    }
+}
+
+@derive(Copy)
+pub struct TaEntryDipResult {
+    pub kind_code: u64,
+    pub dip_offset_bins: i64,
+    pub single_sided_y: bool,
+}
+
+/// `resolveTaEntryDip` / `limitProxyDip` / `supportSpotDip` integer decision:
+/// validates the entry-dip preconditions, picks the below-market limit proxy
+/// when enabled and turnover is below the cap, else the two-sided support
+/// spot shift. The float log/round `binsForPriceDrop` stays a host projection
+/// (`limit_bins_projected`, `support_half_bins_abs`).
+pub fn ta_entry_dip_plan(
+    at_support: bool,
+    has_support_price: bool,
+    current_positive: bool,
+    bin_step_positive: bool,
+    half_width_valid: bool,
+    half_width_bins: u64,
+    limit_enabled: bool,
+    turnover_known: bool,
+    turnover_ppm: u64,
+    max_turnover_ppm: u64,
+    limit_dip_valid: bool,
+    limit_bins_projected: i64,
+    support_drop_valid: bool,
+    support_half_bins_abs: u64,
+) -> TaEntryDipResult {
+    if !(at_support && has_support_price && current_positive && bin_step_positive && half_width_valid) {
+        return TaEntryDipResult {
+            kind_code: 0,
+            dip_offset_bins: 0,
+            single_sided_y: false,
+        }
+    }
+    if limit_enabled && turnover_known && turnover_ppm < max_turnover_ppm && limit_dip_valid {
+        let min_dip = (0 - half_width_bins.to_i64()) - 2
+        let dip = if limit_bins_projected < min_dip { limit_bins_projected } else { min_dip }
+        return TaEntryDipResult {
+            kind_code: 1,
+            dip_offset_bins: dip,
+            single_sided_y: true,
+        }
+    }
+    if support_drop_valid {
+        let bound = if half_width_bins > 2 { half_width_bins - 2 } else { 0 }
+        let mag = if support_half_bins_abs < bound { support_half_bins_abs } else { bound }
+        if mag > 0 {
+            return TaEntryDipResult {
+                kind_code: 2,
+                dip_offset_bins: 0 - mag.to_i64(),
+                single_sided_y: false,
+            }
+        }
+    }
+    TaEntryDipResult {
+        kind_code: 0,
+        dip_offset_bins: 0,
+        single_sided_y: false,
+    }
+}
+
+/// `isTaProfitLock`: an extended top only locks a known profitable position.
+pub fn ta_profit_lock(
+    signal_present: bool,
+    extended_top: bool,
+    net_pnl_known: bool,
+    net_pnl_positive: bool,
+) -> bool {
+    signal_present && extended_top && net_pnl_known && net_pnl_positive
+}
+
 @derive(std.Json)
 pub struct ExitOrderCase {
     pub name: str,
@@ -523,6 +701,80 @@ pub struct TaPnlGateMinCase {
 }
 
 @derive(std.Json)
+pub struct TaFibSupportCase {
+    pub name: str,
+    pub swing_high_micro: u64,
+    pub swing_low_micro: u64,
+    pub current_micro: u64,
+    pub percent_b_nonpositive: bool,
+    pub expected_support_r_bps: u64,
+    pub expected_broken: bool,
+    pub expected_at_fib: bool,
+    pub expected_at_support: bool,
+}
+
+@derive(std.Json)
+pub struct TaAthBidaskCase {
+    pub name: str,
+    pub current_micro: u64,
+    pub ath_micro: u64,
+    pub ath_known: bool,
+    pub expected_proximity: bool,
+}
+
+@derive(std.Json)
+pub struct TaExhaustionPolicyCase {
+    pub name: str,
+    pub has_enabled: bool,
+    pub enabled: bool,
+    pub has_rsi_threshold: bool,
+    pub rsi_threshold: i64,
+    pub has_min_hold_ms: bool,
+    pub min_hold_ms: i64,
+    pub has_min_net_cents: bool,
+    pub min_net_cents: i64,
+    pub has_min_net_bps: bool,
+    pub min_net_bps: i64,
+    pub expected_enabled: bool,
+    pub expected_rsi_threshold: i64,
+    pub expected_min_hold_ms: u64,
+    pub expected_min_net_cents: u64,
+    pub expected_min_net_bps: u64,
+}
+
+@derive(std.Json)
+pub struct TaEntryDipCase {
+    pub name: str,
+    pub at_support: bool,
+    pub has_support_price: bool,
+    pub current_positive: bool,
+    pub bin_step_positive: bool,
+    pub half_width_valid: bool,
+    pub half_width_bins: u64,
+    pub limit_enabled: bool,
+    pub turnover_known: bool,
+    pub turnover_ppm: u64,
+    pub max_turnover_ppm: u64,
+    pub limit_dip_valid: bool,
+    pub limit_bins_projected: i64,
+    pub support_drop_valid: bool,
+    pub support_half_bins_abs: u64,
+    pub expected_kind_code: u64,
+    pub expected_dip_offset_bins: i64,
+    pub expected_single_sided_y: bool,
+}
+
+@derive(std.Json)
+pub struct TaProfitLockCase {
+    pub name: str,
+    pub signal_present: bool,
+    pub extended_top: bool,
+    pub net_pnl_known: bool,
+    pub net_pnl_positive: bool,
+    pub expected_lock: bool,
+}
+
+@derive(std.Json)
 pub struct ExitTaGuardFile {
     pub exit_order: Vec<ExitOrderCase>,
     pub capital_exit: Vec<CapitalExitCase>,
@@ -546,6 +798,11 @@ pub struct ExitTaGuardFile {
     pub ta_maturity_h: Vec<TaMaturityHCase>,
     pub ta_signed_loss: Vec<TaSignedLossCase>,
     pub ta_pnl_gate_min: Vec<TaPnlGateMinCase>,
+    pub ta_fib_support: Option<Vec<TaFibSupportCase>>,
+    pub ta_ath_bidask: Option<Vec<TaAthBidaskCase>>,
+    pub ta_exhaustion_policy: Option<Vec<TaExhaustionPolicyCase>>,
+    pub ta_entry_dip: Option<Vec<TaEntryDipCase>>,
+    pub ta_profit_lock: Option<Vec<TaProfitLockCase>>,
 }
 
 priv fn push_bool(mut out: std.bytes.Bytes, value: bool) {
@@ -812,6 +1069,107 @@ priv fn emit_ta_pnl_gate_min_row(c: TaPnlGateMinCase, mut out: std.bytes.Bytes, 
     next
 }
 
+priv fn emit_ta_fib_support_row(c: TaFibSupportCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_fib_support", c.name)
+    let state = ta_fib_support_state(
+        c.swing_high_micro,
+        c.swing_low_micro,
+        c.current_micro,
+        c.percent_b_nonpositive,
+    )
+    out.push_str(",\"support_r_bps\":")
+    out.push_u64(state.support_r_bps)
+    out.push_str(",\"broken\":")
+    push_bool(mut out, state.broken)
+    out.push_str(",\"at_fib\":")
+    push_bool(mut out, state.at_fib)
+    out.push_str(",\"at_support\":")
+    push_bool(mut out, state.at_support)
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_ath_bidask_row(c: TaAthBidaskCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_ath_bidask", c.name)
+    out.push_str(",\"proximity\":")
+    push_bool(mut out, ta_ath_bidask_proximity(c.current_micro, c.ath_micro, c.ath_known))
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_exhaustion_policy_row(
+    c: TaExhaustionPolicyCase,
+    mut out: std.bytes.Bytes,
+    first: bool,
+) -> bool {
+    let next = begin_row(mut out, first, "ta_exhaustion_policy", c.name)
+    let policy = ta_exhaustion_policy(
+        c.has_enabled,
+        c.enabled,
+        c.has_rsi_threshold,
+        c.rsi_threshold,
+        c.has_min_hold_ms,
+        c.min_hold_ms,
+        c.has_min_net_cents,
+        c.min_net_cents,
+        c.has_min_net_bps,
+        c.min_net_bps,
+    )
+    out.push_str(",\"enabled\":")
+    push_bool(mut out, policy.enabled)
+    out.push_str(",\"rsi_threshold\":")
+    out.push_i64(policy.rsi_threshold)
+    out.push_str(",\"min_hold_ms\":")
+    out.push_u64(policy.min_hold_ms)
+    out.push_str(",\"min_net_cents\":")
+    out.push_u64(policy.min_net_cents)
+    out.push_str(",\"min_net_bps\":")
+    out.push_u64(policy.min_net_bps)
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_entry_dip_row(c: TaEntryDipCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_entry_dip", c.name)
+    let plan = ta_entry_dip_plan(
+        c.at_support,
+        c.has_support_price,
+        c.current_positive,
+        c.bin_step_positive,
+        c.half_width_valid,
+        c.half_width_bins,
+        c.limit_enabled,
+        c.turnover_known,
+        c.turnover_ppm,
+        c.max_turnover_ppm,
+        c.limit_dip_valid,
+        c.limit_bins_projected,
+        c.support_drop_valid,
+        c.support_half_bins_abs,
+    )
+    out.push_str(",\"kind_code\":")
+    out.push_u64(plan.kind_code)
+    out.push_str(",\"dip_offset_bins\":")
+    out.push_i64(plan.dip_offset_bins)
+    out.push_str(",\"single_sided_y\":")
+    push_bool(mut out, plan.single_sided_y)
+    out.push_str("}")
+    next
+}
+
+priv fn emit_ta_profit_lock_row(c: TaProfitLockCase, mut out: std.bytes.Bytes, first: bool) -> bool {
+    let next = begin_row(mut out, first, "ta_profit_lock", c.name)
+    out.push_str(",\"lock\":")
+    push_bool(mut out, ta_profit_lock(
+        c.signal_present,
+        c.extended_top,
+        c.net_pnl_known,
+        c.net_pnl_positive,
+    ))
+    out.push_str("}")
+    next
+}
+
 pub fn run(text: str) -> Option<str> {
     let file = try {
         std.json.decode<ExitTaGuardFile>(text)?
@@ -884,6 +1242,41 @@ pub fn run(text: str) -> Option<str> {
     }
     for i in 0..file.ta_pnl_gate_min.len() {
         first = emit_ta_pnl_gate_min_row(file.ta_pnl_gate_min[i], mut out, first)
+    }
+    let fib_cases = match file.ta_fib_support {
+        .Some(v) => v,
+        .None => Vec.new<TaFibSupportCase>(),
+    }
+    for i in 0..fib_cases.len() {
+        first = emit_ta_fib_support_row(fib_cases[i], mut out, first)
+    }
+    let ath_cases = match file.ta_ath_bidask {
+        .Some(v) => v,
+        .None => Vec.new<TaAthBidaskCase>(),
+    }
+    for i in 0..ath_cases.len() {
+        first = emit_ta_ath_bidask_row(ath_cases[i], mut out, first)
+    }
+    let policy_cases = match file.ta_exhaustion_policy {
+        .Some(v) => v,
+        .None => Vec.new<TaExhaustionPolicyCase>(),
+    }
+    for i in 0..policy_cases.len() {
+        first = emit_ta_exhaustion_policy_row(policy_cases[i], mut out, first)
+    }
+    let dip_cases = match file.ta_entry_dip {
+        .Some(v) => v,
+        .None => Vec.new<TaEntryDipCase>(),
+    }
+    for i in 0..dip_cases.len() {
+        first = emit_ta_entry_dip_row(dip_cases[i], mut out, first)
+    }
+    let lock_cases = match file.ta_profit_lock {
+        .Some(v) => v,
+        .None => Vec.new<TaProfitLockCase>(),
+    }
+    for i in 0..lock_cases.len() {
+        first = emit_ta_profit_lock_row(lock_cases[i], mut out, first)
     }
     out.push_str("]")
     let bytes = std.bytes.Bytes.into_vec(move out)

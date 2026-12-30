@@ -896,26 +896,41 @@ export interface SystemOneCacheKeyInput extends SystemOneCacheState {
   readonly poolAddress: string;
 }
 
-function driftBucket(netDriftBins: number | null | undefined): string {
+const DRIFT_BUCKET_LABELS = ["cold", "d-3", "d-2", "d-1", "d0", "d+1", "d+2", "d+3"] as const;
+const VOLATILITY_BUCKET_LABELS = ["v?", "v0", "v1", "v2", "v3"] as const;
+
+/** Integer drift-bucket code: 0 cold, 1..7 d-3..d+3 (Blood
+ *  `systemone_drift_bucket` parity surface). */
+export function systemOneDriftBucketCode(netDriftBins: number | null | undefined): number {
   if (netDriftBins === undefined || netDriftBins === null || !Number.isFinite(netDriftBins)) {
-    return "cold";
+    return 0;
   }
-  if (netDriftBins <= -20) return "d-3";
-  if (netDriftBins <= -8) return "d-2";
-  if (netDriftBins < -3) return "d-1";
-  if (netDriftBins <= 3) return "d0";
-  if (netDriftBins < 8) return "d+1";
-  if (netDriftBins <= 20) return "d+2";
-  return "d+3";
+  if (netDriftBins <= -20) return 1;
+  if (netDriftBins <= -8) return 2;
+  if (netDriftBins < -3) return 3;
+  if (netDriftBins <= 3) return 4;
+  if (netDriftBins < 8) return 5;
+  if (netDriftBins <= 20) return 6;
+  return 7;
+}
+
+/** Integer volatility-bucket code: 0 unknown, 1..4 v0..v3 (Blood
+ *  `systemone_volatility_bucket` parity surface). */
+export function systemOneVolatilityBucketCode(volatilityStddev: number | undefined): number {
+  if (volatilityStddev === undefined || !Number.isFinite(volatilityStddev)) return 0;
+  const value = Math.max(0, volatilityStddev);
+  if (value < 2) return 1;
+  if (value < 6) return 2;
+  if (value < 15) return 3;
+  return 4;
+}
+
+function driftBucket(netDriftBins: number | null | undefined): string {
+  return DRIFT_BUCKET_LABELS[systemOneDriftBucketCode(netDriftBins)] ?? "cold";
 }
 
 function volatilityBucket(volatilityStddev: number | undefined): string {
-  if (volatilityStddev === undefined || !Number.isFinite(volatilityStddev)) return "v?";
-  const value = Math.max(0, volatilityStddev);
-  if (value < 2) return "v0";
-  if (value < 6) return "v1";
-  if (value < 15) return "v2";
-  return "v3";
+  return VOLATILITY_BUCKET_LABELS[systemOneVolatilityBucketCode(volatilityStddev)] ?? "v?";
 }
 
 /** Coarse state fingerprint: regime-scale buckets only, no exact bin/price. */

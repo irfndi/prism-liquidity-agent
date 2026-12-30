@@ -83,6 +83,7 @@ import { clmmPaper } from "./parity-clmm-paper.js";
 import { solBid } from "./parity-sol-bid.js";
 import { strategyGuard } from "./parity-strategy-guard.js";
 import { systemOne } from "./parity-systemone.js";
+import { rangeStats } from "./parity-range-stats.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1764,6 +1765,7 @@ const FAMILIES = [
   smallPredicates,
   decideGuards,
   scoring,
+  rangeStats,
 ];
 
 function hasBlood(): boolean {

@@ -7371,3 +7371,63 @@ theorem systemone_spike_thresholds :
       spike_collapsed (251) (73) (1000) (73) = false ∧
       spike_peak_below_100 (100) (36500) = false ∧
       spike_peak_below_100 (99) (36500) = true) := by decide
+/-! ## TA indicator fixed-point decisions (TA slice) -/
+
+theorem ta_indicator_fixed_point_pins :
+    ta_fib_support_bps 30000000 10000000 20000000 = 5000 ∧
+    ta_fib_at_fib 30000000 10000000 20000000 = true ∧
+    ta_fib_at_support 30000000 10000000 20000000 false = true ∧
+    ta_fib_broken 30000000 10000000 13000000 = true ∧
+    ta_fib_at_support 30000000 10000000 13000000 true = false ∧
+    ta_fib_support_bps 10000000 10000000 10000000 = 0 ∧
+    ta_ath_bidask_proximity 95000000 100000000 true = true ∧
+    ta_ath_bidask_proximity 94999999 100000000 true = false ∧
+    ta_ath_bidask_proximity 100000000 100000000 false = false := by decide
+
+/-! ## Range-stats integer counters (range-stats family) -/
+
+theorem range_stats_advance_pins :
+    (range_stats_advance true 1000 2000 10000 15000 true).in_range_ms = 6000 ∧
+    (range_stats_advance true 1000 2000 10000 15000 true).tracked_ms = 7000 ∧
+    (range_stats_advance true 1000 2000 10000 5000 true).in_range_ms = 1000 ∧
+    (range_stats_advance true 1000 2000 10000 5000 true).last_observed_at_ms = 10000 ∧
+    (range_stats_advance false 50 50 50 500 true).last_observed_at_ms = 500 := by decide
+
+theorem range_stats_advance_first_observation_seeds_zero (now : Nat) (inRange : Bool) :
+    (range_stats_advance false 999 999 999 now inRange).tracked_ms = 0 ∧
+      (range_stats_advance false 999 999 999 now inRange).in_range_ms = 0 := by
+  simp [range_stats_advance]
+
+theorem range_stats_trusted_requires_positive_tracked
+    (minTracked : Nat) (valid has : Bool) :
+    range_stats_trusted has 0 valid minTracked = false := by
+  simp [range_stats_trusted]
+
+/-! ## System One pure advisory math (fixed-point) -/
+
+theorem systemone_advisory_math_pins :
+    systemone_drain_label 10000000 20000000 9999999 3 = 2 ∧
+    systemone_drain_label 10000000 20000000 10000000 3 = 0 ∧
+    systemone_drain_label 800000 1000000 800000 3 = 1 ∧
+    systemone_wash_label 5000000 1250000 2 = 2 ∧
+    systemone_wash_label 5000000 1250001 2 = 0 ∧
+    systemone_wash_label 1999999 1999999 2 = 1 ∧
+    systemone_spike_label 50000 12500 2 = 2 ∧
+    systemone_spike_label 9999 9999 2 = 1 ∧
+    (systemone_stress_halve true true true 500000 350000 100000000 10000000).halved = true ∧
+    (systemone_stress_halve true true true 500000 350000 100000000 10000000).size_micro = 50000000 ∧
+    (systemone_stress_halve true true true 900000 350000 15000000 10000000).floored = true ∧
+    (systemone_stress_halve true true true 900000 350000 15000000 10000000).size_micro = 10000000 ∧
+    systemone_within_daily_budget 5000000 5000000 = true ∧
+    systemone_within_daily_budget 5000000 5000001 = false ∧
+    systemone_chunk_count 4 3 = 2 ∧
+    systemone_chunk_count 10 0 = 10 ∧
+    systemone_volatility_bucket true 2000 = 2 ∧
+    systemone_drift_bucket true 3 = 4 := by decide
+
+/-- The stress-halve floor never exceeds the full size (never halving UP): a
+full size below the min-size floor still yields `full`, not the floor. -/
+theorem systemone_stress_halve_floor_never_exceeds_full_pin :
+    (systemone_stress_halve true true true 900000 350000 8000000 10000000).size_micro = 8000000 ∧
+      (systemone_stress_halve true true true 900000 350000 8000000 10000000).floored = true := by
+  decide

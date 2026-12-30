@@ -64,6 +64,7 @@
 //   prism-blood-kernels small-predicates CASES.json OUT.json
 //   prism-blood-kernels decide-guards CASES.json OUT.json
 //   prism-blood-kernels scoring CASES.json OUT.json
+//   prism-blood-kernels range-stats CASES.json OUT.json
 //   prism-blood-kernels serve
 //
 // Each family is a pure `str -> str` transform in its own file; this file only reads the
@@ -77,7 +78,7 @@
 // unchanged — no math here.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 62] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring"]
+pub const FAMILIES: [str; 63] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats"]
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
         pool_score_kernels.run(text)
@@ -203,6 +204,8 @@ fn run_family(family: str, text: str) -> Option<str> {
         decide_guard_kernels.run(text)
     } else if family == "scoring" {
         scoring_kernels.run(text)
+    } else if family == "range-stats" {
+        range_stats_kernels.run(text)
     } else {
         .None
     }
@@ -255,7 +258,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 
 fn family_known(family: str) -> bool {
-    0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11] || family == FAMILIES[12] || family == FAMILIES[13] || family == FAMILIES[14] || family == FAMILIES[15] || family == FAMILIES[16] || family == FAMILIES[17] || family == FAMILIES[18] || family == FAMILIES[19] || family == FAMILIES[20] || family == FAMILIES[21] || family == FAMILIES[22] || family == FAMILIES[23] || family == FAMILIES[24] || family == FAMILIES[25] || family == FAMILIES[26] || family == FAMILIES[27] || family == FAMILIES[28] || family == FAMILIES[29] || family == FAMILIES[30] || family == FAMILIES[31] || family == FAMILIES[32] || family == FAMILIES[33] || family == FAMILIES[34] || family == FAMILIES[35] || family == FAMILIES[36] || family == FAMILIES[37] || family == FAMILIES[38] || family == FAMILIES[39] || family == FAMILIES[40] || family == FAMILIES[41] || family == FAMILIES[42] || family == FAMILIES[43] || family == FAMILIES[44] || family == FAMILIES[45] || family == FAMILIES[46] || family == FAMILIES[47] || family == FAMILIES[48] || family == FAMILIES[49] || family == FAMILIES[50] || family == FAMILIES[51] || family == FAMILIES[52] || family == FAMILIES[53] || family == FAMILIES[54] || family == FAMILIES[55] || family == FAMILIES[56] || family == FAMILIES[57] || family == FAMILIES[58] || family == FAMILIES[59] || family == FAMILIES[60] || family == FAMILIES[61])
+    0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11] || family == FAMILIES[12] || family == FAMILIES[13] || family == FAMILIES[14] || family == FAMILIES[15] || family == FAMILIES[16] || family == FAMILIES[17] || family == FAMILIES[18] || family == FAMILIES[19] || family == FAMILIES[20] || family == FAMILIES[21] || family == FAMILIES[22] || family == FAMILIES[23] || family == FAMILIES[24] || family == FAMILIES[25] || family == FAMILIES[26] || family == FAMILIES[27] || family == FAMILIES[28] || family == FAMILIES[29] || family == FAMILIES[30] || family == FAMILIES[31] || family == FAMILIES[32] || family == FAMILIES[33] || family == FAMILIES[34] || family == FAMILIES[35] || family == FAMILIES[36] || family == FAMILIES[37] || family == FAMILIES[38] || family == FAMILIES[39] || family == FAMILIES[40] || family == FAMILIES[41] || family == FAMILIES[42] || family == FAMILIES[43] || family == FAMILIES[44] || family == FAMILIES[45] || family == FAMILIES[46] || family == FAMILIES[47] || family == FAMILIES[48] || family == FAMILIES[49] || family == FAMILIES[50] || family == FAMILIES[51] || family == FAMILIES[52] || family == FAMILIES[53] || family == FAMILIES[54] || family == FAMILIES[55] || family == FAMILIES[56] || family == FAMILIES[57] || family == FAMILIES[58] || family == FAMILIES[59] || family == FAMILIES[60] || family == FAMILIES[61] || family == FAMILIES[62])
 }
 
 @derive(std.Json)

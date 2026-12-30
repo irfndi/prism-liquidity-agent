@@ -6557,4 +6557,134 @@ test "scoring System One observed label threshold pins" {
         fees_known: true, fees_nano: 250_000_000,
     })
     assert scoring_kernels.spike_label(spike_true) == 1
+test "TA fixed-point support, ATH proximity, policy, dip and profit-lock pins" {
+    let state = exit_ta_guard_kernels.ta_fib_support_state(
+        30_000_000, 10_000_000, 20_000_000, false,
+    )
+    assert state.support_r_bps == 5000
+    assert !state.broken && state.at_fib && state.at_support
+    let broken = exit_ta_guard_kernels.ta_fib_support_state(
+        30_000_000, 10_000_000, 13_000_000, true,
+    )
+    assert broken.support_r_bps == 0 && broken.broken && !broken.at_support
+    let above = exit_ta_guard_kernels.ta_fib_support_state(
+        30_000_000, 10_000_000, 23_000_000, false,
+    )
+    assert above.support_r_bps == 3820 && !above.at_fib && !above.at_support
+    let invalid = exit_ta_guard_kernels.ta_fib_support_state(
+        10_000_000, 10_000_000, 10_000_000, true,
+    )
+    assert invalid.support_r_bps == 0 && !invalid.broken && !invalid.at_support
+
+    assert exit_ta_guard_kernels.ta_ath_bidask_proximity(95_000_000, 100_000_000, true)
+    assert !exit_ta_guard_kernels.ta_ath_bidask_proximity(94_999_999, 100_000_000, true)
+    assert !exit_ta_guard_kernels.ta_ath_bidask_proximity(100_000_000, 100_000_000, false)
+
+    let defaults = exit_ta_guard_kernels.ta_exhaustion_policy(
+        false, false, false, 0, false, 0, false, 0, false, 0,
+    )
+    assert defaults.enabled && defaults.rsi_threshold == 90
+    assert defaults.min_hold_ms == 0 && defaults.min_net_cents == 0 && defaults.min_net_bps == 100
+    let clamped = exit_ta_guard_kernels.ta_exhaustion_policy(
+        true, false, true, 80, true, -5, true, -250, true, 9_000,
+    )
+    assert !clamped.enabled && clamped.rsi_threshold == 80
+    assert clamped.min_hold_ms == 0 && clamped.min_net_cents == 0 && clamped.min_net_bps == 5000
+
+    let proxy = exit_ta_guard_kernels.ta_entry_dip_plan(
+        true, true, true, true, true, 5, true, true, 100_000, 500_000, true, -6, true, 22,
+    )
+    assert proxy.kind_code == 1 && proxy.dip_offset_bins == -7 && proxy.single_sided_y
+    let spot = exit_ta_guard_kernels.ta_entry_dip_plan(
+        true, true, true, true, true, 5, false, true, 100_000, 500_000, true, -6, true, 22,
+    )
+    assert spot.kind_code == 2 && spot.dip_offset_bins == -3 && !spot.single_sided_y
+    let none = exit_ta_guard_kernels.ta_entry_dip_plan(
+        false, true, true, true, true, 5, true, true, 100_000, 500_000, true, -6, true, 22,
+    )
+    assert none.kind_code == 0 && none.dip_offset_bins == 0
+
+    assert exit_ta_guard_kernels.ta_profit_lock(true, true, true, true)
+    assert !exit_ta_guard_kernels.ta_profit_lock(true, true, true, false)
+    assert !exit_ta_guard_kernels.ta_profit_lock(false, true, true, true)
+}
+
+test "range-stats min tracked, advance and trust pins" {
+    assert range_stats_kernels.range_stats_min_tracked_ms(
+        true, 60_000, true, 900_000, false, 0,
+    ) == 900_000
+    assert range_stats_kernels.range_stats_min_tracked_ms(
+        true, 600_000, true, 900_000, false, 0,
+    ) == 3_000_000
+    assert range_stats_kernels.range_stats_min_tracked_ms(
+        true, 60_000, true, 900_000, true, 0,
+    ) == 0
+    assert range_stats_kernels.range_stats_min_tracked_ms(
+        true, 60_000, true, 900_000, true, 43_200_000,
+    ) == 900_000
+    let seed = range_stats_kernels.range_stats_advance(false, 50, 50, 50, true, 500, true)
+    assert seed.in_range_ms == 0 && seed.tracked_ms == 0 && seed.last_observed_at_ms == 500
+    let grew = range_stats_kernels.range_stats_advance(true, 1_000, 2_000, 10_000, true, 15_000, true)
+    assert grew.in_range_ms == 6_000 && grew.tracked_ms == 7_000 && grew.last_observed_at_ms == 15_000
+    let skew = range_stats_kernels.range_stats_advance(true, 1_000, 2_000, 10_000, true, 5_000, true)
+    assert skew.in_range_ms == 1_000 && skew.tracked_ms == 2_000 && skew.last_observed_at_ms == 10_000
+    assert range_stats_kernels.range_stats_trusted(true, 60_000, true, 60_000)
+    assert !range_stats_kernels.range_stats_trusted(true, 59_999, true, 60_000)
+    assert !range_stats_kernels.range_stats_trusted(false, 60_000, true, 0)
+    assert !range_stats_kernels.range_stats_trusted(true, 60_000, false, 0)
+}
+
+test "systemone fixed-point advisory math pins" {
+    assert systemone_kernels.systemone_drain_label(10_000_000, 20_000_000, 9_999_999, 3) == 2
+    assert systemone_kernels.systemone_drain_label(10_000_000, 20_000_000, 10_000_000, 3) == 0
+    assert systemone_kernels.systemone_drain_label(800_000, 1_000_000, 800_000, 3) == 1
+    assert systemone_kernels.systemone_drain_label(0, 0, 0, 1) == 0
+    assert systemone_kernels.systemone_wash_label(5_000_000, 1_250_000, 2) == 2
+    assert systemone_kernels.systemone_wash_label(5_000_000, 1_250_001, 2) == 0
+    assert systemone_kernels.systemone_wash_label(1_999_999, 1_999_999, 2) == 1
+    assert systemone_kernels.systemone_spike_label(50_000, 12_500, 2) == 2
+    assert systemone_kernels.systemone_spike_label(9_999, 9_999, 2) == 1
+
+    let high: [i64] = [1_500_000, 2_500_000]
+    let low: [i64] = [-500_000, -1_500_000]
+    let flags = systemone_kernels.systemone_cohort_pair(high, low)
+    assert flags.high_count == 2 && flags.low_count == 2 && flags.both_present
+    assert flags.avg_pnl_lift && flags.win_rate_nonnegative && flags.profit_factor_lift
+    assert flags.expectancy_lift && flags.positive_high_net_pnl
+    let empty: [i64] = []
+    let no_cohort = systemone_kernels.systemone_cohort_pair(empty, empty)
+    assert !no_cohort.both_present && !no_cohort.expectancy_lift
+
+    let halved = systemone_kernels.systemone_stress_halve(
+        true, true, true, 500_000, 350_000, 100_000_000, 10_000_000,
+    )
+    assert halved.halved && !halved.floored && halved.size_micro == 50_000_000
+    let floored = systemone_kernels.systemone_stress_halve(
+        true, true, true, 900_000, 350_000, 15_000_000, 10_000_000,
+    )
+    assert floored.halved && floored.floored && floored.size_micro == 10_000_000
+    let not_halved = systemone_kernels.systemone_stress_halve(
+        false, true, true, 900_000, 350_000, 15_000_000, 10_000_000,
+    )
+    assert !not_halved.halved && !not_halved.floored && not_halved.size_micro == 15_000_000
+
+    assert systemone_kernels.systemone_within_daily_budget(0, 12_000_000)
+    assert systemone_kernels.systemone_within_daily_budget(5_000_000, 5_000_000)
+    assert !systemone_kernels.systemone_within_daily_budget(5_000_000, 5_000_001)
+    assert systemone_kernels.systemone_chunk_count(0, 3) == 0
+    assert systemone_kernels.systemone_chunk_count(4, 3) == 2
+    assert systemone_kernels.systemone_chunk_count(10, 0) == 10
+    assert systemone_kernels.systemone_volatility_bucket(true, 1999) == 1
+    assert systemone_kernels.systemone_volatility_bucket(true, 2000) == 2
+    assert systemone_kernels.systemone_volatility_bucket(false, 2000) == 0
+    assert systemone_kernels.systemone_drift_bucket(true, -20) == 1
+    assert systemone_kernels.systemone_drift_bucket(true, 3) == 4
+    assert systemone_kernels.systemone_drift_bucket(false, 3) == 0
+}
+
+test "new family malformed payload decodes to none" {
+    match range_stats_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
 }
