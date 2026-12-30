@@ -8,11 +8,20 @@
  * fixture.
  */
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readLedgerAuditRowsKernel } from "../engine/blood-ledger-audit-kernel.js";
 import {
   auditRows,
   overheadNullRate,
@@ -114,5 +123,32 @@ describe.skipIf(bloodBinary === null)("audit-pnl ledger read (Blood primary)", (
   it("emits the same ledger-audit document as the TS oracle", () => {
     if (bloodBinary === null) return;
     expect(ledgerAuditParityDiffs(bloodBinary, FIXTURE)).toEqual([]);
+  });
+
+  it("preserves full double precision through the numeric transport", () => {
+    if (bloodBinary === null) return;
+    const dir = mkdtempSync(join(tmpdir(), "blood-ledger-audit-precision-"));
+    try {
+      const dbPath = join(dir, "ledger.sqlite");
+      copyFileSync(FIXTURE, dbPath);
+      const db = new Database(dbPath);
+      try {
+        // A double whose shortest round-trip text needs 17 significant digits.
+        db.query("UPDATE positions SET deposited_usd = ? WHERE position_id = 'pos-2'").run(
+          0.10000000000000002,
+        );
+      } finally {
+        db.close();
+      }
+      const rows = readLedgerAuditRowsKernel(dbPath, { binary: bloodBinary });
+      expect(rows?.find((row) => row.position_id === "pos-2")?.deposited_usd).toBe(
+        0.10000000000000002,
+      );
+      const blood = primaryRows(dbPath, bloodBinary);
+      expect(blood).toEqual(txRows(dbPath));
+      expect(auditPayload(blood)).toBe(auditPayload(txRows(dbPath)));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

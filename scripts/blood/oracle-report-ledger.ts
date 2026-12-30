@@ -3,7 +3,7 @@
 //
 // Blood opens the ledger database reader-only through `bsqlite` and emits the
 // report's ledger tables as typed column/row documents. Every numeric cell is
-// projected with `printf('%.17g', ...)` (17 significant digits round-trips
+// projected with `printf('%!.17g', ...)` (17 significant digits round-trips
 // every IEEE-754 double through JS `Number`) and every text cell with
 // `CAST(... AS TEXT)`, so the transport document compares byte-for-byte without
 // depending on either side's float formatting. This oracle runs the exact same
@@ -182,7 +182,7 @@ function project(columns: ReadonlyArray<string>, textColumns: ReadonlySet<string
     .map((column) =>
       textColumns.has(column)
         ? `CAST(${column} AS TEXT) AS ${column}`
-        : `CASE WHEN ${column} IS NULL THEN NULL ELSE printf('%.17g', ${column}) END AS ${column}`,
+        : `CASE WHEN ${column} IS NULL THEN NULL ELSE printf('%!.17g', ${column}) END AS ${column}`,
     )
     .join(", ");
 }

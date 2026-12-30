@@ -112,7 +112,7 @@ through the Blood `ledger-audit` subcommand as the primary path
 database reader-only with `bsqlite` and runs the closed-position query — position
 legs, the first EXIT/ENTER event metadata via `json_extract`, and the
 per-position CLAIM `exit_sweep` / `exit_sweep_reward` group sums — projecting
-every numeric cell as `printf('%.17g', ...)` text so the IEEE-754 doubles
+every numeric cell as `printf('%!.17g', ...)` text so the IEEE-754 doubles
 round-trip exactly through JS `Number` (no float-formatting dependence on
 either side). The rows feed the unchanged TypeScript audit classification and
 report, so the JSON and text output are byte-identical between the two paths.
@@ -142,7 +142,7 @@ subcommand as the primary path (`native/blood/forensics_ledger.blood` →
 the TypeScript `loadAuditRows` / `loadExitReasons` ordering) and every closed
 `positions` row with the first EXIT/ENTER event metadata via `json_extract`
 (provenance kind, quarantine flags, market stage). Every numeric cell is
-projected as `printf('%.17g', ...)` text so the IEEE-754 doubles round-trip
+projected as `printf('%!.17g', ...)` text so the IEEE-754 doubles round-trip
 exactly through JS `Number`. The rows feed the unchanged attribution / hold
 bucket / market-stage aggregations (whose decision kernels are already Blood),
 so the `--json` and text output are byte-identical between the two paths; the
@@ -172,7 +172,7 @@ positions, closed-position events, metadata, settlement jobs and execution
 operations — plus a `snapshots START END POOL...` mode (the report's snapshot
 window bound to the pool selection) and a `latest POOL...` mode (latest light
 snapshot per closed pool). Every numeric cell is projected as
-`printf('%.17g', ...)` text so the IEEE-754 doubles round-trip exactly through
+`printf('%!.17g', ...)` text so the IEEE-754 doubles round-trip exactly through
 JS `Number`; text cells are `CAST(... AS TEXT)`. The rows feed the unchanged
 TypeScript report computation, so the JSON and text output are byte-identical
 between the two paths.
@@ -199,7 +199,7 @@ seeded in a temp copy), plus the outage and malformed-output fallbacks.
 `readObservations`). Blood opens the ledger database reader-only with `bsqlite`
 and runs the closed-position query — live `closed_at` and paper
 `paper_exited_at` rows with the calibration columns plus the first EXIT event's
-value and metadata — projecting every numeric cell as `printf('%.17g', ...)`
+value and metadata — projecting every numeric cell as `printf('%!.17g', ...)`
 text so the IEEE-754 doubles round-trip exactly through JS `Number`. The rows
 feed the unchanged TypeScript window filter and calibration report, so the
 `--json` and text output are byte-identical between the two paths.

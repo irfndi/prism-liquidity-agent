@@ -4,7 +4,7 @@
 //
 // Blood opens the database reader-only through `bsqlite` and runs the exact
 // queries below; this oracle runs the same SQL through `bun:sqlite` over the
-// same database. Every numeric cell is projected with `printf('%.17g', ...)`
+// same database. Every numeric cell is projected with `printf('%!.17g', ...)`
 // (17 significant digits round-trips every IEEE-754 double through JS `Number`),
 // so the transport document compares byte-for-byte without depending on either
 // side's float formatting.
@@ -12,11 +12,11 @@ import { Database } from "bun:sqlite";
 import { z } from "zod";
 
 export const FORENSICS_AUDIT_SQL = `SELECT
-  CASE WHEN timestamp IS NULL THEN NULL ELSE printf('%.17g', timestamp) END AS timestamp,
+  CASE WHEN timestamp IS NULL THEN NULL ELSE printf('%!.17g', timestamp) END AS timestamp,
   pool_address,
   action,
   reasoning,
-  CASE WHEN executed IS NULL THEN NULL ELSE printf('%.17g', executed) END AS executed,
+  CASE WHEN executed IS NULL THEN NULL ELSE printf('%!.17g', executed) END AS executed,
   risk_result_json,
   rule_ids_json,
   policy_version,
@@ -27,11 +27,11 @@ ORDER BY timestamp DESC`;
 export const FORENSICS_POSITIONS_SQL = `SELECT
   p.position_id,
   p.pool_address,
-  CASE WHEN p.timestamp IS NULL THEN NULL ELSE printf('%.17g', p.timestamp) END AS timestamp,
-  CASE WHEN p.closed_at IS NULL THEN NULL ELSE printf('%.17g', p.closed_at) END AS closed_at,
-  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
-  CASE WHEN p.realized_pnl_sol IS NULL THEN NULL ELSE printf('%.17g', p.realized_pnl_sol) END AS realized_pnl_sol,
-  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%.17g', p.deposited_usd) END AS deposited_usd,
+  CASE WHEN p.timestamp IS NULL THEN NULL ELSE printf('%!.17g', p.timestamp) END AS timestamp,
+  CASE WHEN p.closed_at IS NULL THEN NULL ELSE printf('%!.17g', p.closed_at) END AS closed_at,
+  CASE WHEN p.realized_pnl_usd IS NULL THEN NULL ELSE printf('%!.17g', p.realized_pnl_usd) END AS realized_pnl_usd,
+  CASE WHEN p.realized_pnl_sol IS NULL THEN NULL ELSE printf('%!.17g', p.realized_pnl_sol) END AS realized_pnl_sol,
+  CASE WHEN p.deposited_usd IS NULL THEN NULL ELSE printf('%!.17g', p.deposited_usd) END AS deposited_usd,
   p.token_x_symbol,
   p.token_y_symbol,
   p.position_mode,
@@ -41,15 +41,15 @@ export const FORENSICS_POSITIONS_SQL = `SELECT
        ON e2.position_id = e.position_id AND e2.event = 'ENTER'
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS provenance_kind,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.emptyReap') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.emptyReap')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.emptyReap') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.emptyReap')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS empty_reap,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.fillVerified') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.fillVerified')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.fillVerified') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.fillVerified')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'ENTER'
     ORDER BY e.created_at LIMIT 1) AS entry_fill_verified,
-  (SELECT CASE WHEN json_extract(e.metadata, '$.chainLedgerRepaired') IS NULL THEN NULL ELSE printf('%.17g', json_extract(e.metadata, '$.chainLedgerRepaired')) END
+  (SELECT CASE WHEN json_extract(e.metadata, '$.chainLedgerRepaired') IS NULL THEN NULL ELSE printf('%!.17g', json_extract(e.metadata, '$.chainLedgerRepaired')) END
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'EXIT'
     ORDER BY e.created_at LIMIT 1) AS repaired_flag,

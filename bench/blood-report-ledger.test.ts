@@ -285,6 +285,33 @@ describe.skipIf(bloodBinary === null)("report ledger read (Blood primary)", () =
     }
   });
 
+  it("preserves full double precision through the numeric transport", async () => {
+    if (bloodBinary === null) return;
+    const dir = mkdtempSync(join(tmpdir(), "blood-report-ledger-precision-"));
+    try {
+      const dbPath = seededLedgerCopy(dir);
+      const db = new Database(dbPath);
+      try {
+        // A double whose shortest round-trip text needs 17 significant digits.
+        db.query("UPDATE positions SET deposited_usd = ? WHERE position_id = 'pos-2'").run(
+          0.10000000000000002,
+        );
+      } finally {
+        db.close();
+      }
+      const doc = readReportLedgerKernel(dbPath, WALLET, AGENT, { binary: bloodBinary });
+      expect(doc?.closedPositions.find((row) => row.positionId === "pos-2")?.depositedUsd).toBe(
+        0.10000000000000002,
+      );
+      expect(reportLedgerParityDiffs(bloodBinary, dbPath)).toEqual([]);
+      const ts = await reportJson(dbPath);
+      const blood = await reportJson(dbPath, { kernelPath: bloodBinary });
+      expect(blood).toBe(ts);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads the committed fixture base document without writes", () => {
     if (bloodBinary === null) return;
     const before = readFileSync(FIXTURE);
