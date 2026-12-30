@@ -110,7 +110,7 @@ fs.copyFileSync(vec0Path, path.join(libDir, `vec0.${extensionSuffix}`));
 // backtest`, `prism forensics`, `prism audit-replay`, the venue paper reports
 // and `prism report` resolve it as the bundled binary (engine/blood-binary.ts
 // resolution order: PRISM_BLOOD_BIN -> bundled lib -> PATH -> source parity
-// build). Platforms without a pinned Blood 0.0.26 prebuilt archive (darwin-x64)
+// build). Platforms without a pinned Blood 0.0.27 prebuilt archive (darwin-x64)
 // omit PRISM_BLOOD_BIN; the renderer commands then exit 1 with an actionable
 // message naming the release-install repair (`PRISM_BLOOD_BIN` / reinstall),
 // and the text-only commands can emit `--json` without a binary.

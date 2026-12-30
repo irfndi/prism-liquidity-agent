@@ -120,7 +120,7 @@ fn emit_position(mut out: str, p: shared_types.WatchPosition) {
 
 fn emit_decision(mut out: str, d: shared_types.WatchDecision) {
     // the dashboard abbreviates pool names longer than 12 characters: first 6 + … + last 4
-    let short = d.pool
+    let short = d.pool.clone()
     if d.pool.len() > 12 {
         let head = d.pool[0..d.pool.floor_char_boundary(6)]
         let tail = d.pool[d.pool.floor_char_boundary(d.pool.len() - 4)..d.pool.len()]
