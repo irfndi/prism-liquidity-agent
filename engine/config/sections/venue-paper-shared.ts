@@ -69,6 +69,9 @@ export interface VenuePaperBookValues {
   readonly requireLaunchpad?: boolean;
   readonly requireFeeScheduler?: boolean;
   readonly schedulerMeasuredFeeBasis?: boolean;
+  readonly lossCooldownMs?: number;
+  readonly trailingTpActivationPct?: number;
+  readonly trailingTpDropPct?: number;
 }
 
 export interface RaydiumRadarValues {
@@ -83,6 +86,7 @@ interface VenueNumberFieldTemplate {
   readonly min: number;
   readonly fallback: number;
   readonly max?: number;
+  readonly integer?: boolean;
 }
 
 const VENUE_ENV_PREFIX: Readonly<Record<VenueId, VenuePaperPrefix>> = {
@@ -220,6 +224,28 @@ const DLMM_PRO_EXTRA_NUMBER_FIELDS = {
     fallback: 0,
     max: 99,
   },
+  lossCooldownMs: {
+    envSuffix: "PAPER_LOSS_COOLDOWN_MS",
+    tomlLeaf: "paper_loss_cooldown_ms",
+    min: 0,
+    fallback: 0,
+    max: 604_800_000,
+    integer: true,
+  },
+  trailingTpActivationPct: {
+    envSuffix: "PAPER_TRAILING_TP_ACTIVATION_PCT",
+    tomlLeaf: "paper_trailing_tp_activation_pct",
+    min: 0,
+    fallback: 0,
+    max: 1,
+  },
+  trailingTpDropPct: {
+    envSuffix: "PAPER_TRAILING_TP_DROP_PCT",
+    tomlLeaf: "paper_trailing_tp_drop_pct",
+    min: 0,
+    fallback: 0,
+    max: 1,
+  },
 } as const satisfies Record<string, VenueNumberFieldTemplate>;
 
 const DLMM_PRO_EXTRA_BOOLEAN_FIELDS = {
@@ -285,7 +311,8 @@ function numberFieldSpec(venue: VenueId, template: VenueNumberFieldTemplate): Ve
     min,
     fallback: template.fallback,
   };
-  return template.max === undefined ? base : { ...base, max: template.max };
+  const withMax = template.max === undefined ? base : { ...base, max: template.max };
+  return template.integer === true ? { ...withMax, integer: true } : withMax;
 }
 
 function booleanFieldSpec(
@@ -354,6 +381,7 @@ function readVenueNumber(
   return Effect.gen(function* () {
     const raw = yield* Config.String(envKey).pipe(Effect.orElseSucceed(() => ""));
     yield* helpers.dieIfNonFiniteNumberEnv(envKey, raw);
+    if (template.integer === true) yield* helpers.dieIfNotIntegerEnv(envKey, raw);
     return yield* helpers.validatedNumber(envKey, template.min, fallback, template.max);
   });
 }
@@ -432,6 +460,13 @@ export function parseVenuePaperBookConfig(
       const minFeeTvl30mPct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minFeeTvl30mPct);
       const minFeeTvl1hPct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minFeeTvl1hPct);
       const minBaseFeePct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minBaseFeePct);
+      const lossCooldownMs = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.lossCooldownMs);
+      const trailingTpActivationPct = yield* readExtraNumber(
+        DLMM_PRO_EXTRA_NUMBER_FIELDS.trailingTpActivationPct,
+      );
+      const trailingTpDropPct = yield* readExtraNumber(
+        DLMM_PRO_EXTRA_NUMBER_FIELDS.trailingTpDropPct,
+      );
       const solQuoteOnly = yield* helpers.validatedBoolean(
         envKey(DLMM_PRO_EXTRA_BOOLEAN_FIELDS.solQuoteOnly.envSuffix),
         false,
@@ -458,6 +493,9 @@ export function parseVenuePaperBookConfig(
         minFeeTvl30mPct,
         minFeeTvl1hPct,
         minBaseFeePct,
+        lossCooldownMs,
+        trailingTpActivationPct,
+        trailingTpDropPct,
         requireLaunchpad,
         requireFeeScheduler,
         schedulerMeasuredFeeBasis,
@@ -511,5 +549,8 @@ export function dlmmProPaperExtraConfigFields(values: VenuePaperBookValues) {
     dlmmProPaperRequireLaunchpad: booleanOrFalse(values.requireLaunchpad),
     dlmmProPaperRequireFeeScheduler: booleanOrFalse(values.requireFeeScheduler),
     dlmmProPaperSchedulerMeasuredFeeBasis: booleanOrFalse(values.schedulerMeasuredFeeBasis),
+    dlmmProPaperLossCooldownMs: numberOrZero(values.lossCooldownMs),
+    dlmmProPaperTrailingTpActivationPct: numberOrZero(values.trailingTpActivationPct),
+    dlmmProPaperTrailingTpDropPct: numberOrZero(values.trailingTpDropPct),
   };
 }

@@ -201,6 +201,7 @@ function buildRaydiumPaperPosition(
     closedAt: null,
     closeReason: null,
     realizedPnlUsd: null,
+    peakEquityUsd: null,
   };
 }
 

@@ -504,6 +504,8 @@ export interface OrcaPaperPositionRecord {
   readonly closedAt: number | null;
   readonly closeReason: string | null;
   readonly realizedPnlUsd: number | null;
+  /** Persisted equity high-water mark (net of entry overhead) for trailing take-profit; null = legacy/unmarked. */
+  readonly peakEquityUsd?: number | null;
 }
 
 /**
@@ -543,6 +545,8 @@ export interface DlmmProPaperPositionRecord {
   readonly closedAt: number | null;
   readonly closeReason: string | null;
   readonly realizedPnlUsd: number | null;
+  /** Persisted equity high-water mark (net of entry overhead) for trailing take-profit; null = legacy/unmarked. */
+  readonly peakEquityUsd?: number | null;
 }
 
 /** Paper-only Raydium CLMM simulated position (isolated ledger; never live). */
@@ -574,6 +578,8 @@ export interface RaydiumPaperPositionRecord {
   readonly closedAt: number | null;
   readonly closeReason: string | null;
   readonly realizedPnlUsd: number | null;
+  /** Persisted equity high-water mark (net of entry overhead) for trailing take-profit; null = legacy/unmarked. */
+  readonly peakEquityUsd?: number | null;
 }
 
 /** Integer-exact fee/IL model inputs quantized at the ingestion edge

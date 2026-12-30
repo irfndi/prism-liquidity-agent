@@ -486,7 +486,7 @@ describe("venue paper-book config consolidation (D7)", () => {
     }
     expect(byVenue.get("raydium")).toBe(16);
     expect(byVenue.get("orca")).toBe(14);
-    expect(byVenue.get("dlmm_pro")).toBe(24);
+    expect(byVenue.get("dlmm_pro")).toBe(27);
 
     for (const envKey of [
       "RAYDIUM_PAPER_PORTFOLIO_USD",

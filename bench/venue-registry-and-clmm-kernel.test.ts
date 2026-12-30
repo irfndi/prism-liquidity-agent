@@ -83,6 +83,9 @@ const BASE_CONFIG: ClmmPaperConfig = {
   takeProfitPct: 0.1,
   stopLossPct: 0.15,
   maxHoldMs: 12 * 3_600_000,
+  lossCooldownMs: 0,
+  trailingTpActivationPct: 0,
+  trailingTpDropPct: 0,
 };
 
 async function loadConfig(): Promise<AppConfig> {

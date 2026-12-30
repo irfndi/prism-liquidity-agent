@@ -13,7 +13,45 @@ import {
   dlmmProPaperExtraConfigFields,
   parseRaydiumRadarConfig,
   parseVenuePaperBookConfig,
+  type VenuePaperBookValues,
 } from "./venue-paper-shared.js";
+
+/**
+ * Fail-closed normalization of the DLMM Pro paper trailing take-profit pair:
+ * both fractions must be finite in (0, 1) with drop < activation; any partial
+ * or degenerate pair warns (or rejects in strict reload) and stays inert.
+ */
+function normalizeDlmmProTrailingTpConfig(
+  paper: VenuePaperBookValues,
+  strictReload: boolean,
+  warnOrRejectConfigValue: ConfigLoadHelpers["warnOrRejectConfigValue"],
+): VenuePaperBookValues {
+  const activationPct = paper.trailingTpActivationPct ?? 0;
+  const dropPct = paper.trailingTpDropPct ?? 0;
+  if (activationPct === 0 && dropPct === 0) return paper;
+  if (
+    activationPct > 0 &&
+    activationPct < 1 &&
+    dropPct > 0 &&
+    dropPct < 1 &&
+    dropPct < activationPct
+  ) {
+    return paper;
+  }
+  warnOrRejectConfigValue(
+    strictReload,
+    "DLMM_PRO_PAPER_TRAILING_TP_ACTIVATION_PCT",
+    String(activationPct),
+    "0",
+  );
+  warnOrRejectConfigValue(
+    strictReload,
+    "DLMM_PRO_PAPER_TRAILING_TP_DROP_PCT",
+    String(dropPct),
+    "0",
+  );
+  return { ...paper, trailingTpActivationPct: 0, trailingTpDropPct: 0 };
+}
 
 export function loadLaunchVenuesSection(
   helpers: ConfigLoadHelpers,
@@ -159,7 +197,11 @@ export function loadLaunchVenuesSection(
       0,
       0.5,
     );
-    const dlmmProPaper = yield* parseVenuePaperBookConfig(helpers, "DLMM_PRO");
+    const dlmmProPaper = normalizeDlmmProTrailingTpConfig(
+      yield* parseVenuePaperBookConfig(helpers, "DLMM_PRO"),
+      strictReload,
+      warnOrRejectConfigValue,
+    );
     const raydiumLiveEnabled = resolveRaydiumLiveEnabled(
       yield* validatedBoolean("RAYDIUM_LIVE_ENABLED", false),
     );

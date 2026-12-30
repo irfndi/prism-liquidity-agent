@@ -147,3 +147,25 @@ export const positionEventsEnterFeeIndexMigration = {
                WHERE event = 'ENTER' AND metadata LIKE '%feeUsd%'`);
   },
 } as const;
+
+/**
+ * Persisted equity high-water mark for the paper venue books (trailing
+ * take-profit). Additive nullable column: legacy rows stay NULL (the lane
+ * floors the first peak at the deposited basis).
+ */
+export const paperPositionsPeakEquityMigration = {
+  version: 66,
+  name: "paper_positions_peak_equity_usd",
+  up: (db: Database) => {
+    const tables = [
+      "raydium_paper_positions",
+      "orca_paper_positions",
+      "dlmm_pro_paper_positions",
+    ] as const;
+    for (const table of tables) {
+      if (!hasTable(db, table)) continue;
+      if (hasColumn(db, table, "peak_equity_usd")) continue;
+      db.exec(`ALTER TABLE ${table} ADD COLUMN peak_equity_usd REAL`);
+    }
+  },
+} as const;

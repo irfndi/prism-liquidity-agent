@@ -103,6 +103,7 @@ function rowToRaydiumPaperPosition(row: DbRow): RaydiumPaperPositionRecord {
     closedAt: nullableNumberColumn(row.closed_at),
     closeReason: nullableTextColumn(row.close_reason),
     realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+    peakEquityUsd: nullableNumberColumn(row.peak_equity_usd),
   };
 }
 
@@ -138,6 +139,7 @@ function rowToOrcaPaperPosition(row: DbRow): OrcaPaperPositionRecord {
     closedAt: nullableNumberColumn(row.closed_at),
     closeReason: nullableTextColumn(row.close_reason),
     realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+    peakEquityUsd: nullableNumberColumn(row.peak_equity_usd),
   };
 }
 
@@ -173,6 +175,7 @@ function rowToDlmmProPaperPosition(row: DbRow): DlmmProPaperPositionRecord {
     closedAt: nullableNumberColumn(row.closed_at),
     closeReason: nullableTextColumn(row.close_reason),
     realizedPnlUsd: nullableNumberColumn(row.realized_pnl_usd),
+    peakEquityUsd: nullableNumberColumn(row.peak_equity_usd),
   };
 }
 
@@ -317,8 +320,8 @@ function upsertRaydiumPaperPosition(db: Database, position: RaydiumPaperPosition
           entry_price_native, entry_quote_price_usd, lower_price, upper_price,
           deposited_usd, current_value_usd, cumulative_fees_usd,
           entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate, entry_pool_age_hours,
-          opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd, peak_equity_usd
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(position_id) DO UPDATE SET
           pool_address = excluded.pool_address,
           venue = excluded.venue,
@@ -344,7 +347,8 @@ function upsertRaydiumPaperPosition(db: Database, position: RaydiumPaperPosition
           last_accrued_at = excluded.last_accrued_at,
           closed_at = excluded.closed_at,
           close_reason = excluded.close_reason,
-          realized_pnl_usd = excluded.realized_pnl_usd`,
+          realized_pnl_usd = excluded.realized_pnl_usd,
+          peak_equity_usd = excluded.peak_equity_usd`,
     position.positionId,
     position.poolAddress,
     position.venue,
@@ -371,6 +375,7 @@ function upsertRaydiumPaperPosition(db: Database, position: RaydiumPaperPosition
     orNull(position.closedAt),
     orNull(position.closeReason),
     orNull(position.realizedPnlUsd),
+    orNull(position.peakEquityUsd),
   );
 }
 
@@ -386,8 +391,8 @@ function upsertOrcaPaperPosition(db: Database, position: OrcaPaperPositionRecord
           lower_price, upper_price,
           deposited_usd, current_value_usd, cumulative_fees_usd,
           entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate_ppm, entry_pool_age_hours,
-          opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd, peak_equity_usd
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(position_id) DO UPDATE SET
           pool_address = excluded.pool_address,
           venue = excluded.venue,
@@ -417,7 +422,8 @@ function upsertOrcaPaperPosition(db: Database, position: OrcaPaperPositionRecord
           last_accrued_at = excluded.last_accrued_at,
           closed_at = excluded.closed_at,
           close_reason = excluded.close_reason,
-          realized_pnl_usd = excluded.realized_pnl_usd`,
+          realized_pnl_usd = excluded.realized_pnl_usd,
+          peak_equity_usd = excluded.peak_equity_usd`,
     position.positionId,
     position.poolAddress,
     position.venue,
@@ -448,6 +454,7 @@ function upsertOrcaPaperPosition(db: Database, position: OrcaPaperPositionRecord
     orNull(position.closedAt),
     orNull(position.closeReason),
     orNull(position.realizedPnlUsd),
+    orNull(position.peakEquityUsd),
   );
 }
 
@@ -463,8 +470,8 @@ function upsertDlmmProPaperPosition(db: Database, position: DlmmProPaperPosition
           lower_price, upper_price,
           deposited_usd, current_value_usd, cumulative_fees_usd,
           entry_fee_apr_pct, entry_tvl_usd, entry_fee_rate_ppm, entry_pool_age_hours,
-          opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          opened_at, last_accrued_at, closed_at, close_reason, realized_pnl_usd, peak_equity_usd
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(position_id) DO UPDATE SET
           pool_address = excluded.pool_address,
           venue = excluded.venue,
@@ -494,7 +501,8 @@ function upsertDlmmProPaperPosition(db: Database, position: DlmmProPaperPosition
           last_accrued_at = excluded.last_accrued_at,
           closed_at = excluded.closed_at,
           close_reason = excluded.close_reason,
-          realized_pnl_usd = excluded.realized_pnl_usd`,
+          realized_pnl_usd = excluded.realized_pnl_usd,
+          peak_equity_usd = excluded.peak_equity_usd`,
     position.positionId,
     position.poolAddress,
     position.venue,
@@ -525,6 +533,7 @@ function upsertDlmmProPaperPosition(db: Database, position: DlmmProPaperPosition
     orNull(position.closedAt),
     orNull(position.closeReason),
     orNull(position.realizedPnlUsd),
+    orNull(position.peakEquityUsd),
   );
 }
 
