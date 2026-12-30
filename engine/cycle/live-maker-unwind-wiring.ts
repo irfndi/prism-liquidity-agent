@@ -22,6 +22,7 @@ import type { AgentDecision } from "../types.js";
 import type { PositionRecord } from "../db-service.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import { laneIdOf } from "./runtime-lane-helpers.js";
 
 // ─── Normal-lane maker-unwind wiring (MAKER_UNWIND_ENABLED, default OFF) ────
 
@@ -422,7 +423,7 @@ export function makerUnwindFactsForPosition(
     maxLossPct: rt.config.makerUnwindMaxLossPct ?? 0.05,
     poolAddress: frame.poolAddress,
     positionId: pos.positionId,
-    lane: rt.laneIdOf(pos.positionMode),
+    lane: laneIdOf(pos.positionMode),
     lowerBinId: pos.lowerBinId,
     upperBinId: pos.upperBinId,
     activeBinId: frame.pool.activeBinId,

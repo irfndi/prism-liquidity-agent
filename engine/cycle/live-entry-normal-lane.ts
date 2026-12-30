@@ -61,6 +61,10 @@ import type { SupportRangePlan } from "../support-range.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
+  resolveEmpiricalTimeInRangePct,
+  resolvePositionRealizedTimeInRangePct,
+} from "./runtime-lane-helpers.js";
+import {
   effectiveMaxOpenPositions,
   entryFloorUsd,
   expectedProfitMinNetUsdFor,
@@ -320,13 +324,13 @@ export function runNormalLaneStage(
       return Effect.gen(function* () {
         const realized = yield* failOpenPromise(
           "cycle.normal-lane-realized-time-in-range",
-          () => rt.resolvePositionRealizedTimeInRangePct(position.positionId),
+          () => resolvePositionRealizedTimeInRangePct(rt, position.positionId),
           () => null,
         );
         if (realized !== null) return realized;
         const series = rt.binHistory.get(position.poolAddress) ?? [];
         const halfWidth = Math.max(1, Math.floor((position.upperBinId - position.lowerBinId) / 2));
-        return rt.resolveEmpiricalTimeInRangePct(series, halfWidth);
+        return resolveEmpiricalTimeInRangePct(rt, series, halfWidth);
       });
     }
 
@@ -363,7 +367,8 @@ export function runNormalLaneStage(
         }
         const supportRangePlan = yield* frame.resolveSupportRangePlanForPool();
         const expectedProfitHalfWidthBins = normalEntryExpectedHalfWidth(supportRangePlan);
-        const candidateTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
+        const candidateTimeInRangePct = resolveEmpiricalTimeInRangePct(
+          rt,
           frame.recentBins,
           expectedProfitHalfWidthBins,
         );

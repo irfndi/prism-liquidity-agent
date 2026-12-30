@@ -218,12 +218,6 @@ export interface LiveProgramRuntime {
   onSigterm: () => void;
   removeShutdownListeners: () => void;
   positionRangeStatsCache: Map<string, PositionRangeStats>;
-  coldStartInRangePrior: () => number;
-  resolveEmpiricalTimeInRangePct: (
-    activeBinSeries: ReadonlyArray<number>,
-    halfWidthBins: number,
-  ) => number;
-  resolvePositionRealizedTimeInRangePct: (positionId: string) => Promise<number | null>;
   entryFailureBackoff: Map<string, EntryFailureBackoff>;
   /** In-process falling-knife trip memory for `[falling-knife-gate]` hysteresis. */
   fallingKnifeHysteresis: FallingKnifeHysteresisTracker;
@@ -336,12 +330,6 @@ export interface LiveProgramRuntime {
   queueDailyBaselinePersist: (
     seedContributions: DailyBaselineSeedContributions | null,
   ) => Effect.Effect<void, never>;
-  buildDailySeedContributions: (day: string) => DailyBaselineSeedContributions;
-  solBaselineAfterEmptyReapCorrection: (input: {
-    readonly seededContributionUsd: number | undefined;
-    readonly reapDay: string;
-    readonly positionTimestampMs: number;
-  }) => number | null;
   correctDailyBaselineForEmptyReap: (input: {
     readonly markUsd: number;
     readonly positionTimestampMs: number;
@@ -409,26 +397,15 @@ export interface LiveProgramRuntime {
   pushBinHistory: (poolAddress: string, activeBinId: number) => void;
   PAPER_DAYS_KEY: string;
   PAPER_DAYS_LAST_KEY: string;
-  todayIso: () => string;
   tickPaperDays: Effect.Effect<number, never, never>;
   readPaperDays: Effect.Effect<number, never, never>;
   EVOLUTION_COUNT_KEY: string;
-  configThresholdsFrom: () => EvolvableThresholds;
   globalThresholdsEvolved: boolean;
   evolvedThresholds: EvolvableThresholds;
   loadEvolvedThresholds: Effect.Effect<void, never, never>;
-  laneIdOf: (mode: string | null | undefined) => LaneId;
-  prospectiveLaneFor: (
-    poolAddress: string,
-    hotLaneOwnsPool: boolean,
-    isLaunchPool: boolean,
-  ) => LaneId;
   laneThresholds: Record<LaneId, EvolvableThresholds>;
   evolvedLaneThresholds: Set<LaneId>;
   refreshThresholdsAfterReload: () => void;
-  thresholdsFor: (pos: PositionRecord) => EvolvableThresholds;
-  readFiniteLaneNumber: <T>(value: T) => number | null;
-  parseLaneThresholdsJson: (raw: string) => EvolvableThresholds | null;
   loadLaneThresholds: Effect.Effect<void, never, never>;
   evolveLaneThresholds: (
     outcomes: ReadonlyArray<LaneOutcomeRecord>,
@@ -439,7 +416,6 @@ export interface LiveProgramRuntime {
   signalWeights: SignalWeights;
   loadSignalWeights: Effect.Effect<void, never, never>;
   laneSignalWeights: Record<LaneId, SignalWeights>;
-  parseSignalWeightsJson: (raw: string) => SignalWeights | null;
   loadLaneSignalWeights: Effect.Effect<void, never, never>;
   evolveLaneSignalWeights: (
     outcomes: ReadonlyArray<LaneOutcomeRecord>,

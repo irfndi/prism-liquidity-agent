@@ -37,6 +37,7 @@ import { computePositionNetDailyPct } from "./program-policy.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import { expectedProfitMinNetUsdFor } from "./runtime-capital.js";
+import { resolveEmpiricalTimeInRangePct } from "./runtime-lane-helpers.js";
 
 export type EntryEconomicGateResult =
   | { readonly blocked: false }
@@ -110,7 +111,8 @@ export function evaluateLaunchEntryNetGate(
         frame.pool.statsSource,
         frame.pool.fees24hUsd,
       ) ?? frame.pool.fees24hUsd;
-    const entryTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
+    const entryTimeInRangePct = resolveEmpiricalTimeInRangePct(
+      rt,
       frame.recentBins,
       frame.rangeHalfWidth,
     );
@@ -425,7 +427,8 @@ export function evaluateExpectedProfitGate(
     // trip. EXPECTED_PROFIT_HOLDING_MS overrides the proxy with a measured hold
     // for paper A/B calibration.
     const holdingDays = resolveExpectedProfitHoldingDays(rt.config);
-    const expectedTimeInRangePct = rt.resolveEmpiricalTimeInRangePct(
+    const expectedTimeInRangePct = resolveEmpiricalTimeInRangePct(
+      rt,
       frame.recentBins,
       expectedProfitHalfWidthBins,
     );

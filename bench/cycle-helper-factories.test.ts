@@ -27,6 +27,15 @@ import {
   parsePositiveMetaNumber,
 } from "../engine/cycle/pool-frame-helpers.js";
 import { entryFloorUsd } from "../engine/cycle/runtime-capital.js";
+import {
+  configThresholdsFrom,
+  laneIdOf,
+  parseLaneThresholdsJson,
+  parseSignalWeightsJson,
+  readFiniteLaneNumber,
+  thresholdsFor,
+  todayIso,
+} from "../engine/cycle/runtime-lane-helpers.js";
 import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
 import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { PositionRecord } from "../engine/db-service.js";
@@ -176,9 +185,6 @@ const STARTUP_KEYS = [
   "onSigint",
   "onSigterm",
   "removeShutdownListeners",
-  "coldStartInRangePrior",
-  "resolveEmpiricalTimeInRangePct",
-  "resolvePositionRealizedTimeInRangePct",
   "correctDailyBaselineForEmptyReap",
   "recordExecutionOutcome",
   "findBlockedToken",
@@ -186,21 +192,11 @@ const STARTUP_KEYS = [
   "pruneRouteProbeCache",
   "writeRouteProbeCache",
   "pushBinHistory",
-  "todayIso",
-  "configThresholdsFrom",
   "evolveLaneThresholds",
   "evolveLaneSignalWeights",
   "flushPendingDailyBaselineWrite",
   "queueDailyBaselinePersist",
-  "buildDailySeedContributions",
-  "solBaselineAfterEmptyReapCorrection",
-  "laneIdOf",
-  "prospectiveLaneFor",
   "refreshThresholdsAfterReload",
-  "thresholdsFor",
-  "readFiniteLaneNumber",
-  "parseLaneThresholdsJson",
-  "parseSignalWeightsJson",
 ] as const;
 
 const SCAN_UNIVERSE_KEYS = [
@@ -482,6 +478,39 @@ describe("cycle helper factories (#889 slice 4)", () => {
     expect(helpers.derivedMoneySnapshot).toBeTypeOf("object");
     Object.assign(rt, helpers);
     expect(entryFloorUsd(rt)).toBe(42);
-    expect(rt.todayIso()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(todayIso()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("lane threshold and signal-weight module functions read narrow views", () => {
+    const rt = {
+      config: minimalRuntime({
+        volumeAuthThreshold: 0.8,
+        minFeeIlRatio: 0.6,
+        minBinUtilization: 0.5,
+      }).config,
+      laneThresholds: {
+        normal: { minFeeIlRatio: 0.6, volumeAuthThreshold: 0.8, minBinUtilization: 0.5 },
+        launch: { minFeeIlRatio: 0.7, volumeAuthThreshold: 0.9, minBinUtilization: 0.55 },
+        "fallen-angel": { minFeeIlRatio: 0.6, volumeAuthThreshold: 0.8, minBinUtilization: 0.5 },
+        "hot-window": { minFeeIlRatio: 0.6, volumeAuthThreshold: 0.8, minBinUtilization: 0.5 },
+      },
+    } as unknown as LiveProgramRuntime;
+    const launchPos = {
+      positionId: "pos-launch",
+      positionMode: "launch",
+    } as unknown as PositionRecord;
+    expect(configThresholdsFrom(rt).volumeAuthThreshold).toBe(0.8);
+    expect(laneIdOf("launch")).toBe("launch");
+    expect(thresholdsFor(rt, launchPos).minFeeIlRatio).toBe(0.7);
+    expect(readFiniteLaneNumber(Number.NaN)).toBeNull();
+    expect(readFiniteLaneNumber("0.5")).toBeNull();
+    expect(readFiniteLaneNumber(0.5)).toBe(0.5);
+    expect(parseLaneThresholdsJson("not json")).toBeNull();
+    expect(
+      parseLaneThresholdsJson(
+        JSON.stringify({ minFeeIlRatio: 0.6, volumeAuthThreshold: 0.8, minBinUtilization: 0.5 }),
+      ),
+    ).toEqual({ minFeeIlRatio: 0.6, volumeAuthThreshold: 0.8, minBinUtilization: 0.5 });
+    expect(parseSignalWeightsJson(JSON.stringify({ feeIlRatio: 1 }))).toBeNull();
   });
 });
