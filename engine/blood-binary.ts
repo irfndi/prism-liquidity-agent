@@ -62,7 +62,12 @@ export function bloodSqliteQueryText(
   timeoutMs = 30_000,
   extraArgs: ReadonlyArray<string> = [],
 ): string | null {
-  const dir = mkdtempSync(join(tmpdir(), "prism-blood-query-"));
+  let dir: string;
+  try {
+    dir = mkdtempSync(join(tmpdir(), "prism-blood-query-"));
+  } catch {
+    return null;
+  }
   try {
     const output = join(dir, "rows.json");
     execFileSync(binary, [subcommand, dbPath, output, ...extraArgs], {
@@ -75,7 +80,11 @@ export function bloodSqliteQueryText(
   } catch {
     return null;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Best effort: a leftover temp directory must not fail a fallback read.
+    }
   }
 }
 

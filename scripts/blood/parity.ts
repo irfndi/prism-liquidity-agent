@@ -88,6 +88,7 @@ import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
 import {
   LEDGER_FIXTURE_REL,
+  auditReplayLedgerParityDiffs,
   forensicsLedgerParityDiffs,
   ledgerAuditParityDiffs,
   ledgerParityPixtureDiffs,
@@ -1823,6 +1824,8 @@ const companionCardSelected = requested.length === 0 || requested.includes("comp
 const ledgerSelected = requested.length === 0 || requested.includes("ledger-parity");
 const ledgerAuditSelected = requested.length === 0 || requested.includes("ledger-audit");
 const forensicsLedgerSelected = requested.length === 0 || requested.includes("forensics-ledger");
+const auditReplayLedgerSelected =
+  requested.length === 0 || requested.includes("audit-replay-ledger");
 const reportLedgerSelected = requested.length === 0 || requested.includes("report-ledger");
 if (
   selected.length === 0 &&
@@ -1831,7 +1834,8 @@ if (
   !ledgerSelected &&
   !ledgerAuditSelected &&
   !forensicsLedgerSelected &&
-  !reportLedgerSelected
+  !reportLedgerSelected &&
+  !auditReplayLedgerSelected
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
@@ -1892,6 +1896,13 @@ if (forensicsLedgerSelected) {
       forensicsLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
     ) && ok;
 }
+if (auditReplayLedgerSelected) {
+  ok =
+    report(
+      "audit-replay-ledger blood parity",
+      auditReplayLedgerParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
+    ) && ok;
+}
 if (reportLedgerSelected) {
   const fixture = join(ROOT, LEDGER_FIXTURE_REL);
   ok = report("report-ledger blood parity", reportLedgerParityDiffs(bin, fixture)) && ok;
@@ -1910,6 +1921,7 @@ if (ok) {
     ...(ledgerSelected ? ["ledger-parity"] : []),
     ...(ledgerAuditSelected ? ["ledger-audit"] : []),
     ...(forensicsLedgerSelected ? ["forensics-ledger"] : []),
+    ...(auditReplayLedgerSelected ? ["audit-replay-ledger"] : []),
     ...(reportLedgerSelected ? ["report-ledger"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
