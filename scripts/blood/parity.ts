@@ -86,7 +86,11 @@ import { strategyGuard } from "./parity-strategy-guard.js";
 import { systemOne } from "./parity-systemone.js";
 import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
-import { LEDGER_FIXTURE_REL, ledgerParityPixtureDiffs } from "./parity-ledger.js";
+import {
+  LEDGER_FIXTURE_REL,
+  ledgerAuditParityDiffs,
+  ledgerParityPixtureDiffs,
+} from "./parity-ledger.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1814,11 +1818,13 @@ const selectedFrames = FRAME_FAMILIES.filter(
 );
 const companionCardSelected = requested.length === 0 || requested.includes("companion-card");
 const ledgerSelected = requested.length === 0 || requested.includes("ledger-parity");
+const ledgerAuditSelected = requested.length === 0 || requested.includes("ledger-audit");
 if (
   selected.length === 0 &&
   selectedFrames.length === 0 &&
   !companionCardSelected &&
-  !ledgerSelected
+  !ledgerSelected &&
+  !ledgerAuditSelected
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
@@ -1865,6 +1871,13 @@ if (ledgerSelected) {
       ledgerParityPixtureDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
     ) && ok;
 }
+if (ledgerAuditSelected) {
+  ok =
+    report(
+      "ledger-audit blood parity",
+      ledgerAuditParityDiffs(bin, join(ROOT, LEDGER_FIXTURE_REL)),
+    ) && ok;
+}
 
 if (ok) {
   const ids = [
@@ -1872,6 +1885,7 @@ if (ok) {
     ...selectedFrames.map((f) => f.id),
     ...(companionCardSelected ? ["companion-card"] : []),
     ...(ledgerSelected ? ["ledger-parity"] : []),
+    ...(ledgerAuditSelected ? ["ledger-audit"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);

@@ -13,9 +13,11 @@ callers stay in place), the `analytics` family retains its TypeScript oracle twi
 `launch-exit`, `decide-guards`, `scoring`, `range-stats` and `config-layers`
 (the config-loader TOML + `.env` document normalization, with the TS loader as
 its fallback and parity oracle)
-are Blood primary.
-Keys, signing, wallets, settlement submission, RPC auth and the SQLite
-ledger stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
+are Blood primary, and the read-only ledger read behind `prism audit-pnl` /
+`prism audit-ledger` is Blood primary through the read-only `ledger-audit`
+`bsqlite` subcommand (the TS query stays as fallback and parity oracle).
+Keys, signing, wallets, settlement submission, RPC auth and the SQLite ledger
+writer stay in TypeScript. A module only leaves the TS lane when its parity gate is green.
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
 
@@ -29,7 +31,7 @@ device C and parity-gated against the Blood CPU binary for dev sweeps — see
 **`native/rust/` (`prismd`) is retired and deleted.** The 576 KB single-file Rust
 host was frozen to bugfix/parity-only maintenance (#890) as a shadow oracle; the
 Blood shadow-oracle parity lane covers its integer decision surface (51 kernel
-families, 14 frame families, 66 subcommands, plus `serve`), and nothing in
+families, 14 frame families, 67 subcommands, plus `serve`), and nothing in
 the TS engine, production path, or release product called it. The retirement
 removed `native/rust/`, the `rust-host` CI job, the `prismd` release asset,
 `systemd/prismd-shadow.service`, the prismd parity scripts and their tests; the
@@ -42,7 +44,7 @@ integer kernels go TS → Lean → Blood only.
 
 ### Wiring status (2026-12-28)
 
-**Current measured totals:** 51 kernel families (all 51 Blood primary), 14 frame families, 66 subcommands (+ `serve`), 368 named Blood tests, 18,632 fixture rows plus the synthetic read-only ledger fixture. The 66th subcommand, `ledger-parity`, is a read-only SQLite ledger parity prototype (`native/blood/ledger_parity.blood` on `bsqlite` over `bench/fixtures/ledger-parity-fixture.sqlite`; TS oracle `scripts/blood/oracle-ledger-parity.ts`, generator `scripts/blood/gen-ledger-parity-fixture.ts`); it is not a kernel family and no runtime caller is switched. The 51st family is `config-layers`, the primary path for the config loader's TOML + `.env` document normalization (`engine/blood-config-layers-kernel.ts` → `engine/config-document.ts`; synchronous via the frame runner, since config loading runs before the Effect layers); the TS loader stays as the fallback on outage and the parity oracle (`scripts/blood/oracle-config-layers.ts`). The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
+**Current measured totals:** 51 kernel families (all 51 Blood primary), 14 frame families, 67 subcommands (+ `serve`), 368 named Blood tests, 18,632 fixture rows plus the synthetic read-only ledger fixture. The 66th subcommand, `ledger-parity`, is a read-only SQLite ledger parity prototype (`native/blood/ledger_parity.blood` on `bsqlite` over `bench/fixtures/ledger-parity-fixture.sqlite`; TS oracle `scripts/blood/oracle-ledger-parity.ts`, generator `scripts/blood/gen-ledger-parity-fixture.ts`); it is not a kernel family and no runtime caller is switched. The 67th subcommand, `ledger-audit` (`native/blood/ledger_audit.blood`), is the read-only closed-position ledger read behind `prism audit-pnl` and `prism audit-ledger`: Blood is primary on the same `bsqlite` read path, the TS query in `engine/pnl-audit.ts` stays as the fallback on outage and the parity oracle (`scripts/blood/oracle-ledger-audit.ts`), and the ledger writer stays TypeScript (see the `ledger-audit` section below). The 51st family is `config-layers`, the primary path for the config loader's TOML + `.env` document normalization (`engine/blood-config-layers-kernel.ts` → `engine/config-document.ts`; synchronous via the frame runner, since config loading runs before the Effect layers); the TS loader stays as the fallback on outage and the parity oracle (`scripts/blood/oracle-config-layers.ts`). The TA-indicator and System One advisory subkernels added in slice 4 are fixture-covered parity kernels inside existing primary families; their TS callers stay in place.
 
 **Blood-primary kernel families (51, no TypeScript twin except `analytics`, `scoring` and `range-stats` which keep their TS oracle twins as fail-safe fallbacks):** `exit-ta-guards`,
 `volume-auth`, `bin-utilization`, `market-gate`, `downtrend-guard`, `entry-band`,
@@ -98,6 +100,35 @@ Known divergences kept outside the gate fixture (documented, not hidden):
 - **TOML integers above the JS safe-integer range** (e.g. `9007199254740993`): Blood
   parses the exact `i64`, while Bun's TOML rejects the file with `toml_parse_error`.
   Blood is more permissive than the TS parser on that edge.
+
+### `ledger-audit` — read-only ledger read for `prism audit-pnl` (TS fallback + oracle)
+
+`prism audit-pnl` and `prism audit-ledger` read the closed-position ledger
+through the Blood `ledger-audit` subcommand as the primary path
+(`native/blood/ledger_audit.blood` → `engine/blood-ledger-audit-kernel.ts` →
+`engine/pnl-audit.ts` `readClosedPositionsPrimary`). Blood opens the ledger
+database reader-only with `bsqlite` and runs the closed-position query — position
+legs, the first EXIT/ENTER event metadata via `json_extract`, and the
+per-position CLAIM `exit_sweep` / `exit_sweep_reward` group sums — projecting
+every numeric cell as `printf('%.17g', ...)` text so the IEEE-754 doubles
+round-trip exactly through JS `Number` (no float-formatting dependence on
+either side). The rows feed the unchanged TypeScript audit classification and
+report, so the JSON and text output are byte-identical between the two paths.
+
+The TypeScript query (`queryClosedPositions` in `engine/pnl-audit.ts`) stays the
+fallback and the parity oracle: a missing binary, bsqlite error/timeout, or a
+malformed/non-finite document logs at debug and falls back to the schema-aware
+TS read (pre-migration databases that lack a column the Blood SQL selects land
+there too). The Blood SQL orders by `p.rowid`, matching the TS full-scan row
+order. `scripts/blood/oracle-ledger-audit.ts` runs the same SQL through
+`bun:sqlite`; `scripts/blood/parity-ledger.ts` (`ledgerAuditParityDiffs`, wired
+into `verify:blood`) diffs the Blood document against it; and
+`bench/blood-ledger-audit.test.ts` asserts identical rows and byte-identical
+audit JSON on `bench/fixtures/ledger-parity-fixture.sqlite`, plus the outage and
+malformed-output fallbacks.
+
+No writes, no schema change: `applyRentBackfill`, `--apply-overhead-repair`,
+migrations, the ledger writer and every other SQLite write stay TypeScript.
 
 **Fixture-covered but unwired kernel families (0).** Every runtime kernel family has a
 production call site; `config-layers` was wired on 2026-12-30 as the primary config
@@ -2212,7 +2243,7 @@ money in whole cents. The host keeps the float indicator projection
 ### The gate and its shape
 
 - `native/blood/prism_kernels.blood` — one binary, one subcommand per family
-  (66 subcommands, plus `serve` for the persistent worker mode:
+  (67 subcommands, plus `serve` for the persistent worker mode:
   `pool-score`, `cooldown`, `cooldown-win`, `low-yield`, `probe`, `provenance`,
   `shortfall`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `ticket-sizing`,
   `wallet-reserve`, `market-gate`, `capital`, `epoch`, `exit-impact`, `fee-il`, `fee-decay`,
@@ -2223,7 +2254,7 @@ money in whole cents. The host keeps the float indicator projection
   `scan-diag`, `backtest-summary`, `forensics`, `audit-replay`, `venue-paper`,
   `report`, `portfolio`, `doctor`, `proposals`, `watch`, `status`, `pnl-audit`,
   `robinhood`, `robinhood-permissions`, `trailing-tp`, `launch-exit`,
-  `small-predicates`, `decide-guards`, `scoring`, `range-stats`, `analytics`, `config-layers`, `ledger-parity`), each a pure `str -> str` transform over its fixture except the read-only origin `ledger-parity DB.sqlite OUT.json`, which opens a SQLite ledger copy through `bsqlite` and writes the aggregate document.
+  `small-predicates`, `decide-guards`, `scoring`, `range-stats`, `analytics`, `config-layers`, `ledger-parity`, `ledger-audit`), each a pure `str -> str` transform over its fixture except the read-only origins `ledger-parity DB.sqlite OUT.json` and `ledger-audit DB.sqlite OUT.json`, which open a SQLite ledger database through `bsqlite` and write the aggregate / closed-position audit document.
 - `native/blood/kernel_tests.blood` — 368 named tests: the Lean laws for every ported kernel
   family replayed as Blood tests, the frame laws, plus property tests for the total bounds.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale

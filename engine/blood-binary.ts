@@ -49,6 +49,35 @@ export function bloodFrameText(
   }
 }
 
+/**
+ * Run a read-only Blood SQLite query subcommand over a database path: the
+ * binary opens the database reader-only and writes its JSON document to the
+ * output path (`<subcommand> DB.sqlite OUT.json`). Returns null when the binary
+ * is missing, refuses, or writes nothing.
+ */
+export function bloodSqliteQueryText(
+  binary: string,
+  subcommand: string,
+  dbPath: string,
+  timeoutMs = 30_000,
+): string | null {
+  const dir = mkdtempSync(join(tmpdir(), "prism-blood-query-"));
+  try {
+    const output = join(dir, "rows.json");
+    execFileSync(binary, [subcommand, dbPath, output], {
+      timeout: timeoutMs,
+      stdio: "pipe",
+      input: "",
+    });
+    const text = readFileSync(output, "utf8");
+    return text.length > 0 ? text : null;
+  } catch {
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export const BLOOD_BINARY_ACTIONS =
   "Release installs: reinstall Prism so its bundled lib/prism-blood-kernels is present, or set PRISM_BLOOD_BIN. " +
   "Source checkouts: build it with `bun run scripts/blood/parity.ts --build`.";

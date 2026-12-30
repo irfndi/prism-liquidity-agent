@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { Command } from "commander";
 import { getPrismDbPath } from "../engine/paths.js";
-import { auditRows, readClosedPositions } from "../engine/pnl-audit.js";
+import { auditRows, readClosedPositionsPrimary } from "../engine/pnl-audit.js";
 import { redactSecrets } from "../engine/logger.js";
 import { readForensicsReport } from "./forensics.js";
 import { readHoldBucketReport } from "./forensics.js";
@@ -40,7 +40,7 @@ async function buildAuditReplayPayload(dbPath: string, windowDays: number, all: 
   const db = new Database(dbPath, { readonly: true });
   let auditReturn: ReturnType<typeof auditRows>;
   try {
-    auditReturn = auditRows(readClosedPositions(db));
+    auditReturn = auditRows(readClosedPositionsPrimary(db, dbPath));
   } finally {
     db.close();
   }

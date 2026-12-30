@@ -1745,7 +1745,11 @@ function bloodCountViolations(): Violation[] {
   const subcommands = bloodSubcommands();
   const counts: BloodCounts = {
     kernelCount,
-    frameCount: subcommands.length - kernelCount - (subcommands.includes("ledger-parity") ? 1 : 0),
+    frameCount:
+      subcommands.length -
+      kernelCount -
+      (subcommands.includes("ledger-parity") ? 1 : 0) -
+      (subcommands.includes("ledger-audit") ? 1 : 0),
     subcommandCount: subcommands.length,
     testCount: (readFileSync("native/blood/kernel_tests.blood", "utf8").match(/\btest\s+"/g) ?? [])
       .length,
