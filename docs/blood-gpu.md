@@ -26,7 +26,7 @@ through the CUDA driver API (`libcuda.so.1`) via `bun:ffi`.
 
 ## Blood toolchain findings
 
-Blood is pinned to `BLOOD_PIN: 0.0.27` (`.github/workflows/blood-parity.yml`).
+Blood is pinned to `BLOOD_PIN: 0.0.28` (`.github/workflows/blood-parity.yml`).
 `blood build --help` exposes only CPU/web targets: `--emit exe|dylib|cdylib|staticlib|ir`,
 `-o`, `--opt`, `--lto`, `--pgo`, `--asan/--tsan/--ubsan`, `--target TRIPLE`
 (host triples) — there is no CUDA, SPIR-V, Vulkan, or other GPU backend in the
