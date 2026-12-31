@@ -35,9 +35,12 @@
 # VersionPolicy (enter-only halt, fail-open, non-ENTER never blocked),
 # MarketStage (crash blocks ENTER only, thin throttles only, unknown/disabled
 # never block), WaveRidingExit (security/hard-loss-cap exits, monotonic
-# peak, floor ratchet, unknown fail-closed), and NetEvEntryGate (unknown
+# peak, floor ratchet, unknown fail-closed), NetEvEntryGate (unknown
 # fail-closed, below-MinNet Net-EV, fee/cost floor incl. measured zero cost,
-# ENTER chains to open, EXIT sovereign), each with the negative
+# ENTER chains to open, EXIT sovereign), CapitalPolicy (refused never enters,
+# ticket floor/ceiling, deployed cap, EXIT sovereign under refusal), and
+# WinAwareChurnCap (loss/unpriced fail closed to baseCap, entries never exceed
+# effective cap, EXIT never blocked by churn cap), each with the negative
 # control that proves the model still detects the defect it was written for.
 # (Also called by scripts/verify.sh and CI.)
 #
@@ -448,6 +451,30 @@ run_must_fail NetEvEntryGate.tla NetEvEntryGateUnknownBuggy.cfg "buggy net-ev un
 run_must_fail NetEvEntryGate.tla NetEvEntryGateBelowMinNetBuggy.cfg "buggy net-ev below-MinNet Net-EV enters" BelowMinNetNeverEnters
 run_must_fail NetEvEntryGate.tla NetEvEntryGateLowRatioBuggy.cfg "buggy net-ev low fee/cost ratio enters" LowRatioNeverEnters
 run_must_fail NetEvEntryGate.tla NetEvEntryGateExitBlockedBuggy.cfg "buggy net-ev blocks due EXIT" ExitNeverBlockedByNetEv
+
+# CapitalPolicy: the AX-CAP derived capital policy (Issue #888, PR #1310 /
+# #1326), 1:1 with engine/capital-policy.ts and engine/capital-policy-integer.ts.
+# A refused policy never admits a new ENTER, a derived ticket respects the
+# overhead floor and the deployed ceiling, ticket * maxPositions respects the
+# deployed cap, and an open position needing EXIT is never suppressed when
+# equity drops and the policy becomes refused.
+run_must_pass CapitalPolicy.tla CapitalPolicyFixed.cfg "CapitalPolicyFixed (refused never enters, ticket floor/ceiling, deployed cap, EXIT sovereign under refusal)"
+run_must_fail CapitalPolicy.tla CapitalPolicyRefusedEnterBuggy.cfg "buggy capital policy allows ENTER while refused" RefusedNeverEnters
+run_must_fail CapitalPolicy.tla CapitalPolicyFloorBuggy.cfg "buggy capital policy ignores ticket floor" TicketRespectsFloor
+run_must_fail CapitalPolicy.tla CapitalPolicyCeilingBuggy.cfg "buggy capital policy ignores ticket ceiling" TicketRespectsCeiling
+run_must_fail CapitalPolicy.tla CapitalPolicyDeployedCapBuggy.cfg "buggy capital policy ignores deployed cap" DeployedRespectsCap
+run_must_fail CapitalPolicy.tla CapitalPolicyExitBlockedBuggy.cfg "buggy capital policy blocks EXIT on refusal" ExitNeverBlockedByCapitalRefusal
+
+# WinAwareChurnCap: the win-aware daily churn cap (PR #1312), 1:1 with
+# engine/churn-guard.ts resolveEffectiveDailyChurnCap. Only a measured win
+# elevates the cap to winCap; loss/unpriced/none fail closed to baseCap, no
+# ENTER exceeds the effective cap (even on a winning streak), and a due EXIT
+# is never blocked by the churn cap.
+run_must_pass WinAwareChurnCap.tla WinAwareChurnCapFixed.cfg "WinAwareChurnCapFixed (loss/unpriced fail closed, entries within effective cap, EXIT never blocked)"
+run_must_fail WinAwareChurnCap.tla WinAwareChurnCapLossBonusBuggy.cfg "buggy churn cap applies win bonus after a loss" LossNeverGetsWinBonus
+run_must_fail WinAwareChurnCap.tla WinAwareChurnCapUnpricedBonusBuggy.cfg "buggy churn cap applies win bonus on unpriced/none" UnpricedNeverGetsWinBonus
+run_must_fail WinAwareChurnCap.tla WinAwareChurnCapExceedBuggy.cfg "buggy churn cap allows ENTER beyond effective cap" EntriesNeverExceedEffectiveCap
+run_must_fail WinAwareChurnCap.tla WinAwareChurnCapExitBlockedBuggy.cfg "buggy churn cap blocks due EXIT" ExitNeverBlockedByChurnCap
 
 TLA_JOBS="${TLA_JOBS:-}"
 if [ -z "$TLA_JOBS" ]; then
