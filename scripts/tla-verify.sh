@@ -32,10 +32,14 @@
 # paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, the
 # DLMM Pro live seam (ENTER gate, EXIT sovereignty, loss-cap/timeout limit
 # cancel, 1..45 multi-range bound), and Venue
-# VersionPolicy (enter-only halt, fail-open, non-ENTER never blocked) and
+# VersionPolicy (enter-only halt, fail-open, non-ENTER never blocked),
 # MarketStage (crash blocks ENTER only, thin throttles only, unknown/disabled
-# never block), each with the negative control that proves the model still
-# detects the defect it was written for. (Also called by scripts/verify.sh and CI.)
+# never block), WaveRidingExit (security/hard-loss-cap exits, monotonic
+# peak, floor ratchet, unknown fail-closed), and NetEvEntryGate (unknown
+# fail-closed, below-MinNet Net-EV, fee/cost floor incl. measured zero cost,
+# ENTER chains to open, EXIT sovereign), each with the negative
+# control that proves the model still detects the defect it was written for.
+# (Also called by scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
 # binary for each supported platform, so no JDK or mutable jar download is
@@ -420,6 +424,30 @@ run_must_pass RwaMarketHours.tla RwaMarketHoursOpenFixed.cfg "RwaMarketHoursOpen
 run_must_fail RwaMarketHours.tla RwaMarketHoursIgnoreEnterBuggy.cfg "buggy rwa guard ignores closed-session ENTER block" ClosedRwaBlocksEnter
 run_must_fail RwaMarketHours.tla RwaMarketHoursExitWithoutOpenBuggy.cfg "buggy rwa guard exits without an open position" ExitRequiresOpenPosition
 run_must_fail RwaMarketHours.tla RwaMarketHoursBlockWhenOpenBuggy.cfg "buggy rwa guard blocks open-session ENTER" OpenSessionNeverBlocks
+
+# WaveRidingExit: the wave-riding exit state machine (#554), 1:1 with
+# engine/wave-riding-exit.ts and engine/cycle/wave-riding-exit-gate.ts. A fixed
+# machine always exits on a post-entry security breach or hard loss cap
+# (pnlBps <= -HardStopBps, never gated behind minHold/armed/trailing), keeps
+# peak monotonic while open, never loosens an armed trailing floor, and fails
+# closed on unknown observations (ratchet untouched, hold-unknown).
+run_must_pass WaveRidingExit.tla WaveRidingExitFixed.cfg "WaveRidingExitFixed (security/hard-loss-cap exits, monotonic peak, floor ratchet, unknown fail-closed)"
+run_must_fail WaveRidingExit.tla WaveRidingExitSecurityBuggy.cfg "buggy wave-riding security breach suppressed when armed/pre-minHold" SecurityBreachAlwaysExits
+run_must_fail WaveRidingExit.tla WaveRidingExitHardStopBuggy.cfg "buggy wave-riding hard loss cap gated behind minHold" HardStopAlwaysExits
+run_must_fail WaveRidingExit.tla WaveRidingExitPeakRegressBuggy.cfg "buggy wave-riding peak regresses to current pnl" PeakMonotonic
+run_must_fail WaveRidingExit.tla WaveRidingExitFloorLoosenBuggy.cfg "buggy wave-riding armed floor loosens on pullback" FloorNeverLoosens
+run_must_fail WaveRidingExit.tla WaveRidingExitUnknownMutateBuggy.cfg "buggy wave-riding unknown observation mutates state/exits" UnknownObsPreservesState
+
+# NetEvEntryGate: the unified Net-EV entry gate (#1319 Wave 5), 1:1 with
+# engine/net-ev-entry.ts. Unknown inputs fail closed, below-MinNet Net-EV and
+# low fee/cost ratio (incl. measured zero cost with zero fees) never enter,
+# ENTER chains into a real open position, and a due EXIT is never blocked by
+# the ENTER-only gate.
+run_must_pass NetEvEntryGate.tla NetEvEntryGateFixed.cfg "NetEvEntryGateFixed (unknown fail-closed, below-MinNet rejected, fee/cost floor incl. zero cost, EXIT sovereign)"
+run_must_fail NetEvEntryGate.tla NetEvEntryGateUnknownBuggy.cfg "buggy net-ev unknown inputs enter" UnknownNeverEnters
+run_must_fail NetEvEntryGate.tla NetEvEntryGateBelowMinNetBuggy.cfg "buggy net-ev below-MinNet Net-EV enters" BelowMinNetNeverEnters
+run_must_fail NetEvEntryGate.tla NetEvEntryGateLowRatioBuggy.cfg "buggy net-ev low fee/cost ratio enters" LowRatioNeverEnters
+run_must_fail NetEvEntryGate.tla NetEvEntryGateExitBlockedBuggy.cfg "buggy net-ev blocks due EXIT" ExitNeverBlockedByNetEv
 
 TLA_JOBS="${TLA_JOBS:-}"
 if [ -z "$TLA_JOBS" ]; then
