@@ -1,189 +1,245 @@
 ---- MODULE WaveRidingExit ----
-\* Formal model of the wave-riding ladder exit state machine (Issue #554 M1):
-\*   engine/wave-riding-exit.ts  stepWaveRidingExit / advanceState / exitVerdict
-\*   engine/cycle/wave-riding-exit-gate.ts
+\* Formal model of the wave-riding exit state machine (Issue #554):
+\*   engine/wave-riding-exit.ts  createWaveRidingState / advanceState / exitVerdict / stepWaveRidingExit
+\*   engine/cycle/wave-riding-exit-gate.ts  evaluateWaveRidingExitGate
 \*
-\* State machine for one open position:
-\*   - `open`: position open/closed;
-\*   - `stage` 0..3: ladder stage, monotonic non-decreasing while open;
-\*   - `peakBps`: highest observed PnL bps, monotonic non-decreasing while open;
-\*   - `armed` / `floorBps`: trailing profit floor latches once armed and
-\*     ratchets by max(prevFloor, peak - giveback); the giveback tightens from
-\*     SoftGivebackBps to TightGivebackBps once peak >= SurgeBps.
+\* State machine for one open position, initialized from createWaveRidingState:
+\*   open = TRUE, peakBps = 0, armed (waveArmed) = FALSE,
+\*   floorBps = -HardStopBps, holdTicks = 0.
 \*
-\* Fixed exit priority / sovereignty (hardest first):
-\*   1. post-entry security breach -> EXIT, never suppressed by stage/hold/trailing
-\*   2. hard invalidation stop     -> EXIT, never suppressed by stage/hold/trailing
-\*   3. stagnant time stop         -> EXIT
-\*   4. wave trailing floor        -> EXIT when armed and pnl <= floor
+\* Real state transitions (advanceState), computed before exitVerdict:
+\*   - peakBps = Max(prevPeakBps, pnlBps) (non-decreasing while open);
+\*   - armed latches true once pnlBps >= ArmBps (one-way while open);
+\*   - the trailing floor ratchets monotonically once armed or peak > 0:
+\*     candidate = peakBps - Giveback(peakBps), with Giveback tightening from
+\*     SoftGivebackBps to TightGivebackBps once peakBps >= SurgeBps;
+\*     floorBps' = Max(prevFloorBps, candidate).
+\*
+\* Exit priority (hardest first), matching exitVerdict:
+\*   0. upstream cycle-level security breach -> EXIT always (the separate
+\*      SecurityExit action above stepWaveRidingExit; sovereign, never
+\*      suppressed by wave/hold/trailing state);
+\*   1. hard-loss-cap   pnlBps <= -HardStopBps (always, never gated by hold/armed);
+\*   2. wave-exhaustion holdTicks >= MinHoldTicks /\ (armed \/ pnlBps <= 0)
+\*                      /\ exhausted (flow/volume breach);
+\*   3. wave-trailing-floor armed /\ pnlBps <= ratcheted floorBps;
+\*   4. max-hold        holdTicks >= MaxHoldTicks;
+\*   5. HOLD            with the updated state.
+\*
+\* Fail-closed contract: an unknown observation (obsKnown = FALSE) returns
+\* hold-unknown with the ratchet state (peakBps, armed, floorBps) untouched
+\* and leaves the position open (unless the separate upstream security exit
+\* closes it).
 \*
 \* Switches (all FALSE = fixed production machine; each TRUE isolates exactly
 \* one negative control):
-\*   SuppressHardAtStage        TRUE = hard stop suppressed once stage>0/armed
-\*                              (HardStopAlwaysExits)
-\*   SuppressSecurityAfterEntry TRUE = security breach suppressed once
-\*                              stage>0/armed (SecurityBreachAlwaysExits)
-\*   AllowStageRegress          TRUE = stage may regress while open
-\*                              (StageMonotonic)
-\*   AllowFloorLoosen           TRUE = armed floor recomputed from current pnl
-\*                              instead of ratcheted from peak
-\*                              (FloorNeverLoosens)
+\*   SuppressSecurityExit TRUE = security breach suppressed when armed or
+\*                        before MinHoldTicks (SecurityBreachAlwaysExits fails)
+\*   SuppressHardStop     TRUE = hard loss cap gated behind MinHoldTicks
+\*                        (HardStopAlwaysExits fails)
+\*   AllowPeakRegress     TRUE = peakBps follows pnlBps instead of Max
+\*                        (PeakMonotonic fails)
+\*   AllowFloorLoosen     TRUE = floor recomputed from current pnlBps instead
+\*                        of ratcheted from peakBps (FloorNeverLoosens fails)
+\*   AllowUnknownMutate   TRUE = unknown observation treated as pnl=0 and
+\*                        advanced/exited instead of fail-closed hold-unknown
+\*                        (UnknownObsPreservesState fails)
 \*
 \* Run:
 \*   bunx everystate -config WaveRidingExitFixed.cfg WaveRidingExit.tla
-\*   bunx everystate -config WaveRidingExitHardStopBuggy.cfg WaveRidingExit.tla
 \*   bunx everystate -config WaveRidingExitSecurityBuggy.cfg WaveRidingExit.tla
-\*   bunx everystate -config WaveRidingExitStageRegressBuggy.cfg WaveRidingExit.tla
+\*   bunx everystate -config WaveRidingExitHardStopBuggy.cfg WaveRidingExit.tla
+\*   bunx everystate -config WaveRidingExitPeakRegressBuggy.cfg WaveRidingExit.tla
 \*   bunx everystate -config WaveRidingExitFloorLoosenBuggy.cfg WaveRidingExit.tla
+\*   bunx everystate -config WaveRidingExitUnknownMutateBuggy.cfg WaveRidingExit.tla
 
-EXTENDS Naturals, TLC
+EXTENDS Integers, TLC
 
 CONSTANTS
-  HardStopBps,                 \* hard loss-cap magnitude in bps
-  ArmBps,                      \* profit bps at which the wave arms
-  SurgeBps,                    \* peak profit bps at which giveback tightens
-  SoftGivebackBps,             \* giveback before surge
-  TightGivebackBps,            \* giveback at/after surge
-  MaxClock,                    \* bounded observation clock
-  SuppressHardAtStage,         \* defect: hard stop ignored at later stage
-  SuppressSecurityAfterEntry,  \* defect: security breach ignored post-entry
-  AllowStageRegress,           \* defect: stage regresses while open
-  AllowFloorLoosen             \* defect: armed floor drops on a pullback
+  HardStopBps,                 \* hard loss-cap magnitude in bps (1200 = -12%)
+  ArmBps,                      \* profit bps at which the wave arms (1500 = +15%)
+  SurgeBps,                    \* peak profit bps at which giveback tightens (3000)
+  SoftGivebackBps,             \* giveback before surge (1000)
+  TightGivebackBps,            \* giveback at/after surge (500)
+  MinHoldTicks,                \* minimum hold ticks before wave-exhaustion
+  MaxHoldTicks,                \* max-hold timeout in ticks
+  SuppressSecurityExit,        \* defect: security breach ignored when armed/pre-minHold
+  SuppressHardStop,            \* defect: hard loss cap gated behind minHold
+  AllowPeakRegress,            \* defect: peak regresses to current pnl
+  AllowFloorLoosen,            \* defect: armed floor recomputed from current pnl
+  AllowUnknownMutate           \* defect: unknown observation mutates/exits
 
-PnlSet == {0 - HardStopBps, 0, ArmBps, SurgeBps}
-PeakSet == {0, ArmBps, SurgeBps}
-FloorSet ==
-  {0 - HardStopBps, 0 - SoftGivebackBps, 0,
-   ArmBps - SoftGivebackBps, SurgeBps - SoftGivebackBps,
-   SurgeBps - TightGivebackBps}
-Triggers == {"none", "security", "hard", "stagnant"}
+\* Observation PnL domain: hard-stop loss, flat, the unarmed positive pullback,
+\* the post-arm pullback (ArmBps - 1) that exercises the ratchet, the arm
+\* level and the surge level.
+PnlValues == {
+  0 - HardStopBps,
+  0,
+  ArmBps - SoftGivebackBps,
+  ArmBps - 1,
+  ArmBps,
+  SurgeBps
+}
 
 VARIABLES
-  open,            \* position open/closed
-  stage,           \* ladder stage 0..3
-  clock,           \* bounded observation clock
-  peakBps,         \* highest observed PnL bps (monotonic while open)
-  armed,           \* trailing floor armed latch
-  floorBps,        \* trailing profit floor bps
-  trigger,         \* exit trigger presented this cycle
-  stageRegressed,  \* ghost: stage regressed while open
-  peakRegressed,   \* ghost: peak decreased while open
-  floorLoosened    \* ghost: armed floor dropped
+  open,                \* position open/closed
+  holdTicks,           \* elapsed hold ticks since createWaveRidingState
+  peakBps,             \* highest observed PnL bps (monotonic while open)
+  armed,               \* waveArmed latch
+  floorBps,            \* ratcheting trailing profit floor bps
+  lastObsKnown,        \* latest observation was well-formed
+  lastPnlBps,          \* latest known PnL bps (0 on unknown)
+  lastSecurityBreach,  \* latest cycle carried an upstream security breach
+  peakRegressed,       \* ghost: peak decreased on an open-to-open step
+  floorLoosened,       \* ghost: armed floor dropped on an open-to-open step
+  unknownMutated       \* ghost: unknown observation mutated ratchet/exited
 
 vars ==
-  <<open, stage, clock, peakBps, armed, floorBps, trigger,
-    stageRegressed, peakRegressed, floorLoosened>>
+  <<open, holdTicks, peakBps, armed, floorBps, lastObsKnown, lastPnlBps,
+    lastSecurityBreach, peakRegressed, floorLoosened, unknownMutated>>
 
 MaxInt(a, b) == IF a >= b THEN a ELSE b
 
 Giveback(peak) ==
   IF peak >= SurgeBps THEN TightGivebackBps ELSE SoftGivebackBps
 
+\* Single realistic initial state from createWaveRidingState.
 Init ==
   /\ open = TRUE
-  /\ stage \in 0..3
-  /\ clock = 0
-  /\ peakBps \in PeakSet
-  /\ armed \in BOOLEAN
-  /\ (peakBps >= ArmBps) => armed
-  /\ floorBps \in FloorSet
-  /\ floorBps <= peakBps
-  /\ trigger = "none"
-  /\ stageRegressed = FALSE
+  /\ holdTicks = 0
+  /\ peakBps = 0
+  /\ armed = FALSE
+  /\ floorBps = 0 - HardStopBps
+  /\ lastObsKnown = FALSE
+  /\ lastPnlBps = 0
+  /\ lastSecurityBreach = FALSE
   /\ peakRegressed = FALSE
   /\ floorLoosened = FALSE
+  /\ unknownMutated = FALSE
 
-\* One cycle: observe next stage/pnl/trigger, advance the ratchet state, then
-\* evaluate the priority exit rules.
-Cycle(ns, np, trig) ==
-  LET newStage == IF AllowStageRegress THEN ns ELSE MaxInt(stage, ns)
-      newPeak == IF np >= peakBps THEN np ELSE peakBps
-      newArmed == armed \/ (np >= ArmBps)
+\* One wave-riding step (stepWaveRidingExit): the observation may be known or
+\* unknown (fail-closed hold-unknown); advance the ratchet; then apply the
+\* priority exit rules. The clock is bounded at MaxHoldTicks + 1. An unknown
+\* observation (obsKnown = FALSE) records the unknown flag and leaves the
+\* ratchet AND the open state untouched unless AllowUnknownMutate models the
+\* defect that treats unknown as pnl = 0 and advances/exits.
+Step(obsKnown, pnl, exhaustionBreach) ==
+  LET effectiveKnown == obsKnown \/ AllowUnknownMutate
+      effPnl == IF obsKnown THEN pnl ELSE 0
+      effExhausted == IF obsKnown THEN exhaustionBreach ELSE FALSE
+      nextHold == holdTicks + 1
+      newPeak ==
+        IF ~effectiveKnown THEN peakBps
+        ELSE IF AllowPeakRegress THEN effPnl
+        ELSE MaxInt(peakBps, effPnl)
+      newArmed ==
+        IF ~effectiveKnown THEN armed
+        ELSE (armed \/ effPnl >= ArmBps)
+      shouldRatchet == newArmed \/ newPeak > 0
       given == Giveback(newPeak)
-      rawFloor == IF AllowFloorLoosen THEN np - given ELSE newPeak - given
-      candidateFloor ==
-        IF rawFloor < (0 - HardStopBps) THEN (0 - HardStopBps) ELSE rawFloor
+      candidateFloor == newPeak - given
+      defectFloor == effPnl - Giveback(effPnl)
       nextFloor ==
-        IF newArmed \/ newPeak > 0
-        THEN IF AllowFloorLoosen THEN candidateFloor
-             ELSE MaxInt(floorBps, candidateFloor)
-        ELSE floorBps
-      floorAllowed ==
-        IF AllowFloorLoosen
-        THEN {0 - HardStopBps, 0, ArmBps - SoftGivebackBps,
-                 SurgeBps - TightGivebackBps, candidateFloor}
-        ELSE {floorBps, nextFloor}
-      sec == (trig = "security")
-      hard == (trig = "hard")
-      stag == (trig = "stagnant")
-      secSuppressedHere ==
-        sec /\ SuppressSecurityAfterEntry /\ (newStage > 0 \/ newArmed)
-      hardSuppressedHere ==
-        hard /\ SuppressHardAtStage /\ (newStage > 0 \/ newArmed)
-      exitNow ==
-        (sec /\ ~secSuppressedHere) \/
-        (hard /\ ~hardSuppressedHere) \/
-        stag \/
-        (newArmed /\ np <= nextFloor)
-  IN /\ open
-     /\ clock < MaxClock
-     /\ clock' = clock + 1
-     /\ stage' = newStage
-     /\ peakBps' = newPeak
-     /\ armed' = newArmed
-     /\ floorBps' \in floorAllowed
-     /\ trigger' = trig
-     /\ open' = ~exitNow
-     /\ stageRegressed' = (stageRegressed \/ (newStage < stage))
-     /\ peakRegressed' = (peakRegressed \/ (newPeak < peakBps))
-     /\ floorLoosened' =
-          (floorLoosened \/ ((armed \/ newArmed) /\ (floorBps' < floorBps)))
+        IF ~effectiveKnown THEN floorBps
+        ELSE IF ~shouldRatchet THEN floorBps
+        ELSE IF AllowFloorLoosen THEN defectFloor
+        ELSE MaxInt(floorBps, candidateFloor)
+      hardSuppressed == SuppressHardStop /\ nextHold < MinHoldTicks
+      hardExit ==
+        effectiveKnown /\ ~hardSuppressed /\ effPnl <= 0 - HardStopBps
+      exhExit ==
+        effectiveKnown /\ ~hardExit /\ nextHold >= MinHoldTicks
+          /\ (newArmed \/ effPnl <= 0) /\ effExhausted
+      trailExit ==
+        effectiveKnown /\ ~hardExit /\ ~exhExit /\ newArmed /\ effPnl <= nextFloor
+      maxExit ==
+        effectiveKnown /\ ~hardExit /\ ~exhExit /\ ~trailExit
+          /\ nextHold >= MaxHoldTicks
+      anyExit == hardExit \/ exhExit \/ trailExit \/ maxExit
+      nextOpen == ~anyExit
+  IN
+    /\ open
+    /\ holdTicks < MaxHoldTicks + 1
+    /\ holdTicks' = nextHold
+    /\ peakBps' = newPeak
+    /\ armed' = newArmed
+    /\ floorBps' = nextFloor
+    /\ open' = nextOpen
+    /\ lastObsKnown' = obsKnown
+    /\ lastPnlBps' = IF obsKnown THEN pnl ELSE 0
+    /\ lastSecurityBreach' = FALSE
+    /\ peakRegressed' = (peakRegressed \/ (open /\ nextOpen /\ newPeak < peakBps))
+    /\ floorLoosened' = (floorLoosened \/
+          (open /\ nextOpen /\ (armed \/ newArmed) /\ nextFloor < floorBps))
+    \* Fail-closed unknown: ratchet state AND open must be untouched unless the
+    \* defect switch mutates them.
+    /\ unknownMutated' = (unknownMutated \/
+          (~obsKnown /\
+             (newPeak /= peakBps \/ newArmed /= armed \/ nextFloor /= floorBps
+                \/ nextOpen /= open)))
+
+\* Upstream cycle-level post-entry security exit above stepWaveRidingExit:
+\* sovereign, unconditional, independent of observation validity. Defect
+\* SuppressSecurityExit models suppressing it once armed or before MinHoldTicks.
+SecurityExit ==
+  /\ open
+  /\ LET secSuppressed ==
+           SuppressSecurityExit /\ (armed \/ holdTicks < MinHoldTicks)
+     IN /\ lastSecurityBreach' = TRUE
+        /\ open' = secSuppressed
+  /\ UNCHANGED
+       <<holdTicks, peakBps, armed, floorBps, lastObsKnown, lastPnlBps,
+         peakRegressed, floorLoosened, unknownMutated>>
 
 Stutter == UNCHANGED vars
 
 Next ==
-  \/ \E ns \in 0..3:
-       \E np \in PnlSet:
-         \E trig \in Triggers:
-           Cycle(ns, np, trig)
+  \/ \E obsKnown \in BOOLEAN:
+       \E pnl \in PnlValues:
+         \E exhaustionBreach \in BOOLEAN:
+           Step(obsKnown, pnl, exhaustionBreach)
+  \/ SecurityExit
   \/ Stutter
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
   /\ open \in BOOLEAN
-  /\ stage \in 0..3
-  /\ clock \in 0..MaxClock
-  /\ peakBps \in PeakSet
+  /\ holdTicks \in 0..MaxHoldTicks + 1
+  /\ peakBps \in PnlValues
   /\ armed \in BOOLEAN
-  /\ floorBps \in FloorSet
-  /\ trigger \in Triggers
-  /\ stageRegressed \in BOOLEAN
+  /\ floorBps \in -10000..10000
+  /\ lastObsKnown \in BOOLEAN
+  /\ lastPnlBps \in PnlValues
+  /\ lastSecurityBreach \in BOOLEAN
   /\ peakRegressed \in BOOLEAN
   /\ floorLoosened \in BOOLEAN
+  /\ unknownMutated \in BOOLEAN
 
-\* A post-entry security breach is never suppressed by stage/hold/trailing:
-\* after the cycle the position cannot remain open with a live breach.
-\* Violated by SuppressSecurityAfterEntry = TRUE.
+\* Upstream security exit is never suppressed by wave state/hold/trailing.
+\* (Separate cycle-level action above stepWaveRidingExit.)
+\* Violated by SuppressSecurityExit = TRUE.
 SecurityBreachAlwaysExits ==
-  ~(open /\ trigger = "security")
+  lastSecurityBreach => ~open
 
-\* The hard invalidation stop is never suppressed by stage/hold/trailing.
-\* Violated by SuppressHardAtStage = TRUE.
+\* Hard loss cap (pnlBps <= -HardStopBps) always exits, never gated behind
+\* minHold/armed/trailing. Violated by SuppressHardStop = TRUE.
 HardStopAlwaysExits ==
-  ~(open /\ trigger = "hard")
+  (lastObsKnown /\ lastPnlBps <= 0 - HardStopBps) => ~open
 
-\* The stagnant time stop closes the position when due.
-StagnantTimeStopExits ==
-  ~(open /\ trigger = "stagnant")
+\* While open, peak bps never decreases (open-to-open transitions).
+\* Violated by AllowPeakRegress = TRUE.
+PeakMonotonic ==
+  peakRegressed = FALSE
 
-\* While open, stage never regresses. Violated by AllowStageRegress = TRUE.
-StageMonotonic == stageRegressed = FALSE
+\* Once armed, the trailing floor never drops (open-to-open transitions).
+\* Violated by AllowFloorLoosen = TRUE.
+FloorNeverLoosens ==
+  floorLoosened = FALSE
 
-\* While open, peak never decreases.
-PeakMonotonic == peakRegressed = FALSE
-
-\* Once armed, the trailing floor never drops. Violated by AllowFloorLoosen = TRUE.
-FloorNeverLoosens == floorLoosened = FALSE
+\* A fail-closed unknown observation leaves the ratchet state and open state
+\* untouched. Violated by AllowUnknownMutate = TRUE.
+UnknownObsPreservesState ==
+  unknownMutated = FALSE
 
 ====
