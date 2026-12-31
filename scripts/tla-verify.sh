@@ -32,10 +32,13 @@
 # paper-only Raydium/Orca/DLMM Pro lanes, the Raydium CLMM live seam, the
 # DLMM Pro live seam (ENTER gate, EXIT sovereignty, loss-cap/timeout limit
 # cancel, 1..45 multi-range bound), and Venue
-# VersionPolicy (enter-only halt, fail-open, non-ENTER never blocked) and
+# VersionPolicy (enter-only halt, fail-open, non-ENTER never blocked),
 # MarketStage (crash blocks ENTER only, thin throttles only, unknown/disabled
-# never block), each with the negative control that proves the model still
-# detects the defect it was written for. (Also called by scripts/verify.sh and CI.)
+# never block), WaveRidingExit (security/hard/stagnant exits, monotonic
+# stage/peak, floor ratchet), and NetEvEntryGate (unknown fail-closed,
+# non-negative Net-EV, fee/cost floor, EXIT sovereign), each with the negative
+# control that proves the model still detects the defect it was written for.
+# (Also called by scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
 # binary for each supported platform, so no JDK or mutable jar download is
@@ -420,6 +423,24 @@ run_must_pass RwaMarketHours.tla RwaMarketHoursOpenFixed.cfg "RwaMarketHoursOpen
 run_must_fail RwaMarketHours.tla RwaMarketHoursIgnoreEnterBuggy.cfg "buggy rwa guard ignores closed-session ENTER block" ClosedRwaBlocksEnter
 run_must_fail RwaMarketHours.tla RwaMarketHoursExitWithoutOpenBuggy.cfg "buggy rwa guard exits without an open position" ExitRequiresOpenPosition
 run_must_fail RwaMarketHours.tla RwaMarketHoursBlockWhenOpenBuggy.cfg "buggy rwa guard blocks open-session ENTER" OpenSessionNeverBlocks
+
+# WaveRidingExit: the wave-riding ladder exit state machine (#554 M1). A fixed
+# machine always exits on a post-entry security breach or hard invalidation
+# stop (never suppressed by stage/hold/trailing), keeps stage/peak monotonic
+# while open, and never loosens an armed trailing floor.
+run_must_pass WaveRidingExit.tla WaveRidingExitFixed.cfg "WaveRidingExitFixed (security/hard/stagnant exits, monotonic stage/peak, floor ratchet)"
+run_must_fail WaveRidingExit.tla WaveRidingExitHardStopBuggy.cfg "buggy wave-riding hard stop suppressed at later stage" HardStopAlwaysExits
+run_must_fail WaveRidingExit.tla WaveRidingExitSecurityBuggy.cfg "buggy wave-riding security breach suppressed post-entry" SecurityBreachAlwaysExits
+run_must_fail WaveRidingExit.tla WaveRidingExitStageRegressBuggy.cfg "buggy wave-riding stage regression while open" StageMonotonic
+run_must_fail WaveRidingExit.tla WaveRidingExitFloorLoosenBuggy.cfg "buggy wave-riding armed floor loosens on pullback" FloorNeverLoosens
+
+# NetEvEntryGate: the unified Net-EV entry gate (#1319 Wave 5) beside active
+# EXIT sovereignty. Unknown inputs fail closed, negative Net-EV and low
+# fee/cost ratio never enter, and EXIT is never blocked by the ENTER-only gate.
+run_must_pass NetEvEntryGate.tla NetEvEntryGateFixed.cfg "NetEvEntryGateFixed (unknown fail-closed, non-negative Net-EV, fee/cost floor, EXIT sovereign)"
+run_must_fail NetEvEntryGate.tla NetEvEntryGateUnknownBuggy.cfg "buggy net-ev unknown inputs enter" UnknownNeverEnters
+run_must_fail NetEvEntryGate.tla NetEvEntryGateNegativeEvBuggy.cfg "buggy net-ev negative Net-EV enters" NegativeEvNeverEnters
+run_must_fail NetEvEntryGate.tla NetEvEntryGateExitBlockedBuggy.cfg "buggy net-ev blocks due EXIT" ExitNeverBlockedByNetEv
 
 TLA_JOBS="${TLA_JOBS:-}"
 if [ -z "$TLA_JOBS" ]; then
