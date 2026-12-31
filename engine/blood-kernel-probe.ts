@@ -33,6 +33,9 @@ import {
   volumeAuthRequest,
 } from "./blood-entry-kernels.js";
 import { evaluateClmmPaperVerdictRows } from "./blood-clmm-paper-kernels.js";
+import { SOL_MINT } from "./constants.js";
+import { evaluateNetEvEntryKernel } from "./blood-net-ev-kernels.js";
+import { evaluateQuoteAllowlistKernel } from "./blood-quote-allowlist-kernels.js";
 import { volatilityPriceBpsMilliKernel } from "./blood-config-units-kernels.js";
 import { isBlizzDisqualifiedKernel } from "./blood-copy-signal-kernels.js";
 import { epochSampleComparableKernel } from "./blood-epoch-kernels.js";
@@ -134,6 +137,8 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "analytics",
   "scoring",
   "range-stats",
+  "net-ev",
+  "quote-allowlist",
 ] as const;
 
 type ProbedBloodKernelFamily = (typeof PROBED_BLOOD_KERNEL_FAMILIES)[number];
@@ -170,6 +175,8 @@ type KernelDeps = {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly pool?: string | undefined;
 };
+
+const PROBE_BASE_MINT = "probe-base-mint";
 
 const TA_SIGNAL: TaSignal = {
   percentB: 1.1,
@@ -855,6 +862,37 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       deps,
     );
     return verdict.exit === true && verdict.reason === "timebox";
+  },
+  "net-ev": async (deps) => {
+    const decision = await evaluateNetEvEntryKernel(
+      {
+        measuredStableDailyFeesUsd: 5,
+        rangeShare: 0.5,
+        holdHours: 2,
+        priceVolBps: 120,
+        binStepBps: 100,
+        rangeWidthBins: 40,
+        ticketSizeUsd: 100,
+        roundTripCostBps: 129,
+        minNetUsd: 0,
+        minFeeToCostRatio: 1,
+      },
+      deps,
+    );
+    return decision.outcome === "reject";
+  },
+  "quote-allowlist": async (deps) => {
+    const decision = await evaluateQuoteAllowlistKernel(
+      {
+        tokenX: PROBE_BASE_MINT,
+        tokenY: SOL_MINT,
+        tokenXSymbol: "WIF",
+        tokenYSymbol: "SOL",
+        allowedQuoteMints: undefined,
+      },
+      deps,
+    );
+    return decision.allowed;
   },
 };
 

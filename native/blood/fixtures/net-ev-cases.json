@@ -1,0 +1,1684 @@
+{
+  "cases": [
+    {
+      "name": "allow",
+      "fee_capture_micro": 5000000,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 2460000
+    },
+    {
+      "name": "reject-net-floor",
+      "fee_capture_micro": 1000000,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": 1000000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -1250000
+    },
+    {
+      "name": "reject-net-boundary-one-micro-under",
+      "fee_capture_micro": 2000000,
+      "il_micro": 500000,
+      "round_trip_cost_micro": 1500000,
+      "min_net_micro": 1,
+      "min_fee_to_cost_ratio_bps": 0,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "allow-net-exact-floor",
+      "fee_capture_micro": 2000000,
+      "il_micro": 500000,
+      "round_trip_cost_micro": 1500000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 0,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "reject-fee-to-cost-ratio",
+      "fee_capture_micro": 2000000,
+      "il_micro": 0,
+      "round_trip_cost_micro": 3000000,
+      "min_net_micro": -10000000,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": -1000000
+    },
+    {
+      "name": "ratio-exact-boundary-passes",
+      "fee_capture_micro": 3000000,
+      "il_micro": 0,
+      "round_trip_cost_micro": 3000000,
+      "min_net_micro": -10000000,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "ratio-one-bp-under-boundary",
+      "fee_capture_micro": 3000000,
+      "il_micro": 0,
+      "round_trip_cost_micro": 3000000,
+      "min_net_micro": -10000000,
+      "min_fee_to_cost_ratio_bps": 10001,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "ratio-leg-disabled-at-zero",
+      "fee_capture_micro": 100000,
+      "il_micro": 0,
+      "round_trip_cost_micro": 9000000,
+      "min_net_micro": -10000000,
+      "min_fee_to_cost_ratio_bps": 0,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": -8900000
+    },
+    {
+      "name": "ratio-leg-disabled-negative",
+      "fee_capture_micro": 100000,
+      "il_micro": 0,
+      "round_trip_cost_micro": 9000000,
+      "min_net_micro": -10000000,
+      "min_fee_to_cost_ratio_bps": -5000,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": -8900000
+    },
+    {
+      "name": "zero-cost-positive-fees-passes-ratio",
+      "fee_capture_micro": 500000,
+      "il_micro": 0,
+      "round_trip_cost_micro": 0,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 100000,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 500000
+    },
+    {
+      "name": "zero-cost-zero-fees-rejects-ratio",
+      "fee_capture_micro": 0,
+      "il_micro": 0,
+      "round_trip_cost_micro": 0,
+      "min_net_micro": -1,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "zero-cost-zero-fees-ratio-leg-off",
+      "fee_capture_micro": 0,
+      "il_micro": 0,
+      "round_trip_cost_micro": 0,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 0,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "net-floor-governs-before-ratio",
+      "fee_capture_micro": 1000000,
+      "il_micro": 500000,
+      "round_trip_cost_micro": 500000,
+      "min_net_micro": 1,
+      "min_fee_to_cost_ratio_bps": 100000,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-missing-fees",
+      "fee_capture_micro": null,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-missing-il",
+      "fee_capture_micro": 5000000,
+      "il_micro": null,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-missing-cost",
+      "fee_capture_micro": 5000000,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": null,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-all-missing",
+      "fee_capture_micro": null,
+      "il_micro": null,
+      "round_trip_cost_micro": null,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-negative-fees",
+      "fee_capture_micro": -1,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-negative-il",
+      "fee_capture_micro": 5000000,
+      "il_micro": -1,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-negative-cost",
+      "fee_capture_micro": 5000000,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": -1,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-fees-above-domain",
+      "fee_capture_micro": 1000000000001,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-il-above-domain",
+      "fee_capture_micro": 5000000,
+      "il_micro": 1000000000001,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-cost-above-domain",
+      "fee_capture_micro": 5000000,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": 1000000000001,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "unknown-ratio-above-domain",
+      "fee_capture_micro": 5000000,
+      "il_micro": 1250000,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 1000001,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 2460000
+    },
+    {
+      "name": "max-domain-components",
+      "fee_capture_micro": 1000000000000,
+      "il_micro": 0,
+      "round_trip_cost_micro": 0,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 1000000,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 1000000000000
+    },
+    {
+      "name": "max-domain-two-components",
+      "fee_capture_micro": 1000000000000,
+      "il_micro": 1000000000000,
+      "round_trip_cost_micro": 1000000000000,
+      "min_net_micro": -1000000000000,
+      "min_fee_to_cost_ratio_bps": 1000000,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": -1000000000000
+    },
+    {
+      "name": "negative-net-accepted-by-negative-floor",
+      "fee_capture_micro": 200000,
+      "il_micro": 400000,
+      "round_trip_cost_micro": 600000,
+      "min_net_micro": -1000000,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": -800000
+    },
+    {
+      "name": "tiny-ticket-below-overhead",
+      "fee_capture_micro": 715000,
+      "il_micro": 90000,
+      "round_trip_cost_micro": 1290000,
+      "min_net_micro": 0,
+      "min_fee_to_cost_ratio_bps": 10000,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -665000
+    },
+    {
+      "name": "seeded-0",
+      "fee_capture_micro": 12349176,
+      "il_micro": 4278246,
+      "round_trip_cost_micro": 1298945,
+      "min_net_micro": -1466363,
+      "min_fee_to_cost_ratio_bps": 35363,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 6771985
+    },
+    {
+      "name": "seeded-1",
+      "fee_capture_micro": 10792449,
+      "il_micro": 365683,
+      "round_trip_cost_micro": 1797732,
+      "min_net_micro": 156945,
+      "min_fee_to_cost_ratio_bps": 4307,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8629034
+    },
+    {
+      "name": "seeded-2",
+      "fee_capture_micro": 14299142,
+      "il_micro": 4734881,
+      "round_trip_cost_micro": 1017627,
+      "min_net_micro": -69708,
+      "min_fee_to_cost_ratio_bps": 10834,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8546634
+    },
+    {
+      "name": "seeded-3",
+      "fee_capture_micro": 6115712,
+      "il_micro": 1599703,
+      "round_trip_cost_micro": 47597,
+      "min_net_micro": 486893,
+      "min_fee_to_cost_ratio_bps": 33877,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 4468412
+    },
+    {
+      "name": "seeded-4",
+      "fee_capture_micro": 12080960,
+      "il_micro": 680797,
+      "round_trip_cost_micro": 3307490,
+      "min_net_micro": 1262114,
+      "min_fee_to_cost_ratio_bps": 23491,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8092673
+    },
+    {
+      "name": "seeded-5",
+      "fee_capture_micro": 12035318,
+      "il_micro": 3208536,
+      "round_trip_cost_micro": 4062847,
+      "min_net_micro": 549585,
+      "min_fee_to_cost_ratio_bps": 30171,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 4763935
+    },
+    {
+      "name": "seeded-6",
+      "fee_capture_micro": 10089476,
+      "il_micro": 2748632,
+      "round_trip_cost_micro": 23156,
+      "min_net_micro": 932355,
+      "min_fee_to_cost_ratio_bps": 22884,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 7317688
+    },
+    {
+      "name": "seeded-7",
+      "fee_capture_micro": 19552039,
+      "il_micro": 2157947,
+      "round_trip_cost_micro": 4579536,
+      "min_net_micro": 756823,
+      "min_fee_to_cost_ratio_bps": 6618,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 12814556
+    },
+    {
+      "name": "seeded-8",
+      "fee_capture_micro": 4777768,
+      "il_micro": 3469402,
+      "round_trip_cost_micro": 3625489,
+      "min_net_micro": -269579,
+      "min_fee_to_cost_ratio_bps": 21460,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2317123
+    },
+    {
+      "name": "seeded-9",
+      "fee_capture_micro": 5172114,
+      "il_micro": 797806,
+      "round_trip_cost_micro": 1227293,
+      "min_net_micro": -927075,
+      "min_fee_to_cost_ratio_bps": 12431,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 3147015
+    },
+    {
+      "name": "seeded-10",
+      "fee_capture_micro": 12281449,
+      "il_micro": 3711232,
+      "round_trip_cost_micro": 2842956,
+      "min_net_micro": 961573,
+      "min_fee_to_cost_ratio_bps": 24649,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 5727261
+    },
+    {
+      "name": "seeded-11",
+      "fee_capture_micro": 7992638,
+      "il_micro": 3921661,
+      "round_trip_cost_micro": 2328891,
+      "min_net_micro": -461779,
+      "min_fee_to_cost_ratio_bps": 36607,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 1742086
+    },
+    {
+      "name": "seeded-12",
+      "fee_capture_micro": 769916,
+      "il_micro": 3383172,
+      "round_trip_cost_micro": 2306363,
+      "min_net_micro": 2193122,
+      "min_fee_to_cost_ratio_bps": 33750,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -4919619
+    },
+    {
+      "name": "seeded-13",
+      "fee_capture_micro": 13068883,
+      "il_micro": 1753696,
+      "round_trip_cost_micro": 2570940,
+      "min_net_micro": 1129784,
+      "min_fee_to_cost_ratio_bps": 13681,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8744247
+    },
+    {
+      "name": "seeded-14",
+      "fee_capture_micro": 8317310,
+      "il_micro": 2486610,
+      "round_trip_cost_micro": 3847252,
+      "min_net_micro": -1195569,
+      "min_fee_to_cost_ratio_bps": 31652,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 1983448
+    },
+    {
+      "name": "seeded-15",
+      "fee_capture_micro": 15476351,
+      "il_micro": 1437494,
+      "round_trip_cost_micro": 2040529,
+      "min_net_micro": 1023315,
+      "min_fee_to_cost_ratio_bps": 13823,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 11998328
+    },
+    {
+      "name": "seeded-16",
+      "fee_capture_micro": 12106383,
+      "il_micro": 2944561,
+      "round_trip_cost_micro": 2227221,
+      "min_net_micro": -336478,
+      "min_fee_to_cost_ratio_bps": 4794,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 6934601
+    },
+    {
+      "name": "seeded-17",
+      "fee_capture_micro": 15102315,
+      "il_micro": 3967054,
+      "round_trip_cost_micro": 3743938,
+      "min_net_micro": -355873,
+      "min_fee_to_cost_ratio_bps": 22891,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 7391323
+    },
+    {
+      "name": "seeded-18",
+      "fee_capture_micro": 19599050,
+      "il_micro": 4478760,
+      "round_trip_cost_micro": 4757142,
+      "min_net_micro": -1546947,
+      "min_fee_to_cost_ratio_bps": 38941,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10363148
+    },
+    {
+      "name": "seeded-19",
+      "fee_capture_micro": 12500346,
+      "il_micro": 3817913,
+      "round_trip_cost_micro": 3225602,
+      "min_net_micro": -1183325,
+      "min_fee_to_cost_ratio_bps": 9704,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 5456831
+    },
+    {
+      "name": "seeded-20",
+      "fee_capture_micro": 10067290,
+      "il_micro": 4035538,
+      "round_trip_cost_micro": 1875759,
+      "min_net_micro": 1018414,
+      "min_fee_to_cost_ratio_bps": 34768,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 4155993
+    },
+    {
+      "name": "seeded-21",
+      "fee_capture_micro": 11506344,
+      "il_micro": 4055508,
+      "round_trip_cost_micro": 3006850,
+      "min_net_micro": -1383927,
+      "min_fee_to_cost_ratio_bps": 4169,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 4443986
+    },
+    {
+      "name": "seeded-22",
+      "fee_capture_micro": 2983859,
+      "il_micro": 4689321,
+      "round_trip_cost_micro": 1586854,
+      "min_net_micro": 1767553,
+      "min_fee_to_cost_ratio_bps": 17784,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -3292316
+    },
+    {
+      "name": "seeded-23",
+      "fee_capture_micro": 19769859,
+      "il_micro": 297657,
+      "round_trip_cost_micro": 457483,
+      "min_net_micro": 1458392,
+      "min_fee_to_cost_ratio_bps": 38564,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 19014719
+    },
+    {
+      "name": "seeded-24",
+      "fee_capture_micro": 10753365,
+      "il_micro": 383183,
+      "round_trip_cost_micro": 658225,
+      "min_net_micro": 439749,
+      "min_fee_to_cost_ratio_bps": 35751,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 9711957
+    },
+    {
+      "name": "seeded-25",
+      "fee_capture_micro": 11114272,
+      "il_micro": 476305,
+      "round_trip_cost_micro": 38309,
+      "min_net_micro": -1097595,
+      "min_fee_to_cost_ratio_bps": 28708,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10599658
+    },
+    {
+      "name": "seeded-26",
+      "fee_capture_micro": 13134101,
+      "il_micro": 4785810,
+      "round_trip_cost_micro": 1015067,
+      "min_net_micro": 917747,
+      "min_fee_to_cost_ratio_bps": 25982,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 7333224
+    },
+    {
+      "name": "seeded-27",
+      "fee_capture_micro": 18177158,
+      "il_micro": 2013167,
+      "round_trip_cost_micro": 4388479,
+      "min_net_micro": -352595,
+      "min_fee_to_cost_ratio_bps": 12642,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 11775512
+    },
+    {
+      "name": "seeded-28",
+      "fee_capture_micro": 9386523,
+      "il_micro": 3813441,
+      "round_trip_cost_micro": 148395,
+      "min_net_micro": -1468569,
+      "min_fee_to_cost_ratio_bps": 35194,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 5424687
+    },
+    {
+      "name": "seeded-29",
+      "fee_capture_micro": 4446204,
+      "il_micro": 2624255,
+      "round_trip_cost_micro": 876624,
+      "min_net_micro": 251531,
+      "min_fee_to_cost_ratio_bps": 38314,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 945325
+    },
+    {
+      "name": "seeded-30",
+      "fee_capture_micro": 17900300,
+      "il_micro": 1766775,
+      "round_trip_cost_micro": 837091,
+      "min_net_micro": 1570950,
+      "min_fee_to_cost_ratio_bps": 34804,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 15296434
+    },
+    {
+      "name": "seeded-31",
+      "fee_capture_micro": 13491521,
+      "il_micro": 3496739,
+      "round_trip_cost_micro": 377026,
+      "min_net_micro": 2200199,
+      "min_fee_to_cost_ratio_bps": 17980,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 9617756
+    },
+    {
+      "name": "seeded-32",
+      "fee_capture_micro": 16838390,
+      "il_micro": 464811,
+      "round_trip_cost_micro": 4955770,
+      "min_net_micro": 770325,
+      "min_fee_to_cost_ratio_bps": 23862,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 11417809
+    },
+    {
+      "name": "seeded-33",
+      "fee_capture_micro": 6147590,
+      "il_micro": 3423508,
+      "round_trip_cost_micro": 4468790,
+      "min_net_micro": 1250501,
+      "min_fee_to_cost_ratio_bps": 14855,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -1744708
+    },
+    {
+      "name": "seeded-34",
+      "fee_capture_micro": 18891500,
+      "il_micro": 4444357,
+      "round_trip_cost_micro": 1713376,
+      "min_net_micro": 401913,
+      "min_fee_to_cost_ratio_bps": 10087,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 12733767
+    },
+    {
+      "name": "seeded-35",
+      "fee_capture_micro": 6406926,
+      "il_micro": 3810576,
+      "round_trip_cost_micro": 3338986,
+      "min_net_micro": 100391,
+      "min_fee_to_cost_ratio_bps": 22823,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -742636
+    },
+    {
+      "name": "seeded-36",
+      "fee_capture_micro": 17546066,
+      "il_micro": null,
+      "round_trip_cost_micro": 2479181,
+      "min_net_micro": -1168529,
+      "min_fee_to_cost_ratio_bps": 9907,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-37",
+      "fee_capture_micro": null,
+      "il_micro": 3507029,
+      "round_trip_cost_micro": 4121786,
+      "min_net_micro": 159782,
+      "min_fee_to_cost_ratio_bps": 26128,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-38",
+      "fee_capture_micro": 5070669,
+      "il_micro": 1092245,
+      "round_trip_cost_micro": 3064560,
+      "min_net_micro": 46036,
+      "min_fee_to_cost_ratio_bps": 6615,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 913864
+    },
+    {
+      "name": "seeded-39",
+      "fee_capture_micro": 120154,
+      "il_micro": 3106022,
+      "round_trip_cost_micro": 4957993,
+      "min_net_micro": 1626243,
+      "min_fee_to_cost_ratio_bps": 17497,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -7943861
+    },
+    {
+      "name": "seeded-40",
+      "fee_capture_micro": 12763934,
+      "il_micro": 4583976,
+      "round_trip_cost_micro": 1280285,
+      "min_net_micro": -359571,
+      "min_fee_to_cost_ratio_bps": 35848,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 6899673
+    },
+    {
+      "name": "seeded-41",
+      "fee_capture_micro": 3262346,
+      "il_micro": 4514241,
+      "round_trip_cost_micro": 2134994,
+      "min_net_micro": -81353,
+      "min_fee_to_cost_ratio_bps": 16284,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -3386889
+    },
+    {
+      "name": "seeded-42",
+      "fee_capture_micro": 14422274,
+      "il_micro": 1869605,
+      "round_trip_cost_micro": 4749607,
+      "min_net_micro": -1426785,
+      "min_fee_to_cost_ratio_bps": 31095,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 7803062
+    },
+    {
+      "name": "seeded-43",
+      "fee_capture_micro": 12209697,
+      "il_micro": 2694035,
+      "round_trip_cost_micro": 1780286,
+      "min_net_micro": -1090211,
+      "min_fee_to_cost_ratio_bps": 343,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 7735376
+    },
+    {
+      "name": "seeded-44",
+      "fee_capture_micro": 14825005,
+      "il_micro": 2457888,
+      "round_trip_cost_micro": 3653027,
+      "min_net_micro": 1465691,
+      "min_fee_to_cost_ratio_bps": 31084,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8714090
+    },
+    {
+      "name": "seeded-45",
+      "fee_capture_micro": 5633973,
+      "il_micro": 3779114,
+      "round_trip_cost_micro": 2720537,
+      "min_net_micro": 1274852,
+      "min_fee_to_cost_ratio_bps": 22431,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -865678
+    },
+    {
+      "name": "seeded-46",
+      "fee_capture_micro": null,
+      "il_micro": 2463755,
+      "round_trip_cost_micro": 2325639,
+      "min_net_micro": 971045,
+      "min_fee_to_cost_ratio_bps": 3946,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-47",
+      "fee_capture_micro": 3074818,
+      "il_micro": null,
+      "round_trip_cost_micro": 1521840,
+      "min_net_micro": 1188941,
+      "min_fee_to_cost_ratio_bps": 34151,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-48",
+      "fee_capture_micro": 17294032,
+      "il_micro": 4571263,
+      "round_trip_cost_micro": 3389172,
+      "min_net_micro": -170436,
+      "min_fee_to_cost_ratio_bps": 15362,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 9333597
+    },
+    {
+      "name": "seeded-49",
+      "fee_capture_micro": 11868593,
+      "il_micro": 1574915,
+      "round_trip_cost_micro": 68192,
+      "min_net_micro": -215313,
+      "min_fee_to_cost_ratio_bps": 3536,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10225486
+    },
+    {
+      "name": "seeded-50",
+      "fee_capture_micro": 11887301,
+      "il_micro": 405983,
+      "round_trip_cost_micro": 954865,
+      "min_net_micro": 2304346,
+      "min_fee_to_cost_ratio_bps": 20583,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10526453
+    },
+    {
+      "name": "seeded-51",
+      "fee_capture_micro": 5421344,
+      "il_micro": 2041883,
+      "round_trip_cost_micro": 825059,
+      "min_net_micro": -543038,
+      "min_fee_to_cost_ratio_bps": 37099,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 2554402
+    },
+    {
+      "name": "seeded-52",
+      "fee_capture_micro": 7283639,
+      "il_micro": 4852394,
+      "round_trip_cost_micro": 4613345,
+      "min_net_micro": 746448,
+      "min_fee_to_cost_ratio_bps": 34468,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2182100
+    },
+    {
+      "name": "seeded-53",
+      "fee_capture_micro": 4649863,
+      "il_micro": 3402831,
+      "round_trip_cost_micro": 3917512,
+      "min_net_micro": 753335,
+      "min_fee_to_cost_ratio_bps": 8925,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2670480
+    },
+    {
+      "name": "seeded-54",
+      "fee_capture_micro": 6049184,
+      "il_micro": 1478441,
+      "round_trip_cost_micro": 2234736,
+      "min_net_micro": 738257,
+      "min_fee_to_cost_ratio_bps": 19119,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 2336007
+    },
+    {
+      "name": "seeded-55",
+      "fee_capture_micro": 2250026,
+      "il_micro": 914032,
+      "round_trip_cost_micro": 3677447,
+      "min_net_micro": 294645,
+      "min_fee_to_cost_ratio_bps": 39358,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2341453
+    },
+    {
+      "name": "seeded-56",
+      "fee_capture_micro": 15219581,
+      "il_micro": 837369,
+      "round_trip_cost_micro": 1048559,
+      "min_net_micro": 356761,
+      "min_fee_to_cost_ratio_bps": 20824,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 13333653
+    },
+    {
+      "name": "seeded-57",
+      "fee_capture_micro": 19572955,
+      "il_micro": 4233484,
+      "round_trip_cost_micro": 32639,
+      "min_net_micro": 1510554,
+      "min_fee_to_cost_ratio_bps": 6712,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 15306832
+    },
+    {
+      "name": "seeded-58",
+      "fee_capture_micro": 14887897,
+      "il_micro": 4871999,
+      "round_trip_cost_micro": 2866652,
+      "min_net_micro": -1425716,
+      "min_fee_to_cost_ratio_bps": 24226,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 7149246
+    },
+    {
+      "name": "seeded-59",
+      "fee_capture_micro": 18674460,
+      "il_micro": 578123,
+      "round_trip_cost_micro": 1856472,
+      "min_net_micro": -397342,
+      "min_fee_to_cost_ratio_bps": 27491,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 16239865
+    },
+    {
+      "name": "seeded-60",
+      "fee_capture_micro": 19255904,
+      "il_micro": 4548069,
+      "round_trip_cost_micro": 4154296,
+      "min_net_micro": 96524,
+      "min_fee_to_cost_ratio_bps": 15594,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10553539
+    },
+    {
+      "name": "seeded-61",
+      "fee_capture_micro": 6463600,
+      "il_micro": 3407081,
+      "round_trip_cost_micro": 1294268,
+      "min_net_micro": -440578,
+      "min_fee_to_cost_ratio_bps": 26810,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 1762251
+    },
+    {
+      "name": "seeded-62",
+      "fee_capture_micro": 4813391,
+      "il_micro": 2488730,
+      "round_trip_cost_micro": 4710616,
+      "min_net_micro": 19486,
+      "min_fee_to_cost_ratio_bps": 32607,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2385955
+    },
+    {
+      "name": "seeded-63",
+      "fee_capture_micro": 6946142,
+      "il_micro": 2883154,
+      "round_trip_cost_micro": 1116539,
+      "min_net_micro": 890764,
+      "min_fee_to_cost_ratio_bps": 20317,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 2946449
+    },
+    {
+      "name": "seeded-64",
+      "fee_capture_micro": 8153173,
+      "il_micro": 4858961,
+      "round_trip_cost_micro": 3683802,
+      "min_net_micro": 185861,
+      "min_fee_to_cost_ratio_bps": 32919,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -389590
+    },
+    {
+      "name": "seeded-65",
+      "fee_capture_micro": 12840190,
+      "il_micro": 3082276,
+      "round_trip_cost_micro": 4338654,
+      "min_net_micro": 1496787,
+      "min_fee_to_cost_ratio_bps": 10792,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 5419260
+    },
+    {
+      "name": "seeded-66",
+      "fee_capture_micro": 12855726,
+      "il_micro": 1086740,
+      "round_trip_cost_micro": 1268779,
+      "min_net_micro": -966519,
+      "min_fee_to_cost_ratio_bps": 21176,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10500207
+    },
+    {
+      "name": "seeded-67",
+      "fee_capture_micro": 19417864,
+      "il_micro": 4516111,
+      "round_trip_cost_micro": 3554293,
+      "min_net_micro": -379892,
+      "min_fee_to_cost_ratio_bps": 26571,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 11347460
+    },
+    {
+      "name": "seeded-68",
+      "fee_capture_micro": 5149224,
+      "il_micro": 4340433,
+      "round_trip_cost_micro": 3762122,
+      "min_net_micro": -764889,
+      "min_fee_to_cost_ratio_bps": 31885,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2953331
+    },
+    {
+      "name": "seeded-69",
+      "fee_capture_micro": 3550818,
+      "il_micro": null,
+      "round_trip_cost_micro": 2237936,
+      "min_net_micro": -1561552,
+      "min_fee_to_cost_ratio_bps": 32819,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-70",
+      "fee_capture_micro": 10648467,
+      "il_micro": 1090845,
+      "round_trip_cost_micro": 1950316,
+      "min_net_micro": 1744965,
+      "min_fee_to_cost_ratio_bps": 12514,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 7607306
+    },
+    {
+      "name": "seeded-71",
+      "fee_capture_micro": null,
+      "il_micro": 2118493,
+      "round_trip_cost_micro": 4039918,
+      "min_net_micro": 1427044,
+      "min_fee_to_cost_ratio_bps": 29898,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-72",
+      "fee_capture_micro": 3459952,
+      "il_micro": 4664847,
+      "round_trip_cost_micro": 2450983,
+      "min_net_micro": 1361509,
+      "min_fee_to_cost_ratio_bps": 27457,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -3655878
+    },
+    {
+      "name": "seeded-73",
+      "fee_capture_micro": 14573338,
+      "il_micro": 2451060,
+      "round_trip_cost_micro": 1244087,
+      "min_net_micro": 1993040,
+      "min_fee_to_cost_ratio_bps": 29011,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10878191
+    },
+    {
+      "name": "seeded-74",
+      "fee_capture_micro": 3611480,
+      "il_micro": 94552,
+      "round_trip_cost_micro": 4709884,
+      "min_net_micro": -32650,
+      "min_fee_to_cost_ratio_bps": 33818,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -1192956
+    },
+    {
+      "name": "seeded-75",
+      "fee_capture_micro": 11558383,
+      "il_micro": 1558989,
+      "round_trip_cost_micro": 3242485,
+      "min_net_micro": -1062901,
+      "min_fee_to_cost_ratio_bps": 24829,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 6756909
+    },
+    {
+      "name": "seeded-76",
+      "fee_capture_micro": 13370663,
+      "il_micro": 2910069,
+      "round_trip_cost_micro": 1049289,
+      "min_net_micro": 1269315,
+      "min_fee_to_cost_ratio_bps": 2348,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 9411305
+    },
+    {
+      "name": "seeded-77",
+      "fee_capture_micro": 18501639,
+      "il_micro": 2590224,
+      "round_trip_cost_micro": 1904753,
+      "min_net_micro": 333900,
+      "min_fee_to_cost_ratio_bps": 27267,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 14006662
+    },
+    {
+      "name": "seeded-78",
+      "fee_capture_micro": null,
+      "il_micro": 3286960,
+      "round_trip_cost_micro": 254815,
+      "min_net_micro": 687945,
+      "min_fee_to_cost_ratio_bps": 32265,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-79",
+      "fee_capture_micro": 3156205,
+      "il_micro": 3154394,
+      "round_trip_cost_micro": 2250732,
+      "min_net_micro": 2336579,
+      "min_fee_to_cost_ratio_bps": 21967,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2248921
+    },
+    {
+      "name": "seeded-80",
+      "fee_capture_micro": 15809711,
+      "il_micro": 1283009,
+      "round_trip_cost_micro": 1476301,
+      "min_net_micro": -819642,
+      "min_fee_to_cost_ratio_bps": 24434,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 13050401
+    },
+    {
+      "name": "seeded-81",
+      "fee_capture_micro": 2424189,
+      "il_micro": 4991767,
+      "round_trip_cost_micro": 4485333,
+      "min_net_micro": 1069679,
+      "min_fee_to_cost_ratio_bps": 1759,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -7052911
+    },
+    {
+      "name": "seeded-82",
+      "fee_capture_micro": null,
+      "il_micro": 4897372,
+      "round_trip_cost_micro": 264920,
+      "min_net_micro": 187737,
+      "min_fee_to_cost_ratio_bps": 37695,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-83",
+      "fee_capture_micro": 1815046,
+      "il_micro": 1817205,
+      "round_trip_cost_micro": 2669188,
+      "min_net_micro": -383805,
+      "min_fee_to_cost_ratio_bps": 33078,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2671347
+    },
+    {
+      "name": "seeded-84",
+      "fee_capture_micro": 7309017,
+      "il_micro": 521213,
+      "round_trip_cost_micro": 1273536,
+      "min_net_micro": 1908836,
+      "min_fee_to_cost_ratio_bps": 39120,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 5514268
+    },
+    {
+      "name": "seeded-85",
+      "fee_capture_micro": 5727625,
+      "il_micro": 2287961,
+      "round_trip_cost_micro": 913831,
+      "min_net_micro": 1833489,
+      "min_fee_to_cost_ratio_bps": 8013,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 2525833
+    },
+    {
+      "name": "seeded-86",
+      "fee_capture_micro": 3536774,
+      "il_micro": 4953721,
+      "round_trip_cost_micro": 4068669,
+      "min_net_micro": -1003246,
+      "min_fee_to_cost_ratio_bps": 5816,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -5485616
+    },
+    {
+      "name": "seeded-87",
+      "fee_capture_micro": 9496763,
+      "il_micro": 578460,
+      "round_trip_cost_micro": 1550838,
+      "min_net_micro": -132051,
+      "min_fee_to_cost_ratio_bps": 5021,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 7367465
+    },
+    {
+      "name": "seeded-88",
+      "fee_capture_micro": 4449925,
+      "il_micro": 850332,
+      "round_trip_cost_micro": 2405466,
+      "min_net_micro": 1525947,
+      "min_fee_to_cost_ratio_bps": 8923,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": 1194127
+    },
+    {
+      "name": "seeded-89",
+      "fee_capture_micro": 1360049,
+      "il_micro": 3156365,
+      "round_trip_cost_micro": 1400030,
+      "min_net_micro": 552958,
+      "min_fee_to_cost_ratio_bps": 3807,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -3196346
+    },
+    {
+      "name": "seeded-90",
+      "fee_capture_micro": 13098308,
+      "il_micro": 1700208,
+      "round_trip_cost_micro": 3020327,
+      "min_net_micro": -1462133,
+      "min_fee_to_cost_ratio_bps": 10400,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8377773
+    },
+    {
+      "name": "seeded-91",
+      "fee_capture_micro": 9043121,
+      "il_micro": 4997496,
+      "round_trip_cost_micro": 3307671,
+      "min_net_micro": -930908,
+      "min_fee_to_cost_ratio_bps": 36679,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 737954
+    },
+    {
+      "name": "seeded-92",
+      "fee_capture_micro": 17773875,
+      "il_micro": 3967437,
+      "round_trip_cost_micro": 1938701,
+      "min_net_micro": -1504848,
+      "min_fee_to_cost_ratio_bps": 14777,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 11867737
+    },
+    {
+      "name": "seeded-93",
+      "fee_capture_micro": 14211084,
+      "il_micro": 2102717,
+      "round_trip_cost_micro": 1437251,
+      "min_net_micro": 50121,
+      "min_fee_to_cost_ratio_bps": 33517,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10671116
+    },
+    {
+      "name": "seeded-94",
+      "fee_capture_micro": 1369947,
+      "il_micro": 2998134,
+      "round_trip_cost_micro": 2628348,
+      "min_net_micro": 300601,
+      "min_fee_to_cost_ratio_bps": 17927,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -4256535
+    },
+    {
+      "name": "seeded-95",
+      "fee_capture_micro": 5471285,
+      "il_micro": 1813377,
+      "round_trip_cost_micro": null,
+      "min_net_micro": -127143,
+      "min_fee_to_cost_ratio_bps": 9009,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-96",
+      "fee_capture_micro": 11612409,
+      "il_micro": 3720312,
+      "round_trip_cost_micro": 2663244,
+      "min_net_micro": -1271144,
+      "min_fee_to_cost_ratio_bps": 29621,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 5228853
+    },
+    {
+      "name": "seeded-97",
+      "fee_capture_micro": 9455465,
+      "il_micro": 93107,
+      "round_trip_cost_micro": 4754251,
+      "min_net_micro": 1910590,
+      "min_fee_to_cost_ratio_bps": 1866,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 4608107
+    },
+    {
+      "name": "seeded-98",
+      "fee_capture_micro": 15210865,
+      "il_micro": null,
+      "round_trip_cost_micro": 3447436,
+      "min_net_micro": -865628,
+      "min_fee_to_cost_ratio_bps": 4703,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-99",
+      "fee_capture_micro": 7701884,
+      "il_micro": 2127155,
+      "round_trip_cost_micro": 3195421,
+      "min_net_micro": 1523813,
+      "min_fee_to_cost_ratio_bps": 22305,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 2379308
+    },
+    {
+      "name": "seeded-100",
+      "fee_capture_micro": 7501536,
+      "il_micro": 2982120,
+      "round_trip_cost_micro": 4372085,
+      "min_net_micro": -501111,
+      "min_fee_to_cost_ratio_bps": 4411,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 147331
+    },
+    {
+      "name": "seeded-101",
+      "fee_capture_micro": 19917224,
+      "il_micro": null,
+      "round_trip_cost_micro": 1775954,
+      "min_net_micro": -1000028,
+      "min_fee_to_cost_ratio_bps": 26335,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-102",
+      "fee_capture_micro": 5626635,
+      "il_micro": 1929505,
+      "round_trip_cost_micro": 3351170,
+      "min_net_micro": 612287,
+      "min_fee_to_cost_ratio_bps": 6058,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": 345960
+    },
+    {
+      "name": "seeded-103",
+      "fee_capture_micro": 2803954,
+      "il_micro": 4029361,
+      "round_trip_cost_micro": 1922869,
+      "min_net_micro": -1072729,
+      "min_fee_to_cost_ratio_bps": 16791,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -3148276
+    },
+    {
+      "name": "seeded-104",
+      "fee_capture_micro": null,
+      "il_micro": 3561487,
+      "round_trip_cost_micro": 3767870,
+      "min_net_micro": -1166649,
+      "min_fee_to_cost_ratio_bps": 4810,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-105",
+      "fee_capture_micro": 781032,
+      "il_micro": 2986433,
+      "round_trip_cost_micro": 2297158,
+      "min_net_micro": 1128553,
+      "min_fee_to_cost_ratio_bps": 18957,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -4502559
+    },
+    {
+      "name": "seeded-106",
+      "fee_capture_micro": 16217504,
+      "il_micro": 30798,
+      "round_trip_cost_micro": 2508794,
+      "min_net_micro": 1985271,
+      "min_fee_to_cost_ratio_bps": 10912,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 13677912
+    },
+    {
+      "name": "seeded-107",
+      "fee_capture_micro": 13989646,
+      "il_micro": 2446562,
+      "round_trip_cost_micro": 2871267,
+      "min_net_micro": -175901,
+      "min_fee_to_cost_ratio_bps": 34099,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8671817
+    },
+    {
+      "name": "seeded-108",
+      "fee_capture_micro": null,
+      "il_micro": 4353548,
+      "round_trip_cost_micro": 559638,
+      "min_net_micro": -657241,
+      "min_fee_to_cost_ratio_bps": 32321,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-109",
+      "fee_capture_micro": 13824206,
+      "il_micro": 3512483,
+      "round_trip_cost_micro": 2155236,
+      "min_net_micro": 2309972,
+      "min_fee_to_cost_ratio_bps": 19461,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8156487
+    },
+    {
+      "name": "seeded-110",
+      "fee_capture_micro": 1855908,
+      "il_micro": 3639213,
+      "round_trip_cost_micro": 1080144,
+      "min_net_micro": -497726,
+      "min_fee_to_cost_ratio_bps": 5922,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2863449
+    },
+    {
+      "name": "seeded-111",
+      "fee_capture_micro": 8055526,
+      "il_micro": 3635560,
+      "round_trip_cost_micro": 1221505,
+      "min_net_micro": 285156,
+      "min_fee_to_cost_ratio_bps": 39486,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 3198461
+    },
+    {
+      "name": "seeded-112",
+      "fee_capture_micro": 17282621,
+      "il_micro": 1250077,
+      "round_trip_cost_micro": 4778850,
+      "min_net_micro": 469363,
+      "min_fee_to_cost_ratio_bps": 2532,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 11253694
+    },
+    {
+      "name": "seeded-113",
+      "fee_capture_micro": 6234701,
+      "il_micro": 853523,
+      "round_trip_cost_micro": 2013096,
+      "min_net_micro": 1727864,
+      "min_fee_to_cost_ratio_bps": 30405,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 3368082
+    },
+    {
+      "name": "seeded-114",
+      "fee_capture_micro": 18615732,
+      "il_micro": 1056832,
+      "round_trip_cost_micro": 337257,
+      "min_net_micro": 917595,
+      "min_fee_to_cost_ratio_bps": 16413,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 17221643
+    },
+    {
+      "name": "seeded-115",
+      "fee_capture_micro": 9855359,
+      "il_micro": 2153257,
+      "round_trip_cost_micro": 3650351,
+      "min_net_micro": 2124247,
+      "min_fee_to_cost_ratio_bps": 32346,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 4051751
+    },
+    {
+      "name": "seeded-116",
+      "fee_capture_micro": 5349163,
+      "il_micro": null,
+      "round_trip_cost_micro": 2952137,
+      "min_net_micro": 769940,
+      "min_fee_to_cost_ratio_bps": 19517,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-117",
+      "fee_capture_micro": 14809826,
+      "il_micro": 4355244,
+      "round_trip_cost_micro": 1556829,
+      "min_net_micro": 204571,
+      "min_fee_to_cost_ratio_bps": 9730,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 8897753
+    },
+    {
+      "name": "seeded-118",
+      "fee_capture_micro": 15960701,
+      "il_micro": 2714212,
+      "round_trip_cost_micro": 90172,
+      "min_net_micro": -1552269,
+      "min_fee_to_cost_ratio_bps": 34813,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 13156317
+    },
+    {
+      "name": "seeded-119",
+      "fee_capture_micro": 19828280,
+      "il_micro": 2259427,
+      "round_trip_cost_micro": null,
+      "min_net_micro": 633896,
+      "min_fee_to_cost_ratio_bps": 22791,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-120",
+      "fee_capture_micro": 12885894,
+      "il_micro": 1703652,
+      "round_trip_cost_micro": 1059504,
+      "min_net_micro": 187737,
+      "min_fee_to_cost_ratio_bps": 884,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10122738
+    },
+    {
+      "name": "seeded-121",
+      "fee_capture_micro": 14974907,
+      "il_micro": 2765808,
+      "round_trip_cost_micro": 420579,
+      "min_net_micro": 182901,
+      "min_fee_to_cost_ratio_bps": 13870,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 11788520
+    },
+    {
+      "name": "seeded-122",
+      "fee_capture_micro": 5215985,
+      "il_micro": 3854361,
+      "round_trip_cost_micro": 3968055,
+      "min_net_micro": 348295,
+      "min_fee_to_cost_ratio_bps": 5972,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -2606431
+    },
+    {
+      "name": "seeded-123",
+      "fee_capture_micro": 14537768,
+      "il_micro": 4560724,
+      "round_trip_cost_micro": 4648952,
+      "min_net_micro": 311197,
+      "min_fee_to_cost_ratio_bps": 39398,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 5328092
+    },
+    {
+      "name": "seeded-124",
+      "fee_capture_micro": 10022152,
+      "il_micro": 423634,
+      "round_trip_cost_micro": 3808601,
+      "min_net_micro": 137317,
+      "min_fee_to_cost_ratio_bps": 36371,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 5789917
+    },
+    {
+      "name": "seeded-125",
+      "fee_capture_micro": 15675318,
+      "il_micro": 315345,
+      "round_trip_cost_micro": 2712946,
+      "min_net_micro": 1552510,
+      "min_fee_to_cost_ratio_bps": 13167,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 12647027
+    },
+    {
+      "name": "seeded-126",
+      "fee_capture_micro": 2249172,
+      "il_micro": 4815667,
+      "round_trip_cost_micro": 3245088,
+      "min_net_micro": -136868,
+      "min_fee_to_cost_ratio_bps": 20786,
+      "expected_outcome": 1,
+      "expected_net_ev_micro": -5811583
+    },
+    {
+      "name": "seeded-127",
+      "fee_capture_micro": 12736324,
+      "il_micro": 4280087,
+      "round_trip_cost_micro": 488064,
+      "min_net_micro": 972668,
+      "min_fee_to_cost_ratio_bps": 21457,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 7968173
+    },
+    {
+      "name": "seeded-128",
+      "fee_capture_micro": 16271063,
+      "il_micro": 492454,
+      "round_trip_cost_micro": 2278420,
+      "min_net_micro": -447297,
+      "min_fee_to_cost_ratio_bps": 18012,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 13500189
+    },
+    {
+      "name": "seeded-129",
+      "fee_capture_micro": null,
+      "il_micro": 1028720,
+      "round_trip_cost_micro": 3544017,
+      "min_net_micro": -1529297,
+      "min_fee_to_cost_ratio_bps": 1586,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-130",
+      "fee_capture_micro": 18890384,
+      "il_micro": 2261202,
+      "round_trip_cost_micro": 1270285,
+      "min_net_micro": 2071126,
+      "min_fee_to_cost_ratio_bps": 12933,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 15358897
+    },
+    {
+      "name": "seeded-131",
+      "fee_capture_micro": 12178827,
+      "il_micro": null,
+      "round_trip_cost_micro": 969201,
+      "min_net_micro": 812162,
+      "min_fee_to_cost_ratio_bps": 16373,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-132",
+      "fee_capture_micro": 15421734,
+      "il_micro": 4697020,
+      "round_trip_cost_micro": 4683038,
+      "min_net_micro": 96843,
+      "min_fee_to_cost_ratio_bps": 54,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 6041676
+    },
+    {
+      "name": "seeded-133",
+      "fee_capture_micro": null,
+      "il_micro": 2715528,
+      "round_trip_cost_micro": 1071747,
+      "min_net_micro": -1386494,
+      "min_fee_to_cost_ratio_bps": 11839,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-134",
+      "fee_capture_micro": 9287510,
+      "il_micro": 1677227,
+      "round_trip_cost_micro": 1625031,
+      "min_net_micro": -1491715,
+      "min_fee_to_cost_ratio_bps": 1854,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 5985252
+    },
+    {
+      "name": "seeded-135",
+      "fee_capture_micro": null,
+      "il_micro": 3958833,
+      "round_trip_cost_micro": 409172,
+      "min_net_micro": -1192805,
+      "min_fee_to_cost_ratio_bps": 4696,
+      "expected_outcome": 3,
+      "expected_net_ev_micro": 0
+    },
+    {
+      "name": "seeded-136",
+      "fee_capture_micro": 7921970,
+      "il_micro": 2196791,
+      "round_trip_cost_micro": 4327009,
+      "min_net_micro": 1189487,
+      "min_fee_to_cost_ratio_bps": 32033,
+      "expected_outcome": 2,
+      "expected_net_ev_micro": 1398170
+    },
+    {
+      "name": "seeded-137",
+      "fee_capture_micro": 18019583,
+      "il_micro": 3843937,
+      "round_trip_cost_micro": 3830597,
+      "min_net_micro": -1432061,
+      "min_fee_to_cost_ratio_bps": 8017,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 10345049
+    },
+    {
+      "name": "seeded-138",
+      "fee_capture_micro": 12064695,
+      "il_micro": 2147814,
+      "round_trip_cost_micro": 908226,
+      "min_net_micro": 1252469,
+      "min_fee_to_cost_ratio_bps": 5310,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 9008655
+    },
+    {
+      "name": "seeded-139",
+      "fee_capture_micro": 17418943,
+      "il_micro": 3875513,
+      "round_trip_cost_micro": 473383,
+      "min_net_micro": 919227,
+      "min_fee_to_cost_ratio_bps": 9907,
+      "expected_outcome": 0,
+      "expected_net_ev_micro": 13070047
+    }
+  ]
+}

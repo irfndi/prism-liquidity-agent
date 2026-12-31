@@ -1,0 +1,1505 @@
+{
+  "cases": [
+    {
+      "name": "wif-sol-quote-major",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "hype-usdc-quote-major",
+      "token_x": "meme-mint-hype",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "usdt-quote-major",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "pyusd-quote-major",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "eurc-quote-major",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "sol-hype-exotic-quote",
+      "token_x": "quote-mint-sol",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "meme-spcx-exotic-quote",
+      "token_x": "meme-mint-bonk",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "meme-meme-exotic-quote",
+      "token_x": "base-mint-wif",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "empty-allowlist-disables-gate",
+      "token_x": "base-mint-wif",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "empty-allowlist-admits-blank-quote",
+      "token_x": "base-mint-wif",
+      "token_y": "",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "single-mint-allowlist-hit",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-sol"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "single-mint-allowlist-miss",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-sol"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "blank-quote-leg-fails-closed",
+      "token_x": "base-mint-wif",
+      "token_y": "",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 3
+    },
+    {
+      "name": "whitespace-quote-leg-fails-closed",
+      "token_x": "base-mint-wif",
+      "token_y": "   ",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 3
+    },
+    {
+      "name": "blank-allowlist-entry-never-matches",
+      "token_x": "base-mint-wif",
+      "token_y": "  ",
+      "allowed_quote_mints": [
+        "  "
+      ],
+      "expected_allowed": false,
+      "expected_code": 3
+    },
+    {
+      "name": "blank-entries-only-rejects",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "",
+        " ",
+        "\t"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "blank-entry-beside-major-still-admits",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "",
+        "quote-mint-sol"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "case-sensitive-mint-compare",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-sol"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "long-exotic-allowlist-rejects-misnamed-major",
+      "token_x": "base-mint-wif",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc",
+        "meme-mint-hype",
+        "base-mint-wif"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "full-major-plus-meme-allowlist-admits",
+      "token_x": "base-mint-wif",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "quote-mint-eurc",
+        "meme-mint-hype"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-0",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-eurc",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-1",
+      "token_x": "meme-mint-hype",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "quote-mint-eurc",
+        "quote-mint-pyusd",
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-2",
+      "token_x": "quote-mint-sol",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-usdc",
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-3",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-4",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "quote-mint-pyusd",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-5",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "meme-mint-spcx",
+        "base-mint-wif"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-6",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-7",
+      "token_x": "meme-mint-hype",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-8",
+      "token_x": "meme-mint-spcx",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-9",
+      "token_x": "quote-mint-usdc",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-10",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-11",
+      "token_x": "base-mint-wif",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-12",
+      "token_x": "quote-mint-sol",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "meme-mint-hype",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-13",
+      "token_x": "quote-mint-eurc",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-14",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "meme-mint-hype",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-15",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-16",
+      "token_x": "meme-mint-spcx",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-17",
+      "token_x": "quote-mint-eurc",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-usdt",
+        "quote-mint-eurc",
+        "quote-mint-sol"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-18",
+      "token_x": "quote-mint-eurc",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "quote-mint-usdt",
+        "quote-mint-sol",
+        "base-mint-wif",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-19",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "meme-mint-hype",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-20",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "meme-mint-spcx",
+        "meme-mint-bonk",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-21",
+      "token_x": "quote-mint-usdc",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-22",
+      "token_x": "quote-mint-sol",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "meme-mint-hype",
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-23",
+      "token_x": "quote-mint-sol",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "base-mint-wif"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-24",
+      "token_x": "quote-mint-usdc",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-eurc",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-25",
+      "token_x": "quote-mint-eurc",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-26",
+      "token_x": "quote-mint-usdt",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "meme-mint-bonk",
+        "quote-mint-pyusd"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-27",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "meme-mint-bonk",
+        "quote-mint-eurc",
+        "base-mint-wif"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-28",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-29",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "meme-mint-bonk",
+        "base-mint-wif"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-30",
+      "token_x": "meme-mint-spcx",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "quote-mint-eurc",
+        "quote-mint-usdc",
+        "quote-mint-sol"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-31",
+      "token_x": "quote-mint-sol",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-32",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-33",
+      "token_x": "meme-mint-hype",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "meme-mint-bonk",
+        "quote-mint-usdt",
+        "meme-mint-spcx",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-34",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "quote-mint-eurc",
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-35",
+      "token_x": "quote-mint-sol",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "base-mint-wif",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-36",
+      "token_x": "quote-mint-usdc",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-37",
+      "token_x": "quote-mint-usdc",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-38",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-39",
+      "token_x": "meme-mint-bonk",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "quote-mint-usdc",
+        "quote-mint-sol"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-40",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "quote-mint-pyusd",
+        "quote-mint-sol",
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-41",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "meme-mint-bonk",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-42",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-usdc",
+        "quote-mint-eurc",
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-43",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-44",
+      "token_x": "meme-mint-spcx",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "quote-mint-usdt",
+        "quote-mint-pyusd",
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-45",
+      "token_x": "meme-mint-hype",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-46",
+      "token_x": "meme-mint-spcx",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-47",
+      "token_x": "meme-mint-spcx",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-48",
+      "token_x": "quote-mint-eurc",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-49",
+      "token_x": "meme-mint-hype",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "quote-mint-eurc",
+        "meme-mint-hype"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-50",
+      "token_x": "quote-mint-eurc",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-51",
+      "token_x": "quote-mint-eurc",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-52",
+      "token_x": "quote-mint-sol",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "meme-mint-bonk",
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-53",
+      "token_x": "quote-mint-usdt",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "quote-mint-pyusd",
+        "quote-mint-sol"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-54",
+      "token_x": "quote-mint-usdc",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-55",
+      "token_x": "quote-mint-sol",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-56",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-57",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "meme-mint-bonk",
+        "base-mint-wif",
+        "meme-mint-hype",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-58",
+      "token_x": "meme-mint-hype",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "quote-mint-pyusd",
+        "quote-mint-eurc",
+        "base-mint-wif"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-59",
+      "token_x": "quote-mint-sol",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-60",
+      "token_x": "base-mint-wif",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-61",
+      "token_x": "quote-mint-sol",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "meme-mint-bonk",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-62",
+      "token_x": "quote-mint-usdt",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "quote-mint-eurc",
+        "base-mint-wif",
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-63",
+      "token_x": "quote-mint-usdc",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "meme-mint-bonk",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-64",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "quote-mint-sol",
+        "base-mint-wif"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-65",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-66",
+      "token_x": "quote-mint-usdc",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "base-mint-wif"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-67",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-pyusd"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-68",
+      "token_x": "meme-mint-spcx",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "base-mint-wif"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-69",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-70",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-71",
+      "token_x": "base-mint-wif",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "quote-mint-usdc",
+        "meme-mint-hype",
+        "quote-mint-usdt",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-72",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "meme-mint-hype",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-73",
+      "token_x": "meme-mint-spcx",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-74",
+      "token_x": "quote-mint-sol",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-75",
+      "token_x": "quote-mint-eurc",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-76",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-sol"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-77",
+      "token_x": "quote-mint-eurc",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-78",
+      "token_x": "meme-mint-bonk",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "base-mint-wif"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-79",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-pyusd"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-80",
+      "token_x": "quote-mint-usdc",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-81",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-82",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-83",
+      "token_x": "meme-mint-bonk",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-84",
+      "token_x": "base-mint-wif",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "meme-mint-hype",
+        "quote-mint-pyusd"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-85",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-eurc",
+        "quote-mint-sol"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-86",
+      "token_x": "base-mint-wif",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "quote-mint-pyusd",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-87",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-88",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "quote-mint-pyusd",
+        "meme-mint-bonk",
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-89",
+      "token_x": "meme-mint-bonk",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [
+        "meme-mint-hype",
+        "quote-mint-sol",
+        "quote-mint-pyusd"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-90",
+      "token_x": "quote-mint-usdt",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-91",
+      "token_x": "quote-mint-eurc",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-92",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-93",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-94",
+      "token_x": "meme-mint-spcx",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-95",
+      "token_x": "quote-mint-usdt",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-96",
+      "token_x": "meme-mint-hype",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "quote-mint-usdt",
+        "quote-mint-sol",
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-97",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "quote-mint-usdt",
+        "base-mint-wif",
+        "meme-mint-hype"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-98",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-pyusd",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-99",
+      "token_x": "quote-mint-eurc",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "quote-mint-usdt",
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-100",
+      "token_x": "quote-mint-usdc",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-sol",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-101",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-102",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-eurc",
+      "allowed_quote_mints": [
+        "meme-mint-bonk",
+        "quote-mint-sol",
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-103",
+      "token_x": "quote-mint-pyusd",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "quote-mint-sol"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-104",
+      "token_x": "quote-mint-eurc",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "quote-mint-usdc",
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-105",
+      "token_x": "quote-mint-sol",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "base-mint-wif"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-106",
+      "token_x": "quote-mint-sol",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-107",
+      "token_x": "quote-mint-usdc",
+      "token_y": "quote-mint-usdc",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "meme-mint-hype",
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-108",
+      "token_x": "meme-mint-bonk",
+      "token_y": "meme-mint-bonk",
+      "allowed_quote_mints": [
+        "quote-mint-usdc",
+        "quote-mint-usdt",
+        "quote-mint-sol",
+        "meme-mint-spcx"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-109",
+      "token_x": "meme-mint-hype",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-110",
+      "token_x": "quote-mint-usdt",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-111",
+      "token_x": "meme-mint-spcx",
+      "token_y": "base-mint-wif",
+      "allowed_quote_mints": [
+        "base-mint-wif",
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-112",
+      "token_x": "meme-mint-hype",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-pyusd",
+        "quote-mint-eurc",
+        "meme-mint-bonk"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-113",
+      "token_x": "meme-mint-bonk",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-114",
+      "token_x": "quote-mint-usdc",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-eurc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-115",
+      "token_x": "quote-mint-sol",
+      "token_y": "quote-mint-sol",
+      "allowed_quote_mints": [
+        "quote-mint-usdc"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-116",
+      "token_x": "meme-mint-hype",
+      "token_y": "quote-mint-usdt",
+      "allowed_quote_mints": [
+        "quote-mint-usdt",
+        "base-mint-wif"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    },
+    {
+      "name": "seeded-117",
+      "token_x": "quote-mint-eurc",
+      "token_y": "meme-mint-hype",
+      "allowed_quote_mints": [
+        "quote-mint-usdt",
+        "quote-mint-sol"
+      ],
+      "expected_allowed": false,
+      "expected_code": 2
+    },
+    {
+      "name": "seeded-118",
+      "token_x": "base-mint-wif",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [],
+      "expected_allowed": true,
+      "expected_code": 0
+    },
+    {
+      "name": "seeded-119",
+      "token_x": "meme-mint-spcx",
+      "token_y": "meme-mint-spcx",
+      "allowed_quote_mints": [
+        "meme-mint-spcx",
+        "quote-mint-sol",
+        "quote-mint-usdt"
+      ],
+      "expected_allowed": true,
+      "expected_code": 1
+    }
+  ]
+}
