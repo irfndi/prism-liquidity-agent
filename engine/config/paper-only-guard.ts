@@ -26,6 +26,7 @@ function booleanSwitch(
     | "binCrowdingEnabled"
     | "bonusStageEnabled"
     | "dlmmProPaperEnabled"
+    | "earlyToken8GateEnabled"
     | "hedgeShadowEnabled"
     | "holderClusterScreeningEnabled"
     | "marketScanRotationEnabled"
@@ -58,6 +59,7 @@ const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
   booleanSwitch("BIN_CROWDING_ENABLED", "binCrowdingEnabled"),
   booleanSwitch("BONUS_STAGE_ENABLED", "bonusStageEnabled"),
   booleanSwitch("DLMM_PRO_PAPER_ENABLED", "dlmmProPaperEnabled"),
+  booleanSwitch("EARLY_TOKEN_8GATE_ENABLED", "earlyToken8GateEnabled"),
   booleanSwitch("HEDGE_SHADOW_ENABLED", "hedgeShadowEnabled"),
   booleanSwitch("HOLDER_CLUSTER_SCREENING_ENABLED", "holderClusterScreeningEnabled"),
   booleanSwitch("MARKET_SCAN_ROTATION_ENABLED", "marketScanRotationEnabled"),

@@ -344,6 +344,10 @@ export interface AppConfigCore {
   /** Paper-first market-stage posture A/B (crash enter-halt, thin tighten,
    *  growth full + win-churn eligible, EXIT sovereign). Default false. */
   readonly marketStagePostureEnabled?: boolean;
+  /** Opt-in paper-only early-token 8-gate discovery filter on launch/runner
+   *  ENTERs (`engine/early-token-gates.ts`; fail-closed on unknown inputs;
+   *  EXIT/REBALANCE/cooldowns untouched). Default false. */
+  readonly earlyToken8GateEnabled?: boolean;
   /** Opt-in wave-riding exit state machine (ratcheting profit floor + fee/volume
    *  exhaustion + max hold; hard loss cap and emergency exits stay sovereign). */
   readonly waveRidingExitEnabled?: boolean;

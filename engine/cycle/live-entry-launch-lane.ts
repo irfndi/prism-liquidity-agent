@@ -51,6 +51,106 @@ import {
   runnerRotationSizeAllowed,
   type EnterLaneContext,
 } from "./live-entry-lane-context.js";
+import {
+  EARLY_TOKEN_8GATE_TAG,
+  evaluateLaunchEarlyToken8Gate,
+  type EarlyToken8GateMintAuthorityView,
+  type LaunchEarlyToken8GateResult,
+} from "./early-token-8gate-adapter.js";
+
+type LaunchEarlyToken8GateRejection = Extract<
+  LaunchEarlyToken8GateResult,
+  { readonly allowed: false; readonly kind: "rejected" }
+>;
+
+/** Injectable evaluator seam for the opt-in early-token 8-gate filter. */
+export interface LaunchEarlyToken8GateDeps {
+  readonly evaluate: typeof evaluateLaunchEarlyToken8Gate;
+}
+
+const DEFAULT_EARLY_TOKEN_8GATE_DEPS: LaunchEarlyToken8GateDeps = {
+  evaluate: evaluateLaunchEarlyToken8Gate,
+};
+
+function readLaunchMintAuthorityFailOpen(
+  rt: LiveProgramRuntime,
+  mint: string,
+): Effect.Effect<EarlyToken8GateMintAuthorityView | null, never> {
+  return rt.adapter.getMintAuthorities(mint).pipe(Effect.catch(() => Effect.succeed(null)));
+}
+
+function recordEarlyToken8GateRejection(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  verdict: LaunchEarlyToken8GateRejection,
+): Effect.Effect<boolean, never> {
+  return Effect.gen(function* () {
+    logger.info(
+      `${EARLY_TOKEN_8GATE_TAG} Rejecting launch ENTER ${frame.poolAddress} — ${verdict.reason}`,
+    );
+    yield* rt.audit
+      .recordDecision({
+        timestamp: Date.now(),
+        cycleId: frame.cycleId,
+        poolAddress: frame.poolAddress,
+        action: "ENTER",
+        confidence: 0,
+        reasoning: verdict.reason,
+        metrics: frame.metrics,
+        riskResult: { approved: false, reason: verdict.reason },
+        executed: false,
+        paperTrading: rt.config.paperTrading,
+      })
+      .pipe(Effect.catch(() => Effect.void));
+    return true;
+  });
+}
+
+/**
+ * Opt-in paper-only early-token 8-gate discovery filter (Issue #554 Track 1
+ * M0). Runs only when `EARLY_TOKEN_8GATE_ENABLED=true`; when disabled it is
+ * fully inert. ENTER-only: EXIT/REBALANCE/cooldowns are never touched.
+ */
+function checkLaunchEarlyToken8Gate(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+  deps: LaunchEarlyToken8GateDeps,
+): Effect.Effect<boolean, never> {
+  return Effect.gen(function* () {
+    if (rt.config.earlyToken8GateEnabled !== true) return false;
+    const riskByMint = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
+    const [authX, authY] = yield* Effect.all(
+      [
+        readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenX),
+        readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenY),
+      ],
+      { concurrency: 2 },
+    );
+    const discovered =
+      rt.launchRankedByAddress.get(frame.poolAddress)?.pool ??
+      rt.marketRankedByAddress.get(frame.poolAddress)?.pool ??
+      null;
+    const verdict = deps.evaluate({
+      pool: frame.pool,
+      datapiStats: frame.datapiStats,
+      discovered,
+      tokenRiskSignals: riskByMint,
+      mintAuthorities: { tokenX: authX, tokenY: authY },
+      stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
+      nowMs: Date.now(),
+    });
+    if (verdict.allowed) return false;
+    if (verdict.kind === "invalid-config") {
+      // Configuration error, not a candidate verdict: fail closed without
+      // polluting the ENTER decision audit trail as if the token failed.
+      logger.warn(
+        `${EARLY_TOKEN_8GATE_TAG} Invalid gate configuration for ${frame.poolAddress} — failing closed without ENTER audit: ${verdict.reason}`,
+      );
+      return true;
+    }
+    return yield* recordEarlyToken8GateRejection(rt, frame, verdict);
+  });
+}
 
 function incumbentTimeInRangeByPositionId(
   rt: LiveProgramRuntime,
@@ -80,6 +180,7 @@ export function runLaunchLaneStage(
   frame: LivePoolFrame,
   lane: EnterLaneContext,
   enterGateRejected: boolean,
+  deps: LaunchEarlyToken8GateDeps = DEFAULT_EARLY_TOKEN_8GATE_DEPS,
 ): Effect.Effect<boolean, never> {
   // ── Launch ENTER (Launch Mode v2) ─────────────────────────────
   // Moved intact from the ENTER slot; motivates in code comments below.
@@ -309,6 +410,11 @@ export function runLaunchLaneStage(
       }
 
       if (yield* checkLaunchDriftGate()) return true;
+      // The opt-in early-token 8-gate filter runs BEFORE the cap/rotation
+      // branch: a challenger the 8-gate filter rejects must NEVER rotate a
+      // real incumbent out or write `rotarm:` metadata. When the flag is
+      // disabled this is an inert `false` (existing gate order untouched).
+      if (yield* checkLaunchEarlyToken8Gate(rt, frame, deps)) return true;
       if (openLaunchPositions >= launchMaxOpenPositions || portfolioFull) {
         // Two triggers share this branch: the launch cap being full,
         // or the portfolio-wide cap being full. The audit row below

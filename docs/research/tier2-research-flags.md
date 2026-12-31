@@ -277,6 +277,7 @@ All entries: owner `@irfandi`, review cadence `quarterly`.
 | `CANDIDATE_MIN_OBSERVATION_MS` | `3600000` | @irfandi | 2027-06-25 | no | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
 | `CANDIDATE_MIN_POOL_AGE_MS` | `86400000` | @irfandi | 2027-06-25 | no | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
 | `CANDIDATE_SCAN_LIMIT` | `20` | @irfandi | 2027-06-25 | no | Autonomous candidate/settlement tuning (AUTONOMOUS_TOKEN_MODE lane). |
+| `EARLY_TOKEN_8GATE_ENABLED` | `false` | @irfandi | 2027-06-25 | yes | Opt-in paper-only early-token 8-gate discovery filter on launch/runner ENTERs (`engine/early-token-gates.ts` via `engine/cycle/early-token-8gate-adapter.ts`). Fail-closed: any missing runtime input (e.g. holder concentration, order-flow, 5m change) is `unknown:<gate>` and blocks the ENTER with `[early-token-8gate]`. EXIT/REBALANCE/cooldowns untouched. |
 | `ENABLE_POOL_DISCOVERY` | `false` | @irfandi | 2027-06-25 | no | Opt-in discovery; live mode should use explicit approved watchlist pools. |
 | `FALLEN_ANGEL_INVALIDATION_STOP_PCT` | `0.25` | @irfandi | 2027-06-25 | no | See `engine/config-service.ts` |
 | `FALLEN_ANGEL_MAX_DRAWDOWN_PCT` | `0.95` | @irfandi | 2027-06-25 | no | See `engine/config-service.ts` |

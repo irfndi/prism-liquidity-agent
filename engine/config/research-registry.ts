@@ -313,6 +313,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "CANDIDATE_MIN_OBSERVATION_MS",
       "CANDIDATE_MIN_POOL_AGE_MS",
       "CANDIDATE_SCAN_LIMIT",
+      "EARLY_TOKEN_8GATE_ENABLED",
       "ENABLE_POOL_DISCOVERY",
       "FALLEN_ANGEL_INVALIDATION_STOP_PCT",
       "FALLEN_ANGEL_MAX_DRAWDOWN_PCT",
@@ -639,6 +640,7 @@ const PAPER_ONLY_PATTERNS: readonly RegExp[] = [
   /^DLMM_PRO_PAPER_/,
   /^MARKET_STAGE_POSTURE_/,
   /^WAVE_RIDING_/,
+  /^EARLY_TOKEN_8GATE_/,
   /^SYSTEMONE_/,
 ];
 
@@ -705,6 +707,13 @@ const RESEARCH_LANE_AUDITS: readonly ResearchLaneAudit[] = [
     classification: "ACTIVE-TRIAL",
     evidence:
       "Default-off paper-first wave-riding exit state machine (ratcheting profit floor, measured fee/volume exhaustion, max hold); no live/paper PnL cohort yet.",
+  },
+  {
+    lane: "Early-token 8-gate discovery filter",
+    patterns: [/^EARLY_TOKEN_8GATE_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-only launch/runner ENTER gate (Issue #554 Track 1 M0); fail-closed on unknown inputs, no live/paper PnL cohort yet.",
   },
   {
     lane: "TA exhaustion and momentum gates",
