@@ -41,44 +41,55 @@ export interface NetEvIntegerInput {
   readonly minFeeToCostRatioBps: number;
 }
 
-export interface NetEvIntegerResult {
-  readonly status: NetEvIntegerStatus;
-  readonly statusCode: 0 | 1 | 2;
-  readonly rejectReason: NetEvIntegerReason;
-  readonly reasonCode: 0 | 1 | 2 | 3 | 4;
-  readonly netEvMicro: number | null;
-}
+/**
+ * Discriminated Net-EV integer verdict — illegal status/reason pairings are
+ * unrepresentable at compile time. Literals mirror the Lean `net_ev_verdict`
+ * kernel vocabulary; `*Code` fields are wire-only probe tags for
+ * `prism-kernels` parity.
+ *
+ * `netEvMicro` is `null` only for `unknown-ev` (missing/non-safe inputs) or
+ * `invalid-config` when the exact BigInt net-EV overflows JS safe-integer range.
+ */
+export type NetEvIntegerResult =
+  | {
+      readonly status: "allow";
+      readonly statusCode: 0;
+      readonly rejectReason: "none";
+      readonly reasonCode: 0;
+      readonly netEvMicro: number;
+    }
+  | {
+      readonly status: "unknown-ev";
+      readonly statusCode: 2;
+      readonly rejectReason: "unknown-inputs";
+      readonly reasonCode: 1;
+      readonly netEvMicro: null;
+    }
+  | {
+      readonly status: "reject";
+      readonly statusCode: 1;
+      readonly rejectReason: "net-ev-below-floor";
+      readonly reasonCode: 2;
+      readonly netEvMicro: number;
+    }
+  | {
+      readonly status: "reject";
+      readonly statusCode: 1;
+      readonly rejectReason: "fee-to-cost-below-floor";
+      readonly reasonCode: 3;
+      readonly netEvMicro: number;
+    }
+  | {
+      readonly status: "reject";
+      readonly statusCode: 1;
+      readonly rejectReason: "invalid-config";
+      readonly reasonCode: 4;
+      /** Null when the exact BigInt net-EV falls outside JS safe-integer range. */
+      readonly netEvMicro: number | null;
+    };
 
 const MIN_SAFE_BIG = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
-
-const STATUS_CODES: Record<NetEvIntegerStatus, 0 | 1 | 2> = {
-  allow: 0,
-  reject: 1,
-  "unknown-ev": 2,
-};
-
-const REASON_CODES: Record<NetEvIntegerReason, 0 | 1 | 2 | 3 | 4> = {
-  none: 0,
-  "unknown-inputs": 1,
-  "net-ev-below-floor": 2,
-  "fee-to-cost-below-floor": 3,
-  "invalid-config": 4,
-};
-
-function result(
-  status: NetEvIntegerStatus,
-  rejectReason: NetEvIntegerReason,
-  netEvMicro: number | null,
-): NetEvIntegerResult {
-  return Object.freeze<NetEvIntegerResult>({
-    status,
-    statusCode: STATUS_CODES[status],
-    rejectReason,
-    reasonCode: REASON_CODES[rejectReason],
-    netEvMicro,
-  });
-}
 
 function ratioOk(feesMicro: number, costMicro: number, minRatioBps: number): boolean {
   if (minRatioBps <= 0) return true;
@@ -113,7 +124,13 @@ function isValidConfig(input: NetEvIntegerInput): boolean {
  */
 export function evaluateNetEvInteger(input: NetEvIntegerInput): NetEvIntegerResult {
   if (!inputsUsable(input)) {
-    return result("unknown-ev", "unknown-inputs", null);
+    return Object.freeze({
+      status: "unknown-ev" as const,
+      statusCode: 2 as const,
+      rejectReason: "unknown-inputs" as const,
+      reasonCode: 1 as const,
+      netEvMicro: null,
+    });
   }
   const netEvBig =
     BigInt(input.expectedFeesMicro) -
@@ -121,14 +138,38 @@ export function evaluateNetEvInteger(input: NetEvIntegerInput): NetEvIntegerResu
     BigInt(input.roundTripCostMicro);
   const netEvInSafeRange = netEvBig >= MIN_SAFE_BIG && netEvBig <= MAX_SAFE_BIG;
   if (!isValidConfig(input) || !netEvInSafeRange) {
-    return result("reject", "invalid-config", netEvInSafeRange ? Number(netEvBig) : null);
+    return Object.freeze({
+      status: "reject" as const,
+      statusCode: 1 as const,
+      rejectReason: "invalid-config" as const,
+      reasonCode: 4 as const,
+      netEvMicro: netEvInSafeRange ? Number(netEvBig) : null,
+    });
   }
   const netEvMicro = Number(netEvBig);
   if (netEvBig < BigInt(input.minNetMicro)) {
-    return result("reject", "net-ev-below-floor", netEvMicro);
+    return Object.freeze({
+      status: "reject" as const,
+      statusCode: 1 as const,
+      rejectReason: "net-ev-below-floor" as const,
+      reasonCode: 2 as const,
+      netEvMicro,
+    });
   }
   if (!ratioOk(input.expectedFeesMicro, input.roundTripCostMicro, input.minFeeToCostRatioBps)) {
-    return result("reject", "fee-to-cost-below-floor", netEvMicro);
+    return Object.freeze({
+      status: "reject" as const,
+      statusCode: 1 as const,
+      rejectReason: "fee-to-cost-below-floor" as const,
+      reasonCode: 3 as const,
+      netEvMicro,
+    });
   }
-  return result("allow", "none", netEvMicro);
+  return Object.freeze({
+    status: "allow" as const,
+    statusCode: 0 as const,
+    rejectReason: "none" as const,
+    reasonCode: 0 as const,
+    netEvMicro,
+  });
 }

@@ -60,11 +60,7 @@ export interface WaveRidingIntegerInput {
   readonly stagnantMinPnlBps: number;
 }
 
-export interface WaveRidingIntegerResult {
-  readonly action: WaveRidingIntegerAction;
-  readonly actionCode: 0 | 1;
-  readonly reason: WaveRidingIntegerReason;
-  readonly reasonCode: 0 | 1 | 2 | 3 | 4 | 5;
+interface WaveRidingIntegerStateFields {
   readonly nextPeakBps: number;
   /** Next ladder stage (matches Lean `Nat`; preserved verbatim on hold branches). */
   readonly nextStage: number;
@@ -72,19 +68,49 @@ export interface WaveRidingIntegerResult {
   readonly nextArmed: boolean;
 }
 
-const ACTION_CODES: Record<WaveRidingIntegerAction, 0 | 1> = {
-  hold: 0,
-  exit: 1,
-};
-
-const REASON_CODES: Record<WaveRidingIntegerReason, 0 | 1 | 2 | 3 | 4 | 5> = {
-  none: 0,
-  "security-breach": 1,
-  "hard-stop": 2,
-  "wave-trailing-stop": 3,
-  "stagnant-time-stop": 4,
-  "invalid-config": 5,
-};
+/**
+ * Discriminated wave-riding step result — illegal action/reason pairings are
+ * unrepresentable at compile time. Lowercase literals mirror the Lean
+ * `wave_riding_step` kernel vocabulary; `*Code` fields are wire-only probe
+ * tags for `prism-kernels` parity.
+ */
+export type WaveRidingIntegerResult =
+  | (WaveRidingIntegerStateFields & {
+      readonly action: "hold";
+      readonly actionCode: 0;
+      readonly reason: "none";
+      readonly reasonCode: 0;
+    })
+  | (WaveRidingIntegerStateFields & {
+      readonly action: "hold";
+      readonly actionCode: 0;
+      readonly reason: "invalid-config";
+      readonly reasonCode: 5;
+    })
+  | (WaveRidingIntegerStateFields & {
+      readonly action: "exit";
+      readonly actionCode: 1;
+      readonly reason: "security-breach";
+      readonly reasonCode: 1;
+    })
+  | (WaveRidingIntegerStateFields & {
+      readonly action: "exit";
+      readonly actionCode: 1;
+      readonly reason: "hard-stop";
+      readonly reasonCode: 2;
+    })
+  | (WaveRidingIntegerStateFields & {
+      readonly action: "exit";
+      readonly actionCode: 1;
+      readonly reason: "wave-trailing-stop";
+      readonly reasonCode: 3;
+    })
+  | (WaveRidingIntegerStateFields & {
+      readonly action: "exit";
+      readonly actionCode: 1;
+      readonly reason: "stagnant-time-stop";
+      readonly reasonCode: 4;
+    });
 
 interface WaveRidingAdvance {
   readonly peakBps: number;
@@ -101,24 +127,62 @@ function isNonNegativeSafeInteger(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-function result(
-  action: WaveRidingIntegerAction,
-  reason: WaveRidingIntegerReason,
+function holdResult(
+  reason: "none" | "invalid-config",
   nextPeakBps: number,
   nextStage: number,
   nextFloorBps: number,
   nextArmed: boolean,
 ): WaveRidingIntegerResult {
-  return Object.freeze<WaveRidingIntegerResult>({
-    action,
-    actionCode: ACTION_CODES[action],
-    reason,
-    reasonCode: REASON_CODES[reason],
+  if (reason === "none") {
+    return Object.freeze({
+      action: "hold" as const,
+      actionCode: 0 as const,
+      reason: "none" as const,
+      reasonCode: 0 as const,
+      nextPeakBps,
+      nextStage,
+      nextFloorBps,
+      nextArmed,
+    });
+  }
+  return Object.freeze({
+    action: "hold" as const,
+    actionCode: 0 as const,
+    reason: "invalid-config" as const,
+    reasonCode: 5 as const,
     nextPeakBps,
     nextStage,
     nextFloorBps,
     nextArmed,
   });
+}
+
+function exitResult(
+  reason: "security-breach" | "hard-stop" | "wave-trailing-stop" | "stagnant-time-stop",
+  nextPeakBps: number,
+  nextStage: number,
+  nextFloorBps: number,
+  nextArmed: boolean,
+): WaveRidingIntegerResult {
+  const base = {
+    action: "exit" as const,
+    actionCode: 1 as const,
+    nextPeakBps,
+    nextStage,
+    nextFloorBps,
+    nextArmed,
+  };
+  switch (reason) {
+    case "security-breach":
+      return Object.freeze({ ...base, reason, reasonCode: 1 as const });
+    case "hard-stop":
+      return Object.freeze({ ...base, reason, reasonCode: 2 as const });
+    case "wave-trailing-stop":
+      return Object.freeze({ ...base, reason, reasonCode: 3 as const });
+    case "stagnant-time-stop":
+      return Object.freeze({ ...base, reason, reasonCode: 4 as const });
+  }
 }
 
 function isValidLossCap(input: WaveRidingIntegerInput): boolean {
@@ -192,13 +256,13 @@ function maxStage(a: number, b: number): number {
   return a >= b ? a : b;
 }
 
-function advanceState(input: WaveRidingIntegerInput): WaveRidingAdvance {
+function advanceState(input: WaveRidingIntegerInput, prevArmed: boolean): WaveRidingAdvance {
   const reached = reachedStage(input.pnlBps, input.tp1Bps, input.tp2Bps, input.tp3Bps);
   const prevStage =
     isNonNegativeSafeInteger(input.prevStage) && input.prevStage <= 3 ? input.prevStage : 0;
   const stage = maxStage(prevStage, reached);
   const peakBps = Math.max(input.prevPeakBps, input.pnlBps);
-  const armed = input.prevArmed || stage >= 1;
+  const armed = prevArmed || stage >= 1;
   const shouldRatchet = armed || peakBps > 0;
   const giveback = peakBps >= input.tp3Bps ? input.tightGivebackBps : input.softGivebackBps;
   const candidateFloor = peakBps - giveback;
@@ -211,7 +275,7 @@ function advanceState(input: WaveRidingIntegerInput): WaveRidingAdvance {
 function exitReasonFor(
   input: WaveRidingIntegerInput,
   state: WaveRidingAdvance,
-): WaveRidingIntegerReason {
+): "none" | "hard-stop" | "wave-trailing-stop" | "stagnant-time-stop" {
   if (input.pnlBps <= -input.hardStopLossBps) return "hard-stop";
   if (state.armed && input.pnlBps <= state.floorBps) return "wave-trailing-stop";
   if (input.holdMs >= input.stagnantMs && input.pnlBps < input.stagnantMinPnlBps) {
@@ -238,28 +302,30 @@ function preservedStage(input: WaveRidingIntegerInput): number {
  * → hold.
  */
 export function stepWaveRidingExitInteger(input: WaveRidingIntegerInput): WaveRidingIntegerResult {
-  if (input.securityBreach === true) {
-    return result(
-      "exit",
+  const securityBreach = input.securityBreach === true;
+  const prevArmed = input.prevArmed === true;
+  if (securityBreach) {
+    return exitResult(
       "security-breach",
       preservedInt(input.prevPeakBps),
       preservedStage(input),
       preservedInt(input.prevFloorBps),
-      input.prevArmed === true,
+      prevArmed,
     );
   }
   if (!isValidConfig(input) || !isValidState(input)) {
-    return result(
-      "hold",
+    return holdResult(
       "invalid-config",
       preservedInt(input.prevPeakBps),
       preservedStage(input),
       preservedInt(input.prevFloorBps),
-      input.prevArmed === true,
+      prevArmed,
     );
   }
-  const state = advanceState(input);
+  const state = advanceState(input, prevArmed);
   const reason = exitReasonFor(input, state);
-  const action: WaveRidingIntegerAction = reason === "none" ? "hold" : "exit";
-  return result(action, reason, state.peakBps, state.stage, state.floorBps, state.armed);
+  if (reason === "none") {
+    return holdResult("none", state.peakBps, state.stage, state.floorBps, state.armed);
+  }
+  return exitResult(reason, state.peakBps, state.stage, state.floorBps, state.armed);
 }
