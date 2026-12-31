@@ -8,11 +8,14 @@
 \*   - "off"     : policy disabled; callers keep the static limits.
 \*   - "refused" : degenerate/unmeasured input; callers keep static limits AND
 \*                 refuse NEW entries (never substitute a fallback ticket).
-\*   - "derived" : ticket = clamp(rawTicket, Floor, StaticCeiling),
+\*                 A negative static min-ticket floor always refuses.
+\*   - "derived" : effectiveFloor = max(OverheadFloor, StaticMinTicketFloor),
+\*                 ticket = clamp(rawTicket, effectiveFloor, StaticCeiling),
 \*                 deployedCeiling = DeployedCeiling,
 \*                 maxPositions = clamp(floor(deployedCeiling / ticket), 1,
 \*                                      StaticMaxPositions),
-\*                 with deployedCeiling >= ticket enforced (else refused).
+\*                 with staticCeiling >= effectiveFloor and
+\*                 deployedCeiling >= ticket enforced (else refused).
 \*
 \* The lifecycle chains ~open -> ENTER (open' = TRUE) -> EXIT (open' = FALSE).
 \* EXIT is capital protection and never passes through the capital gate: when
@@ -23,7 +26,7 @@
 \* one negative control):
 \*   AllowRefusedEnter     TRUE = ENTER allowed while policy status refused
 \*                               (RefusedNeverEnters fails)
-\*   IgnoreTicketFloor     TRUE = ticket not raised to the overhead floor
+\*   IgnoreTicketFloor     TRUE = ticket not raised to the effective floor
 \*                               (TicketRespectsFloor fails)
 \*   IgnoreTicketCeiling   TRUE = ticket not clamped to the ceiling and the
 \*                               deployed-below-ticket refusal ignored
@@ -44,14 +47,15 @@
 EXTENDS Integers, TLC
 
 CONSTANTS
-  Floor,                  \* overhead-derived minimum ticket floor
+  OverheadFloor,          \* overhead-derived minimum ticket floor
+  StaticMinTicketFloor,   \* static min-ticket floor (negative refuses)
   RawTicket,              \* equity x perPositionPct (raw ticket)
   StaticCeiling,          \* MAX_ENTRY_SIZE_USD absolute ticket ceiling
   DeployedCeiling,        \* equity x deployedPct total deployment ceiling
   StaticMaxPositions,     \* MAX_OPEN_POSITIONS absolute position cap
   MaxSteps,               \* bounded action steps
   AllowRefusedEnter,      \* defect: ENTER allowed while policy refused
-  IgnoreTicketFloor,      \* defect: ticket not raised to Floor
+  IgnoreTicketFloor,      \* defect: ticket not raised to effective floor
   IgnoreTicketCeiling,    \* defect: ticket not clamped to StaticCeiling
   IgnoreDeployedCap,      \* defect: maxPositions ignores DeployedCeiling
   BlockExitOnRefused      \* defect: refused policy suppresses due EXIT
@@ -62,22 +66,41 @@ MaxInt(a, b) == IF a >= b THEN a ELSE b
 
 MinInt(a, b) == IF a <= b THEN a ELSE b
 
-\* The derived ticket clamp: raise to Floor, then cap at StaticCeiling.
+\* Effective minimum ticket floor: the static min-ticket floor can only raise
+\* the overhead-derived floor, never lower it (capital-policy-integer.ts:118).
+EffectiveFloor == MaxInt(OverheadFloor, StaticMinTicketFloor)
+
+\* The derived ticket clamp: raise to EffectiveFloor, then cap at StaticCeiling.
 DerivedTicket ==
   LET floored ==
         IF IgnoreTicketFloor THEN RawTicket
-        ELSE MaxInt(RawTicket, Floor)
+        ELSE MaxInt(RawTicket, EffectiveFloor)
   IN IF IgnoreTicketCeiling THEN floored
      ELSE MinInt(floored, StaticCeiling)
 
-\* Derived position count: floor(deployedCeiling / ticket) capped at the
-\* static position safety ceiling. When the ceiling defect pushes ticket above
-\* DeployedCeiling the integer quotient is 0 (the deployed cap is unfundable).
+\* Derived position count: floor(deployedCeiling / ticket) clamped to
+\* [1, StaticMaxPositions], guarding against a non-positive ticket divisor
+\* (capital-policy-integer.ts:144-149). When the ceiling defect pushes ticket
+\* above DeployedCeiling the integer quotient is 0 while the lower clamp 1
+\* still applies (the deployed cap is unfundable).
 DerivedMaxPositions ==
   IF IgnoreDeployedCap THEN StaticMaxPositions
-  ELSE MinInt(DeployedCeiling \div DerivedTicket, StaticMaxPositions)
+  ELSE IF DerivedTicket <= 0 THEN 1
+       ELSE MaxInt(1, MinInt(DeployedCeiling \div DerivedTicket,
+                              StaticMaxPositions))
 
-MaxValue == MaxInt(RawTicket, MaxInt(Floor, MaxInt(StaticCeiling, DeployedCeiling)))
+\* Derivation guard (1:1 with invalidLimitInputCode + ceiling-below-floor +
+\* deployed-below-ticket in engine/capital-policy-integer.ts): a negative
+\* static min-ticket floor refuses, the static ceiling must accommodate the
+\* effective floor, and the deployed ceiling must fund the derived ticket.
+\* The ceiling defect bypasses the two ceiling/deployed guards it models.
+CanDerive ==
+  /\ StaticMinTicketFloor >= 0
+  /\ (IgnoreTicketCeiling \/ StaticCeiling >= EffectiveFloor)
+  /\ (IgnoreTicketCeiling \/ DeployedCeiling >= DerivedTicket)
+
+MaxValue == MaxInt(0, MaxInt(RawTicket, MaxInt(EffectiveFloor,
+            MaxInt(StaticCeiling, DeployedCeiling))))
 
 VARIABLES
   policyStatus,         \* "off" | "refused" | "derived"
@@ -106,11 +129,15 @@ Init ==
   /\ steps = 0
 
 \* One multi-cycle policy derivation: status is chosen from the policy domain
-\* and the derived fields are computed (or zeroed for off/refused). The policy
-\* can change every cycle while an open position keeps being evaluated.
+\* and the derived fields are computed (or zeroed for off/refused). A
+\* negative static min-ticket floor forces refusal; "derived" requires
+\* CanDerive. The policy can change every cycle while an open position keeps
+\* being evaluated.
 Derive(nextStatus) ==
   /\ steps < MaxSteps
   /\ nextStatus \in Statuses
+  /\ (StaticMinTicketFloor < 0 => nextStatus = "refused")
+  /\ (nextStatus /= "derived" \/ CanDerive)
   /\ policyStatus' = nextStatus
   /\ ticket' = IF nextStatus = "derived" THEN DerivedTicket ELSE 0
   /\ deployedCeiling' = IF nextStatus = "derived" THEN DeployedCeiling ELSE 0
@@ -119,11 +146,13 @@ Derive(nextStatus) ==
   /\ UNCHANGED <<open, exitNeeded, enteredWhileRefused, exitBlocked>>
 
 \* ENTER a new position: only a non-refused policy may deploy new capital
-\* unless the AllowRefusedEnter defect is switched on.
+\* unless the AllowRefusedEnter defect is switched on; a derived policy only
+\* admits ENTER when the derived maxPositions is at least 1.
 Enter ==
   /\ steps < MaxSteps
   /\ ~open
   /\ (policyStatus /= "refused" \/ AllowRefusedEnter)
+  /\ (policyStatus /= "derived" \/ maxPositions >= 1)
   /\ open' = TRUE
   /\ exitNeeded' = FALSE
   /\ enteredWhileRefused' =
@@ -189,22 +218,32 @@ TypeOK ==
 RefusedNeverEnters ==
   enteredWhileRefused = FALSE
 
-\* A derived ticket is never below the overhead-derived minimum floor.
+\* A negative static min-ticket floor always refuses derivation.
+NegativeStaticFloorRefuses ==
+  (StaticMinTicketFloor < 0) => (policyStatus = "refused")
+
+\* A derived ticket is never below the effective minimum floor
+\* (max(overhead floor, static min-ticket floor)).
 \* Violated by IgnoreTicketFloor = TRUE.
 TicketRespectsFloor ==
-  (policyStatus = "derived") => (ticket >= Floor)
+  (policyStatus = "derived") => (ticket >= EffectiveFloor)
 
-\* A derived ticket never exceeds the deployed ceiling (the static ticket
-\* ceiling and the deployed-below-ticket refusal keep it funded).
-\* Violated by IgnoreTicketCeiling = TRUE.
+\* A derived ticket never exceeds the static ticket ceiling and is funded by
+\* the deployed ceiling (the static ceiling and the deployed-below-ticket
+\* refusal keep it funded). Violated by IgnoreTicketCeiling = TRUE.
 TicketRespectsCeiling ==
-  (policyStatus = "derived") => (ticket <= deployedCeiling)
+  (policyStatus = "derived") =>
+    (ticket <= StaticCeiling /\ ticket <= deployedCeiling)
 
 \* The derived position count times the ticket never exceeds the deployed
-\* ceiling (floor(deployedCeiling / ticket) capped at StaticMaxPositions).
-\* Violated by IgnoreDeployedCap = TRUE.
+\* ceiling (floor(deployedCeiling / ticket) clamped to
+\* [1, StaticMaxPositions]). Violated by IgnoreDeployedCap = TRUE.
 DeployedRespectsCap ==
   (policyStatus = "derived") => (ticket * maxPositions <= deployedCeiling)
+
+\* A derived policy exposes at least one fundable position slot.
+DerivedMaxPositionsAtLeastOne ==
+  (policyStatus = "derived") => (maxPositions >= 1)
 
 \* Capital refusal never blocks a due EXIT on an open position when equity
 \* drops and the policy becomes refused. Violated by BlockExitOnRefused = TRUE.

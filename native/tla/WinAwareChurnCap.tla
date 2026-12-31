@@ -45,9 +45,9 @@ CONSTANTS
   IgnoreEffectiveCap,     \* defect: ENTER ignores effectiveCap
   BlockExitOnChurnCap     \* defect: churn cap suppresses a due EXIT
 
-LatestCloses == {"none", "win", "loss", "unpriced"}
+LatestCloses == {"none", "win", "loss", "breakeven", "unpriced"}
 
-CloseOutcomes == {"win", "loss", "unpriced"}
+CloseOutcomes == {"win", "loss", "breakeven", "unpriced"}
 
 MaxInt(a, b) == IF a >= b THEN a ELSE b
 
@@ -60,7 +60,7 @@ ResolveCap(latest) ==
   IF BaseCap <= 0 THEN BaseCap
   ELSE IF WinCap <= BaseCap THEN BaseCap
   ELSE IF latest = "win" THEN WinCap
-  ELSE IF (latest = "loss" /\ AllowBonusOnLoss)
+  ELSE IF ((latest = "loss" \/ latest = "breakeven") /\ AllowBonusOnLoss)
        \/ ((latest = "unpriced" \/ latest = "none") /\ AllowBonusOnUnpriced)
        THEN WinCap
   ELSE BaseCap
@@ -139,15 +139,16 @@ RecordClose(outcome) ==
   /\ steps' = steps + 1
   /\ UNCHANGED <<entriesToday, open, exitNeeded, overCapEnter, exitBlocked>>
 
-\* UTC day reset: today's entry count returns to 0 and the prior close class is
-\* cleared, resolving the cap from "none" (fail-closed to BaseCap).
+\* UTC day reset: today's entry count returns to 0 while the newest closed row
+\* (latestClose) and its resolved effectiveCap are preserved across the day
+\* boundary (matching engine/cycle/live-entry-gates.ts reading the latest
+\* closed row regardless of day).
 DayReset ==
   /\ steps < MaxSteps
   /\ entriesToday' = 0
-  /\ latestClose' = "none"
-  /\ effectiveCap' = ResolveCap("none")
   /\ steps' = steps + 1
-  /\ UNCHANGED <<open, exitNeeded, overCapEnter, exitBlocked>>
+  /\ UNCHANGED <<open, exitNeeded, latestClose, effectiveCap, overCapEnter,
+                 exitBlocked>>
 
 Stutter == UNCHANGED vars
 
@@ -171,10 +172,11 @@ TypeOK ==
   /\ exitBlocked \in BOOLEAN
   /\ steps \in 0..MaxSteps
 
-\* A losing (or breakeven) close never earns the win bonus: the effective cap
+\* A losing or breakeven close never earns the win bonus: the effective cap
 \* stays strictly baseCap. Violated by AllowBonusOnLoss = TRUE.
 LossNeverGetsWinBonus ==
-  (latestClose = "loss") => (effectiveCap = BaseCap)
+  ((latestClose = "loss") \/ (latestClose = "breakeven")) =>
+    (effectiveCap = BaseCap)
 
 \* An unpriced/NULL/missing close never earns the win bonus: fail closed to
 \* baseCap. Violated by AllowBonusOnUnpriced = TRUE.
