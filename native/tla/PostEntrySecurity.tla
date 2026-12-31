@@ -6,11 +6,19 @@
 \*   engine/cycle/post-entry-security-gate.ts evaluatePostEntrySecurityExit
 \*   engine/cycle/live-exit-evaluation.ts   pushPostEntrySecurityExit (augments a
 \*                                          pre-existing EXIT reason, single decision)
-\*   engine/cycle/program-policy.ts         isLossClassCooldownExit /
-\*                                          classifyExitCooldownTrigger (the
+\*   engine/cycle/program-policy.ts         classifyExitCooldownTrigger (via
+\*                                          internal isLossClassCooldownExit: the
 \*                                          [post-entry-security] tag is a
 \*                                          loss-class exit -> long "loss-cap"
-\*                                          cooldown)
+\*                                          cooldown floored against
+\*                                          MIN_REENTRY_COOLDOWN_MS)
+\*
+\* Abstraction boundary: the TS evaluator evaluates both legs (tokenX, tokenY)
+\* and allows simultaneous signals across classes; this spec models a single
+\* representative leg with mutually exclusive non-freeze flag classes
+\* (`FlagKinds`) to verify precedence, tri-state freeze deferral, exemptions,
+\* existing-EXIT tag preservation, and loss-cap cooldown arming at zero
+\* `MinReentryCooldown` (when `LossCapCooldown > 0`).
 \*
 \* Precedence (identical to the evaluator):
 \*   1. Blacklist (Data API is_blacklisted OR local/deployer hit) — NEVER
@@ -60,16 +68,27 @@
 \*   bunx everystate -config PostEntrySecurityFreezeExemptBuggy.cfg PostEntrySecurity.tla
 \*   bunx everystate -config PostEntrySecurityCooldownLostBuggy.cfg PostEntrySecurity.tla
 
-EXTENDS Integers, TLC
+EXTENDS Integers
 
 CONSTANTS
   MaxSteps,                        \* bounded action steps
   MinReentryCooldown,              \* MIN_REENTRY_COOLDOWN_MS (0 in the model)
+  LossCapCooldown,                 \* LOSS_CAP_COOLDOWN_MS (> 0 in the model)
   AllowBlacklistExempt,            \* defect: blacklist exempted by stablecoin/verified
   AllowHardRiskExempt,             \* defect: hard risk exempted by datapi verified
   LiquidateOnProviderOutage,       \* defect: freeze leg liquidates on unknown provider
   IgnoreFreezeExemption,           \* defect: stablecoin/verified freeze not exempt
   DropSecurityTagOnExistingExit    \* defect: pre-existing EXIT drops security tag
+
+MaxInt(a, b) == IF a >= b THEN a ELSE b
+
+\* Mirrors blood-exit-pipeline.ts: loss-cap trigger floors LossCapCooldown
+\* against MinReentryCooldown (when LossCapCooldown > 0); non-loss exits use
+\* only MinReentryCooldown.
+EffectiveCooldown(isSecExit) ==
+  IF isSecExit /\ LossCapCooldown > 0
+  THEN MaxInt(LossCapCooldown, MinReentryCooldown)
+  ELSE MinReentryCooldown
 
 VerificationStatuses == {"verified", "unverified", "unknown"}
 FreezeSignals == {"enabled", "disabled", "unknown"}
@@ -86,8 +105,8 @@ Verdict(obs) ==
         ((obs.fl = "datapi-black") \/ (obs.fl = "local-black")) /\
         ~(AllowBlacklistExempt /\ (obs.st \/ obs.dv = "verified"))
       hardRiskHit ==
-        (obs.fl = "jupiter-sus") \/
-        ((obs.fl = "goplus-hard") /\ ~(AllowHardRiskExempt /\ obs.dv = "verified"))
+        (obs.fl = "jupiter-sus" \/ obs.fl = "goplus-hard") /\
+        ~(AllowHardRiskExempt /\ obs.dv = "verified")
       freezeHit ==
         obs.fs = "enabled" /\ ~obs.sm /\
         (IgnoreFreezeExemption \/ ~(obs.st \/ obs.dv = "verified" \/ obs.jv = "verified")) /\
@@ -107,18 +126,17 @@ VARIABLES
   isStablecoin,         \* leg is in STABLECOIN_MINTS (allowlist exemption)
   smartScreening,       \* FREEZE_SMART_SCREENING
   flags,                \* blacklist / hard-risk signal class (or "none")
-  preExistingHotExit,   \* a hot-window timebox EXIT is already queued
   checked,              \* this cycle's security re-check has run
   securitySignal,       \* last security verdict kind (or "none")
   exitReason,           \* single decision reason: "none" | "hot-timebox" | "security-exit"
-  cooldownArmed,        \* long "loss-cap" cooldown armed by a security EXIT
-  enteredInCooldown,    \* ghost: an ENTER was admitted while cooldown armed
+  lastExitWasSecurity,  \* the most recent closed EXIT carried [post-entry-security]
+  cooldownArmed,        \* long "loss-cap" cooldown armed on close
   steps                 \* bounded step counter
 
 vars ==
   <<open, datapiVerif, jupVerif, freezeSignal, isStablecoin, smartScreening,
-    flags, preExistingHotExit, checked, securitySignal, exitReason,
-    cooldownArmed, enteredInCooldown, steps>>
+    flags, checked, securitySignal, exitReason, lastExitWasSecurity,
+    cooldownArmed, steps>>
 
 Init ==
   /\ open = FALSE
@@ -128,35 +146,32 @@ Init ==
   /\ isStablecoin = FALSE
   /\ smartScreening = FALSE
   /\ flags = "none"
-  /\ preExistingHotExit = FALSE
   /\ securitySignal = "none"
   /\ exitReason = "none"
   /\ checked = FALSE
+  /\ lastExitWasSecurity = FALSE
   /\ cooldownArmed = FALSE
-  /\ enteredInCooldown = FALSE
   /\ steps = 0
 
-\* ENTER a held position when flat and outside a cooldown. The loss-cap
-\* cooldown blocks re-entry while armed (MinReentryCooldown only FLOORS the
-\* horizon; it can never shorten it to zero).
+\* ENTER a held position when flat and outside a cooldown.
 Enter ==
   /\ steps < MaxSteps
   /\ ~open
   /\ ~cooldownArmed
   /\ open' = TRUE
-  /\ enteredInCooldown' = (enteredInCooldown \/ cooldownArmed)
   /\ exitReason' = "none"
   /\ checked' = FALSE
   /\ securitySignal' = "none"
+  /\ lastExitWasSecurity' = FALSE
   /\ steps' = steps + 1
   /\ UNCHANGED <<datapiVerif, jupVerif, freezeSignal, isStablecoin,
-                 smartScreening, flags, preExistingHotExit, cooldownArmed>>
+                 smartScreening, flags, cooldownArmed>>
 
 \* One post-entry security re-check for the held position: choose any fresh
 \* input record, compute the verdict, record it, and (when positive) emit a
 \* SINGLE EXIT decision carrying the security tag. A pre-existing hot-window
 \* EXIT keeps one decision whose reason is augmented with the security tag
-\* (confidence 1) so the long loss-cap cooldown applies; the
+\* (confidence 1) so the long loss-cap cooldown applies on close; the
 \* DropSecurityTagOnExistingExit defect models losing that tag on the merge.
 Check ==
   /\ steps < MaxSteps
@@ -176,45 +191,46 @@ Check ==
              /\ isStablecoin' = obs.st
              /\ smartScreening' = obs.sm
              /\ flags' = obs.fl
-             /\ preExistingHotExit' = obs.he
              /\ securitySignal' = verdict
              /\ exitReason' =
                   IF taggedDecision THEN "security-exit"
                   ELSE IF obs.he THEN "hot-timebox"
                   ELSE "none"
-             /\ cooldownArmed' = (cooldownArmed \/ taggedDecision)
              /\ checked' = TRUE
        /\ steps' = steps + 1
-  /\ UNCHANGED <<open, enteredInCooldown>>
+  /\ UNCHANGED <<open, lastExitWasSecurity, cooldownArmed>>
 
-\* Apply the queued single EXIT decision (close the position): a
-\* security-tagged decision keeps the loss-cap cooldown armed; a hot-only
-\* decision does not arm anything.
+\* Apply the queued single EXIT decision (close the position): arm cooldown
+\* iff EffectiveCooldown(exitReason = "security-exit") > 0, matching
+\* blood-exit-pipeline.ts where loss-cap floors LossCapCooldown against
+\* MinReentryCooldown.
 CloseExit ==
   /\ steps < MaxSteps
   /\ open
   /\ checked
   /\ exitReason /= "none"
-  /\ open' = FALSE
-  /\ checked' = FALSE
-  /\ cooldownArmed' = (cooldownArmed \/ (exitReason = "security-exit"))
-  /\ exitReason' = "none"
-  /\ securitySignal' = "none"
-  /\ steps' = steps + 1
+  /\ LET isSec == (exitReason = "security-exit")
+     IN /\ open' = FALSE
+        /\ checked' = FALSE
+        /\ lastExitWasSecurity' = isSec
+        /\ cooldownArmed' = (cooldownArmed \/ (EffectiveCooldown(isSec) > 0))
+        /\ exitReason' = "none"
+        /\ securitySignal' = "none"
+        /\ steps' = steps + 1
   /\ UNCHANGED <<datapiVerif, jupVerif, freezeSignal, isStablecoin,
-                 smartScreening, flags, preExistingHotExit, enteredInCooldown>>
+                 smartScreening, flags>>
 
-\* The long loss-cap cooldown horizon elapses (independent of
-\* MinReentryCooldown, which only floors it).
+\* The long loss-cap cooldown horizon elapses, allowing a subsequent Enter.
 CooldownClear ==
   /\ steps < MaxSteps
   /\ ~open
   /\ cooldownArmed
   /\ cooldownArmed' = FALSE
+  /\ lastExitWasSecurity' = FALSE
   /\ steps' = steps + 1
   /\ UNCHANGED <<datapiVerif, jupVerif, freezeSignal, isStablecoin,
-                 smartScreening, flags, preExistingHotExit, checked,
-                 securitySignal, exitReason, open, enteredInCooldown>>
+                 smartScreening, flags, checked, securitySignal, exitReason,
+                 open>>
 
 Stutter == UNCHANGED vars
 
@@ -235,12 +251,11 @@ TypeOK ==
   /\ isStablecoin \in BOOLEAN
   /\ smartScreening \in BOOLEAN
   /\ flags \in FlagKinds
-  /\ preExistingHotExit \in BOOLEAN
   /\ checked \in BOOLEAN
   /\ securitySignal \in SignalKinds \union {"none"}
   /\ exitReason \in ExitReasons
+  /\ lastExitWasSecurity \in BOOLEAN
   /\ cooldownArmed \in BOOLEAN
-  /\ enteredInCooldown \in BOOLEAN
   /\ steps \in 0..MaxSteps
 
 \* 1. A blacklist hit (Data API is_blacklisted or local/deployer hit) ALWAYS
@@ -274,25 +289,21 @@ StablecoinOrVerifiedFreezeExempt ==
    freezeSignal = "enabled") =>
     (securitySignal /= "untrusted-freeze")
 
-\* 5. A [post-entry-security]-tagged EXIT always arms the long loss-cap
-\* cooldown, INCLUDING when a pre-existing hot-window timebox EXIT is already
-\* queued and MinReentryCooldown = 0: the decision keeps the security tag and
-\* the cooldown blocks immediate re-entry while armed.
+\* 5. A [post-entry-security]-tagged EXIT always preserves its security tag
+\* (INCLUDING when a pre-existing hot-window timebox EXIT is already queued)
+\* and arms the long loss-cap cooldown on close when LossCapCooldown > 0 even
+\* at MinReentryCooldown = 0.
 \* Violated by DropSecurityTagOnExistingExit = TRUE.
 SecurityExitArmsCooldownAtZeroMin ==
-  (open /\ checked /\ securitySignal /= "none") =>
-    (exitReason = "security-exit" /\ cooldownArmed)
+  /\ ((open /\ checked /\ securitySignal /= "none") =>
+        (exitReason = "security-exit" /\
+         (LossCapCooldown > 0 => EffectiveCooldown(TRUE) > 0)))
+  /\ ((~open /\ lastExitWasSecurity /\ LossCapCooldown > 0) => cooldownArmed)
 
-\* The loss-cap cooldown blocks ENTER while armed (MinReentryCooldown only
-\* floors the long security arm; it can never shorten it): no held position
-\* is ever entered while the cooldown is armed.
-CooldownBlocksEnter ==
-  enteredInCooldown = FALSE
-
-\* (Non-vacuity is checked directly on the explored state graph: every signal
-\* kind, the provider-outage deferral, the pre-existing hot-exit augmentation
-\* and the cooldown-blocked re-entry are all reachable — see the model's
-\* multi-cycle lifecycle actions Enter -> Check -> CloseExit -> CooldownClear.)
+\* (Non-vacuity is verified directly on the explored graph at MaxSteps = 5:
+\* every signal kind, provider-outage deferral, pre-existing hot-exit
+\* augmentation, close-time cooldown arming, CooldownClear, and post-cooldown
+\* re-entry are all reachable.)
 
 
 ====
