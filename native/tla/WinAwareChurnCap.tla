@@ -11,7 +11,7 @@
 \*
 \* The model follows a multi-trade daily lifecycle:
 \*   ~open -> ENTER (open' = TRUE, entriesToday + 1) -> EXIT (open' = FALSE)
-\*   plus a new close outcome (win/loss/unpriced), dayReset (entriesToday = 0),
+\*   plus a new close outcome (win/loss/breakeven/unpriced), dayReset (entriesToday = 0),
 \*   and an open position needing EXIT while entriesToday >= effectiveCap.
 \* EXIT is never restricted by the churn cap; only new capital is rationed.
 \*

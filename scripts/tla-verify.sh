@@ -455,7 +455,7 @@ run_must_fail NetEvEntryGate.tla NetEvEntryGateExitBlockedBuggy.cfg "buggy net-e
 # CapitalPolicy: the AX-CAP derived capital policy (Issue #888, PR #1310 /
 # #1326), 1:1 with engine/capital-policy.ts and engine/capital-policy-integer.ts.
 # A refused policy never admits a new ENTER, a derived ticket respects the
-# overhead floor and the deployed ceiling, ticket * maxPositions respects the
+# effective floor and the static/deployed ceilings, ticket * maxPositions respects the
 # deployed cap, and an open position needing EXIT is never suppressed when
 # equity drops and the policy becomes refused.
 run_must_pass CapitalPolicy.tla CapitalPolicyFixed.cfg "CapitalPolicyFixed (refused never enters, ticket floor/ceiling, deployed cap, EXIT sovereign under refusal)"

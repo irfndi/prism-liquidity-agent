@@ -218,9 +218,11 @@ TypeOK ==
 RefusedNeverEnters ==
   enteredWhileRefused = FALSE
 
-\* A negative static min-ticket floor always refuses derivation.
+\* A negative static min-ticket floor never derives a policy ("off" stays
+\* valid when disabled, matching `engine/capital-policy-integer.ts`; any
+\* derivation step forces "refused").
 NegativeStaticFloorRefuses ==
-  (StaticMinTicketFloor < 0) => (policyStatus = "refused")
+  (StaticMinTicketFloor < 0) => (policyStatus /= "derived")
 
 \* A derived ticket is never below the effective minimum floor
 \* (max(overhead floor, static min-ticket floor)).
