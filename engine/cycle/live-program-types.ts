@@ -191,12 +191,6 @@ export interface LiveProgramRuntime {
   meteoraDatapi: import("../datapi-contract.js").MeteoraDatapiApi;
   gecko: import("../services.js").GeckoTerminalApi;
   dexscreenerOption: import("effect/Option").Option<import("../services.js").DexScreenerApi>;
-  /**
-   * Optional DexScreener client for the opt-in early-token 8-gate telemetry
-   * (absent in legacy test fixtures; production wires it from
-   * DexScreenerService).
-   */
-  dexScreener?: Pick<import("../services.js").DexScreenerApi, "getPoolStats"> | undefined;
   raydiumMarketOption: import("effect/Option").Option<RaydiumMarketApi>;
   orcaMarketOption: import("effect/Option").Option<OrcaMarketApi>;
   dlmmProMarketOption: import("effect/Option").Option<DlmmProMarketApi>;

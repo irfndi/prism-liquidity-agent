@@ -129,10 +129,9 @@ function fetchEarlyTokenDexTelemetryFailOpen(
   if (rt.config.dexscreenerEnabled === false) return Effect.succeed(null);
   if (earlyTokenNonMajorMints(rt, frame).length === 0) return Effect.succeed(null);
   const client =
-    rt.dexScreener ??
-    (rt.dexscreenerOption && rt.dexscreenerOption._tag === "Some"
+    rt.dexscreenerOption && rt.dexscreenerOption._tag === "Some"
       ? rt.dexscreenerOption.value
-      : undefined);
+      : undefined;
   if (client === undefined) return Effect.succeed(null);
   return client
     .getPoolStats(frame.poolAddress, earlyTokenBaseFeeRate(frame))
@@ -173,11 +172,50 @@ function resolveEarlyTokenSnapshotGraceMs(scanIntervalMs: number): number {
   return Math.max(ENTRY_OVEREXTENSION_ANCHOR_GRACE_MS, intervalGraceMs);
 }
 
+type EarlyTokenSnapshotSide = "x" | "y" | null;
+
+function earlyTokenSnapshotOrientation(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): EarlyTokenSnapshotSide {
+  const stablecoins = rt.config.stablecoinMints ?? new Set<string>();
+  const xNonMajor = !isStableOrSol(frame.pool.tokenX, stablecoins);
+  const yNonMajor = !isStableOrSol(frame.pool.tokenY, stablecoins);
+  // currentPrice is tokenY per tokenX: unambiguous only when exactly one leg is non-major.
+  if (xNonMajor && !yNonMajor) return "x";
+  if (yNonMajor && !xNonMajor) return "y";
+  return null;
+}
+
+function resolveOrientedSnapshot1hChangePct(
+  anchors: ReadonlyArray<{ readonly timestamp: number; readonly currentPrice: number }>,
+  currentPrice: number,
+  nowMs: number,
+  graceMs: number,
+  side: "x" | "y",
+): number | null {
+  if (side === "x") {
+    return resolveEntry1hPriceChangePct({ anchors, currentPrice, nowMs, graceMs });
+  }
+  const invertedCurrent = 1 / currentPrice;
+  if (!Number.isFinite(invertedCurrent) || !(invertedCurrent > 0)) return null;
+  const invertedAnchors = anchors
+    .filter((anchor) => Number.isFinite(anchor.currentPrice) && anchor.currentPrice > 0)
+    .map((anchor) => ({ ...anchor, currentPrice: 1 / anchor.currentPrice }));
+  return resolveEntry1hPriceChangePct({
+    anchors: invertedAnchors,
+    currentPrice: invertedCurrent,
+    nowMs,
+    graceMs,
+  });
+}
+
 function readEarlyTokenSnapshotPriceChange1hPctFailOpen(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
 ): Effect.Effect<number | null, never> {
-  if (earlyTokenNonMajorMints(rt, frame).length === 0) return Effect.succeed(null);
+  const side = earlyTokenSnapshotOrientation(rt, frame);
+  if (side === null) return Effect.succeed(null);
   const db = rt.db;
   if (db === undefined) return Effect.succeed(null);
   if (db.getSnapshotPriceAnchors === undefined && db.getLightSnapshots === undefined) {
@@ -189,12 +227,7 @@ function readEarlyTokenSnapshotPriceChange1hPctFailOpen(
   const windowEndMs = nowMs - ENTRY_OVEREXTENSION_WINDOW_MS;
   return readPreviousSnapshots(db, frame.poolAddress, windowEndMs - graceMs, windowEndMs, 1).pipe(
     Effect.map((anchors) =>
-      resolveEntry1hPriceChangePct({
-        anchors,
-        currentPrice: frame.pool.currentPrice,
-        nowMs,
-        graceMs,
-      }),
+      resolveOrientedSnapshot1hChangePct(anchors, frame.pool.currentPrice, nowMs, graceMs, side),
     ),
     Effect.catchCause(() => Effect.succeed(null)),
   );

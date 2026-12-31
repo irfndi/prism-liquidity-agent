@@ -18,6 +18,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
 import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import {
@@ -1735,7 +1736,7 @@ describe("launch-lane integration (paper)", () => {
   function directEarlyTokenRuntime(options: {
     readonly earlyToken8GateEnabled: boolean;
     readonly auditRows: AgentDecision[];
-    readonly dexScreener?: LiveProgramRuntime["dexScreener"];
+    readonly dexScreener?: Pick<import("../engine/services.js").DexScreenerApi, "getPoolStats">;
     readonly dexscreenerEnabled?: boolean;
     readonly db?: Partial<LiveProgramRuntime["db"]>;
     readonly getMintAuthorities?: LiveProgramRuntime["adapter"]["getMintAuthorities"];
@@ -1794,7 +1795,12 @@ describe("launch-lane integration (paper)", () => {
           }),
       },
       db: options.db,
-      dexScreener: options.dexScreener,
+      dexscreenerOption:
+        options.dexScreener !== undefined
+          ? Option.some(
+              asOwner<import("../engine/services.js").DexScreenerApi>(options.dexScreener),
+            )
+          : Option.none(),
       adapter: makeAdapter(
         {},
         {
@@ -1904,9 +1910,7 @@ describe("launch-lane integration (paper)", () => {
     const rt = directEarlyTokenRuntime({
       earlyToken8GateEnabled: false,
       auditRows,
-      dexScreener: asOwner<LiveProgramRuntime["dexScreener"]>({
-        getPoolStats: dexGetPoolStats,
-      }),
+      dexScreener: { getPoolStats: dexGetPoolStats },
       db: asOwner<Partial<LiveProgramRuntime["db"]>>({
         getSnapshotPriceAnchors: dbGetAnchors,
       }),
@@ -1935,9 +1939,7 @@ describe("launch-lane integration (paper)", () => {
       earlyToken8GateEnabled: true,
       dexscreenerEnabled: false,
       auditRows,
-      dexScreener: asOwner<LiveProgramRuntime["dexScreener"]>({
-        getPoolStats: dexGetPoolStats,
-      }),
+      dexScreener: { getPoolStats: dexGetPoolStats },
       jupiterTokenRiskEnabled: true,
     });
     const { frame, rawDecisions } = directEarlyTokenFrame(Date.now());
@@ -1972,9 +1974,7 @@ describe("launch-lane integration (paper)", () => {
     const rt = directEarlyTokenRuntime({
       earlyToken8GateEnabled: true,
       auditRows,
-      dexScreener: asOwner<LiveProgramRuntime["dexScreener"]>({
-        getPoolStats: dexGetPoolStats,
-      }),
+      dexScreener: { getPoolStats: dexGetPoolStats },
       jupiterTokenRiskEnabled: true,
     });
     const nowMs = Date.now();
@@ -1994,12 +1994,70 @@ describe("launch-lane integration (paper)", () => {
     expect(urls.some((url) => url.startsWith("https://api.jup.ag/tokens/v2/search"))).toBe(true);
   });
 
-  it("derives the 1h price change from DB snapshot anchors when DexScreener omits it", async () => {
+  it("derives the 1h price change from DB snapshot anchors for tokenY candidate (inverted orientation)", async () => {
     clearRugCheckReportCache();
     clearTokenRiskCache();
     mockEarlyTokenProviders();
     const auditRows: AgentDecision[] = [];
     const nowMs = Date.now();
+    // Pool is SOL (X) / MEME (Y), so currentPrice = MEME per SOL.
+    // A +40% MEME pump drops currentPrice from 100 -> 100/1.4 (~71.4286).
+    const dbGetAnchors = vi.fn(() =>
+      Effect.succeed([
+        {
+          poolAddress: POOL,
+          timestamp: nowMs - 60 * 60_000,
+          currentPrice: 100,
+          tvlUsd: 100_000,
+          volume24hUsd: 500_000,
+          statsSource: "datapi",
+        },
+      ]),
+    );
+    const dexGetPoolStats = vi.fn(() =>
+      Effect.succeed({
+        tvlUsd: 100_000,
+        volume24hUsd: 500_000,
+        fees24hUsd: 5_000,
+        basePriceUsd: 0.01,
+        quotePriceUsd: 150,
+        txns24hBuys: 1_500,
+        txns24hSells: 1_000,
+        priceChange5mPct: 0,
+        priceChange1hPct: null,
+      }),
+    );
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      db: asOwner<Partial<LiveProgramRuntime["db"]>>({
+        getSnapshotPriceAnchors: dbGetAnchors,
+      }),
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame, rawDecisions } = directEarlyTokenFrame(nowMs);
+    frame.pool.currentPrice = 100 / 1.4;
+    const stageResult = await Effect.runPromise(
+      runLaunchLaneStage(rt, frame, directLaneContext(), false),
+    );
+    expect(stageResult).toBe(true);
+    expect(rawDecisions).toHaveLength(0);
+    expect(dbGetAnchors).toHaveBeenCalledTimes(1);
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.reasoning).toContain(EARLY_TOKEN_8GATE_TAG);
+    expect(auditRows[0]?.reasoning).toContain("fail:overextension:1h-above-ceiling");
+    expect(auditRows[0]?.reasoning).not.toContain("unknown:holder-concentration");
+    expect(auditRows[0]?.reasoning).not.toContain("unknown:order-flow");
+  });
+
+  it("derives the 1h price change from DB snapshot anchors for tokenX candidate (direct orientation) and returns null for both-non-major", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    mockEarlyTokenProviders();
+    const auditRows: AgentDecision[] = [];
+    const nowMs = Date.now();
+    // Pool is MEME (X) / SOL (Y): currentPrice rising 70 -> 100 is a +42.9% pump.
     const dbGetAnchors = vi.fn(() =>
       Effect.succeed([
         {
@@ -2028,26 +2086,86 @@ describe("launch-lane integration (paper)", () => {
     const rt = directEarlyTokenRuntime({
       earlyToken8GateEnabled: true,
       auditRows,
-      dexScreener: asOwner<LiveProgramRuntime["dexScreener"]>({
-        getPoolStats: dexGetPoolStats,
-      }),
+      dexScreener: { getPoolStats: dexGetPoolStats },
       db: asOwner<Partial<LiveProgramRuntime["db"]>>({
         getSnapshotPriceAnchors: dbGetAnchors,
       }),
       jupiterTokenRiskEnabled: true,
     });
-    const { frame, rawDecisions } = directEarlyTokenFrame(nowMs);
-    const stageResult = await Effect.runPromise(
-      runLaunchLaneStage(rt, frame, directLaneContext(), false),
-    );
-    expect(stageResult).toBe(true);
-    expect(rawDecisions).toHaveLength(0);
-    expect(dbGetAnchors).toHaveBeenCalledTimes(1);
-    expect(auditRows).toHaveLength(1);
-    expect(auditRows[0]?.reasoning).toContain(EARLY_TOKEN_8GATE_TAG);
+    const { frame: xFrame, rawDecisions: xDecisions } = directEarlyTokenFrame(nowMs);
+    xFrame.pool.tokenX = MEME_MINT;
+    xFrame.pool.tokenY = SOL_MINT;
+    xFrame.pool.currentPrice = 100;
+    await Effect.runPromise(runLaunchLaneStage(rt, xFrame, directLaneContext(), false));
+    expect(xDecisions).toHaveLength(0);
     expect(auditRows[0]?.reasoning).toContain("fail:overextension:1h-above-ceiling");
-    expect(auditRows[0]?.reasoning).not.toContain("unknown:holder-concentration");
-    expect(auditRows[0]?.reasoning).not.toContain("unknown:order-flow");
+
+    // Both legs non-major: snapshot ratio is ambiguous -> must leave 1h unknown.
+    const otherAudit: AgentDecision[] = [];
+    const bothDbAnchors = vi.fn(() => Effect.succeed([]));
+    const rtBoth = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows: otherAudit,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      db: asOwner<Partial<LiveProgramRuntime["db"]>>({
+        getSnapshotPriceAnchors: bothDbAnchors,
+      }),
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame: bothFrame, rawDecisions: bothDecisions } = directEarlyTokenFrame(nowMs);
+    bothFrame.pool.tokenX = MEME_MINT;
+    bothFrame.pool.tokenY = "SecondMemeToken1111111111111111111111111111";
+    await Effect.runPromise(runLaunchLaneStage(rtBoth, bothFrame, directLaneContext(), false));
+    expect(bothDecisions).toHaveLength(0);
+    expect(bothDbAnchors).not.toHaveBeenCalled();
+    expect(otherAudit[0]?.reasoning).toContain("unknown:overextension");
+  });
+
+  it("rejects malformed RugCheck holder percentages outside [0, 100] (e.g. [-20, 70]) as unknown", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.startsWith("https://api.jup.ag/tokens/v2/search")) {
+        return Response.json([{ address: MEME_MINT, isVerified: true, audit: { isSus: false } }]);
+      }
+      if (url.includes("rugcheck")) {
+        return Response.json({
+          mint: MEME_MINT,
+          topHolders: [
+            { address: "holder1", owner: "owner1", pct: -20, insider: false },
+            { address: "holder2", owner: "owner2", pct: 70, insider: false },
+          ],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    const auditRows: AgentDecision[] = [];
+    const dexGetPoolStats = vi.fn(() =>
+      Effect.succeed({
+        tvlUsd: 100_000,
+        volume24hUsd: 500_000,
+        fees24hUsd: 5_000,
+        basePriceUsd: 0.01,
+        quotePriceUsd: 150,
+        txns24hBuys: 1_500,
+        txns24hSells: 1_000,
+        priceChange5mPct: 1,
+        priceChange1hPct: 5,
+      }),
+    );
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame, rawDecisions } = directEarlyTokenFrame(Date.now());
+    await Effect.runPromise(runLaunchLaneStage(rt, frame, directLaneContext(), false));
+    expect(rawDecisions).toHaveLength(0);
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.reasoning).toContain("unknown:holder-concentration");
   });
 
   it("fails open to null on upstream provider errors and rejects unknown without crashing", async () => {
@@ -2063,9 +2181,7 @@ describe("launch-lane integration (paper)", () => {
     const rt = directEarlyTokenRuntime({
       earlyToken8GateEnabled: true,
       auditRows,
-      dexScreener: asOwner<LiveProgramRuntime["dexScreener"]>({
-        getPoolStats: dexGetPoolStats,
-      }),
+      dexScreener: { getPoolStats: dexGetPoolStats },
       db: asOwner<Partial<LiveProgramRuntime["db"]>>({
         getSnapshotPriceAnchors: dbGetAnchors,
       }),
