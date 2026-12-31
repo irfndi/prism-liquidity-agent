@@ -425,7 +425,9 @@ describe("prism config migrate production-shaped v2 → v3", () => {
     );
 
     // Tier 1 derivations that prism.toml activation would shift are pinned to
-    // their v2 effective values in config.toml.
+    // their v2 effective values in config.toml. The runtime-policy outputs
+    // (T1-14 trailing stop, T1-13 exit-impact cap) are pinned too so the
+    // explicit branches keep the v2 policy instead of activating derivation.
     for (const pin of [
       "MIN_ENTRY_SIZE_PCT = 0",
       "MARKET_SCAN_TOP_K = 30",
@@ -433,11 +435,14 @@ describe("prism config migrate production-shaped v2 → v3", () => {
       "MIN_REBALANCE_NET_BENEFIT_USD = 10",
       "HARVEST_MIN_NET_USD = 0.02",
       "EXPECTED_PROFIT_MIN_NET_USD = 0",
+      "TRAILING_STOP_PCT = 0.1",
+      "EXIT_IMPACT_MAX_PCT = 0.05",
     ]) {
       expect(tomlAfter).toContain(pin);
     }
 
-    // Deep-equal effective AppConfig before vs after (runtime marker normalized).
+    // Deep-equal effective AppConfig before vs after (runtime derivation
+    // markers normalized: the pinned policy outputs keep their behavior).
     const beforeTexts: LayerTexts = {
       prismToml: null,
       dotEnv: V2_ENV,
@@ -452,7 +457,16 @@ describe("prism config migrate production-shaped v2 → v3", () => {
     const after = await loadConfigForTexts(afterTexts, fixture.configDir, fixture.dbPath);
     expect(before.tier0Active).toBeUndefined();
     expect(after.tier0Active).toBe(true);
-    expect({ ...after, tier0Active: before.tier0Active }).toEqual(before);
+    expect(after.trailingStopPctExplicit).toBe(true);
+    expect(after.trailingStopPct).toBe(before.trailingStopPct);
+    expect(after.exitImpactMaxPctExplicit).toBe(true);
+    expect(after.exitImpactMaxPct).toBe(before.exitImpactMaxPct);
+    expect({
+      ...after,
+      tier0Active: before.tier0Active,
+      trailingStopPctExplicit: before.trailingStopPctExplicit,
+      exitImpactMaxPctExplicit: before.exitImpactMaxPctExplicit,
+    }).toEqual(before);
 
     // Persisted sets/arrays survived the migration intact.
     expect(after.stablecoinMints).toEqual(before.stablecoinMints);

@@ -1283,7 +1283,14 @@ const TIER1_DERIVED_FIELD_ENV_KEYS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** Non-behavioral runtime markers that are expected to differ across layouts. */
-const EQUIVALENCE_IGNORED_FIELDS: ReadonlySet<string> = new Set(["tier0Active"]);
+const EQUIVALENCE_IGNORED_FIELDS: ReadonlySet<string> = new Set([
+  "tier0Active",
+  // Derivation-branch flags: migration pins the underlying policy values
+  // (TRAILING_STOP_PCT / EXIT_IMPACT_MAX_PCT) to their pre-migration effective
+  // values, so these markers do not change the runtime exit policy.
+  "trailingStopPctExplicit",
+  "exitImpactMaxPctExplicit",
+]);
 
 const SENSITIVE_EQUIVALENCE_FIELDS: ReadonlySet<string> = new Set([
   "walletPrivateKey",
@@ -1420,6 +1427,26 @@ async function preserveTier1DerivedValues(prep: PreparedMigration): Promise<Prep
     return prep;
   }
   const pinned = new Map<string, string>();
+  const pinKey = (envKey: string, value: string | null): void => {
+    if (value === null) return;
+    if (build.tomlOut.has(envKey) || build.envOut.has(envKey) || build.prismOut.has(envKey)) {
+      return;
+    }
+    build.tomlOut.set(envKey, value);
+    pinned.set(envKey, value);
+  };
+  // Runtime-policy outputs that Tier 0 activates but that change behavior even
+  // when the loaded values match (T1-14 volatility-scaled trailing stop, T1-13
+  // measured exit-impact cap): pin their pre-migration effective values so the
+  // explicit-pin branches keep the v2 policy byte-for-byte.
+  pinKey(
+    "TRAILING_STOP_PCT",
+    serializePinnedValue(configFieldSnapshotValue(before, "trailingStopPct")),
+  );
+  pinKey(
+    "EXIT_IMPACT_MAX_PCT",
+    serializePinnedValue(configFieldSnapshotValue(before, "exitImpactMaxPct")) ?? "0.05",
+  );
   for (let pass = 0; pass < 4; pass += 1) {
     let after: AppConfig;
     try {
@@ -1433,13 +1460,10 @@ async function preserveTier1DerivedValues(prep: PreparedMigration): Promise<Prep
     for (const delta of deltas) {
       const envKey = TIER1_DERIVED_FIELD_ENV_KEYS.get(delta.field);
       if (envKey === undefined || TIER0_ENV_KEYS.includes(envKey)) continue;
-      if (build.tomlOut.has(envKey) || build.envOut.has(envKey) || build.prismOut.has(envKey)) {
-        continue;
-      }
+      if (pinned.has(envKey)) continue;
       const value = serializePinnedValue(configFieldSnapshotValue(before, delta.field));
       if (value === null) continue;
-      build.tomlOut.set(envKey, value);
-      pinned.set(envKey, value);
+      pinKey(envKey, value);
       added = true;
     }
     if (!added) break;
