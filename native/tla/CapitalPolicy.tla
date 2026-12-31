@@ -129,14 +129,14 @@ Init ==
   /\ steps = 0
 
 \* One multi-cycle policy derivation: status is chosen from the policy domain
-\* and the derived fields are computed (or zeroed for off/refused). A
-\* negative static min-ticket floor forces refusal; "derived" requires
-\* CanDerive. The policy can change every cycle while an open position keeps
-\* being evaluated.
+\* and the derived fields are computed (or zeroed for off/refused). "derived"
+\* requires CanDerive (so a negative static min-ticket floor permits "off" or
+\* "refused" but never "derived", matching `engine/capital-policy-integer.ts`).
+\* The policy can change every cycle while an open position keeps being
+\* evaluated.
 Derive(nextStatus) ==
   /\ steps < MaxSteps
   /\ nextStatus \in Statuses
-  /\ (StaticMinTicketFloor < 0 => nextStatus = "refused")
   /\ (nextStatus /= "derived" \/ CanDerive)
   /\ policyStatus' = nextStatus
   /\ ticket' = IF nextStatus = "derived" THEN DerivedTicket ELSE 0
