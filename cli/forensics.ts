@@ -66,6 +66,7 @@ import {
   type EpochAttributionLedgerKernelDeps,
 } from "../engine/blood-epoch-attribution-ledger-kernel.js";
 import { readVenueScorecardReport, type VenueScorecardReport } from "../engine/venue-scorecard.js";
+import { buildRwaReadinessReport, renderRwaReadinessReport } from "../engine/rwa-readiness.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -849,6 +850,8 @@ interface ForensicsCommandOptions {
   readonly paperDb?: string;
   readonly liveDb?: string;
   readonly epochAttribution?: boolean;
+  readonly rwaReadiness?: boolean;
+  readonly rwaMints?: string;
 }
 
 export function resolveReconcileWallet(explicit: string | undefined): string {
@@ -1009,6 +1012,8 @@ const EPOCH_ATTRIBUTION_UNSUPPORTED_FLAGS: ReadonlyArray<{
     flag: "--top",
     isPresent: (_opts, command) => command.getOptionValueSource("top") === "cli",
   },
+  { flag: "--rwa-mints", isPresent: (opts) => opts.rwaMints !== undefined },
+  { flag: "--rwa-readiness", isPresent: (opts) => opts.rwaReadiness === true },
 ];
 
 function unsupportedEpochAttributionFlags(
@@ -1210,6 +1215,49 @@ function runStrategyScorecardCommand(
   );
 }
 
+interface RwaReadinessConflict {
+  readonly flag: string;
+  readonly present: boolean;
+}
+
+function rwaReadinessConflictFlags(opts: ForensicsCommandOptions, command: Command): string[] {
+  const conflicts: ReadonlyArray<RwaReadinessConflict> = [
+    { flag: "--reconcile", present: opts.reconcile === true },
+    { flag: "--strategy-scorecard", present: opts.strategyScorecard !== undefined },
+    { flag: "--venue-scorecard", present: opts.venueScorecard === true },
+    { flag: "--damm-db", present: opts.dammDb !== undefined },
+    { flag: "--paper-drift", present: opts.paperDrift !== undefined },
+    { flag: "--paper-db", present: opts.paperDb !== undefined },
+    { flag: "--live-db", present: opts.liveDb !== undefined },
+    { flag: "--epoch-attribution", present: opts.epochAttribution === true },
+    { flag: "--window", present: opts.window !== undefined },
+    { flag: "--all", present: opts.all === true },
+    { flag: "--out", present: opts.out !== undefined },
+    { flag: "--wallet", present: opts.wallet !== undefined },
+    { flag: "--top", present: command.getOptionValueSource("top") === "cli" },
+  ];
+  return conflicts.filter((entry) => entry.present).map((entry) => entry.flag);
+}
+
+function runRwaReadinessCommand(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+  command: Command,
+): void {
+  const conflicts = rwaReadinessConflictFlags(opts, command);
+  if (conflicts.length > 0) {
+    throw new Error(`--rwa-readiness cannot be combined with ${conflicts.join(", ")}`);
+  }
+  const report = buildRwaReadinessReport({
+    kind: "sqlite",
+    dbPath,
+    rwaMints: opts.rwaMints ?? process.env.RWA_MINTS ?? "",
+  });
+  console.log(
+    opts.json === true ? JSON.stringify(report, null, 2) : renderRwaReadinessReport(report),
+  );
+}
+
 async function runPaperDriftCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
@@ -1267,13 +1315,28 @@ export const forensicsCommand = new Command("forensics")
     "--epoch-attribution",
     "Read-only deploy/config epoch attribution over the config_history and deploy_epoch journals",
   )
-  // oxlint-disable-next-line complexity -- subcommand dispatch across five output modes.
+  .option(
+    "--rwa-readiness",
+    "Read-only RWA provenance, stock-lookalike, and paper-eligibility audit",
+  )
+  .option(
+    "--rwa-mints <csv>",
+    "Comma-separated verified RWA mint allowlist for --rwa-readiness (defaults to configured RWA_MINTS)",
+  )
+  // oxlint-disable-next-line complexity -- subcommand dispatch across six output modes.
   .action(async (opts: ForensicsCommandOptions, command: Command) => {
     const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
     const parsedWindow = opts.window === undefined ? Number.NaN : Number(opts.window);
     const parsedTop = Number(opts.top);
     const top = Number.isFinite(parsedTop) ? Math.min(200, Math.max(1, Math.trunc(parsedTop))) : 15;
     try {
+      if (opts.rwaMints !== undefined && opts.rwaReadiness !== true) {
+        throw new Error("--rwa-mints requires --rwa-readiness");
+      }
+      if (opts.rwaReadiness === true) {
+        runRwaReadinessCommand(opts, dbPath, command);
+        return;
+      }
       if (opts.epochAttribution === true) {
         runEpochAttributionCommand(opts, dbPath, command);
         return;
@@ -1322,6 +1385,11 @@ export const forensicsCommand = new Command("forensics")
             ? error.message
             : String(error);
       console.error(`forensics failed: ${message}`);
-      process.exitCode = opts.reconcile === true && opts.epochAttribution !== true ? 2 : 1;
+      const reconcileMode =
+        opts.reconcile === true &&
+        opts.epochAttribution !== true &&
+        opts.rwaReadiness !== true &&
+        opts.rwaMints === undefined;
+      process.exitCode = reconcileMode ? 2 : 1;
     }
   });
