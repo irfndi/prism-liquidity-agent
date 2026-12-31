@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -70,6 +71,7 @@ function readEvmKeystoreFile(keystorePath: string): EvmKeystoreFile | null {
   if (rawKey === null) return null;
   const privateKey = parseEvmPrivateKeyHex(rawKey);
   if (privateKey === null) return null;
+  if (data["address"] !== undefined && asString(data["address"]) === null) return null;
   return { privateKey, address: asString(data["address"]) };
 }
 
@@ -185,20 +187,71 @@ interface GeneratedEvmWallet {
   readonly keystorePath: string;
 }
 
+function isEexistError<T>(cause: T): boolean {
+  if (!(cause instanceof Error) || !("code" in cause)) return false;
+  // SAFETY: `cause instanceof Error && "code" in cause` establishes a NodeJS.ErrnoException.
+  return (cause as NodeJS.ErrnoException).code === "EEXIST";
+}
+
+function writePrivateFileExclusive(targetPath: string, payload: string): void {
+  const fd = fs.openSync(targetPath, "wx", 0o600);
+  try {
+    fs.writeSync(fd, payload, 0, "utf-8");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.chmodSync(targetPath, 0o600);
+}
+
+function writePrivateFileAtomicReplace(keystorePath: string, payload: string): void {
+  const dir = path.dirname(keystorePath);
+  const base = path.basename(keystorePath);
+  const tmpPath = path.join(
+    dir,
+    `.${base}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`,
+  );
+  try {
+    writePrivateFileExclusive(tmpPath, payload);
+    fs.renameSync(tmpPath, keystorePath);
+  } catch (cause) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Best-effort cleanup of the temporary keystore file.
+    }
+    throw cause;
+  }
+}
+
 /**
  * Generate a fresh EVM wallet and write it to the local keystore with mode
- * `0600`. Returns only the public address and path — the private key never
- * leaves this function.
+ * `0600`. Non-force creation uses exclusive `wx` creation so concurrent runs
+ * cannot overwrite each other; `--force` writes to a fresh `0600` temporary
+ * file (`wx` + `fsync`) and atomically renames it over the keystore so a failed
+ * write or previously loose mode never leaks or destroys the key.
+ * Returns only the public address and path — the private key never leaves this
+ * function.
  */
 export function generateEvmWalletFile(options: GenerateEvmWalletOptions = {}): GeneratedEvmWallet {
   const keystorePath = options.keystorePath ?? getEvmWalletKeystorePath();
-  if (fs.existsSync(keystorePath) && options.force !== true) {
-    throw new Error(`EVM wallet already exists at ${keystorePath}. Use --force to overwrite it.`);
-  }
   const privateKey = generatePrivateKey();
   const address = privateKeyToAccount(privateKey).address;
+  const payload = JSON.stringify({ address, privateKey }, null, 2);
   fs.mkdirSync(path.dirname(keystorePath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(keystorePath, JSON.stringify({ address, privateKey }, null, 2), { mode: 0o600 });
-  fs.chmodSync(keystorePath, 0o600);
+  if (options.force === true) {
+    writePrivateFileAtomicReplace(keystorePath, payload);
+  } else {
+    try {
+      writePrivateFileExclusive(keystorePath, payload);
+    } catch (cause) {
+      if (isEexistError(cause)) {
+        throw new Error(
+          `EVM wallet already exists at ${keystorePath}. Use --force to overwrite it.`,
+        );
+      }
+      throw cause;
+    }
+  }
   return { address, keystorePath };
 }

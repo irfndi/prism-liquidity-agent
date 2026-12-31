@@ -12,6 +12,7 @@
  */
 import type { ChainNativeAsset, EvmReadOnlyChainContext } from "../chain-context.js";
 import type { EvmRpcFetch } from "./robinhood.js";
+import { rpcUrlTransportError } from "../rpc-url.js";
 import type { JsonValue } from "../types.js";
 
 export type EvmBaseBscChainKey = "base" | "bsc";
@@ -139,13 +140,8 @@ function parseHexSafeInt(value: JsonValue | undefined): number | null {
 function resolveRpcUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    return trimmed;
-  } catch {
-    return null;
-  }
+  if (rpcUrlTransportError(trimmed) !== null) return null;
+  return trimmed;
 }
 
 async function jsonRpcCall(
@@ -161,6 +157,7 @@ async function jsonRpcCall(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: "error",
     });
     if (!response.ok) return null;
     // SAFETY: Response.json() returns JSON primitives/arrays/objects — exactly JsonValue.
@@ -193,7 +190,12 @@ export function createBaseBscReadOnlyContext(
   chain: EvmBaseBscChainKey,
   options: BaseBscReadOnlyContextOptions,
 ): EvmReadOnlyChainContext {
-  const descriptor = chain === "base" ? EVM_BASE_BSC_CHAINS.base : EVM_BASE_BSC_CHAINS.bsc;
+  const descriptor = Object.prototype.hasOwnProperty.call(EVM_BASE_BSC_CHAINS, chain)
+    ? EVM_BASE_BSC_CHAINS[chain]
+    : undefined;
+  if (descriptor === undefined) {
+    throw new Error(`Unknown EVM chain '${String(chain)}'. Expected 'base' or 'bsc'.`);
+  }
   const rpcUrl = resolveRpcUrl(options.rpcUrl);
   if (rpcUrl === null) {
     throw new Error(`${descriptor.label} RPC URL is missing or invalid`);
@@ -229,6 +231,7 @@ export function createBaseBscReadOnlyContext(
         verified = false;
         return null;
       }
+      verified = true;
       return returned;
     },
     readBaseFeePerGasWei: async () => {

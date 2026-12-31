@@ -482,7 +482,38 @@ export const RPC_SECRET_ENV_KEYS = [
   "TX_HISTORY_RPC_URL",
   "TX_HISTORY_RPC_FALLBACK_URL",
   "SOLANA_SEND_TX_RPC_URL",
+  "BASE_RPC_URL",
+  "BSC_RPC_URL",
 ] as const;
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+/**
+ * Transport safety for RPC endpoints: API keys often ride in the URL path or
+ * query string, so a remote cleartext (`http://`) endpoint would transmit them
+ * unencrypted. HTTPS is always allowed; plain HTTP is limited to explicitly
+ * supported credential-free loopback endpoints (local validators / nodes).
+ */
+export function rpcUrlTransportError(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "invalid RPC URL";
+  }
+  if (url.protocol === "https:") return null;
+  if (url.protocol !== "http:") return `unsupported RPC URL scheme ${url.protocol} — use https://`;
+  if (!isLoopbackHost(url.hostname)) {
+    return "refusing to probe a remote cleartext HTTP RPC URL — credentials would be sent unencrypted; use https://";
+  }
+  if (rpcUrlContainsSecret(raw)) {
+    return "refusing to probe a loopback RPC URL that embeds credentials over cleartext HTTP; use https://";
+  }
+  return null;
+}
 
 function secretValuesForConfiguredLeg(raw: string): ReadonlyArray<string> {
   const trimmed = raw.trim();

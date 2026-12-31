@@ -38,6 +38,8 @@ import {
   isSecretConfigKey,
   isUrlConfigKey,
 } from "../engine/config/fields.js";
+import { SECRET_ENV_KEYS, redactSecrets } from "../engine/logger.js";
+import { RPC_SECRET_ENV_KEYS } from "../engine/rpc-url.js";
 import type { JsonValue } from "../engine/types.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -75,7 +77,7 @@ function isolatedCliEnv(configDir: string, extra: Record<string, string> = {}) {
 }
 
 function runCli(args: readonly string[], env: Record<string, string>): CliResult {
-  const result = Bun.spawnSync([process.execPath, CLI, ...args], {
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", CLI, ...args], {
     env,
     stdout: "pipe",
     stderr: "pipe",
@@ -490,4 +492,76 @@ describe("prism wallet --chain evm (CLI)", () => {
     expect(solanaCheck.exitCode).toBe(1);
     expect(solanaCheck.stderr).toContain("--check-rpc is only valid with --chain evm");
   }, 120_000);
+
+  it("hardens keystore atomic replace, rejects non-string address / curve-order n / cleartext remote HTTP, and redacts EVM env secrets", () => {
+    // 1. Atomic --force replacement tightens loose 0644 permissions to 0600.
+    const keystorePath = path.join(configDir, "evm-wallet.json");
+    const initial = generateEvmWalletFile({ keystorePath });
+    if (process.platform !== "win32") {
+      fs.chmodSync(keystorePath, 0o644);
+    }
+    const replaced = generateEvmWalletFile({ keystorePath, force: true });
+    expect(replaced.address).not.toBe(initial.address);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(keystorePath).mode & 0o777).toBe(0o600);
+    }
+
+    // 2. Non-string address field in keystore fails closed instead of skipping verification.
+    const validKey = generatePrivateKey();
+    fs.writeFileSync(keystorePath, JSON.stringify({ address: 12345, privateKey: validKey }), {
+      mode: 0o600,
+    });
+    const badAddr = resolveEffectiveEvmWallet({ keystorePath, env: {} });
+    expect(badAddr?.address).toBe("");
+    expect(badAddr?.error).toContain("unreadable or malformed");
+
+    // 3. Exact secp256k1 curve order `n` is rejected.
+    const curveOrderN = "0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141";
+    const orderResult = resolveEffectiveEvmWallet({
+      keystorePath: path.join(configDir, "absent.json"),
+      env: { EVM_PRIVATE_KEY: curveOrderN },
+    });
+    expect(orderResult?.address).toBe("");
+    expect(orderResult?.error).toContain("invalid");
+
+    // 4. Cleartext remote HTTP and credentialed loopback HTTP are rejected; credential-free loopback HTTP works.
+    expect(() =>
+      createBaseBscReadOnlyContext("base", { rpcUrl: "http://rpc.example.com/v1/secret-key" }),
+    ).toThrow(/missing or invalid/);
+    expect(() =>
+      createBaseBscReadOnlyContext("bsc", { rpcUrl: "http://127.0.0.1:8545/?api-key=secret" }),
+    ).toThrow(/missing or invalid/);
+    expect(() =>
+      createBaseBscReadOnlyContext("base", { rpcUrl: "http://127.0.0.1:8545" }),
+    ).not.toThrow();
+
+    // 5. Log redaction masks EVM_PRIVATE_KEY, BASE_RPC_URL, and BSC_RPC_URL.
+    expect(SECRET_ENV_KEYS).toContain("EVM_PRIVATE_KEY");
+    expect(RPC_SECRET_ENV_KEYS).toContain("BASE_RPC_URL");
+    expect(RPC_SECRET_ENV_KEYS).toContain("BSC_RPC_URL");
+    const prevKey = process.env.EVM_PRIVATE_KEY;
+    const prevBase = process.env.BASE_RPC_URL;
+    const prevBsc = process.env.BSC_RPC_URL;
+    const syntheticKey = generatePrivateKey();
+    const syntheticBase = "https://base-rpc.example.test/secret-base-token-1234";
+    const syntheticBsc = "https://bsc-rpc.example.test/secret-bsc-token-5678";
+    try {
+      process.env.EVM_PRIVATE_KEY = syntheticKey;
+      process.env.BASE_RPC_URL = syntheticBase;
+      process.env.BSC_RPC_URL = syntheticBsc;
+      const redacted = redactSecrets(
+        `key=${syntheticKey} base=${syntheticBase} bsc=${syntheticBsc}`,
+      );
+      expect(redacted).not.toContain(syntheticKey);
+      expect(redacted).not.toContain("secret-base-token-1234");
+      expect(redacted).not.toContain("secret-bsc-token-5678");
+    } finally {
+      if (prevKey === undefined) delete process.env.EVM_PRIVATE_KEY;
+      else process.env.EVM_PRIVATE_KEY = prevKey;
+      if (prevBase === undefined) delete process.env.BASE_RPC_URL;
+      else process.env.BASE_RPC_URL = prevBase;
+      if (prevBsc === undefined) delete process.env.BSC_RPC_URL;
+      else process.env.BSC_RPC_URL = prevBsc;
+    }
+  });
 });
