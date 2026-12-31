@@ -55,6 +55,7 @@ export default defineConfig({
       // only the barrel and leaves those subpaths external (unresolved at runtime).
       /^effect(?:\/|$)/,
       /^zod(?:\/|$)/,
+      /^viem(?:\/|$)/,
     ],
   },
 });

@@ -321,6 +321,7 @@ const IS_TTY = process.stdout.isTTY === true || process.stderr.isTTY === true;
 
 export const SECRET_ENV_KEYS = [
   "WALLET_PRIVATE_KEY",
+  "EVM_PRIVATE_KEY",
   "HELIUS_API_KEY",
   "CLOUDFLARE_API_TOKEN",
   "CLOUDFLARE_ACCOUNT_ID",

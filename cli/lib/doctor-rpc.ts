@@ -8,7 +8,7 @@ import {
   isKeylessPublicRpcUrl,
   parseConfigBoolean,
 } from "../../engine/config-service.js";
-import { rpcUrlContainsSecret } from "../../engine/rpc-url.js";
+import { rpcUrlTransportError } from "../../engine/rpc-url.js";
 import { SOL_MINT } from "../../engine/constants.js";
 import { loadKeystoreSecretKeyBase58 } from "../../engine/wallet-keystore.js";
 import { parseDefillamaCoinData } from "../../engine/defillama-service.js";
@@ -110,34 +110,13 @@ async function readHealthPayload(
   return { ok: true, status };
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
-}
-
 /**
- * Transport safety for doctor RPC probes: the API key rides in the URL, so a
- * remote cleartext (http://) endpoint would send it in the first request
- * (`redirect: "error"` only prevents later hops). HTTPS is always safe; plain
- * HTTP is limited to explicitly supported credential-free loopback endpoints
- * (local validators).
+ * Transport safety for doctor RPC probes: delegates to the shared engine-level
+ * RPC transport check (HTTPS always allowed; HTTP limited to credential-free
+ * loopback endpoints).
  */
 export function probeTransportError(raw: string): string | null {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return "invalid RPC URL";
-  }
-  if (url.protocol === "https:") return null;
-  if (url.protocol !== "http:") return `unsupported RPC URL scheme ${url.protocol} — use https://`;
-  if (!isLoopbackHost(url.hostname)) {
-    return "refusing to probe a remote cleartext HTTP RPC URL — credentials would be sent unencrypted; use https://";
-  }
-  if (rpcUrlContainsSecret(raw)) {
-    return "refusing to probe a loopback RPC URL that embeds credentials over cleartext HTTP; use https://";
-  }
-  return null;
+  return rpcUrlTransportError(raw);
 }
 
 export async function probeRpcEndpoint(

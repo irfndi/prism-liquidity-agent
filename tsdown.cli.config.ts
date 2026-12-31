@@ -53,6 +53,7 @@ export default defineConfig({
       "@meteora-ag/dlmm",
       "@meteora-ag/dlmm-pro-sdk",
       /^zod(?:\/|$)/,
+      /^viem(?:\/|$)/,
     ],
   },
 });

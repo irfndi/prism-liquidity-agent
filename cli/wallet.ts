@@ -7,6 +7,16 @@ import bs58 from "bs58";
 import { SOL_MINT } from "../engine/constants.js";
 import { getPrismUserConfigDir } from "../engine/paths.js";
 import { getWalletKeystorePath } from "../engine/wallet-keystore.js";
+import {
+  generateEvmWalletFile,
+  getEvmWalletKeystorePath,
+  resolveEffectiveEvmWallet,
+} from "../engine/evm-wallet-keystore.js";
+import {
+  EVM_BASE_BSC_CHAINS,
+  createBaseBscReadOnlyContext,
+  formatEvmFundingSummary,
+} from "../engine/chains/evm-base-bsc.js";
 import { LocalKeypairSigner } from "../engine/signer-service.js";
 import type { WalletDustBalance, WalletDustReport } from "../engine/wallet-dust.js";
 import { isJsonCliInvocation } from "./runtime.js";
@@ -154,6 +164,110 @@ export function resolveEffectivePubkey(): {
     }
   }
   return null;
+}
+
+type WalletChain = "solana" | "evm";
+
+interface WalletChainOptions {
+  readonly chain?: string | undefined;
+}
+
+interface GenerateWalletOptions extends WalletChainOptions {
+  readonly force?: boolean | undefined;
+}
+
+interface ShowWalletOptions extends WalletChainOptions {
+  readonly checkRpc?: boolean | undefined;
+}
+
+/** Reject an unknown `--chain` value before any wallet file is touched. */
+function resolveWalletChain(raw: string | undefined): WalletChain {
+  const chain = (raw ?? "solana").trim();
+  if (chain === "solana" || chain === "evm") return chain;
+  console.error(`Error: Unknown wallet chain '${chain}'. Use 'solana' (default) or 'evm'.`);
+  process.exit(1);
+}
+
+function generateEvmWallet(force: boolean): void {
+  try {
+    const { address, keystorePath } = generateEvmWalletFile({ force });
+    console.log("✓ New EVM wallet created");
+    console.log(`  Address: ${address}`);
+    console.log(`  Saved to: ${keystorePath} (mode 0600)`);
+    console.log(formatEvmFundingSummary(address));
+  } catch (error) {
+    console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+}
+
+/**
+ * Verify every configured EVM RPC endpoint by chain id. Success/failure lines
+ * name the env key only — the URL itself is never printed (it may carry an
+ * API key). Returns false when any configured endpoint failed.
+ */
+async function checkEvmRpcEndpoints(): Promise<boolean> {
+  console.log("EVM RPC health check:");
+  let configured = 0;
+  let failed = 0;
+  for (const descriptor of Object.values(EVM_BASE_BSC_CHAINS)) {
+    const rpcUrl = process.env[descriptor.rpcEnvKey]?.trim() ?? "";
+    if (rpcUrl.length === 0) {
+      console.log(
+        `  ${descriptor.label} (${descriptor.eip155ChainId}): ${descriptor.rpcEnvKey} not configured`,
+      );
+      continue;
+    }
+    configured += 1;
+    try {
+      const context = createBaseBscReadOnlyContext(descriptor.chainId, { rpcUrl });
+      const chainId = await context.readChainId();
+      if (chainId === descriptor.eip155ChainId) {
+        console.log(
+          `  ${descriptor.label} (${descriptor.eip155ChainId}): ✓ chain id verified via ${descriptor.rpcEnvKey}`,
+        );
+      } else {
+        failed += 1;
+        console.log(
+          `  ${descriptor.label} (${descriptor.eip155ChainId}): ✗ unreachable or chain-id mismatch via ${descriptor.rpcEnvKey} (URL redacted)`,
+        );
+      }
+    } catch {
+      failed += 1;
+      console.log(
+        `  ${descriptor.label} (${descriptor.eip155ChainId}): ✗ invalid ${descriptor.rpcEnvKey} value (URL redacted)`,
+      );
+    }
+  }
+  if (configured === 0) {
+    console.log(
+      "  No EVM RPC configured; set BASE_RPC_URL and/or BSC_RPC_URL in .env to enable reads.",
+    );
+  }
+  return failed === 0;
+}
+
+async function showEvmWallet(checkRpc: boolean): Promise<void> {
+  const effective = resolveEffectiveEvmWallet();
+  if (effective?.error) {
+    console.error(`Error: ${effective.error}`);
+    process.exit(1);
+  }
+  if (!effective) {
+    console.error(
+      "Error: No EVM wallet found. Run 'prism wallet generate --chain evm' first, or set EVM_PRIVATE_KEY.",
+    );
+    process.exit(1);
+  }
+  console.log(effective.address);
+  if (effective.source === "env") {
+    console.error("(source: EVM_PRIVATE_KEY environment variable)");
+  } else {
+    console.error(`(source: keystore ${getEvmWalletKeystorePath()})`);
+  }
+  if (checkRpc && !(await checkEvmRpcEndpoints())) {
+    process.exitCode = 1;
+  }
 }
 
 interface WalletDustCommandOptions {
@@ -612,11 +726,16 @@ export const walletCommand = new Command("wallet")
   })
   .addCommand(
     new Command("generate")
-      .description("Generate a new Solana keypair")
+      .description("Generate a new Solana keypair (EVM wallet with --chain evm)")
       .option("--force", "Overwrite existing wallet")
-      .action(async (options) => {
+      .option("--chain <chain>", "Wallet chain: solana (default) or evm", "solana")
+      .action((options: GenerateWalletOptions) => {
+        if (resolveWalletChain(options.chain) === "evm") {
+          generateEvmWallet(options.force === true);
+          return;
+        }
         ensureWalletDir();
-        guardWalletAbsent(options.force);
+        guardWalletAbsent(options.force === true);
         const pubkey = writeWalletFile(Keypair.generate());
         console.log("✓ New wallet created");
         console.log(`  Pubkey: ${pubkey}`);
@@ -628,7 +747,20 @@ export const walletCommand = new Command("wallet")
       .description(
         "Show the effective wallet pubkey (WALLET_PRIVATE_KEY env, then the local keystore). Both are usable by the engine for signing.",
       )
-      .action(() => {
+      .option("--chain <chain>", "Wallet chain: solana (default) or evm", "solana")
+      .option(
+        "--check-rpc",
+        "Verify configured BASE_RPC_URL / BSC_RPC_URL chain ids (evm only; URLs redacted)",
+      )
+      .action(async (options: ShowWalletOptions) => {
+        if (resolveWalletChain(options.chain) === "evm") {
+          await showEvmWallet(options.checkRpc === true);
+          return;
+        }
+        if (options.checkRpc === true) {
+          console.error("Error: --check-rpc is only valid with --chain evm.");
+          process.exit(1);
+        }
         const effective = resolveEffectivePubkey();
         if (effective?.error) {
           console.error(`Error: ${effective.error}`);
