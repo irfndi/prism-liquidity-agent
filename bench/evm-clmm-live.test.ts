@@ -400,6 +400,8 @@ interface FakePortState {
   tokenId: bigint;
   sent: Array<{ readonly to: Address; readonly data: string }>;
   nonceReads: number;
+  /** Pending nonce the chain reports before the first broadcast. */
+  startNonce: number;
   receipts: Map<string, EvmTxReceipt>;
   /** Receipts that predate this attempt (mint recovery fixtures). */
   extraReceipts: Map<string, EvmTxReceipt>;
@@ -488,11 +490,12 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
     tokenId: TOKEN_ID,
     sent: [],
     nonceReads: 0,
+    startNonce: 0,
     receipts: new Map(),
     extraReceipts: new Map(),
     ...overrides,
   };
-  let pendingNonce = 0;
+  let pendingNonce = state.startNonce;
   const port: EvmClmmLivePort = {
     signerAddress: state.signerAddress,
     getChainId: async () => state.chainId,
@@ -674,6 +677,8 @@ describe("dryRunMicroCanaryOpen", () => {
     expect(result.stage).toBe("funding");
     expect(result.txHashes).toEqual([]);
     expect(result.gasPaidUsd).toBeNull();
+    expect(result.submitted).toBe(false);
+    expect(result.attemptedNonce).toBeNull();
   });
 
   it("rejects an oversized entry, a full slot and a disabled lane before reads", async () => {
@@ -877,6 +882,9 @@ describe("openMicroCanaryPosition", () => {
       expect(result.reason).toContain("preflight-revert");
       expect(result.txHashes).toHaveLength(1);
       expect(result.gasPaidUsd).toBeCloseTo(0.18, 6);
+      // The mint never reached broadcast: settled, no attempted nonce.
+      expect(result.submitted).toBe(false);
+      expect(result.attemptedNonce).toBeNull();
     }
     expect(state.sent.map((tx) => selectorOf(tx.data))).toEqual([APPROVE_SELECTOR]);
   });
@@ -928,6 +936,9 @@ describe("openMicroCanaryPosition", () => {
     expect(result.stage).toBe("approval");
     expect(result.txHashes).toHaveLength(1);
     expect(result.gasPaidUsd).toBeCloseTo(0.18, 6);
+    // A confirmed revert is settled, not an unknown broadcast.
+    expect(result.submitted).toBe(false);
+    expect(result.attemptedNonce).toBeNull();
   });
 
   it("reports unknown gas as null when a landed receipt cannot be read", async () => {
@@ -941,11 +952,15 @@ describe("openMicroCanaryPosition", () => {
     expect(result.txHashes).toHaveLength(2);
     expect(result.gasPaidUsd).toBeNull();
     expect(result.reason).toContain("receipt wait failed");
+    // The broadcast is known (its hash is reported); only the receipt is lost.
+    expect(result.submitted).toBe(false);
+    expect(result.attemptedNonce).toBeNull();
   });
 
-  it("names the attempted nonce when a broadcast outcome is unknown", async () => {
+  it("carries the attempted nonce in the result when a broadcast outcome is unknown", async () => {
     const { port, state } = createFakePort({
       allowanceAtomic: 50_000_000n,
+      startNonce: 7,
       sendFailureSelectors: [MINT_SELECTOR],
     });
     const manager = nonceManagerFor(port);
@@ -954,7 +969,14 @@ describe("openMicroCanaryPosition", () => {
     if (!first.ok) {
       expect(first.txHashes).toEqual([]);
       expect(first.gasPaidUsd).toBeNull();
-      expect(first.reason).toContain("broadcast outcome unknown at nonce 0");
+      // Machine-readable, not just a sentence: a reconciliation loop keys on
+      // these two fields to resync the exact nonce after an ambiguous send.
+      expect(first.submitted).toBe("unknown");
+      expect(first.attemptedNonce).toBe(7);
+      expect(first.reason).toContain("broadcast outcome unknown at nonce 7");
+      // The ambiguous broadcast sent nothing else: no hash, no receipt.
+      expect(state.sent).toEqual([]);
+      expect(state.receipts.size).toBe(0);
     }
     // The nonce manager invalidated itself: the retry resyncs from the chain
     // instead of guessing, and the same nonce is not silently reused.
@@ -1966,6 +1988,9 @@ describe("prism evm CLI (E2E)", () => {
       if (!isJsonObject(rejected)) throw new Error("bad rejected");
       expect(rejected["ok"]).toBe(false);
       expect(rejected["stage"]).toBe("guard");
+      // The shared failure envelope is machine-readable on stdout too.
+      expect(rejected["submitted"]).toBe(false);
+      expect(rejected["attemptedNonce"]).toBeNull();
       expect(server.methods).not.toContain("eth_sendRawTransaction");
     } finally {
       server.stop();

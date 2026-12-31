@@ -237,6 +237,16 @@ export interface EvmMicroCanaryFailure {
   readonly txHashes: ReadonlyArray<string>;
   /** Measured gas so far in USD; null when nothing landed or gas is unmeasured. */
   readonly gasPaidUsd: number | null;
+  /**
+   * Machine-readable broadcast status, distinct from "never submitted":
+   * `false` when this attempt's outcome is settled (nothing reached the
+   * broadcast stage, or a broadcast/transaction was confirmed on chain), and
+   * `"unknown"` only when the guardrail could not tell whether the broadcast
+   * landed. A reconciliation loop must resync on `"unknown"`, never on `false`.
+   */
+  readonly submitted: false | "unknown";
+  /** The attempted nonce for an `"unknown"` broadcast; null otherwise. */
+  readonly attemptedNonce: number | null;
 }
 
 export interface EvmMicroCanarySettlementView {
@@ -364,8 +374,32 @@ export type EvmMicroCanaryCloseResult = EvmMicroCanaryCloseSuccess | EvmMicroCan
 
 type PlanStep<T> = { readonly ok: true; readonly value: T } | EvmMicroCanaryFailure;
 
+interface FailureDetails {
+  readonly txHashes?: ReadonlyArray<string> | undefined;
+  readonly gasPaidUsd?: number | null | undefined;
+  readonly submitted?: false | "unknown" | undefined;
+  readonly attemptedNonce?: number | null | undefined;
+}
+
+/** Every failure goes through here, so the required fields can never be missing. */
+function failure(
+  stage: EvmMicroCanaryStage,
+  reason: string,
+  details: FailureDetails = {},
+): EvmMicroCanaryFailure {
+  return {
+    ok: false,
+    stage,
+    reason,
+    txHashes: details.txHashes ?? [],
+    gasPaidUsd: details.gasPaidUsd ?? null,
+    submitted: details.submitted ?? false,
+    attemptedNonce: details.attemptedNonce ?? null,
+  };
+}
+
 function planFailure(stage: EvmMicroCanaryStage, reason: string): EvmMicroCanaryFailure {
-  return { ok: false, stage, reason, txHashes: [], gasPaidUsd: null };
+  return failure(stage, reason);
 }
 
 async function readOnlyStep<T>(
@@ -1143,6 +1177,9 @@ type GuardedStepOutcome =
       readonly reason: string;
       readonly txHash: string | null;
       readonly gasPaidUsd: number | null;
+      /** Forwarded from the guardrail; `"unknown"` means resync the nonce. */
+      readonly submitted: false | "unknown";
+      readonly attemptedNonce: number | null;
     };
 
 type GuardedStepFailure = Extract<GuardedStepOutcome, { ok: false }>;
@@ -1179,6 +1216,10 @@ async function runGuardedStep(input: GuardedStepInput): Promise<GuardedStepOutco
       reason: describeGuardedFailure(submitted),
       txHash: null,
       gasPaidUsd: null,
+      // Machine-readable `submitted`/attempted nonce: only `"unknown"` needs a
+      // nonce resync, a pre-broadcast rejection stays `false` with no nonce.
+      submitted: submitted.submitted,
+      attemptedNonce: submitted.nonce,
     };
   }
   const signerAddress = input.port.signerAddress;
@@ -1200,10 +1241,13 @@ async function runGuardedStep(input: GuardedStepInput): Promise<GuardedStepOutco
     return {
       ok: false,
       reason: `receipt wait failed: ${describeFailure(cause)}`,
-      // The hash was broadcast; only its receipt is unreadable, so the gas is
-      // unknown (null) and must be recovered from the receipt later.
+      // The hash was broadcast and is known; only its receipt is unreadable, so
+      // the gas is unknown (null) and recovers from that hash later. The
+      // broadcast itself is not ambiguous, so `submitted` stays false.
       txHash: submitted.txHash,
       gasPaidUsd: null,
+      submitted: false,
+      attemptedNonce: null,
     };
   }
   const effectiveHash = receipt.transactionHash;
@@ -1214,6 +1258,8 @@ async function runGuardedStep(input: GuardedStepInput): Promise<GuardedStepOutco
       reason: `transaction ${effectiveHash} confirmed but its gas cost could not be priced (missing L1 data fee or overflowing value); recover it from the receipt`,
       txHash: effectiveHash,
       gasPaidUsd: null,
+      submitted: false,
+      attemptedNonce: null,
     };
   }
   if (receipt.status !== "success") {
@@ -1222,6 +1268,8 @@ async function runGuardedStep(input: GuardedStepInput): Promise<GuardedStepOutco
       reason: `transaction ${effectiveHash} reverted on chain`,
       txHash: effectiveHash,
       gasPaidUsd,
+      submitted: false,
+      attemptedNonce: null,
     };
   }
   return { ok: true, txHash: effectiveHash, gasPaidUsd, receipt };
@@ -1271,13 +1319,12 @@ async function executeApprovals(
       data,
     });
     if (!outcome.ok) {
-      return {
-        ok: false,
-        stage: "approval",
-        reason: outcome.reason,
+      return failure("approval", outcome.reason, {
         txHashes: outcome.txHash === null ? txHashes : [...txHashes, outcome.txHash],
         gasPaidUsd: aggregateFailureGas(txHashes, gasPaidUsd, outcome),
-      };
+        submitted: outcome.submitted,
+        attemptedNonce: outcome.attemptedNonce,
+      });
     }
     approvals.push({ kind: step.kind, txHash: outcome.txHash, gasPaidUsd: outcome.gasPaidUsd });
     txHashes.push(outcome.txHash);
@@ -1354,53 +1401,43 @@ async function readRecoveredMint(
   } catch (cause) {
     // The hash may have landed: never mint a second position on an unknown
     // outcome. The hash is reported so the caller can reconcile it.
-    return {
-      ok: false,
-      stage: "mint",
-      reason: `previous mint ${previous} could not be read (${describeFailure(cause)}); refusing to mint a second position`,
-      txHashes: [previous],
-      gasPaidUsd: null,
-    };
+    return failure(
+      "mint",
+      `previous mint ${previous} could not be read (${describeFailure(cause)}); refusing to mint a second position`,
+      { txHashes: [previous] },
+    );
   }
   const txHash = receipt.transactionHash;
   const gasPaidUsd = receiptGasUsd(receipt, input.nativePriceUsd, context.contracts.chainId);
   if (receipt.status !== "success") {
-    return {
-      ok: false,
-      stage: "mint",
-      reason: `previous mint ${txHash} reverted on chain; no position exists — retry without previousMintTxHash`,
-      txHashes: [txHash],
-      gasPaidUsd,
-    };
+    return failure(
+      "mint",
+      `previous mint ${txHash} reverted on chain; no position exists — retry without previousMintTxHash`,
+      { txHashes: [txHash], gasPaidUsd },
+    );
   }
   if (gasPaidUsd === null) {
-    return {
-      ok: false,
-      stage: "mint",
-      reason: `previous mint ${txHash} confirmed but its gas cost could not be priced; recover it from the receipt`,
-      txHashes: [txHash],
-      gasPaidUsd: null,
-    };
+    return failure(
+      "mint",
+      `previous mint ${txHash} confirmed but its gas cost could not be priced; recover it from the receipt`,
+      { txHashes: [txHash] },
+    );
   }
   const tokenId = mintedTokenId(receipt, npm, owner);
   if (tokenId === null) {
-    return {
-      ok: false,
-      stage: "mint",
-      reason: `previous mint ${txHash} confirmed but no ERC-721 Transfer log named a tokenId`,
-      txHashes: [txHash],
-      gasPaidUsd,
-    };
+    return failure(
+      "mint",
+      `previous mint ${txHash} confirmed but no ERC-721 Transfer log named a tokenId`,
+      { txHashes: [txHash], gasPaidUsd },
+    );
   }
   const amounts = increaseLiquidityAmounts(receipt, npm, tokenId);
   if (amounts === null) {
-    return {
-      ok: false,
-      stage: "mint",
-      reason: `previous mint ${txHash} confirmed but its IncreaseLiquidity log is missing; cannot reconstruct the deposit`,
-      txHashes: [txHash],
-      gasPaidUsd,
-    };
+    return failure(
+      "mint",
+      `previous mint ${txHash} confirmed but its IncreaseLiquidity log is missing; cannot reconstruct the deposit`,
+      { txHashes: [txHash], gasPaidUsd },
+    );
   }
   return {
     ok: true,
@@ -1619,16 +1656,15 @@ async function executeOpen(
     data: plan.mintCalldata,
   });
   if (!mint.ok) {
-    return {
-      ok: false,
-      stage: "mint",
-      reason: mint.reason,
+    return failure("mint", mint.reason, {
       txHashes:
         mint.txHash === null
           ? approvals.value.txHashes
           : [...approvals.value.txHashes, mint.txHash],
       gasPaidUsd: aggregateFailureGas(approvals.value.txHashes, approvals.value.gasPaidUsd, mint),
-    };
+      submitted: mint.submitted,
+      attemptedNonce: mint.attemptedNonce,
+    });
   }
   const tokenId = mintedTokenId(
     mint.receipt,
@@ -1636,13 +1672,14 @@ async function executeOpen(
     plan.ownerAddress,
   );
   if (tokenId === null) {
-    return {
-      ok: false,
-      stage: "mint",
-      reason: `mint ${mint.txHash} confirmed but no ERC-721 Transfer log named a tokenId`,
-      txHashes: [...approvals.value.txHashes, mint.txHash],
-      gasPaidUsd: approvals.value.gasPaidUsd + mint.gasPaidUsd,
-    };
+    return failure(
+      "mint",
+      `mint ${mint.txHash} confirmed but no ERC-721 Transfer log named a tokenId`,
+      {
+        txHashes: [...approvals.value.txHashes, mint.txHash],
+        gasPaidUsd: approvals.value.gasPaidUsd + mint.gasPaidUsd,
+      },
+    );
   }
   const gasPaidUsd = approvals.value.gasPaidUsd + mint.gasPaidUsd;
   const shadow = shadowFor(gasPaidUsd, input.paperShadow, input.shadowTolerance);
@@ -1869,13 +1906,12 @@ async function executeClose(
       data: closeStepCalldata(kind, position, input.tokenId, recipient, deadline),
     });
     if (!outcome.ok) {
-      return {
-        ok: false,
-        stage: kind,
-        reason: outcome.reason,
+      return failure(kind, outcome.reason, {
         txHashes: outcome.txHash === null ? txHashes : [...txHashes, outcome.txHash],
         gasPaidUsd: aggregateFailureGas(txHashes, gasPaidUsd, outcome),
-      };
+        submitted: outcome.submitted,
+        attemptedNonce: outcome.attemptedNonce,
+      });
     }
     actions.push({ kind, txHash: outcome.txHash, gasPaidUsd: outcome.gasPaidUsd });
     txHashes.push(outcome.txHash);
