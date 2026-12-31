@@ -58,8 +58,7 @@ export interface RwaReadinessPoolRow {
   readonly tokenXSymbol: string | null;
   readonly tokenYSymbol: string | null;
   readonly tvlUsd: number | null;
-  readonly fees24hUsd?: number | null;
-  readonly feeAprPct: number | null;
+  readonly fees24hUsd: number | null;
   readonly statsSource: StatsProvenance | null;
   readonly observedAtMs: number | null;
 }
@@ -239,11 +238,6 @@ function normalizePoolRow(row: RwaReadinessPoolRow): RwaReadinessPoolRow {
   const tvlUsd = finiteOrNull(row.tvlUsd);
   const fees24hUsd = finiteOrNull(row.fees24hUsd);
   const statsSource = row.statsSource ?? null;
-  const storedOrProvidedApr = finiteOrNull(row.feeAprPct);
-  const feeAprPct =
-    statsSource === "datapi"
-      ? (storedOrProvidedApr ?? measuredFeeAprPct(statsSource, tvlUsd, fees24hUsd))
-      : null;
   return {
     poolAddress: row.poolAddress.trim(),
     tokenXMint: nonEmptyOrNull(row.tokenXMint),
@@ -252,7 +246,6 @@ function normalizePoolRow(row: RwaReadinessPoolRow): RwaReadinessPoolRow {
     tokenYSymbol: nonEmptyOrNull(row.tokenYSymbol),
     tvlUsd,
     fees24hUsd,
-    feeAprPct,
     statsSource,
     observedAtMs: observedAtMs !== null && isValidTimestamp(observedAtMs) ? observedAtMs : null,
   };
@@ -584,7 +577,6 @@ function snapshotRowToPool(row: SnapshotSqlRow): RwaReadinessPoolRow | null {
     tokenYSymbol: nonEmptyOrNull(row.token_y_symbol),
     tvlUsd,
     fees24hUsd,
-    feeAprPct: measuredFeeAprPct(statsSource, tvlUsd, fees24hUsd),
     statsSource,
     observedAtMs: finiteOrNull(row.timestamp),
   };
@@ -651,7 +643,6 @@ function positionPoolRowToRwaPool(row: PositionPoolSqlRow): RwaReadinessPoolRow 
     // No snapshot observation exists for this pool: stats stay unknown/null.
     tvlUsd: null,
     fees24hUsd: null,
-    feeAprPct: null,
     statsSource: null,
     observedAtMs: finiteOrNull(row.observed_at),
   };
@@ -928,7 +919,7 @@ function classifyPools(
         lookalikeLeg: classification.lookalikeLeg,
         lookalikeSymbol: classification.lookalikeSymbol,
         tvlUsd: row.tvlUsd,
-        feeAprPct: row.feeAprPct,
+        feeAprPct: measuredFeeAprPct(row.statsSource, row.tvlUsd, row.fees24hUsd),
         statsSource: row.statsSource,
         observedAtMs: row.observedAtMs,
         eligibilityByPosture: verdicts,

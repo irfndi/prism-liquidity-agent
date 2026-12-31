@@ -63,7 +63,6 @@ function poolRow(overrides: Partial<RwaReadinessPoolRow> = {}): RwaReadinessPool
     tokenYSymbol: "USDC",
     tvlUsd: 100_000,
     fees24hUsd: 4_109.58904109589,
-    feeAprPct: 1_500,
     statsSource: "datapi",
     observedAtMs: OPEN_NOW - 60_000,
     ...overrides,
@@ -110,7 +109,6 @@ function basePools(): RwaReadinessPoolRow[] {
       tokenYMint: USDC_MINT,
       tokenXSymbol: "SOL",
       tokenYSymbol: "USDC",
-      feeAprPct: 250,
     }),
   ];
 }
@@ -282,11 +280,10 @@ describe("buildRwaReadinessReport rows mode", () => {
     const report = buildRwaReadinessReport({
       kind: "rows",
       pools: [
-        poolRow({ poolAddress: "PoolHeuristic", statsSource: "heuristic", feeAprPct: 999 }),
+        poolRow({ poolAddress: "PoolHeuristic", statsSource: "heuristic" }),
         poolRow({
           poolAddress: "PoolGecko",
           statsSource: "geckoterminal",
-          feeAprPct: 750,
         }),
       ],
       rwaMints: TEST_MINT_A,
