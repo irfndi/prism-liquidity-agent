@@ -1397,6 +1397,9 @@ export function createExitEvaluationHelpers(
   // the hot-window skip and before every mark-dependent / lane exit so EXIT
   // sovereignty holds across normal, launch, and hot-window positions. The
   // verdict fails SAFE on transport/unknown data (never force-liquidates).
+  // A pre-existing EXIT for this position (e.g. a hot-window timebox queued
+  // before phase 1) stays a SINGLE decision, but its reason is augmented with
+  // the security reason at confidence 1 so the long loss-cap cooldown applies.
   function pushPostEntrySecurityExit(
     pos: PositionRecord,
     verdict: PostEntrySecurityVerdict | null,
@@ -1408,13 +1411,20 @@ export function createExitEvaluationHelpers(
       signal: verdict.signal,
       reason: verdict.reason,
     });
-    const alreadyExiting = frame.rawDecisions.some(
+    const existingExitIndex = frame.rawDecisions.findIndex(
       (decision) => decision.action === "EXIT" && decision.positionId === pos.positionId,
     );
-    if (!alreadyExiting) {
-      frame.rawDecisions.push(frame.conf1PositionExit(pos, verdict.reason));
+    const existingExit = existingExitIndex >= 0 ? frame.rawDecisions[existingExitIndex] : undefined;
+    if (existingExit !== undefined) {
+      const reasoning = existingExit.reasoning.includes(verdict.reason)
+        ? existingExit.reasoning
+        : `${verdict.reason} — ${existingExit.reasoning}`;
+      frame.rawDecisions[existingExitIndex] = { ...existingExit, confidence: 1, reasoning };
       frame.poolExitFired = true;
+      return true;
     }
+    frame.rawDecisions.push(frame.conf1PositionExit(pos, verdict.reason));
+    frame.poolExitFired = true;
     return true;
   }
   /** One post-entry security re-check per held pool; zero cost for positionless pools. */

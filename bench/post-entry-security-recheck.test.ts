@@ -151,39 +151,46 @@ function freezeLeg(
   return {
     label: "MEME (MemeMint)",
     stablecoin: false,
-    freezeAuthorityDisabled: false,
-    freezeAuthorityEnabled: true,
-    datapiVerified: null,
-    jupiterVerified: null,
+    freezeSignal: "enabled",
+    datapiVerification: "unverified",
+    jupiterVerification: "unverified",
     ...overrides,
   };
 }
 
 describe("post-entry security pure evaluator", () => {
   it("returns no exit for missing/unknown inputs (fail safe)", () => {
-    expect(evaluatePostEntrySecurityRecheck({})).toEqual({
+    expect(evaluatePostEntrySecurityRecheck({ freeze: null })).toEqual({
       shouldExit: false,
       signal: null,
       reason: null,
     });
     expect(
-      evaluatePostEntrySecurityRecheck(
-        { datapiBlacklisted: null, blacklistHitReason: "", jupiterSusLeg: "  " },
-        { legs: [], freezeSmartScreening: false },
-      ),
+      evaluatePostEntrySecurityRecheck({
+        datapiBlacklisted: null,
+        blacklistHitReason: "",
+        jupiterSusLegs: ["  "],
+        freeze: { legs: [], freezeSmartScreening: false },
+      }),
     ).toEqual({ shouldExit: false, signal: null, reason: null });
   });
 
   it("forces exit on Data API blacklist and never exempts it", () => {
     const verdict = expectExit(
-      evaluatePostEntrySecurityRecheck(
-        {
-          datapiBlacklisted: true,
-          blacklistHitReason: "local hit",
-          jupiterSusLeg: "MEME (MemeMint)",
+      evaluatePostEntrySecurityRecheck({
+        datapiBlacklisted: true,
+        blacklistHitReason: "local hit",
+        jupiterSusLegs: ["MEME (MemeMint)"],
+        freeze: {
+          legs: [
+            freezeLeg({
+              stablecoin: true,
+              datapiVerification: "verified",
+              jupiterVerification: "verified",
+            }),
+          ],
         },
-        { legs: [freezeLeg({ stablecoin: true, datapiVerified: true, jupiterVerified: true })] },
-      ),
+      }),
     );
     expect(verdict.signal).toBe("datapi-blacklisted");
     expect(verdict.reason.startsWith(POST_ENTRY_SECURITY_TAG)).toBe(true);
@@ -195,6 +202,7 @@ describe("post-entry security pure evaluator", () => {
       evaluatePostEntrySecurityRecheck({
         datapiBlacklisted: false,
         blacklistHitReason: "Token Y MemeMint is blacklisted",
+        freeze: null,
       }),
     );
     expect(verdict.signal).toBe("blacklist-hit");
@@ -203,82 +211,150 @@ describe("post-entry security pure evaluator", () => {
 
   it("forces exit on Jupiter isSus and GoPlus hard-risk BEFORE any verified exemption", () => {
     const sus = expectExit(
-      evaluatePostEntrySecurityRecheck(
-        { jupiterSusLeg: "MEME (MemeMint)" },
-        { legs: [freezeLeg({ datapiVerified: true, jupiterVerified: true })] },
-      ),
+      evaluatePostEntrySecurityRecheck({
+        jupiterSusLegs: ["MEME (MemeMint)"],
+        freeze: {
+          legs: [freezeLeg({ datapiVerification: "verified", jupiterVerification: "verified" })],
+        },
+      }),
     );
     expect(sus.signal).toBe("jupiter-sus");
     expect(sus.reason).toContain("MEME (MemeMint)");
 
     const goPlusOnly = expectExit(
-      evaluatePostEntrySecurityRecheck(
-        { goPlusHardRiskLeg: "MEME (MemeMint)" },
-        { legs: [freezeLeg({ datapiVerified: true })] },
-      ),
+      evaluatePostEntrySecurityRecheck({
+        goPlusHardRiskLegs: ["MEME (MemeMint)"],
+        freeze: { legs: [freezeLeg({ datapiVerification: "verified" })] },
+      }),
     );
     expect(goPlusOnly.signal).toBe("goplus-hard-risk");
     expect(goPlusOnly.reason).toContain("contract-level hard risk");
   });
 
-  it("forces exit on a positive untrusted freeze signal", () => {
+  it("joins every flagged leg label (both legs) into the exit reason", () => {
+    const sus = expectExit(
+      evaluatePostEntrySecurityRecheck({
+        jupiterSusLegs: ["MEME (MemeMint)", "RUG (RugMint)"],
+        freeze: null,
+      }),
+    );
+    expect(sus.signal).toBe("jupiter-sus");
+    expect(sus.reason).toContain("MEME (MemeMint), RUG (RugMint)");
+
+    const goPlus = expectExit(
+      evaluatePostEntrySecurityRecheck({
+        goPlusHardRiskLegs: ["MEME (MemeMint)", "RUG (RugMint)"],
+        freeze: null,
+      }),
+    );
+    expect(goPlus.signal).toBe("goplus-hard-risk");
+    expect(goPlus.reason).toContain("MEME (MemeMint), RUG (RugMint)");
+  });
+
+  it("forces exit on a positive untrusted freeze ONLY when both verifications are unverified", () => {
     const verdict = expectExit(
-      evaluatePostEntrySecurityRecheck({}, { legs: [freezeLeg()], freezeSmartScreening: false }),
+      evaluatePostEntrySecurityRecheck({
+        freeze: { legs: [freezeLeg()], freezeSmartScreening: false },
+      }),
     );
     expect(verdict.signal).toBe("untrusted-freeze");
     expect(verdict.reason).toContain("MEME (MemeMint)");
   });
 
+  it("defers freeze-only liquidation when either verification source is unknown (provider outage)", () => {
+    for (const leg of [
+      freezeLeg({ datapiVerification: "unknown" }),
+      freezeLeg({ jupiterVerification: "unknown" }),
+      freezeLeg({ datapiVerification: "unknown", jupiterVerification: "unknown" }),
+    ]) {
+      expect(
+        evaluatePostEntrySecurityRecheck({
+          freeze: { legs: [leg], freezeSmartScreening: false },
+        }),
+      ).toEqual({ shouldExit: false, signal: null, reason: null });
+    }
+  });
+
+  it("blacklist and hard-risk signals still force exit during a verification outage", () => {
+    const blacklisted = expectExit(
+      evaluatePostEntrySecurityRecheck({
+        datapiBlacklisted: true,
+        freeze: {
+          legs: [freezeLeg({ datapiVerification: "unknown", jupiterVerification: "unknown" })],
+        },
+      }),
+    );
+    expect(blacklisted.signal).toBe("datapi-blacklisted");
+
+    const sus = expectExit(
+      evaluatePostEntrySecurityRecheck({
+        jupiterSusLegs: ["MEME (MemeMint)"],
+        freeze: {
+          legs: [freezeLeg({ datapiVerification: "unknown", jupiterVerification: "unknown" })],
+        },
+      }),
+    );
+    expect(sus.signal).toBe("jupiter-sus");
+
+    const goPlus = expectExit(
+      evaluatePostEntrySecurityRecheck({
+        goPlusHardRiskLegs: ["MEME (MemeMint)"],
+        freeze: {
+          legs: [freezeLeg({ datapiVerification: "unknown", jupiterVerification: "unknown" })],
+        },
+      }),
+    );
+    expect(goPlus.signal).toBe("goplus-hard-risk");
+  });
+
   it("respects stablecoin, Data API verified, and Jupiter verified freeze exemptions", () => {
     for (const leg of [
       freezeLeg({ stablecoin: true }),
-      freezeLeg({ datapiVerified: true }),
-      freezeLeg({ jupiterVerified: true }),
+      freezeLeg({ datapiVerification: "verified" }),
+      freezeLeg({ jupiterVerification: "verified" }),
     ]) {
       expect(
-        evaluatePostEntrySecurityRecheck({}, { legs: [leg], freezeSmartScreening: false }),
+        evaluatePostEntrySecurityRecheck({ freeze: { legs: [leg], freezeSmartScreening: false } }),
       ).toEqual({ shouldExit: false, signal: null, reason: null });
     }
   });
 
   it("respects FREEZE_SMART_SCREENING=true (pre-entry admitted the unknown freeze leg)", () => {
     expect(
-      evaluatePostEntrySecurityRecheck({}, { legs: [freezeLeg()], freezeSmartScreening: true }),
+      evaluatePostEntrySecurityRecheck({
+        freeze: { legs: [freezeLeg()], freezeSmartScreening: true },
+      }),
     ).toEqual({ shouldExit: false, signal: null, reason: null });
   });
 
-  it("never exits on null/unknown freeze flags", () => {
-    for (const disabled of [null, undefined, true]) {
-      const leg = freezeLeg({
-        freezeAuthorityDisabled: disabled,
-        freezeAuthorityEnabled: disabled === true ? false : null,
-      });
+  it("never exits on disabled/unknown freeze signals", () => {
+    for (const freezeSignal of ["disabled", "unknown"] as const) {
+      const leg = freezeLeg({ freezeSignal });
       expect(
-        evaluatePostEntrySecurityRecheck({}, { legs: [leg], freezeSmartScreening: false }),
+        evaluatePostEntrySecurityRecheck({ freeze: { legs: [leg], freezeSmartScreening: false } }),
       ).toEqual({ shouldExit: false, signal: null, reason: null });
     }
   });
 
   it("names only the untrusted leg when a sibling leg is verified", () => {
     const verdict = expectExit(
-      evaluatePostEntrySecurityRecheck(
-        {},
-        {
+      evaluatePostEntrySecurityRecheck({
+        freeze: {
           legs: [
             freezeLeg({
               label: "USDC (USDC)",
               stablecoin: true,
-              freezeAuthorityDisabled: false,
+              freezeSignal: "enabled",
             }),
             freezeLeg({
               label: "MEME (MemeMint)",
-              freezeAuthorityDisabled: false,
-              datapiVerified: false,
+              freezeSignal: "enabled",
+              datapiVerification: "unverified",
             }),
           ],
           freezeSmartScreening: false,
         },
-      ),
+      }),
     );
     expect(verdict.signal).toBe("untrusted-freeze");
     expect(verdict.reason).toContain("MEME (MemeMint)");
@@ -402,14 +478,38 @@ describe("post-entry security cycle adapter", () => {
     expect(checkDeployers).toEqual([undefined, undefined]);
   });
 
-  it("still exits on a positive Data API freeze flag when the on-chain authority read fails", async () => {
+  it("still exits on an untrusted freeze when Data API is unverified and the on-chain authority read fails", async () => {
     const rt = baseRuntime({
       getMintAuthorities: () => Effect.fail(new Error("rpc down")),
     });
     const verdict = await Effect.runPromise(
-      evaluatePostEntrySecurityExit(rt, poolView, stats({ tokenYFreezeAuthorityDisabled: false })),
+      evaluatePostEntrySecurityExit(
+        rt,
+        poolView,
+        stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: false }),
+      ),
     );
     expect(expectExit(verdict).signal).toBe("untrusted-freeze");
+  });
+
+  it("defers freeze-only liquidation when Data API verification is unknown (provider failure) and Jupiter is disabled", async () => {
+    const rt = baseRuntime({
+      config: { jupiterTokenRiskEnabled: false },
+    });
+    const verdict = await Effect.runPromise(
+      evaluatePostEntrySecurityExit(rt, poolView, stats({ tokenYFreezeAuthorityDisabled: false })),
+    );
+    expect(verdict.shouldExit).toBe(false);
+  });
+
+  it("fails SAFE when datapiStats is null even with on-chain freeze authority set", async () => {
+    const rt = baseRuntime({
+      getMintAuthorities: () =>
+        Effect.succeed({ mintAuthority: null, freezeAuthority: "FreezeAuth111" }),
+      config: { jupiterTokenRiskEnabled: false },
+    });
+    const verdict = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, poolView, null));
+    expect(verdict.shouldExit).toBe(false);
   });
 
   it("detects a mid-position Jupiter isSus on a renounced-freeze token when overlay enabled", async () => {
@@ -430,6 +530,81 @@ describe("post-entry security cycle adapter", () => {
       expect(exit.reason).toContain(`MEME (${MEME_MINT})`);
     } finally {
       restore();
+    }
+  });
+
+  it("collects BOTH flagged legs into the exit reason (isSus and GoPlus hard-risk)", async () => {
+    const mintA = "MemeLegA1111111111111111111111111111111111";
+    const mintB = "MemeLegB1111111111111111111111111111111111";
+    const twoLegPool = {
+      ...poolView,
+      tokenX: mintA,
+      tokenY: mintB,
+      tokenXSymbol: "LEGA",
+      tokenYSymbol: "LEGB",
+    };
+    const restoreSus = mockFetch(
+      async () =>
+        new Response(
+          JSON.stringify([
+            { address: mintA, audit: { isSus: true }, isVerified: null },
+            { address: mintB, audit: { isSus: true }, isVerified: null },
+          ]),
+          { status: 200 },
+        ),
+    );
+    try {
+      const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: true } });
+      const sus = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, twoLegPool, stats()));
+      const susExit = expectExit(sus);
+      expect(susExit.signal).toBe("jupiter-sus");
+      expect(susExit.reason).toContain(`LEGA (${mintA})`);
+      expect(susExit.reason).toContain(`LEGB (${mintB})`);
+    } finally {
+      restoreSus();
+    }
+
+    clearTokenRiskCache();
+    clearGoPlusCache();
+    const restoreGoPlus = mockFetch(async (input: string | URL | Request) => {
+      const url = requestUrl(input);
+      if (url.includes("api.jup.ag/tokens/v2/search")) return new Response("[]", { status: 200 });
+      if (url.includes("api.gopluslabs.io/api/v1/token")) {
+        return new Response(JSON.stringify({ result: { access_token: "tok", expires_in: 3600 } }), {
+          status: 200,
+        });
+      }
+      if (url.includes("api.gopluslabs.io/api/v1/solana/token_security")) {
+        return new Response(
+          JSON.stringify({
+            result: {
+              [mintA]: { none_transferable: "1" },
+              [mintB]: { none_transferable: "1" },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+    try {
+      const rt = baseRuntime({
+        config: {
+          jupiterTokenRiskEnabled: false,
+          goPlusTokenRiskEnabled: true,
+          goPlusApiKey: "app-key",
+          goPlusApiSecret: "app-secret",
+        },
+      });
+      const goPlus = await Effect.runPromise(
+        evaluatePostEntrySecurityExit(rt, twoLegPool, stats()),
+      );
+      const goPlusExit = expectExit(goPlus);
+      expect(goPlusExit.signal).toBe("goplus-hard-risk");
+      expect(goPlusExit.reason).toContain(`LEGA (${mintA})`);
+      expect(goPlusExit.reason).toContain(`LEGB (${mintB})`);
+    } finally {
+      restoreGoPlus();
     }
   });
 
@@ -584,10 +759,14 @@ describe("post-entry security cycle adapter", () => {
     }
   });
 
-  it("exits on an untrusted freeze signal (on-chain authority or Data API false) and respects exemptions", async () => {
+  it("exits on an untrusted freeze signal when both verification sources are unverified, and respects exemptions", async () => {
     const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: false } });
     const untrusted = await Effect.runPromise(
-      evaluatePostEntrySecurityExit(rt, poolView, stats({ tokenYFreezeAuthorityDisabled: false })),
+      evaluatePostEntrySecurityExit(
+        rt,
+        poolView,
+        stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: false }),
+      ),
     );
     expect(expectExit(untrusted).signal).toBe("untrusted-freeze");
 
@@ -609,7 +788,7 @@ describe("post-entry security cycle adapter", () => {
       evaluatePostEntrySecurityExit(
         stableRt,
         poolView,
-        stats({ tokenYFreezeAuthorityDisabled: false }),
+        stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: false }),
       ),
     );
     expect(stable.shouldExit).toBe(false);
@@ -622,10 +801,152 @@ describe("post-entry security cycle adapter", () => {
       evaluatePostEntrySecurityExit(
         smartRt,
         poolView,
-        stats({ tokenYFreezeAuthorityDisabled: false }),
+        stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: false }),
       ),
     );
     expect(smart.shouldExit).toBe(false);
+  });
+
+  it("keeps a verified freeze token exempt when Jupiter refresh fails and Data API stats disappear", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const t0 = Date.now();
+      const okFetch = (entries: ReadonlyArray<unknown>) =>
+        mockFetch(async () => new Response(JSON.stringify(entries), { status: 200 }));
+      const restoreOk = okFetch([{ address: MEME_MINT, isVerified: true }]);
+      const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: true } });
+      try {
+        const fresh = await Effect.runPromise(
+          evaluatePostEntrySecurityExit(
+            rt,
+            poolView,
+            stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: false }),
+          ),
+        );
+        expect(fresh.shouldExit).toBe(false);
+      } finally {
+        restoreOk();
+      }
+      // Expire the Jupiter cache entry and fail its refresh.
+      vi.setSystemTime(t0 + 31 * 60_000);
+      const restoreFail = mockFetch(async () => {
+        throw new Error("jupiter down");
+      });
+      try {
+        const jupiterDown = await Effect.runPromise(
+          evaluatePostEntrySecurityExit(
+            rt,
+            poolView,
+            stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: false }),
+          ),
+        );
+        expect(jupiterDown.shouldExit).toBe(false);
+        // Data API stats unavailable too → datapi verification unknown.
+        const datapiDown = await Effect.runPromise(
+          evaluatePostEntrySecurityExit(rt, poolView, null),
+        );
+        expect(datapiDown.shouldExit).toBe(false);
+      } finally {
+        restoreFail();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still exits on blacklist, Jupiter isSus, and GoPlus hard-risk during a Jupiter verification outage", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const t0 = Date.now();
+      // Seed a stale isSus entry, then let refresh fail so isVerified becomes null.
+      const restoreSeed = mockFetch(
+        async () =>
+          new Response(
+            JSON.stringify([
+              { address: MEME_MINT, audit: { isSus: true }, isVerified: true, organicScore: 5 },
+            ]),
+            { status: 200 },
+          ),
+      );
+      const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: true } });
+      try {
+        await Effect.runPromise(
+          evaluatePostEntrySecurityExit(
+            rt,
+            poolView,
+            stats({ tokenYFreezeAuthorityDisabled: true }),
+          ),
+        );
+      } finally {
+        restoreSeed();
+      }
+      vi.setSystemTime(t0 + 31 * 60_000);
+      const restoreFail = mockFetch(async () => {
+        throw new Error("provider outage");
+      });
+      try {
+        const verdict = await Effect.runPromise(
+          evaluatePostEntrySecurityExit(
+            rt,
+            poolView,
+            stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: false }),
+          ),
+        );
+        expect(expectExit(verdict).signal).toBe("jupiter-sus");
+      } finally {
+        restoreFail();
+      }
+
+      // Blacklist and GoPlus hard-risk still exit even when Jupiter is down.
+      vi.setSystemTime(t0 + 62 * 60_000);
+      clearTokenRiskCache();
+      clearGoPlusCache();
+      const restoreMixed = mockFetch(async (input: string | URL | Request) => {
+        const url = requestUrl(input);
+        if (url.includes("api.jup.ag/tokens/v2/search")) throw new Error("jupiter down");
+        if (url.includes("api.gopluslabs.io/api/v1/token")) {
+          return new Response(
+            JSON.stringify({ result: { access_token: "tok", expires_in: 3600 } }),
+            {
+              status: 200,
+            },
+          );
+        }
+        if (url.includes("api.gopluslabs.io/api/v1/solana/token_security")) {
+          return new Response(
+            JSON.stringify({ result: { [MEME_MINT]: { none_transferable: "1" } } }),
+            { status: 200 },
+          );
+        }
+        return new Response("[]", { status: 200 });
+      });
+      try {
+        const goPlusRt = baseRuntime({
+          config: {
+            jupiterTokenRiskEnabled: true,
+            goPlusTokenRiskEnabled: true,
+            goPlusApiKey: "app-key",
+            goPlusApiSecret: "app-secret",
+          },
+        });
+        const goPlus = await Effect.runPromise(
+          evaluatePostEntrySecurityExit(
+            goPlusRt,
+            poolView,
+            stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: false }),
+          ),
+        );
+        expect(expectExit(goPlus).signal).toBe("goplus-hard-risk");
+        const blacklisted = await Effect.runPromise(
+          evaluatePostEntrySecurityExit(goPlusRt, poolView, stats({ isBlacklisted: true })),
+        );
+        expect(expectExit(blacklisted).signal).toBe("datapi-blacklisted");
+      } finally {
+        restoreMixed();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails SAFE when datapiStats is null and no other positive signal exists", async () => {
@@ -841,6 +1162,53 @@ describe("post-entry security cycle wiring", () => {
     );
     expect(exit).toBeDefined();
     expect(exit?.reasoning).toContain("blacklisted");
+  });
+
+  it("augments a pre-existing hot-window timebox EXIT with [post-entry-security] while keeping one EXIT (loss-cap cooldown)", async () => {
+    const pos = makePosition({
+      positionId: "pos-hot-timebox",
+      poolAddress: POOL,
+      positionMode: "hot-window",
+    });
+    const timeboxExit: AgentDecision = {
+      action: "EXIT",
+      poolAddress: POOL,
+      positionId: pos.positionId,
+      confidence: 1,
+      reasoning: `[hot-window:timebox] ${pos.positionId} (halted=false, age 60m, hold 30m)`,
+    };
+    const rawDecisions: AgentDecision[] = [timeboxExit];
+    const conf1PositionExit = (p: PositionRecord, reasoning: string): AgentDecision => ({
+      action: "EXIT",
+      poolAddress: POOL,
+      positionId: p.positionId,
+      confidence: 1,
+      reasoning,
+    });
+    const frame = asOwner<LivePoolFrame>({
+      poolAddress: POOL,
+      pool: makePool({ address: POOL }),
+      datapiStats: stats({ isBlacklisted: true }),
+      poolPositions: [pos],
+      rawDecisions,
+      poolExitFired: false,
+      hotLane: [timeboxExit],
+      staleForcedExitIds: new Set<string>(),
+      staleSinceMsByPosition: new Map<string, number>(),
+      conf1PositionExit,
+    });
+    const helpers = createExitEvaluationHelpers(minimalExitRuntime(), frame);
+    await Effect.runPromise(helpers.runPhase1ExitEvaluation());
+    const exits = rawDecisions.filter(
+      (d) => d.action === "EXIT" && d.positionId === pos.positionId,
+    );
+    expect(exits).toHaveLength(1);
+    const [exit] = exits;
+    expect(exit?.confidence).toBe(1);
+    expect(exit?.reasoning).toContain(POST_ENTRY_SECURITY_TAG);
+    expect(exit?.reasoning).toContain("[hot-window:timebox]");
+    expect(exit?.reasoning).toContain("blacklisted");
+    expect(classifyExitCooldownTrigger(exit?.reasoning ?? "", pos, 3)).toBe("loss-cap");
   });
 
   it("forces a confidence-1 EXIT on a local/deployer blacklist hit even for verified stablecoin legs", async () => {

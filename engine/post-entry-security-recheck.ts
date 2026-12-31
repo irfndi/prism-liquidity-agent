@@ -15,18 +15,27 @@
  *      contract-level hard risk. Checked BEFORE any verified exemption so a
  *      spoofed positive cannot cancel a hard reject.
  *   3. Untrusted freeze authority — only on a POSITIVE freeze signal
- *      (`freezeAuthorityDisabled === false`), never on null/unknown. A leg is
- *      exempt when `stablecoin` is true, `datapiVerified` is true,
- *      `jupiterVerified` is true, or `freezeSmartScreening` is enabled (the
- *      exact set of pools the pre-entry screen admits: when
- *      FREEZE_SMART_SCREENING=true pre-entry passes unknown freeze legs to the
- *      quality pipeline, so post-entry must not immediately force-exit them).
+ *      (`freezeSignal === "enabled"`), never on disabled/unknown. A leg is
+ *      exempt when `stablecoin` is true, either verification source is
+ *      `"verified"`, or `freezeSmartScreening` is enabled (the exact set of
+ *      pools the pre-entry screen admits: when FREEZE_SMART_SCREENING=true
+ *      pre-entry passes unknown freeze legs to the quality pipeline, so
+ *      post-entry must not immediately force-exit them). Verification is
+ *      tri-state: a provider outage or missing Data API stats reports
+ *      `"unknown"` and defers freeze-only liquidation (fail-safe); only a leg
+ *      with BOTH sources confirmed `"unverified"` forces `untrusted-freeze`.
  *   4. Transport / missing data fails SAFE: unknown inputs never force
  *      liquidate a held position.
  */
 
 /** Forward-leg reason prefix that tags a post-entry security EXIT. */
 export const POST_ENTRY_SECURITY_TAG = "[post-entry-security]";
+
+/** Provider verification outcome (tri-state so outages defer, never liquidate). */
+export type VerificationStatus = "verified" | "unverified" | "unknown";
+
+/** Normalized freeze-authority signal for one leg. */
+export type FreezeSignal = "enabled" | "disabled" | "unknown";
 
 export type PostEntrySecuritySignalKind =
   | "datapi-blacklisted"
@@ -40,10 +49,12 @@ export interface PostEntrySecurityInput {
   readonly datapiBlacklisted?: boolean | null | undefined;
   /** Non-empty reason from `blacklist.checkPool` (null = no hit / check failed). */
   readonly blacklistHitReason?: string | null | undefined;
-  /** Non-empty leg label (symbol/mint) when Jupiter `audit.isSus === true`. */
-  readonly jupiterSusLeg?: string | null | undefined;
-  /** Non-empty leg label (symbol/mint) when GoPlus hard-risk is present. */
-  readonly goPlusHardRiskLeg?: string | null | undefined;
+  /** Non-empty leg labels (symbol/mint) when Jupiter `audit.isSus === true`. */
+  readonly jupiterSusLegs?: readonly string[] | undefined;
+  /** Non-empty leg labels (symbol/mint) when GoPlus hard-risk is present. */
+  readonly goPlusHardRiskLegs?: readonly string[] | undefined;
+  /** Freeze-authority evaluation, or `null` when authority/freeze is unknown. */
+  readonly freeze: PostEntrySecurityFreezeInput | null;
 }
 
 /** One pool leg for the untrusted-freeze check (see `classifyFreezeLegs`). */
@@ -52,17 +63,15 @@ export interface PostEntrySecurityFreezeLeg {
   readonly label: string;
   /** `true` when the mint is in `STABLECOIN_MINTS` (allowlist exemption). */
   readonly stablecoin: boolean;
-  /** Explicit Data API freeze flag: `false` means freeze authority enabled. */
-  readonly freezeAuthorityDisabled: boolean | null | undefined;
-  /** True when the on-chain freeze authority is set (or the Data API flag is false). */
-  readonly freezeAuthorityEnabled: boolean | null | undefined;
-  /** Data API `is_verified` for this leg. */
-  readonly datapiVerified?: boolean | null | undefined;
-  /** Jupiter `isVerified` for this leg (via the token-risk overlay). */
-  readonly jupiterVerified?: boolean | null | undefined;
+  /** Normalized freeze-authority state (`enabled` is the only positive signal). */
+  readonly freezeSignal: FreezeSignal;
+  /** Data API `is_verified` tri-state for this leg. */
+  readonly datapiVerification: VerificationStatus;
+  /** Jupiter `isVerified` tri-state for this leg (via the token-risk overlay). */
+  readonly jupiterVerification: VerificationStatus;
 }
 
-export interface PostEntrySecurityFreezeInput {
+interface PostEntrySecurityFreezeInput {
   readonly legs: readonly PostEntrySecurityFreezeLeg[];
   /** True when FREEZE_SMART_SCREENING passed unknown freeze legs pre-entry. */
   readonly freezeSmartScreening?: boolean | undefined;
@@ -88,6 +97,16 @@ function trimLabel(value: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function cleanLegLabels(labels: readonly string[] | undefined): string[] {
+  if (labels === undefined) return [];
+  const cleaned: string[] = [];
+  for (const raw of labels) {
+    const trimmed = trimLabel(raw);
+    if (trimmed !== null) cleaned.push(trimmed);
+  }
+  return cleaned;
+}
+
 function exitVerdict(
   signal: PostEntrySecuritySignalKind,
   detail: string,
@@ -106,14 +125,16 @@ function evaluateFreeze(input: PostEntrySecurityFreezeInput): PostEntrySecurityV
   if (input.freezeSmartScreening === true) return NO_EXIT;
   const untrusted: string[] = [];
   for (const leg of input.legs) {
-    // Only a POSITIVE freeze signal may force an exit: null/unknown fails safe.
-    const freezeEnabled =
-      leg.freezeAuthorityEnabled === true || leg.freezeAuthorityDisabled === false;
-    if (!freezeEnabled) continue;
+    // Only a POSITIVE freeze signal may force an exit: disabled/unknown fails safe.
+    if (leg.freezeSignal !== "enabled") continue;
     // Stablecoin allowlist / verified exemptions mirror pre-entry screening.
     if (leg.stablecoin) continue;
-    if (leg.datapiVerified === true) continue;
-    if (leg.jupiterVerified === true) continue;
+    if (leg.datapiVerification === "verified" || leg.jupiterVerification === "verified") continue;
+    // Provider outage / missing Data API stats: verification is unavailable,
+    // so freeze-only liquidation is DEFERRED (fail-safe — never liquidate a
+    // previously verified token because a provider is down).
+    if (leg.datapiVerification === "unknown" || leg.jupiterVerification === "unknown") continue;
+    // Both sources are confirmed "unverified" here.
     untrusted.push(leg.label);
   }
   if (untrusted.length === 0) return NO_EXIT;
@@ -126,12 +147,11 @@ function evaluateFreeze(input: PostEntrySecurityFreezeInput): PostEntrySecurityV
 /**
  * Evaluate the post-entry security verdict for a held position.
  *
- * `freeze` is optional: when omitted, freeze authority is evaluated as
- * unknown (fail-safe — no `untrusted-freeze` exit from missing data).
+ * `freeze` lives inside the input: `null` explicitly documents that freeze
+ * authority is unknown (fail-safe — no `untrusted-freeze` exit).
  */
 export function evaluatePostEntrySecurityRecheck(
   input: PostEntrySecurityInput,
-  freeze?: PostEntrySecurityFreezeInput | null,
 ): PostEntrySecurityVerdict {
   // 1. Blacklist (never exempted).
   if (input.datapiBlacklisted === true) {
@@ -142,18 +162,21 @@ export function evaluatePostEntrySecurityRecheck(
     return exitVerdict("blacklist-hit", `local/deployer blacklist hit: ${blacklistHit}`);
   }
   // 2. Token-risk hard flags BEFORE any verified exemption.
-  const susLeg = trimLabel(input.jupiterSusLeg);
-  if (susLeg !== null) {
-    return exitVerdict("jupiter-sus", `Jupiter token audit flags ${susLeg} as suspicious (isSus)`);
+  const susLegs = cleanLegLabels(input.jupiterSusLegs);
+  if (susLegs.length > 0) {
+    return exitVerdict(
+      "jupiter-sus",
+      `Jupiter token audit flags ${susLegs.join(", ")} as suspicious (isSus)`,
+    );
   }
-  const goPlusLeg = trimLabel(input.goPlusHardRiskLeg);
-  if (goPlusLeg !== null) {
+  const goPlusLegs = cleanLegLabels(input.goPlusHardRiskLegs);
+  if (goPlusLegs.length > 0) {
     return exitVerdict(
       "goplus-hard-risk",
-      `GoPlus token security flags ${goPlusLeg} as a contract-level hard risk`,
+      `GoPlus token security flags ${goPlusLegs.join(", ")} as a contract-level hard risk`,
     );
   }
   // 3. Untrusted freeze authority — only on a positive freeze signal.
-  if (freeze != null) return evaluateFreeze(freeze);
+  if (input.freeze !== null) return evaluateFreeze(input.freeze);
   return NO_EXIT;
 }
