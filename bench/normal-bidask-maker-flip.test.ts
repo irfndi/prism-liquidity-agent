@@ -626,12 +626,14 @@ async function runNormalBidAskCycles(
     let completed = 0;
     yield* runProgramCycle(program, {
       fallbackMs: 5_000,
+      requireCycleComplete: true,
       until: () => {
         completed += 1;
         schedule?.(completed, state);
         return completed >= targetCycles;
       },
     });
+    expect(completed).toBe(targetCycles);
     const audit = yield* AuditService;
     return yield* audit.getRecentDecisions(400);
   });

@@ -17,11 +17,15 @@
 \* Abstraction boundary (modeled preconditions):
 \*   Assumes `NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED = TRUE`,
 \*   `MAKER_UNWIND_ENABLED = TRUE`, `SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED = TRUE`
-\*   with the 5-minute OOR grace matured, and maker-unwind placement guards
-\*   satisfied (`relistGasCostKnown`, non-tremor, positive net edge). The five
-\*   defect flags toggle the exact policy guarantees enforced across the
-\*   lifecycle and wiring modules; the underlying numeric/edge predicates are
-\*   verified in the TS/Blood test suites.
+\*   with the 5-minute OOR grace matured, maker-unwind placement guards
+\*   satisfied (`relistGasCostKnown`, non-tremor, positive net edge), and
+\*   ongoing valid Blood/kernel evaluations throughout an active Ask window
+\*   (in production, an `invalid-input` kernel failure clears the timeout
+\*   tracker and falls back to normal phase-2 evaluation; the timeout guarantee
+\*   below is scoped to valid evaluations). The five defect flags toggle the
+\*   exact policy guarantees enforced across the lifecycle and wiring modules;
+\*   the underlying numeric/edge predicates are verified in the TS/Blood test
+\*   suites.
 \*
 \* Lifecycle:
 \*   flat
