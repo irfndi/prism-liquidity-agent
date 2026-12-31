@@ -58,9 +58,10 @@ describe("prism config migrate equivalence verifier", () => {
     expect(equivalence?.equivalent).toBe(false);
     expect(equivalence?.deltaCount ?? 0).toBeGreaterThan(0);
     const deltas = equivalence?.deltas ?? [];
-    expect(deltas.map((d) => d.field)).toEqual(
-      expect.arrayContaining(["minEntrySizePct", "marketScanTopK"]),
-    );
+    // Tier 1 derivations are pinned into config.toml during migration, so the
+    // only remaining drift is the preset-introduced loss envelope (v2 never
+    // pinned MAX_LOSS_PCT; the balanced preset always supplies 0.15).
+    expect(deltas.map((d) => d.field)).toEqual(["maxLossPct"]);
     for (const delta of deltas) {
       expect(delta.before).not.toBe(delta.after);
     }

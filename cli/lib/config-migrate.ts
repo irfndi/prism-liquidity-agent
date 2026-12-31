@@ -1240,6 +1240,58 @@ export function runMigrate(opts: MigrateOptions = {}): MigrateReport {
   return finishPreparedMigration(prepareMigration(opts), opts);
 }
 
+/**
+ * Tier 1 derivation fields that activate once `prism.toml` exists. A v2 box
+ * that left these keys unset runs on their static defaults; after migration
+ * the loader derives new values. Migration preserves the v2 effective AppConfig
+ * by materializing the pre-migration values as explicit `config.toml` pins.
+ */
+const TIER1_DERIVED_FIELD_ENV_KEYS: ReadonlyMap<string, string> = new Map([
+  ["minEntrySizePct", "MIN_ENTRY_SIZE_PCT"],
+  ["minFeeIlRatio", "MIN_FEE_IL_RATIO"],
+  ["marketScanMinFeeApr", "MARKET_SCAN_MIN_FEE_APR"],
+  ["marketScanMajorMinFeeApr", "MARKET_SCAN_MAJOR_MIN_FEE_APR"],
+  ["marketScanRunnerMinFeeApr", "MARKET_SCAN_RUNNER_MIN_FEE_APR"],
+  ["discoveryMinFeeRatio", "DISCOVERY_MIN_FEE_RATIO"],
+  ["feeDecayExitPct", "FEE_DECAY_EXIT_PCT"],
+  ["yieldRegressionExitPct", "YIELD_REGRESSION_EXIT_PCT"],
+  ["feeDeathRatioFloor", "FEE_DEATH_RATIO_FLOOR"],
+  ["minRebalanceNetBenefitPct", "MIN_REBALANCE_NET_BENEFIT_PCT"],
+  ["minRebalanceNetBenefitUsd", "MIN_REBALANCE_NET_BENEFIT_USD"],
+  ["expectedProfitMinNetUsd", "EXPECTED_PROFIT_MIN_NET_USD"],
+  ["harvestMinNetUsd", "HARVEST_MIN_NET_USD"],
+  ["minCompoundFeesUsd", "MIN_COMPOUND_FEES_USD"],
+  ["gasAwareMinDaysOfFeesPaidAhead", "GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD"],
+  ["marketScanMinTvlUsd", "MARKET_SCAN_MIN_TVL_USD"],
+  ["launchScanMinTvlUsd", "LAUNCH_SCAN_MIN_TVL_USD"],
+  ["fallenAngelMinTvlUsd", "FALLEN_ANGEL_MIN_TVL_USD"],
+  ["hotWindowMinPoolTvlUsd", "HOT_WINDOW_MIN_POOL_TVL_USD"],
+  ["discoveryMinTvlUsd", "DISCOVERY_MIN_TVL_USD"],
+  ["marketScanTopK", "MARKET_SCAN_TOP_K"],
+  ["marketScanUniversePageSize", "MARKET_SCAN_UNIVERSE_PAGE_SIZE"],
+  ["scanCycleBudgetMs", "SCAN_CYCLE_BUDGET_MS"],
+  ["maxPositionsPerPool", "MAX_POSITIONS_PER_POOL"],
+  ["runnerSwapCostPct", "RUNNER_SWAP_COST_PCT"],
+  ["capitalPrepSlippagePct", "CAPITAL_PREP_SLIPPAGE_PCT"],
+  ["solBidResearchExitSwapCostPct", "SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT"],
+  ["solMinEntryLamports", "SOL_MIN_ENTRY_LAMPORTS"],
+  ["solGasReserveLamports", "SOL_GAS_RESERVE_LAMPORTS"],
+  ["stopLossPct", "STOP_LOSS_PCT"],
+  ["trailingStopPct", "TRAILING_STOP_PCT"],
+  ["maxPositionLossPct", "MAX_POSITION_LOSS_PCT"],
+  ["rugExitLossPct", "RUG_EXIT_LOSS_PCT"],
+]);
+
+/** Non-behavioral runtime markers that are expected to differ across layouts. */
+const EQUIVALENCE_IGNORED_FIELDS: ReadonlySet<string> = new Set([
+  "tier0Active",
+  // Derivation-branch flags: migration pins the underlying policy values
+  // (TRAILING_STOP_PCT / EXIT_IMPACT_MAX_PCT) to their pre-migration effective
+  // values, so these markers do not change the runtime exit policy.
+  "trailingStopPctExplicit",
+  "exitImpactMaxPctExplicit",
+]);
+
 const SENSITIVE_EQUIVALENCE_FIELDS: ReadonlySet<string> = new Set([
   "walletPrivateKey",
   "heliusApiKey",
@@ -1319,12 +1371,123 @@ function envFromLayerTexts(texts: SimulatedLayerTexts, configDir: string) {
 
 function diffConfigSnapshots(before: AppConfig, after: AppConfig): MigrateEquivalenceDelta[] {
   const plan = planConfigReload(before, after);
-  const changed = plan.kind === "noop" ? [] : plan.changed;
+  const changed = (plan.kind === "noop" ? [] : plan.changed).filter(
+    (field) => !EQUIVALENCE_IGNORED_FIELDS.has(field),
+  );
   return [...changed].sort().map((field) => ({
     field,
     before: displayConfigValue(field, configFieldSnapshotValue(before, field)),
     after: displayConfigValue(field, configFieldSnapshotValue(after, field)),
   }));
+}
+
+function layerTextsForBefore(prep: PreparedMigration): SimulatedLayerTexts {
+  const prismText = existsSync(prep.paths.prismTomlPath)
+    ? readFileSync(prep.paths.prismTomlPath, "utf8")
+    : null;
+  return {
+    prismToml: prismText,
+    dotEnv: prep.inventory.envText ?? null,
+    configToml: prep.inventory.tomlText ?? null,
+  };
+}
+
+function layerTextsForAfter(build: MigrateBuild): SimulatedLayerTexts {
+  return {
+    prismToml: desiredPrismToml(build),
+    dotEnv: serializeMigratedEnv(build.envOut, build.commentedDefaults),
+    configToml: serializeMigratedToml(build.tomlOut),
+  };
+}
+
+function serializePinnedValue(value: ConfigSnapshotValue | undefined): string | null {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- closed ConfigSnapshotValue union: only numeric/boolean scalars can be pinned into config.toml.
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- closed ConfigSnapshotValue union: booleans serialize as TOML booleans.
+  if (typeof value === "boolean") return String(value);
+  return null;
+}
+
+/**
+ * Materialize the pre-migration effective values of Tier 1 derived keys as
+ * explicit `config.toml` pins, so activating `prism.toml` cannot silently
+ * shift the effective AppConfig. Runs iteratively because one pin can unlock
+ * another derivation (e.g. a pinned ticket floor feeds the round-trip model).
+ */
+// oxlint-disable-next-line complexity -- iterative before/after snapshot passes with guarded tier-1 pin writes.
+async function preserveTier1DerivedValues(prep: PreparedMigration): Promise<PreparedMigration> {
+  // v2→v3 is the layout-only step that activates Tier 1 derivations; older
+  // breaking paths (v0/v1 yaml) keep their existing explicit-ack flow.
+  if (prep.fromVersion !== 2) return prep;
+  let build = prep.build;
+  let before: AppConfig;
+  try {
+    before = await snapshotForTexts(layerTextsForBefore(prep), prep.paths.configDir);
+  } catch {
+    return prep;
+  }
+  const pinned = new Map<string, string>();
+  const pinKey = (envKey: string, value: string | null): void => {
+    if (value === null) return;
+    if (build.tomlOut.has(envKey) || build.envOut.has(envKey) || build.prismOut.has(envKey)) {
+      return;
+    }
+    build.tomlOut.set(envKey, value);
+    pinned.set(envKey, value);
+  };
+  // Runtime-policy outputs that Tier 0 activates but that change behavior even
+  // when the loaded values match (T1-14 volatility-scaled trailing stop, T1-13
+  // measured exit-impact cap): pin their pre-migration effective values so the
+  // explicit-pin branches keep the v2 policy byte-for-byte.
+  pinKey(
+    "TRAILING_STOP_PCT",
+    serializePinnedValue(configFieldSnapshotValue(before, "trailingStopPct")),
+  );
+  pinKey(
+    "EXIT_IMPACT_MAX_PCT",
+    serializePinnedValue(configFieldSnapshotValue(before, "exitImpactMaxPct")) ?? "0.05",
+  );
+  for (let pass = 0; pass < 4; pass += 1) {
+    let after: AppConfig;
+    try {
+      after = await snapshotForTexts(layerTextsForAfter(build), prep.paths.configDir);
+    } catch {
+      return prep;
+    }
+    const deltas = diffConfigSnapshots(before, after);
+    if (deltas.length === 0) break;
+    let added = false;
+    for (const delta of deltas) {
+      const envKey = TIER1_DERIVED_FIELD_ENV_KEYS.get(delta.field);
+      if (envKey === undefined || TIER0_ENV_KEYS.includes(envKey)) continue;
+      if (pinned.has(envKey)) continue;
+      const value = serializePinnedValue(configFieldSnapshotValue(before, delta.field));
+      if (value === null) continue;
+      pinKey(envKey, value);
+      added = true;
+    }
+    if (!added) break;
+  }
+  if (pinned.size === 0) return prep;
+  const pinnedKeys = new Set(pinned.keys());
+  const pinMoves: MigrateMove[] = [...pinned].map(([key]) => ({
+    key,
+    from: "tier1-derived",
+    to: "config.toml",
+    via: "tier1-preserve",
+  }));
+  // A pinned key is no longer a dropped default: keep the plan and the .env
+  // commented-default block consistent with the explicit config.toml pin.
+  const plan: MigratePlan = {
+    ...build.plan,
+    move: [...build.plan.move.filter((move) => !pinnedKeys.has(move.key)), ...pinMoves],
+    drop: build.plan.drop.filter((drop) => !pinnedKeys.has(drop.key)),
+  };
+  const commentedDefaults = build.commentedDefaults.filter(
+    (entryDefault) => !pinnedKeys.has(entryDefault.key),
+  );
+  build = { ...build, plan, commentedDefaults, changes: build.changes + pinned.size };
+  return { ...prep, build };
 }
 
 async function snapshotForTexts(texts: SimulatedLayerTexts, configDir: string): Promise<AppConfig> {
@@ -1344,22 +1507,9 @@ async function computeMigrateEquivalence(
   if (prep.fromVersion >= CURRENT_CONFIG_VERSION) {
     return { equivalent: true, deltaCount: 0, deltas: [], error: null };
   }
-  const beforePrismText = existsSync(prep.paths.prismTomlPath)
-    ? readFileSync(prep.paths.prismTomlPath, "utf8")
-    : null;
-  const beforeTexts: SimulatedLayerTexts = {
-    prismToml: beforePrismText,
-    dotEnv: prep.inventory.envText ?? null,
-    configToml: prep.inventory.tomlText ?? null,
-  };
-  const afterTexts: SimulatedLayerTexts = {
-    prismToml: desiredPrismToml(prep.build),
-    dotEnv: serializeMigratedEnv(prep.build.envOut, prep.build.commentedDefaults),
-    configToml: serializeMigratedToml(prep.build.tomlOut),
-  };
   try {
-    const before = await snapshotForTexts(beforeTexts, prep.paths.configDir);
-    const after = await snapshotForTexts(afterTexts, prep.paths.configDir);
+    const before = await snapshotForTexts(layerTextsForBefore(prep), prep.paths.configDir);
+    const after = await snapshotForTexts(layerTextsForAfter(prep.build), prep.paths.configDir);
     const deltas = diffConfigSnapshots(before, after);
     return {
       equivalent: deltas.length === 0,
@@ -1379,8 +1529,15 @@ async function computeMigrateEquivalence(
 
 /** Async migrate flow used by the CLI: verifies equivalence and can gate apply. */
 export async function runMigrateVerified(opts: MigrateOptions = {}): Promise<MigrateReport> {
-  const prep = prepareMigration(opts);
-  assertMigrateAllowed(prep.build, opts, prep.fromVersion, prep.dryRun, prep.alreadyMigrated);
+  const prepared = prepareMigration(opts);
+  assertMigrateAllowed(
+    prepared.build,
+    opts,
+    prepared.fromVersion,
+    prepared.dryRun,
+    prepared.alreadyMigrated,
+  );
+  const prep = await preserveTier1DerivedValues(prepared);
   const equivalence =
     prep.fromVersion < CURRENT_CONFIG_VERSION
       ? await computeMigrateEquivalence(opts, prep)

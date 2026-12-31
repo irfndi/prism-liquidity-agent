@@ -38,6 +38,7 @@ const INTEGRATION_SUITES = [
   "bench/cli-mcp.test.ts",
   "bench/cli-proposals.test.ts",
   "bench/config-cli.test.ts",
+  "bench/config-migrate-prod-v2.test.ts",
   "bench/cycle-budget-loop.test.ts",
   "bench/db-logs-lifecycle.test.ts",
   "bench/e2e-backtest.test.ts",
