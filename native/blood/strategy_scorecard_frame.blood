@@ -2,8 +2,9 @@
 //
 // Pure function of the strategy scorecard JSON document (`cli/forensics.ts`):
 // closed live and paper cohorts sliced by entry market stage, ticket-size and
-// overhead buckets, and the observed fee-realization arm. No clock, no DB, no
-// RPC here — the payload is the whole input.
+// overhead buckets, the observed fee-realization arm, hold duration and the
+// quote-leg token. No clock, no DB, no RPC here — the payload is the whole
+// input.
 namespace strategy_scorecard
 
 @derive(std.Json)
@@ -37,6 +38,8 @@ pub struct Cohort {
     pub byTicketBucket: Vec<ScorecardRow>,
     pub byOverheadBucket: Vec<ScorecardRow>,
     pub byFeeRealizationArm: Vec<ScorecardRow>,
+    pub holdDurationBuckets: Vec<ScorecardRow>,
+    pub quoteTokenBuckets: Vec<ScorecardRow>,
 }
 
 @derive(std.Json)
@@ -239,6 +242,8 @@ fn cohort_lines(mut out: str, c: Cohort, label: str) {
     bucket_lines(mut out, "  BY TICKET SIZE", c.byTicketBucket)
     bucket_lines(mut out, "  BY ENTRY OVERHEAD BURDEN", c.byOverheadBucket)
     bucket_lines(mut out, "  BY FEE REALIZATION ARM", c.byFeeRealizationArm)
+    bucket_lines(mut out, "  BY HOLD DURATION", c.holdDurationBuckets)
+    bucket_lines(mut out, "  BY QUOTE TOKEN", c.quoteTokenBuckets)
     push_line(mut out, "")
 }
 

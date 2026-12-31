@@ -173,9 +173,14 @@ cohorts through the Blood `strategy-scorecard-ledger` subcommand as the
 primary path (`engine/blood-strategy-scorecard-ledger-kernel.ts` →
 `cli/forensics.ts`). Blood opens the ledger with `bsqlite` reader-only and
 projects every closed position with its ENTER market stage, deposited USD,
-entry overhead, claimed fees, quarantine flags and the per-position
+entry overhead, claimed fees, quarantine flags, the per-position
 fee-realization event counts (COMPOUND, SOL/quote accumulation, periodic
-claims, exit sweeps). A kernel outage, bsqlite error or malformed document
+claims, exit sweeps), the open/close timestamps and the quote-leg token
+symbol. The scorecard slices closed cohorts by hold duration (`closed -
+opened`, missing or negative timestamps in `unknown`) and quote token
+(SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC, exotic, unknown) alongside the
+existing market-stage, ticket/overhead and fee-realization tables. A kernel
+outage, bsqlite error or malformed document
 falls back to the schema-aware TypeScript read in `cli/forensics.ts`, which is
 also the parity oracle (`scripts/blood/oracle-strategy-scorecard-ledger.ts`
 runs the same SQL through `bun:sqlite`); `scripts/blood/parity-ledger.ts` diffs

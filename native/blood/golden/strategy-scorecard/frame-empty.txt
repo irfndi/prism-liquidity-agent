@@ -15,5 +15,11 @@ BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH
   BY FEE REALIZATION ARM
 BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
   (no closed positions in this cohort)
+  BY HOLD DURATION
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+  (no closed positions in this cohort)
+  BY QUOTE TOKEN
+BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+  (no closed positions in this cohort)
 
 PAPER cohort - none (no paper ledger path supplied)

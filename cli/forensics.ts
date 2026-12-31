@@ -700,6 +700,9 @@ function toScorecardPosition(row: StrategyScorecardPositionDbRow): StrategyScore
     emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
     entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
     repaired: row.repaired_flag === 1,
+    openedAt: row.timestamp,
+    closedAt: row.closed_at,
+    tokenYSymbol: row.token_y_symbol,
   };
 }
 

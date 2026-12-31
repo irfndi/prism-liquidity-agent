@@ -379,9 +379,12 @@ with an actionable message pointing at `--json`.
 closed-cohort scorecard (JSON with `--json`, otherwise the Blood
 `strategy_scorecard_frame.blood` text frame) slicing closed live and optional
 paper cohorts by entry market stage (#574), ticket-size and measured
-entry-overhead buckets (#590), and the fee-realization arm observed in
+entry-overhead buckets (#590), the fee-realization arm observed in
 `position_events` (#594: compound / accumulate-sol / accumulate-quote /
-periodic claim / exit-sweep). It is evidence only: no strategy knob or config
+periodic claim / exit-sweep), hold duration (closed - opened: `<15m`, `15m-1h`,
+`1h-4h`, `4h-12h`, `>=12h`; missing or negative timestamps land in `unknown`)
+and the quote-leg token symbol (SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC,
+exotic, unknown). It is evidence only: no strategy knob or config
 default changes. The live ledger is `--db` (or `--live-db`); the paper ledger
 is the optional `--strategy-scorecard <path>` value or the `--paper-db` alias.
 A bare `--strategy-scorecard` reads the live ledger only, and it cannot be
