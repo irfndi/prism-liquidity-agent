@@ -121,7 +121,6 @@
     "engine/pool-kind.ts::ORCA_WHIRLPOOL_PROGRAM_ID",
     "engine/pool-kind.ts::RAYDIUM_CLMM_PROGRAM_ID",
     "engine/pool-kind.ts::classifySolanaPoolKind",
-    "engine/pool-kind.ts::isTickPoolKind",
     "engine/position-layout.ts::POSITION_LB_PAIR_OFFSET",
     "engine/position-layout.ts::POSITION_LIQUIDITY_SHARES_OFFSET",
     "engine/position-layout.ts::POSITION_LOWER_BIN_OFFSET",

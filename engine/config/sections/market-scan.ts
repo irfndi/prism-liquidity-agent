@@ -537,6 +537,15 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       "SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED",
       false,
     );
+    // Opt-in fee-included net-PnL floor for `[oor-above-profit-lock]`:
+    // suppresses the discretionary clip below round-trip economics. 0 = off,
+    // bounded 0..1000 USD. Paper-only via the startup guard.
+    const singleSidedOorAboveMinNetUsd = yield* validatedNumber(
+      "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD",
+      0,
+      0,
+      1000,
+    );
     // Opt-in confirmation for the fast watchdog's loss cap: 1 = immediate exit
     // (shipped behavior); >= 2 requires that many breached FRESH observations
     // — each counted at least 61 s after the previous one (past the adapter's
@@ -921,6 +930,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       maxPositionLossPct,
       singleSidedMaxPositionLossPct,
       singleSidedOorAboveExitEnabled,
+      singleSidedOorAboveMinNetUsd,
       positionLossCapConfirmPolls,
       expectedProfitMinRiskRewardRatio,
       riskBudgetMaxTradeRiskPct,

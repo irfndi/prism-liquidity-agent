@@ -148,6 +148,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "SCAN_INTERVAL_MS",
       "SINGLE_SIDED_MAX_POSITION_LOSS_PCT",
       "SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED",
+      "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD",
       "SOL_DAILY_DRAWDOWN_ENABLED",
       "SOL_DAILY_DRAWDOWN_TELEMETRY_ENABLED",
       "SOL_GAS_RESERVE_LAMPORTS",
@@ -641,6 +642,7 @@ const PAPER_ONLY_PATTERNS: readonly RegExp[] = [
   /^MARKET_STAGE_POSTURE_/,
   /^WAVE_RIDING_/,
   /^EARLY_TOKEN_8GATE_/,
+  /^SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD$/,
   /^SYSTEMONE_/,
 ];
 
@@ -714,6 +716,13 @@ const RESEARCH_LANE_AUDITS: readonly ResearchLaneAudit[] = [
     classification: "ACTIVE-TRIAL",
     evidence:
       "Default-off paper-only launch/runner ENTER gate (Issue #554 Track 1 M0); fail-closed on unknown inputs, no live/paper PnL cohort yet.",
+  },
+  {
+    lane: "OOR-above profit-lock net floor",
+    patterns: [/^SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD$/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-only fee-included net-PnL floor for the discretionary [oor-above-profit-lock] exit; suppresses premature round-trip-loss clips, unknown P&L fails safe, no live PnL cohort yet.",
   },
   {
     lane: "TA exhaustion and momentum gates",

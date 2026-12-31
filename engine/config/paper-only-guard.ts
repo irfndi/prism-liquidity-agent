@@ -6,10 +6,11 @@
  * while `PAPER_TRADING=false`.
  *
  * Fail-closed: on live, any EXPLICITLY-set boolean paper-only switch that
- * resolves armed is disabled (set to false) before the engine sees the config
- * and reported through the structured config-warning channel. Defaults are
- * never treated as armed — `TA_GATE_ENABLED`, `TA_EXHAUSTION_ENABLED` and
- * `TA_LIMIT_PROXY_ENABLED` default true in the loader, so only an explicit
+ * resolves armed is disabled (set to false), and any explicit numeric
+ * paper-only floor that resolves positive is reset to 0, before the engine
+ * sees the config and reported through the structured config-warning channel.
+ * Defaults are never treated as armed — `TA_GATE_ENABLED`, `TA_EXHAUSTION_ENABLED`
+ * and `TA_LIMIT_PROXY_ENABLED` default true in the loader, so only an explicit
  * operator layer can trip the guard.
  */
 import type { AppConfig } from "./types.js";
@@ -54,7 +55,21 @@ function booleanSwitch(
   };
 }
 
-/** Every paper-only Tier 2 key that is an activation switch (boolean). */
+function numericFloorSwitch(
+  key: string,
+  field: "singleSidedOorAboveMinNetUsd",
+): PaperOnlyArmedSwitch {
+  return {
+    key,
+    isArmed: (cfg) => {
+      const value = cfg[field];
+      return value !== undefined && Number.isFinite(value) && value > 0;
+    },
+    disable: (cfg) => ({ ...cfg, [field]: 0 }),
+  };
+}
+
+/** Every paper-only Tier 2 key that is an activation switch (boolean/numeric). */
 const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
   booleanSwitch("BIN_CROWDING_ENABLED", "binCrowdingEnabled"),
   booleanSwitch("BONUS_STAGE_ENABLED", "bonusStageEnabled"),
@@ -72,6 +87,7 @@ const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
   booleanSwitch("RUNNER_PRESET_ENABLED", "runnerPresetEnabled"),
   booleanSwitch("RUNNER_RELIST_ABOVE_ENABLED", "runnerRelistAboveEnabled"),
   booleanSwitch("RUNNER_SELL_LADDER_ENABLED", "runnerSellLadderEnabled"),
+  numericFloorSwitch("SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD", "singleSidedOorAboveMinNetUsd"),
   booleanSwitch("SOL_BID_RESEARCH_ENABLED", "solBidResearchEnabled"),
   booleanSwitch("SYSTEMONE_ENABLED", "systemOneEnabled"),
   booleanSwitch("SYSTEMONE_STRESS_HALVE_ENABLED", "systemOneStressHalveEnabled"),
