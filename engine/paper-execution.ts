@@ -198,10 +198,13 @@ function resolvePaperExitSettlement(
   });
   const realizedPnlUsd = decomposition.netPnlUsd;
   // SOL twin of the paper identity above: proceeds = currentValue + fees +
-  // rewards − modeled costs (the exact USD numerator), basis = depositedUsd
-  // (paper rows carry no entry overhead). With validated event-time per-flow
-  // SOL fields (entry/claims observed the dynamic cycle price), exact legs
-  // replace the exit-price conversion; legacy/no-dynamic rows keep the
+  // rewards − modeled costs (the exact USD numerator), basis = depositedUsd.
+  // Paper rows may carry a MODELED `entry_overhead_usd` on the row (the
+  // non-refundable fee/slippage estimate, no rent), while live rows carry the
+  // CONFIRMED on-chain overhead including rent; in both cases the overhead is
+  // a cost, never part of the deposit basis. With validated event-time
+  // per-flow SOL fields (entry/claims observed the dynamic cycle price), exact
+  // legs replace the exit-price conversion; legacy/no-dynamic rows keep the
   // explicit paper fallback at the supplied paper SOL price.
   const realizedPnlSol = computeRealizedPnlSol(
     paperHasExactSolFlows

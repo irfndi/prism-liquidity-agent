@@ -609,6 +609,68 @@ describe("real paper positions feed the [oor-above-profit-lock] net floor", () =
     expect(rows.length, stringifySafe(above)).toBeGreaterThan(0);
     expect(rows[0]!.action).toBe("EXIT");
   });
+
+  it("never overwrites a reused live row's confirmed entry_overhead_usd with the modeled paper estimate", async () => {
+    const liveId = "live-reused-overhead-pubkey";
+    interface ReusedIdentityOutcome {
+      readonly persisted: PositionRecord;
+      readonly tracked: PositionRecord | undefined;
+      readonly enterMeta: { readonly entryOverheadUsd?: number };
+    }
+    const layer = makeTestLayer({
+      adapter: makeAdapter({ [POOL]: paperScanPool() }),
+      configOverrides: paperScanConfig(0),
+    });
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      const trackedPositions = new Map<string, PositionRecord>();
+      // A live row re-entered by the paper ledger: the SAME identity carries a
+      // confirmed on-chain overhead ($1.35, including rent) and is already
+      // paper-exited.
+      const liveRow = makePosition({
+        positionId: liveId,
+        poolAddress: POOL,
+        positionPubKey: liveId,
+        depositedUsd: 50,
+        currentValueUsd: 50,
+        entryOverheadUsd: 1.35,
+        timestamp: Date.now() - 3_600_000,
+        paperExitedAt: Date.now() - 60_000,
+      });
+      yield* db.savePosition(liveRow);
+      trackedPositions.set(liveRow.positionId, liveRow);
+      yield* executePaper(
+        paperEnterDeps(db, trackedPositions),
+        {
+          action: "ENTER",
+          poolAddress: POOL,
+          confidence: 0.8,
+          reasoning: "reused live identity paper entry",
+          positionSizeUsd: PAPER_ENTRY_SIZE_USD,
+        },
+        paperEntryPool(),
+      );
+      const events = yield* db.getPositionEventsByPosition(liveId);
+      const enterMetaRaw = events.find((event) => event.event === "ENTER")?.metadata ?? null;
+      // SAFETY: the paper executor always writes this ENTER metadata as JSON.
+      const enterMeta = JSON.parse(enterMetaRaw ?? "{}") as {
+        readonly entryOverheadUsd?: number;
+      };
+      const persisted = yield* db.getPosition(liveId);
+      if (persisted === null) throw new Error("reused live row missing");
+      return { persisted, tracked: trackedPositions.get(liveId), enterMeta };
+    });
+    const outcome = await Effect.runPromise(
+      asOwner<Effect.Effect<ReusedIdentityOutcome, Error, never>>(Effect.provide(test, layer)),
+    );
+    // The live confirmed measurement survives the paper re-entry; the modeled
+    // paper value never reaches the row.
+    expect(outcome.persisted.entryOverheadUsd).toBeCloseTo(1.35, 12);
+    expect(outcome.tracked?.entryOverheadUsd ?? null).toBeNull();
+    // The modeled estimate still rides the ENTER event for paper close
+    // accounting (forced single-sided-Y: tx gas + priority only).
+    expect(outcome.enterMeta.entryOverheadUsd).toBeCloseTo(0.003, 12);
+  });
 });
 
 // ─── Sovereign normal-bidask exits are never gated by the floor ──────────────

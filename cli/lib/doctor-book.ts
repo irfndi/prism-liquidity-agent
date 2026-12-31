@@ -252,19 +252,23 @@ function readStoredBookContext(dbPath: string = getPrismDbPath()): StoredBookCon
 }
 
 function readAverageEntryOverhead(db: Database): number | null {
+  // Live-only: paper rows carry a MODELED entry overhead (no rent), so they
+  // must never dilute the measured fixed-overhead average this floor uses.
   const queryAverage = (sinceMs: number | null): number | null => {
     const row =
       sinceMs === null
         ? db
             .query<{ value: number | null }, []>(
               "SELECT AVG(entry_overhead_usd) AS value FROM positions " +
-                "WHERE entry_overhead_usd > 0 AND closed_at IS NOT NULL",
+                "WHERE entry_overhead_usd > 0 AND closed_at IS NOT NULL " +
+                "AND position_pubkey IS NOT NULL",
             )
             .get()
         : db
             .query<{ value: number | null }, [number]>(
               "SELECT AVG(entry_overhead_usd) AS value FROM positions " +
-                "WHERE entry_overhead_usd > 0 AND closed_at IS NOT NULL AND closed_at >= ?",
+                "WHERE entry_overhead_usd > 0 AND closed_at IS NOT NULL " +
+                "AND position_pubkey IS NOT NULL AND closed_at >= ?",
             )
             .get(sinceMs);
     return row?.value != null && Number.isFinite(row.value) && row.value > 0 ? row.value : null;

@@ -37,6 +37,7 @@ import {
 } from "../paper-ledger.js";
 import { isLaunchRunnerPosition } from "../launch-position.js";
 import { emitPositionOpenedEvent } from "../companion-events.js";
+import type { EntryOverhead } from "../execution-reality.js";
 import { solPriceOrNull } from "../pnl.js";
 import { type DbApi } from "../services.js";
 import { AgentDecision, EntryStrategySpec } from "../types.js";
@@ -155,6 +156,21 @@ interface FinalizePaperEnterArgs {
   readonly entrySingleSidedSide: PaperExecDeps["entrySingleSidedSide"];
 }
 
+/**
+ * Stamp the modeled paper entry overhead only on a FRESH paper row. A reused
+ * live identity (`liveExited`, non-null pubkey) keeps its confirmed on-chain
+ * `entry_overhead_usd` (including rent); the modeled estimate never overwrites
+ * it, though it still rides the ENTER event for paper close accounting.
+ */
+function stampFreshPaperEntryOverhead(
+  pos: PositionRecord,
+  overhead: EntryOverhead,
+  liveExited: PositionRecord | undefined,
+): void {
+  if (liveExited !== undefined || pos.positionPubKey !== null) return;
+  stampPaperEntryOverhead(pos, overhead);
+}
+
 function finalizePaperEnterPosition(
   args: FinalizePaperEnterArgs,
 ): Effect.Effect<DecisionExecutionResult, never> {
@@ -192,7 +208,13 @@ function finalizePaperEnterPosition(
     // inside the ENTER event metadata (making the floor inert on real paper
     // runs). `depositedUsd` remains the deposit alone; the overhead stays a
     // separate cash debit, exactly as before.
-    stampPaperEntryOverhead(pos, entryReality);
+    //
+    // A reused live identity (`liveExited` / non-null pubkey) is the one
+    // exception: that row's `entry_overhead_usd` is the CONFIRMED on-chain
+    // measurement (including rent), and the modeled paper estimate must not
+    // overwrite it. The modeled components still ride the ENTER event below,
+    // which is what paper close accounting reads.
+    stampFreshPaperEntryOverhead(pos, entryReality, liveExited);
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     emitPositionOpenedEvent(pos, "paper");
