@@ -174,6 +174,14 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "pure integer micro-USD derived capital policy kernel — additive Lean/Blood parity oracle (`deriveCapitalPolicyInteger`) pinned by Lean parity tests",
   ],
   [
+    "engine/wave-riding-exit-integer.ts",
+    "pure integer bps/ms wave-riding exit kernel — additive Lean parity oracle (`stepWaveRidingExitInteger`) pinned by Lean parity tests",
+  ],
+  [
+    "engine/net-ev-entry-integer.ts",
+    "pure integer micro-USD Net-EV verdict kernel — additive Lean parity oracle (`evaluateNetEvInteger`) pinned by Lean parity tests",
+  ],
+  [
     "engine/rwa-registry.ts",
     "pure RWA provenance classifier + registry + narrow-Spot paper eligibility helper (Issue #576 Slice 1; awaiting lane wiring, test surface)",
   ],

@@ -7918,3 +7918,557 @@ theorem derive_capital_policy_pin_dust_ceiling_refused :
     derive_capital_policy true (100000000 : Int) 2500 8000 12 20000000 29000000 20000 50 true 0 =
       capital_policy_refused := by
   decide
+
+
+/-! ## Wave-riding exit state machine (Issue #554) integer kernel laws -/
+
+private theorem wave_riding_valid_cases
+    {prevPeak prevFloor : Int} {prevStage hs tp1 tp2 tp3 soft tight : Nat}
+    (h : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight = true) :
+    1 ≤ hs ∧ hs ≤ 10000 ∧ tp1 ≤ tp2 ∧ tp2 ≤ tp3 ∧ 1 ≤ tight ∧ tight ≤ soft ∧
+      prevStage ≤ 3 ∧ prevFloor ≤ prevPeak := by
+  simp only [wave_riding_valid_inputs, wave_riding_valid_config, wave_riding_valid_state,
+    Bool.and_eq_true, decide_eq_true_eq] at h
+  omega
+
+theorem wave_riding_security_exit_unsuppressable
+    (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int) (prevArmed : Bool)
+    (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int) :
+    (wave_riding_step true pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).action = 1 := by
+  simp [wave_riding_step]
+
+theorem wave_riding_hard_stop_unsuppressable
+    (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
+    (hvalid : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight = true)
+    (hstop : pnl ≤ -(Int.ofNat hs)) :
+    (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).action = 1 ∧
+    ((wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).reason = 1 ∨
+     (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).reason = 2) := by
+  cases securityBreach
+  · simp only [wave_riding_step, Bool.false_eq_true, ite_false]
+    simp only [hvalid, Bool.not_true, Bool.false_eq_true, ite_false]
+    rw [ite_eq_left hstop]
+    simp
+  · simp [wave_riding_step]
+
+theorem wave_riding_peak_monotonic
+    (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int) :
+    prevPeak ≤
+      (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+        tp1 tp2 tp3 soft tight stagnant stagMin).nextPeakBps := by
+  cases securityBreach
+  · cases hvc : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight
+    · simp only [wave_riding_step, hvc, Bool.false_eq_true, Bool.not_false, ite_false]
+      simp
+    · simp only [wave_riding_step, hvc, Bool.false_eq_true, Bool.not_true, ite_false]
+      split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+        simp_all
+      all_goals dsimp; omega
+  · simp [wave_riding_step]
+
+theorem wave_riding_stage_monotonic
+    (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int) :
+    prevStage ≤
+      (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+        tp1 tp2 tp3 soft tight stagnant stagMin).nextStage := by
+  cases securityBreach
+  · cases hvc : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight
+    · simp only [wave_riding_step, hvc, Bool.false_eq_true, Bool.not_false, ite_false]
+      simp
+    · simp only [wave_riding_step, hvc, Bool.false_eq_true, Bool.not_true, ite_false]
+      split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+        simp_all
+      all_goals dsimp; omega
+  · simp [wave_riding_step]
+
+theorem wave_riding_floor_monotonic
+    (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int) :
+    prevFloor ≤
+      (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+        tp1 tp2 tp3 soft tight stagnant stagMin).nextFloorBps := by
+  cases securityBreach
+  · by_cases hvc : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight
+    · simp only [wave_riding_step, hvc, Bool.not_true, Bool.false_eq_true, ite_false]
+      split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+        simp_all
+      all_goals dsimp; omega
+    · simp [wave_riding_step, hvc]
+  · simp [wave_riding_step]
+
+theorem wave_riding_floor_le_peak
+    (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
+    (hle : prevFloor ≤ prevPeak) :
+    (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).nextFloorBps ≤
+      (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+        tp1 tp2 tp3 soft tight stagnant stagMin).nextPeakBps := by
+  cases securityBreach
+  · by_cases hvc : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight
+    · simp only [wave_riding_step, hvc, Bool.not_true, Bool.false_eq_true, ite_false]
+      split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+        simp_all
+      all_goals dsimp; omega
+    · simp [wave_riding_step, hvc, hle]
+  · simp [wave_riding_step, hle]
+
+theorem wave_riding_armed_sticky
+    (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
+    (harm : prevArmed = true) :
+    (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).nextArmed = true := by
+  cases securityBreach
+  · subst harm
+    by_cases hvc : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight
+    · simp only [wave_riding_step, hvc, Bool.not_true, Bool.false_eq_true, ite_false,
+        Bool.true_or]
+      split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+        simp_all
+      all_goals simp
+    · simp [wave_riding_step, hvc]
+  · simp [wave_riding_step, harm]
+
+theorem wave_riding_security_beats_invalid_config
+    (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int) (prevArmed : Bool)
+    (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
+    (_hbad : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight = false) :
+    (wave_riding_step true pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).reason = 1 ∧
+    (wave_riding_step true pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).action = 1 := by
+  simp [wave_riding_step]
+
+theorem wave_riding_invalid_config_holds_preserved
+    (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int) (prevArmed : Bool)
+    (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
+    (hbad : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight = false) :
+    (wave_riding_step false pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).action = 0 ∧
+    (wave_riding_step false pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).reason = 5 ∧
+    (wave_riding_step false pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).nextPeakBps = prevPeak ∧
+    (wave_riding_step false pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).nextStage = prevStage ∧
+    (wave_riding_step false pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).nextFloorBps = prevFloor ∧
+    (wave_riding_step false pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).nextArmed = prevArmed := by
+  simp [wave_riding_step, hbad]
+
+private theorem wave_riding_reached_stage_le_three
+    (pnl : Int) (tp1 tp2 tp3 : Nat) :
+    wave_riding_reached_stage pnl tp1 tp2 tp3 ≤ 3 := by
+  unfold wave_riding_reached_stage
+  split
+  · omega
+  · split
+    · omega
+    · split <;> omega
+
+theorem wave_riding_stage_bounded
+    (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
+    (hvalid : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight = true) :
+    (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).nextStage ≤ 3 := by
+  have hcases := wave_riding_valid_cases hvalid
+  cases securityBreach
+  · simp only [wave_riding_step, hvalid, Bool.not_true, Bool.false_eq_true, ite_false]
+    split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+      simp_all
+    all_goals
+      dsimp
+      exact (Nat.max_le).mpr ⟨hcases.2.2.2.2.2.2.1,
+        wave_riding_reached_stage_le_three pnl tp1 tp2 tp3⟩
+  · simp [wave_riding_step, hcases.2.2.2.2.2.2.1]
+
+/-- Pin: neutral tick updates peak/floor and stays unarmed. -/
+theorem wave_riding_pin_neutral_hold :
+    wave_riding_step false 500 0 0 (-1200) false 60000 1200 1500 3000 4500 1000 500
+        3600000 0 =
+      { action := 0, reason := 0, nextPeakBps := 500, nextStage := 0,
+        nextFloorBps := -500, nextArmed := false } := by
+  decide
+
+/-- Pin: crossing TP1 arms the ladder and ratchets the floor. -/
+theorem wave_riding_pin_stage_one_promotion :
+    wave_riding_step false 1600 0 0 (-1200) false 60000 1200 1500 3000 4500 1000 500
+        3600000 0 =
+      { action := 0, reason := 0, nextPeakBps := 1600, nextStage := 1,
+        nextFloorBps := 600, nextArmed := true } := by
+  decide
+
+/-- Pin: hard stop fires at the exact negative cap. -/
+theorem wave_riding_pin_hard_stop_exit :
+    wave_riding_step false (-1200) 0 0 (-1200) false 60000 1200 1500 3000 4500 1000 500
+        3600000 0 =
+      { action := 1, reason := 2, nextPeakBps := 0, nextStage := 0,
+        nextFloorBps := -1200, nextArmed := false } := by
+  decide
+
+/-- Pin: armed position exits on the ratcheted trailing floor. -/
+theorem wave_riding_pin_trailing_stop_exit :
+    wave_riding_step false 1900 3000 2 2000 true 60000 1200 1500 3000 4500 1000 500
+        3600000 0 =
+      { action := 1, reason := 3, nextPeakBps := 3000, nextStage := 2,
+        nextFloorBps := 2000, nextArmed := true } := by
+  decide
+
+/-- Pin: stagnant time stop exits a flat position past the stagnant horizon. -/
+theorem wave_riding_pin_stagnant_time_stop_exit :
+    wave_riding_step false (-100) 0 0 (-1200) false 3600000 1200 1500 3000 4500 1000 500
+        3600000 0 =
+      { action := 1, reason := 4, nextPeakBps := 0, nextStage := 0,
+        nextFloorBps := -1200, nextArmed := false } := by
+  decide
+
+/-- Pin: security breach exits even with an invalid (zero) hard stop cap. -/
+theorem wave_riding_pin_security_breach_exits_on_invalid_config :
+    wave_riding_step true 99999 50 1 10 true 1 0 0 0 0 1 0 0 0 =
+      { action := 1, reason := 1, nextPeakBps := 50, nextStage := 1,
+        nextFloorBps := 10, nextArmed := true } := by
+  decide
+
+
+/-! ## Net-EV entry verdict integer kernel laws -/
+
+private theorem net_ev_inputs_known_true_iff (fk ik ck : Bool) :
+    net_ev_inputs_known fk ik ck = true ↔ fk = true ∧ ik = true ∧ ck = true := by
+  unfold net_ev_inputs_known
+  cases fk <;> cases ik <;> cases ck <;> simp
+
+private theorem net_ev_valid_config_true_iff (r : Int) :
+    net_ev_valid_config r = true ↔ 0 ≤ r := by
+  unfold net_ev_valid_config
+  simp only [decide_eq_true_eq]
+
+private theorem net_ev_valid_config_false_of_neg {r : Int} (h : r < 0) :
+    net_ev_valid_config r = false := by
+  unfold net_ev_valid_config
+  have hnot : ¬ (0 ≤ r) := by omega
+  exact decide_eq_false hnot
+
+private theorem net_ev_ratio_ok_true_iff (fees cost r : Int) :
+    net_ev_ratio_ok fees cost r = true ↔
+      r ≤ 0 ∨ (0 < fees ∧ (cost ≤ 0 ∨ cost * r ≤ fees * 10000)) := by
+  unfold net_ev_ratio_ok
+  by_cases hr : r ≤ 0
+  · simp [hr]
+  · have hrnot : ¬ (r ≤ 0) := hr
+    have hfalse : decide (r ≤ 0) = false := decide_eq_false hrnot
+    simp only [hfalse, Bool.false_eq_true, ite_false]
+    by_cases hf : 0 < fees
+    · have hftrue : decide (0 < fees) = true := decide_eq_true hf
+      simp only [hftrue, ite_true]
+      by_cases hc : cost ≤ 0
+      · simp [hr, hf, hc]
+      · simp [hr, hf, hc, decide_eq_true_eq]
+    · simp [hr, hf]
+
+private theorem net_ev_verdict_allow_elim
+    (fk ik ck : Bool) (fees il cost minNet minRatio : Int)
+    (h : (net_ev_verdict fk ik ck fees il cost minNet minRatio).status = 0) :
+    fk = true ∧ ik = true ∧ ck = true ∧ 0 ≤ minRatio ∧
+      minNet ≤ fees - il - cost ∧ net_ev_ratio_ok fees cost minRatio = true := by
+  unfold net_ev_verdict at h
+  simp only [net_ev_inputs_known] at h
+  by_cases hk : (fk && ik && ck) = true
+  · simp only [hk, Bool.not_true, Bool.false_eq_true, ite_false] at h
+    by_cases hv : net_ev_valid_config minRatio = true
+    · simp only [hv, Bool.not_true, Bool.false_eq_true, ite_false] at h
+      have hcfg : 0 ≤ minRatio := (net_ev_valid_config_true_iff minRatio).mp hv
+      by_cases hn : fees - il - cost < minNet
+      · simp [hn] at h
+      · by_cases hr : net_ev_ratio_ok fees cost minRatio = true
+        · simp only [hn, hr, Bool.not_true, Bool.false_eq_true, ite_false] at h
+          have htriple : fk = true ∧ ik = true ∧ ck = true :=
+            (net_ev_inputs_known_true_iff fk ik ck).mp hk
+          exact ⟨htriple.1, htriple.2.1, htriple.2.2, hcfg, by omega, hr⟩
+        · simp [hn, hr] at h
+    · simp [hv] at h
+  · simp [hk] at h
+
+private theorem net_ev_verdict_allow_intro
+    (fk ik ck : Bool) (fees il cost minNet minRatio : Int)
+    (hk : fk = true ∧ ik = true ∧ ck = true) (hcfg : 0 ≤ minRatio)
+    (hnet : minNet ≤ fees - il - cost) (hr : net_ev_ratio_ok fees cost minRatio = true) :
+    (net_ev_verdict fk ik ck fees il cost minNet minRatio).status = 0 := by
+  unfold net_ev_verdict
+  simp only [net_ev_inputs_known]
+  have hk' : (fk && ik && ck) = true := (net_ev_inputs_known_true_iff fk ik ck).mpr hk
+  simp only [hk', Bool.not_true, Bool.false_eq_true, ite_false]
+  have hv : net_ev_valid_config minRatio = true := (net_ev_valid_config_true_iff minRatio).mpr hcfg
+  simp only [hv]
+  have hn : ¬ fees - il - cost < minNet := by omega
+  simp only [hn, ite_false]
+  simp only [hr, Bool.not_true, Bool.false_eq_true, ite_false]
+
+private theorem net_ev_ratio_ok_monotone_fees
+    (f1 f2 c r : Int) (hf : f1 ≤ f2) (hok : net_ev_ratio_ok f1 c r = true) :
+    net_ev_ratio_ok f2 c r = true := by
+  rw [net_ev_ratio_ok_true_iff] at hok ⊢
+  rcases hok with hr | ⟨hfpos, hc | hcross⟩
+  · exact Or.inl hr
+  · exact Or.inr ⟨by omega, Or.inl hc⟩
+  · refine Or.inr ⟨by omega, Or.inr ?_⟩
+    have hmul : f1 * 10000 ≤ f2 * 10000 :=
+      Int.mul_le_mul_of_nonneg_right hf (by omega)
+    exact Int.le_trans hcross hmul
+
+private theorem net_ev_ratio_ok_antitone_cost
+    (f c1 c2 r : Int) (hc : c1 ≤ c2) (hok : net_ev_ratio_ok f c2 r = true) :
+    net_ev_ratio_ok f c1 r = true := by
+  rw [net_ev_ratio_ok_true_iff] at hok ⊢
+  by_cases hr : r ≤ 0
+  · exact Or.inl hr
+  · rcases hok with hr2le | ⟨hfpos, hc2 | hcross⟩
+    · exact Or.inl (by omega)
+    · exact Or.inr ⟨hfpos, Or.inl (by omega)⟩
+    · by_cases hc1 : c1 ≤ 0
+      · exact Or.inr ⟨hfpos, Or.inl hc1⟩
+      · have hc2pos : 0 < c2 := by omega
+        have hrpos : 0 < r := by omega
+        have hmul : c1 * r ≤ c2 * r :=
+          Int.mul_le_mul_of_nonneg_right hc (by omega)
+        exact Or.inr ⟨hfpos, Or.inr (Int.le_trans hmul hcross)⟩
+
+private theorem net_ev_ratio_ok_antitone_ratio
+    (f c r1 r2 : Int) (hr : r1 ≤ r2) (hok : net_ev_ratio_ok f c r2 = true) :
+    net_ev_ratio_ok f c r1 = true := by
+  rw [net_ev_ratio_ok_true_iff] at hok
+  rw [net_ev_ratio_ok_true_iff]
+  by_cases hr1 : r1 ≤ 0
+  · exact Or.inl hr1
+  · by_cases hc : c ≤ 0
+    · rcases hok with hr2 | ⟨hfpos, _⟩
+      · exact Or.inl (by omega)
+      · exact Or.inr ⟨hfpos, Or.inl hc⟩
+    · have hcpos : 0 < c := by omega
+      rcases hok with hr2 | ⟨hfpos, hc2 | hcross⟩
+      · exact Or.inl (by omega)
+      · omega
+      · have hmul : c * r1 ≤ c * r2 :=
+          Int.mul_le_mul_of_nonneg_left hr (by omega)
+        exact Or.inr ⟨hfpos, Or.inr (Int.le_trans hmul hcross)⟩
+
+theorem net_ev_fail_closed_unknown
+    (fk ik ck : Bool) (fees il cost minNet minRatio : Int)
+    (h : fk = false ∨ ik = false ∨ ck = false) :
+    (net_ev_verdict fk ik ck fees il cost minNet minRatio).status = 2 := by
+  unfold net_ev_verdict net_ev_inputs_known
+  rcases h with h | h | h <;> simp [h]
+
+theorem net_ev_invalid_config_never_allows
+    (fk ik ck : Bool) (fees il cost minNet minRatio : Int) (h : minRatio < 0) :
+    (net_ev_verdict fk ik ck fees il cost minNet minRatio).status ≠ 0 := by
+  unfold net_ev_verdict net_ev_inputs_known
+  have hcfg : net_ev_valid_config minRatio = false := net_ev_valid_config_false_of_neg h
+  by_cases hk : (fk && ik && ck) = true
+  · simp [hk, hcfg]
+  · simp [hk]
+
+theorem net_ev_rejects_negative_ev
+    (fk ik ck : Bool) (fees il cost minNet minRatio : Int)
+    (hmin : 0 ≤ minNet) (hneg : fees < il + cost) :
+    (net_ev_verdict fk ik ck fees il cost minNet minRatio).status ≠ 0 := by
+  intro hallow
+  have helim := net_ev_verdict_allow_elim fk ik ck fees il cost minNet minRatio hallow
+  omega
+
+theorem net_ev_monotone_in_fees
+    (fk ik ck : Bool) (f1 f2 il cost minNet minRatio : Int) (hf : f1 ≤ f2)
+    (hallow : (net_ev_verdict fk ik ck f1 il cost minNet minRatio).status = 0) :
+    (net_ev_verdict fk ik ck f2 il cost minNet minRatio).status = 0 := by
+  rcases net_ev_verdict_allow_elim fk ik ck f1 il cost minNet minRatio hallow with
+    ⟨hfk, hik, hck, hcfg, hnet, hratio⟩
+  refine net_ev_verdict_allow_intro fk ik ck f2 il cost minNet minRatio
+    ⟨hfk, hik, hck⟩ hcfg (by omega) ?_
+  exact net_ev_ratio_ok_monotone_fees f1 f2 cost minRatio hf hratio
+
+theorem net_ev_antitone_in_il
+    (fk ik ck : Bool) (fees il1 il2 cost minNet minRatio : Int) (hil : il1 ≤ il2)
+    (hallow : (net_ev_verdict fk ik ck fees il2 cost minNet minRatio).status = 0) :
+    (net_ev_verdict fk ik ck fees il1 cost minNet minRatio).status = 0 := by
+  rcases net_ev_verdict_allow_elim fk ik ck fees il2 cost minNet minRatio hallow with
+    ⟨hfk, hik, hck, hcfg, hnet, hratio⟩
+  refine net_ev_verdict_allow_intro fk ik ck fees il1 cost minNet minRatio
+    ⟨hfk, hik, hck⟩ hcfg (by omega) hratio
+
+theorem net_ev_antitone_in_cost
+    (fk ik ck : Bool) (fees il c1 c2 minNet minRatio : Int) (hc : c1 ≤ c2)
+    (hallow : (net_ev_verdict fk ik ck fees il c2 minNet minRatio).status = 0) :
+    (net_ev_verdict fk ik ck fees il c1 minNet minRatio).status = 0 := by
+  rcases net_ev_verdict_allow_elim fk ik ck fees il c2 minNet minRatio hallow with
+    ⟨hfk, hik, hck, hcfg, hnet, hratio⟩
+  refine net_ev_verdict_allow_intro fk ik ck fees il c1 minNet minRatio
+    ⟨hfk, hik, hck⟩ hcfg (by omega) ?_
+  exact net_ev_ratio_ok_antitone_cost fees c1 c2 minRatio hc hratio
+
+theorem net_ev_monotone_in_min_net
+    (fk ik ck : Bool) (fees il cost minNet1 minNet2 minRatio : Int)
+    (hle : minNet1 ≤ minNet2)
+    (hallow : (net_ev_verdict fk ik ck fees il cost minNet2 minRatio).status = 0) :
+    (net_ev_verdict fk ik ck fees il cost minNet1 minRatio).status = 0 := by
+  rcases net_ev_verdict_allow_elim fk ik ck fees il cost minNet2 minRatio hallow with
+    ⟨hfk, hik, hck, hcfg, hnet, hratio⟩
+  refine net_ev_verdict_allow_intro fk ik ck fees il cost minNet1 minRatio
+    ⟨hfk, hik, hck⟩ hcfg (by omega) hratio
+
+theorem net_ev_monotone_in_min_ratio
+    (fk ik ck : Bool) (fees il cost minNet r1 r2 : Int) (hr1 : 0 ≤ r1) (hle : r1 ≤ r2)
+    (hallow : (net_ev_verdict fk ik ck fees il cost minNet r2).status = 0) :
+    (net_ev_verdict fk ik ck fees il cost minNet r1).status = 0 := by
+  rcases net_ev_verdict_allow_elim fk ik ck fees il cost minNet r2 hallow with
+    ⟨hfk, hik, hck, hcfg, hnet, hratio⟩
+  refine net_ev_verdict_allow_intro fk ik ck fees il cost minNet r1
+    ⟨hfk, hik, hck⟩ hr1 hnet ?_
+  exact net_ev_ratio_ok_antitone_ratio fees cost r1 r2 hle hratio
+
+/-- Unknown inputs always return the `unknown-ev` shape with no net-EV value. -/
+theorem net_ev_unknown_result_shape
+    (fk ik ck : Bool) (fees il cost minNet minRatio : Int)
+    (h : fk = false ∨ ik = false ∨ ck = false) :
+    (net_ev_verdict fk ik ck fees il cost minNet minRatio).status = 2 ∧
+    (net_ev_verdict fk ik ck fees il cost minNet minRatio).reason = 1 ∧
+    (net_ev_verdict fk ik ck fees il cost minNet minRatio).netEvMicro = none := by
+  unfold net_ev_verdict net_ev_inputs_known
+  rcases h with h | h | h <;> simp [h]
+
+/-- Invalid ratio config returns reject/invalid-config with the known net EV. -/
+theorem net_ev_invalid_config_result_shape
+    (fees il cost minNet minRatio : Int) (hneg : minRatio < 0) :
+    (net_ev_verdict true true true fees il cost minNet minRatio).status = 1 ∧
+    (net_ev_verdict true true true fees il cost minNet minRatio).reason = 4 ∧
+    (net_ev_verdict true true true fees il cost minNet minRatio).netEvMicro =
+      some (fees - il - cost) := by
+  unfold net_ev_verdict net_ev_inputs_known
+  have hcfg : net_ev_valid_config minRatio = false := net_ev_valid_config_false_of_neg hneg
+  simp [hcfg]
+
+/-- Allow never happens below the net-EV floor. -/
+theorem net_ev_allow_requires_min_net
+    (fk ik ck : Bool) (fees il cost minNet minRatio : Int)
+    (hallow : (net_ev_verdict fk ik ck fees il cost minNet minRatio).status = 0) :
+    minNet ≤ fees - il - cost :=
+  (net_ev_verdict_allow_elim fk ik ck fees il cost minNet minRatio hallow).2.2.2.2.1
+
+/-- A non-positive ratio floor disables the fee/cost ratio leg. -/
+theorem net_ev_ratio_ok_when_floor_disabled
+    (fees cost r : Int) (hr : r ≤ 0) :
+    net_ev_ratio_ok fees cost r = true := by
+  rw [net_ev_ratio_ok_true_iff]
+  exact Or.inl hr
+
+/-- Zero cost with positive fees passes the strict ratio leg (infinite ratio). -/
+theorem net_ev_ratio_ok_zero_cost_positive_fees
+    (fees r : Int) (hfees : 0 < fees) :
+    net_ev_ratio_ok fees 0 r = true := by
+  rw [net_ev_ratio_ok_true_iff]
+  exact Or.inr ⟨hfees, Or.inl (by omega)⟩
+
+/-- Zero cost with zero fees fails the strict ratio leg (fail-closed). -/
+theorem net_ev_ratio_zero_cost_zero_fees_fails
+    (r : Int) (hr : 0 < r) :
+    net_ev_ratio_ok 0 0 r = false := by
+  have hnot : ¬ (net_ev_ratio_ok 0 0 r = true) := by
+    rw [net_ev_ratio_ok_true_iff]
+    omega
+  cases h : net_ev_ratio_ok 0 0 r <;> simp_all
+
+/-- Raising `min_net_micro` never turns a reject verdict into an allow. -/
+theorem net_ev_raise_min_net_never_allow
+    (fk ik ck : Bool) (fees il cost minNet1 minNet2 minRatio : Int)
+    (hle : minNet1 ≤ minNet2)
+    (hreject : (net_ev_verdict fk ik ck fees il cost minNet1 minRatio).status = 1) :
+    (net_ev_verdict fk ik ck fees il cost minNet2 minRatio).status ≠ 0 := by
+  intro hallow2
+  have hallow1 := net_ev_monotone_in_min_net fk ik ck fees il cost minNet1 minNet2
+    minRatio hle hallow2
+  omega
+
+/-- Raising `min_fee_to_cost_ratio_bps` never turns a reject verdict into an
+allow (for a valid non-negative starting floor). -/
+theorem net_ev_raise_min_ratio_never_allow
+    (fk ik ck : Bool) (fees il cost minNet r1 r2 : Int) (hr1 : 0 ≤ r1) (hle : r1 ≤ r2)
+    (hreject : (net_ev_verdict fk ik ck fees il cost minNet r1).status = 1) :
+    (net_ev_verdict fk ik ck fees il cost minNet r2).status ≠ 0 := by
+  intro hallow2
+  have hallow1 := net_ev_monotone_in_min_ratio fk ik ck fees il cost minNet r1 r2
+    hr1 hle hallow2
+  omega
+
+/-- Pin: allow verdict when net EV clears the floor and fee/cost clears 1.5x. -/
+theorem net_ev_pin_allow :
+    net_ev_verdict true true true 1000000 200000 300000 400000 15000 =
+      { status := 0, reason := 0, netEvMicro := some 500000 } := by
+  decide
+
+/-- Pin: net-EV floor reject (0.10 < 0.40 floor). -/
+theorem net_ev_pin_net_floor_reject :
+    net_ev_verdict true true true 1000000 600000 300000 400000 15000 =
+      { status := 1, reason := 2, netEvMicro := some 100000 } := by
+  decide
+
+/-- Pin: fee/cost ratio reject (4/3 < 1.5x) with net EV at the floor. -/
+theorem net_ev_pin_ratio_reject :
+    net_ev_verdict true true true 400000 100000 300000 0 15000 =
+      { status := 1, reason := 3, netEvMicro := some 0 } := by
+  decide
+
+/-- Pin: exact ratio boundary equality passes (`300000 / 200000 = 1.5`). -/
+theorem net_ev_pin_exact_ratio_boundary_allow :
+    net_ev_verdict true true true 300000 100000 200000 0 15000 =
+      { status := 0, reason := 0, netEvMicro := some 0 } := by
+  decide
+
+/-- Pin: one micro-USD short of the ratio boundary rejects. -/
+theorem net_ev_pin_one_micro_short_ratio_reject :
+    net_ev_verdict true true true 299999 99999 200000 0 15000 =
+      { status := 1, reason := 3, netEvMicro := some 0 } := by
+  decide
+
+/-- Pin: zero cost with positive fees passes the ratio leg. -/
+theorem net_ev_pin_zero_cost_positive_fees_allow :
+    net_ev_verdict true true true 500000 0 0 0 15000 =
+      { status := 0, reason := 0, netEvMicro := some 500000 } := by
+  decide
+
+/-- Pin: zero cost with zero fees fails closed on a positive ratio floor. -/
+theorem net_ev_pin_zero_cost_zero_fees_reject :
+    net_ev_verdict true true true 0 0 0 0 15000 =
+      { status := 1, reason := 3, netEvMicro := some 0 } := by
+  decide
+
+/-- Pin: non-positive ratio floor disables the ratio leg and allows zero cost/fees. -/
+theorem net_ev_pin_ratio_disabled_allow :
+    net_ev_verdict true true true 0 0 0 0 0 =
+      { status := 0, reason := 0, netEvMicro := some 0 } := by
+  decide
+
+/-- Pin: negative net EV rejects on the floor when `minNet >= 0`. -/
+theorem net_ev_pin_negative_ev_reject :
+    net_ev_verdict true true true 100 200 50 0 0 =
+      { status := 1, reason := 2, netEvMicro := some (-150) } := by
+  decide
+
+/-- Pin: unknown inputs fail closed (`unknown-ev`). -/
+theorem net_ev_pin_unknown_inputs :
+    net_ev_verdict false true true 1000000 0 0 0 0 =
+      { status := 2, reason := 1, netEvMicro := none } := by
+  decide
+
+/-- Pin: negative ratio config rejects without allowing. -/
+theorem net_ev_pin_invalid_config_reject :
+    net_ev_verdict true true true 1000000 0 0 0 (-1) =
+      { status := 1, reason := 4, netEvMicro := some 1000000 } := by
+  decide
