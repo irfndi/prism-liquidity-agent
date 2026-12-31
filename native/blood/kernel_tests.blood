@@ -6939,3 +6939,106 @@ test "capital-policy ticket never leaves the floor/ceiling bounds" {
         }
     }
 }
+
+// Wave 5 pure entry guards: `net-ev` verdict legs and `quote-allowlist` mint
+// set, ported 1:1 from `engine/net-ev-entry.ts` / `engine/quote-allowlist.ts`.
+
+fn net_ev_case(
+    fees: Option<i64>,
+    il: Option<i64>,
+    cost: Option<i64>,
+) -> net_ev_kernels.NetEvCase {
+    net_ev_kernels.NetEvCase {
+        name: "case",
+        fee_capture_micro: fees,
+        il_micro: il,
+        round_trip_cost_micro: cost,
+        min_net_micro: 0,
+        min_fee_to_cost_ratio_bps: 10_000,
+        expected_outcome: .None,
+        expected_net_ev_micro: .None,
+    }
+}
+
+test "net-ev allows a ticket that clears fees, IL and cost" {
+    let c = net_ev_case(.Some(5_000_000), .Some(1_250_000), .Some(1_290_000))
+    assert net_ev_kernels.net_ev_micro(c) == 2_460_000
+    assert net_ev_kernels.outcome_of(c) == 0
+}
+
+test "net-ev net floor rejects before the fee/cost leg" {
+    let c = net_ev_case(.Some(1_000_000), .Some(1_250_000), .Some(1_000_000))
+    c.min_fee_to_cost_ratio_bps = 0
+    assert net_ev_kernels.net_ev_micro(c) == 0 - 1_250_000
+    assert net_ev_kernels.outcome_of(c) == 1
+}
+
+test "net-ev cross-multiplied ratio floor rejects below the boundary" {
+    let c = net_ev_case(.Some(3_000_000), .Some(0), .Some(3_000_000))
+    c.min_net_micro = -10_000_000
+    c.min_fee_to_cost_ratio_bps = 10_000
+    assert net_ev_kernels.outcome_of(c) == 0
+    c.min_fee_to_cost_ratio_bps = 10_001
+    assert net_ev_kernels.outcome_of(c) == 2
+}
+
+test "net-ev zero measured cost passes on positive fees and rejects on zero fees" {
+    let c = net_ev_case(.Some(500_000), .Some(0), .Some(0))
+    c.min_fee_to_cost_ratio_bps = 100_000
+    assert net_ev_kernels.outcome_of(c) == 0
+    c.fee_capture_micro = .Some(0)
+    c.min_net_micro = -1
+    assert net_ev_kernels.outcome_of(c) == 2
+}
+
+test "net-ev missing or out-of-domain components fail closed" {
+    let c = net_ev_case(.None, .Some(1), .Some(1))
+    assert net_ev_kernels.outcome_of(c) == 3
+    assert net_ev_kernels.net_ev_micro(c) == 0
+    let d = net_ev_case(.Some(1), .Some(1), .Some(1_000_000_000_001))
+    assert net_ev_kernels.outcome_of(d) == 3
+    let e = net_ev_case(.Some(1), .Some(1), .Some(1))
+    e.min_fee_to_cost_ratio_bps = 1_000_001
+    assert net_ev_kernels.outcome_of(e) == 3
+}
+
+fn quote_case(token_y: str, allowlist: Vec<str>) -> quote_allowlist_kernels.QuoteAllowlistCase {
+    quote_allowlist_kernels.QuoteAllowlistCase {
+        name: "case",
+        token_x: "BASE",
+        token_y: token_y.clone(),
+        allowed_quote_mints: allowlist.clone(),
+        expected_allowed: .None,
+        expected_code: .None,
+    }
+}
+
+test "quote-allowlist admits an allowlisted quote mint" {
+    let c = quote_case("SOL", ["SOL", "USDC"])
+    assert quote_allowlist_kernels.allowed_of(c)
+    assert quote_allowlist_kernels.verdict_code(c) == 1
+}
+
+test "quote-allowlist refuses an exotic quote mint" {
+    let c = quote_case("HYPE", ["SOL", "USDC"])
+    assert !quote_allowlist_kernels.allowed_of(c)
+    assert quote_allowlist_kernels.verdict_code(c) == 2
+}
+
+test "quote-allowlist empty allowlist disables the gate" {
+    let c = quote_case("HYPE", [])
+    assert quote_allowlist_kernels.allowed_of(c)
+    assert quote_allowlist_kernels.verdict_code(c) == 0
+}
+
+test "quote-allowlist blank quote leg fails closed" {
+    let c = quote_case("  ", ["SOL", "USDC"])
+    assert !quote_allowlist_kernels.allowed_of(c)
+    assert quote_allowlist_kernels.verdict_code(c) == 3
+}
+
+test "quote-allowlist blank allowlist entries never match" {
+    let c = quote_case("SOL", ["  "])
+    assert !quote_allowlist_kernels.allowed_of(c)
+    assert quote_allowlist_kernels.verdict_code(c) == 2
+}

@@ -1,0 +1,142 @@
+// Net-EV entry veto kernel (Wave 5 pure entry guard; integer micro-USD / bps).
+//
+// Frozen oracles:
+// - TS oracle: `scripts/blood/oracle-net-ev.ts` (the integer twin of the
+//   verdict arithmetic in `engine/net-ev-entry.ts`)
+// - this file
+//
+// Domain: the three component USD figures are signed integer micro-USD
+// (1 unit = 1e-6 USD) derived at the float edge (`scoreNetEvEntry` breakdown)
+// and bounded by `MAX_MICRO`. The net floor is signed micro-USD, the fee/cost
+// floor is integer basis points (10000 = 1.0). An absent (`null`) or
+// out-of-domain component fails closed as `unknown-ev` (outcome 3) — never an
+// allow, never a fabricated $0.00.
+//
+//   net_ev_micro = fee_capture_micro - il_micro - round_trip_cost_micro
+//   reject (1) when net_ev_micro < min_net_micro
+//   reject (2) when min_fee_to_cost_ratio_bps > 0 and the fee/cost ratio is
+//              below it, compared exactly cross-multiplied:
+//              fee_capture_micro * 10000 >= round_trip_cost_micro * ratio_bps
+//              (a zero measured cost with positive fees is an infinite ratio
+//              and passes; zero fees with zero cost is a zero ratio and
+//              rejects; the ratio leg never divides, so it never divides by
+//              zero)
+//   allow  (0) otherwise
+//
+// Outcome codes: 0 allow, 1 reject net floor, 2 reject fee/cost floor,
+// 3 unknown-ev (fail-closed: missing, negative or out-of-domain input).
+namespace net_ev_kernels
+
+const MAX_MICRO: i64 = 1_000_000_000_000
+const MAX_RATIO_BPS: i64 = 1_000_000
+const BPS_UNIT: i64 = 10_000
+
+@derive(std.Json)
+pub struct NetEvCase {
+    pub name: str,
+    pub fee_capture_micro: Option<i64>,
+    pub il_micro: Option<i64>,
+    pub round_trip_cost_micro: Option<i64>,
+    pub min_net_micro: i64,
+    pub min_fee_to_cost_ratio_bps: i64,
+    pub expected_outcome: Option<u64>,
+    pub expected_net_ev_micro: Option<i64>,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<NetEvCase>,
+}
+
+/// A bounded micro-USD component, or -1 when it is absent or out of domain.
+fn known_micro(v: Option<i64>) -> i64 {
+    match v {
+        .Some(x) => if x >= 0 && x <= MAX_MICRO { x } else { -1 },
+        .None => -1,
+    }
+}
+
+fn fees_of(c: NetEvCase) -> i64 {
+    known_micro(c.fee_capture_micro)
+}
+
+fn il_of(c: NetEvCase) -> i64 {
+    known_micro(c.il_micro)
+}
+
+fn cost_of(c: NetEvCase) -> i64 {
+    known_micro(c.round_trip_cost_micro)
+}
+
+fn components_known(c: NetEvCase) -> bool {
+    fees_of(c) >= 0 && il_of(c) >= 0 && cost_of(c) >= 0
+}
+
+/// `fee_capture - il - cost` in micro-USD, or 0 when any component is unknown.
+pub fn net_ev_micro(c: NetEvCase) -> i64 {
+    if !components_known(c) {
+        return 0
+    }
+    fees_of(c) - il_of(c) - cost_of(c)
+}
+
+/// The fee/cost ratio leg, cross-multiplied so no division happens.
+fn fee_ratio_passes(c: NetEvCase) -> bool {
+    let ratio = c.min_fee_to_cost_ratio_bps
+    if ratio <= 0 {
+        return true
+    }
+    let fees = fees_of(c)
+    let cost = cost_of(c)
+    if cost > 0 {
+        fees * BPS_UNIT >= cost * ratio
+    } else {
+        fees > 0
+    }
+}
+
+/// Verdict code for one candidate: 0 allow, 1 net floor, 2 fee/cost floor,
+/// 3 unknown-ev.
+pub fn outcome_of(c: NetEvCase) -> u64 {
+    if c.min_fee_to_cost_ratio_bps > MAX_RATIO_BPS {
+        return 3
+    }
+    if !components_known(c) {
+        return 3
+    }
+    if net_ev_micro(c) < c.min_net_micro {
+        return 1
+    }
+    if !fee_ratio_passes(c) {
+        return 2
+    }
+    0
+}
+
+fn emit_row(c: NetEvCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"outcome\":")
+    out.push_u64(outcome_of(c))
+    out.push_str(",\"net_ev_micro\":")
+    out.push_i64(net_ev_micro(c))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

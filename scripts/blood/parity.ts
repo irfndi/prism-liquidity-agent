@@ -87,6 +87,8 @@ import { systemOne } from "./parity-systemone.js";
 import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
 import { capitalPolicy } from "./parity-capital-policy.js";
+import { netEv } from "./parity-net-ev.js";
+import { quoteAllowlist } from "./parity-quote-allowlist.js";
 import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
@@ -1773,6 +1775,8 @@ const FAMILIES = [
   rangeStats,
   analytics,
   capitalPolicy,
+  netEv,
+  quoteAllowlist,
 ];
 
 function hasBlood(): boolean {
