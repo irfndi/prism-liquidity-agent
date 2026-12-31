@@ -18,7 +18,13 @@ import type { AppConfig } from "./types.js";
 interface PaperOnlyArmedSwitch {
   readonly key: string;
   readonly isArmed: (cfg: AppConfig) => boolean;
-  readonly disable: (cfg: AppConfig) => AppConfig;
+  /** The refused explicit operator value, stringified (`true` / prior numeric). */
+  readonly rawValue: (cfg: AppConfig) => string;
+  /** Disarm the switch and report the value written back (`false` / `0`). */
+  readonly disarm: (cfg: AppConfig) => {
+    readonly config: AppConfig;
+    readonly applied: string;
+  };
 }
 
 function booleanSwitch(
@@ -51,7 +57,8 @@ function booleanSwitch(
   return {
     key,
     isArmed: (cfg) => cfg[field] === true,
-    disable: (cfg) => ({ ...cfg, [field]: false }),
+    rawValue: (cfg) => String(cfg[field]),
+    disarm: (cfg) => ({ config: { ...cfg, [field]: false }, applied: "false" }),
   };
 }
 
@@ -65,7 +72,8 @@ function numericFloorSwitch(
       const value = cfg[field];
       return value !== undefined && Number.isFinite(value) && value > 0;
     },
-    disable: (cfg) => ({ ...cfg, [field]: 0 }),
+    rawValue: (cfg) => String(cfg[field]),
+    disarm: (cfg) => ({ config: { ...cfg, [field]: 0 }, applied: "0" }),
   };
 }
 
@@ -97,30 +105,43 @@ const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
   booleanSwitch("WAVE_RIDING_EXIT_ENABLED", "waveRidingExitEnabled"),
 ];
 
+/** One refused paper-only switch with the exact layer value and disarm result. */
+interface PaperOnlyDisabledSwitch {
+  readonly key: string;
+  /** The refused explicit value (`true` or the prior numeric floor). */
+  readonly raw: string;
+  /** The disarmed value written back (`false` / `0`). */
+  readonly applied: string;
+}
+
 export interface PaperOnlyGuardResult {
   readonly config: AppConfig;
-  readonly disabledKeys: ReadonlyArray<string>;
+  readonly disabled: ReadonlyArray<PaperOnlyDisabledSwitch>;
 }
 
 /**
  * Pure guard: on live (`paperTrading === false`), disable every paper-only
  * switch that is armed AND present in an explicit operator layer. On paper the
- * config passes through untouched.
+ * config passes through untouched. Each refusal carries the refused raw value
+ * (boolean `true` or the numeric floor) so the warning reports `7 → 0`, not
+ * `true → false`, for numeric switches.
  */
 export function enforcePaperOnlyStartupGuard(input: {
   readonly config: AppConfig;
   readonly explicitKeys: ReadonlySet<string>;
 }): PaperOnlyGuardResult {
   if (input.config.paperTrading === true) {
-    return { config: input.config, disabledKeys: [] };
+    return { config: input.config, disabled: [] };
   }
   let config = input.config;
-  const disabledKeys: string[] = [];
+  const disabled: PaperOnlyDisabledSwitch[] = [];
   for (const armed of PAPER_ONLY_ARMED_SWITCHES) {
     if (!input.explicitKeys.has(armed.key)) continue;
     if (!armed.isArmed(config)) continue;
-    config = armed.disable(config);
-    disabledKeys.push(armed.key);
+    const raw = armed.rawValue(config);
+    const disarmed = armed.disarm(config);
+    config = disarmed.config;
+    disabled.push({ key: armed.key, raw, applied: disarmed.applied });
   }
-  return { config, disabledKeys };
+  return { config, disabled };
 }

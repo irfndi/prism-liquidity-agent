@@ -9,7 +9,12 @@
  *  - dip-and-bounce: multi-rung fills, measured fee capture, high fee retention;
  *  - deep crash: honest IL + stop-loss exits at the first threshold breach and
  *    ignores later (worse) observations;
- *  - missing measured volume/fee-rate/TVL: explicit `null` fail-closed;
+ *  - missing measured volume/fee-rate/TVL: explicit `null` fail-closed (and a
+ *    fee transition known -> unknown mid-series returns `maxDrawdownUsd: null`
+ *    instead of manufacturing a phantom drawdown equal to prior fees);
+ *  - Uniswap V3 half-open rung bounds: a boundary price ($75 / $45) activates
+ *    exactly one rung (never both neighbours), and touching an upper edge
+ *    ($99) with 0% base converted stays `"unfilled"`;
  *  - invalid rung weights / geometry / chain / protocol: rejected.
  */
 import { describe, expect, it } from "vitest";
@@ -256,6 +261,90 @@ describe("evaluateEvmClmmLadderPaper — deep crash + stop-loss", () => {
   });
 });
 
+describe("evaluateEvmClmmLadderPaper — half-open Uniswap V3 rung bounds", () => {
+  it("activates exactly one rung on the shared $75 / $45 boundaries (never both)", () => {
+    // Default rungs: rung1 [75,99], rung2 [45,75], rung3 [20,45].
+    const atSeventyFive = expectOk(
+      evaluateEvmClmmLadderPaper({
+        chain: "bsc",
+        depositedUsd: DEPOSITED,
+        entryPriceUsd: ENTRY,
+        observations: [observation(1_000, 75)],
+      }),
+    );
+    expect(atSeventyFive.rungs.map((rung) => rung.inRangeIntervals)).toEqual([1, 0, 0]);
+    expect(atSeventyFive.rungs.map((rung) => rung.fillStatus)).toEqual([
+      "filled",
+      "unfilled",
+      "unfilled",
+    ]);
+    // 3 rungs * (mint + close) + ONE claim, not two.
+    expect(atSeventyFive.gasOverheadUsd).toBeCloseTo(0.28, 9);
+
+    const atFortyFive = expectOk(
+      evaluateEvmClmmLadderPaper({
+        chain: "bsc",
+        depositedUsd: DEPOSITED,
+        entryPriceUsd: ENTRY,
+        observations: [observation(1_000, 45)],
+      }),
+    );
+    expect(atFortyFive.rungs.map((rung) => rung.inRangeIntervals)).toEqual([0, 1, 0]);
+    expect(atFortyFive.gasOverheadUsd).toBeCloseTo(0.28, 9);
+  });
+
+  it("keeps a touch of the upper edge ($99, 0% base converted) unfilled with no active rung", () => {
+    const touchedUpper = expectOk(
+      evaluateEvmClmmLadderPaper({
+        chain: "bsc",
+        depositedUsd: DEPOSITED,
+        entryPriceUsd: ENTRY,
+        observations: [observation(1_000, 99)],
+      }),
+    );
+    expect(touchedUpper.rungs.map((rung) => rung.inRangeIntervals)).toEqual([0, 0, 0]);
+    expect(touchedUpper.rungs.map((rung) => rung.fillStatus)).toEqual([
+      "unfilled",
+      "unfilled",
+      "unfilled",
+    ]);
+    // No in-range rung means measured zero fees and no claim gas.
+    expect(touchedUpper.accruedFeesUsd).toBe(0);
+    expect(touchedUpper.gasOverheadUsd).toBeCloseTo(0.24, 9);
+  });
+});
+
+describe("evaluateEvmClmmLadderPaper — max drawdown never jumps when fees go unknown", () => {
+  it("returns maxDrawdownUsd null after a known-fee observation when fees become unknown at an unchanged price", () => {
+    const known = expectOk(
+      evaluateEvmClmmLadderPaper({
+        chain: "bsc",
+        depositedUsd: DEPOSITED,
+        entryPriceUsd: ENTRY,
+        observations: [observation(1_000, 90), observation(2_000, 90)],
+      }),
+    );
+    expect(known.accruedFeesUsd).not.toBeNull();
+    expect(known.accruedFeesUsd!).toBeGreaterThan(0);
+    expect(known.maxDrawdownUsd).toBe(0);
+
+    const transitioned = expectOk(
+      evaluateEvmClmmLadderPaper({
+        chain: "bsc",
+        depositedUsd: DEPOSITED,
+        entryPriceUsd: ENTRY,
+        observations: [observation(1_000, 90), observation(2_000, 90, { feeRatePct: null })],
+      }),
+    );
+    // Fees accrue on observation 0, then observation 1 lacks measured inputs at
+    // the SAME price: a fee-blind equity mark would show a drawdown equal to the
+    // prior accrued fees. The honest answer is unknown, never a phantom jump.
+    expect(transitioned.accruedFeesUsd).toBeNull();
+    expect(transitioned.feeIncludedNetPnlUsd).toBeNull();
+    expect(transitioned.maxDrawdownUsd).toBeNull();
+  });
+});
+
 describe("evaluateEvmClmmLadderPaper — fail-closed fees + input validation", () => {
   it("returns explicit null accrued fees / net PnL when an active interval lacks measured volume or fee rate", () => {
     const missingFeeRate = expectOk(
@@ -269,6 +358,7 @@ describe("evaluateEvmClmmLadderPaper — fail-closed fees + input validation", (
     expect(missingFeeRate.accruedFeesUsd).toBeNull();
     expect(missingFeeRate.feeIncludedNetPnlUsd).toBeNull();
     expect(missingFeeRate.feeRetentionPct).toBeNull();
+    expect(missingFeeRate.maxDrawdownUsd).toBeNull();
     expect(missingFeeRate.rungs[0]?.accruedFeesUsd).toBeNull();
     // Mark math still works; no fabricated fees.
     expect(missingFeeRate.lpValueUsd).toBeLessThan(DEPOSITED);

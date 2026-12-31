@@ -10,12 +10,17 @@
  * Accounting invariants:
  *  - a below-spot rung starts 100% quote (USD); entering its band converts
  *    quote to base via the exact concentrated-liquidity value curve, and
- *    bouncing back above the band returns it to quote (no fabricated mark);
+ *    bouncing back above the band returns it to quote (no fabricated mark).
+ *    Rung bounds are Uniswap V3 HALF-OPEN (`lower <= price < upper`), so a
+ *    boundary price (`$75` / `$45`) activates only the lower rung — never
+ *    both neighbours (double fee share + double claim gas);
  *  - fee accrual requires MEASURED `volumeUsd`, `feeRatePct` and `poolTvlUsd`
  *    on every observation where at least one rung is active in range; when
- *    any is missing/non-finite/non-positive the aggregate `accruedFeesUsd`
- *    AND `feeIncludedNetPnlUsd` stay explicitly `null` (fail-closed, never
- *    fabricated). Zero in-range exposure is a measured zero;
+ *    any is missing/non-finite/non-positive the aggregate `accruedFeesUsd`,
+ *    `feeIncludedNetPnlUsd` AND `maxDrawdownUsd` stay explicitly `null`
+ *    (fail-closed, never fabricated; a fee-blind mark would manufacture a
+ *    drawdown equal to the prior accrued fees). Zero in-range exposure is a
+ *    measured zero;
  *  - accrued fees are added to PnL exactly once (`feeIncludedNetPnlUsd =
  *    lpValueUsd + accruedFeesUsd - depositedUsd - gasOverheadUsd`) and
  *    never folded into the LP mark or vs-HODL delta (double-claim-free);
@@ -203,8 +208,12 @@ export interface EvmClmmLadderMetrics {
   readonly feeIncludedNetPnlUsd: number | null;
   /** 100 * (accruedFeesUsd - gasOverheadUsd) / accruedFeesUsd; null when fees unknown or <= 0. */
   readonly feeRetentionPct: number | null;
-  /** Peak-to-trough drawdown of mark equity (principal + measured accrued fees). */
-  readonly maxDrawdownUsd: number;
+  /**
+   * Peak-to-trough drawdown of mark equity (principal + measured accrued fees);
+   * null once any interval's fees are unknown — a fee-blind mark would
+   * manufacture a drawdown equal to the prior accrued fees.
+   */
+  readonly maxDrawdownUsd: number | null;
   readonly solanaComparisonOverheadUsd: number;
   /** EVM gas overhead minus the Solana baseline (negative = EVM cheaper). */
   readonly solanaOverheadComparisonDeltaUsd: number;
@@ -485,17 +494,24 @@ function rungValueUsd(rung: NormalizedRung, priceUsd: number): number {
   return Math.max(0, value);
 }
 
+/**
+ * Uniswap V3 half-open rung bounds: a price on a shared boundary belongs to
+ * the LOWER rung only (`price >= lower && price < upper`). The closed form
+ * activated BOTH adjacent rungs at `$75` / `$45`, double-crediting fee share
+ * and double-charging claim gas for a position that is 0% base at its upper
+ * edge.
+ */
 function isRungInRange(rung: NormalizedRung, priceUsd: number): boolean {
-  return priceUsd >= rung.lowerPriceUsd && priceUsd <= rung.upperPriceUsd;
+  return priceUsd >= rung.lowerPriceUsd && priceUsd < rung.upperPriceUsd;
 }
 
 function markEquityUsd(
   states: ReadonlyArray<RungState>,
   priceUsd: number,
-  accruedFeesUsd: number | null,
+  accruedFeesUsd: number,
 ): number {
   const mark = states.reduce((sum, state) => sum + rungValueUsd(state.rung, priceUsd), 0);
-  return mark + (accruedFeesUsd ?? 0);
+  return mark + accruedFeesUsd;
 }
 
 function markLpUsd(states: ReadonlyArray<RungState>, priceUsd: number): number {
@@ -544,7 +560,9 @@ function accrueObservationFees(
 
 function fillStatusFor(lowestPriceUsd: number, rung: NormalizedRung): EvmClmmRungFillStatus {
   if (lowestPriceUsd <= rung.lowerPriceUsd) return "filled";
-  if (lowestPriceUsd <= rung.upperPriceUsd) return "partial";
+  // Touching the upper edge converts 0% of the base leg (half-open range), so
+  // it stays unfilled rather than reporting a phantom partial fill.
+  if (lowestPriceUsd < rung.upperPriceUsd) return "partial";
   return "unfilled";
 }
 
@@ -556,7 +574,7 @@ interface SimulationOutcome {
   readonly exitReason: "series-end" | "stop-loss";
   readonly stoppedOut: boolean;
   readonly observationsEvaluated: number;
-  readonly maxDrawdownUsd: number;
+  readonly maxDrawdownUsd: number | null;
   readonly warnings: ReadonlyArray<string>;
 }
 
@@ -584,6 +602,32 @@ function knownFeesUsd(states: ReadonlyArray<RungState>): number {
   return states.reduce((sum, state) => sum + state.accruedFeesUsd, 0);
 }
 
+interface EquityObservation {
+  readonly peakEquityUsd: number;
+  readonly maxDrawdownUsd: number | null;
+}
+
+/**
+ * Peak-to-trough equity tracking for one observation. Fees unknown → the whole
+ * series is unknown (`null`): a fee-blind mark would drop by the prior accrued
+ * fees and manufacture a drawdown that never happened.
+ */
+function observeEquityUsd(
+  states: ReadonlyArray<RungState>,
+  priceUsd: number,
+  feesKnown: boolean,
+  peakEquityUsd: number,
+  maxDrawdownUsd: number | null,
+): EquityObservation {
+  if (!feesKnown) return { peakEquityUsd, maxDrawdownUsd: null };
+  const equityUsd = markEquityUsd(states, priceUsd, knownFeesUsd(states));
+  const peak = Math.max(peakEquityUsd, equityUsd);
+  return {
+    peakEquityUsd: peak,
+    maxDrawdownUsd: Math.max(maxDrawdownUsd ?? 0, peak - equityUsd),
+  };
+}
+
 function simulateLadder(
   rungs: ReadonlyArray<NormalizedRung>,
   observations: ReadonlyArray<EvmClmmObservation>,
@@ -599,7 +643,7 @@ function simulateLadder(
   }));
   let anyFeeUnknown = false;
   let peakEquityUsd = depositedUsd;
-  let maxDrawdownUsd = 0;
+  let maxDrawdownUsd: number | null = 0;
   let exitPriceUsd = observations[observations.length - 1]?.priceUsd ?? depositedUsd;
   let exitTimestampMs = observations[observations.length - 1]?.timestampMs ?? 0;
   let exitReason: "series-end" | "stop-loss" = "series-end";
@@ -612,13 +656,15 @@ function simulateLadder(
     const feeUnknown = applyFeeOutcome(accrueObservationFees(states, observation, index), warnings);
     anyFeeUnknown = anyFeeUnknown || feeUnknown;
     const markUsd = markLpUsd(states, observation.priceUsd);
-    const equityUsd = markEquityUsd(
+    const equity = observeEquityUsd(
       states,
       observation.priceUsd,
-      anyFeeUnknown ? null : knownFeesUsd(states),
+      !anyFeeUnknown,
+      peakEquityUsd,
+      maxDrawdownUsd,
     );
-    peakEquityUsd = Math.max(peakEquityUsd, equityUsd);
-    maxDrawdownUsd = Math.max(maxDrawdownUsd, peakEquityUsd - equityUsd);
+    peakEquityUsd = equity.peakEquityUsd;
+    maxDrawdownUsd = equity.maxDrawdownUsd;
     exitPriceUsd = observation.priceUsd;
     exitTimestampMs = observation.timestampMs;
     if (stopLossBreached(depositedUsd, markUsd, stopLossPct)) {

@@ -14,8 +14,10 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
-import { program } from "../engine/program.js";
+import { executePaper, program } from "../engine/program.js";
 import { AuditService, DbService } from "../engine/services.js";
+import type { DbApi, StrategyApi } from "../engine/services.js";
+import type { PaperExecDeps } from "../engine/paper-ledger.js";
 import { evaluateOorAboveMinNetFloor } from "../engine/oor-above-net-floor.js";
 import {
   clearConfigWarnings,
@@ -204,14 +206,16 @@ describe("SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD registration + paper-only guard", (
       config: base,
       explicitKeys: new Set(["SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD"]),
     });
-    expect(live.disabledKeys).toEqual(["SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD"]);
+    expect(live.disabled).toEqual([
+      { key: "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD", raw: "5", applied: "0" },
+    ]);
     expect(live.config.singleSidedOorAboveMinNetUsd).toBe(0);
 
     const paper = enforcePaperOnlyStartupGuard({
       config: { ...base, paperTrading: true },
       explicitKeys: new Set(["SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD"]),
     });
-    expect(paper.disabledKeys).toEqual([]);
+    expect(paper.disabled).toEqual([]);
     expect(paper.config.singleSidedOorAboveMinNetUsd).toBe(5);
 
     // Explicit 0 is not armed, so live leaves it alone with no warning.
@@ -219,7 +223,7 @@ describe("SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD registration + paper-only guard", (
       config: defaultAppConfig({ paperTrading: false, singleSidedOorAboveMinNetUsd: 0 }),
       explicitKeys: new Set(["SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD"]),
     });
-    expect(zero.disabledKeys).toEqual([]);
+    expect(zero.disabled).toEqual([]);
   });
 
   it("disables an explicit live env override through loadConfigSnapshot with a [paper-only-guard] warning", async () => {
@@ -232,13 +236,16 @@ describe("SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD registration + paper-only guard", (
       }),
     );
     expect(cfg.singleSidedOorAboveMinNetUsd).toBe(0);
-    expect(
-      configWarnings.some(
-        (warning) =>
-          warning.name === "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD" &&
-          warning.applied.includes("[paper-only-guard]"),
-      ),
-    ).toBe(true);
+    const warning = configWarnings.find(
+      (candidate) =>
+        candidate.name === "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD" &&
+        candidate.applied.includes("[paper-only-guard]"),
+    );
+    // A numeric floor must report its actual refused value, not `true`.
+    expect(warning?.raw).toBe("7");
+    expect(warning?.applied).toBe(
+      "0 [paper-only-guard] (paper-only research flag cannot arm while PAPER_TRADING=false)",
+    );
   });
 });
 
@@ -380,6 +387,226 @@ describe("[oor-above-profit-lock] fee-included net floor scan-loop wiring", () =
     );
     const rows = rowsWithTag(decisions, "[oor-above-profit-lock]");
     expect(rows.length, stringifySafe(decisions)).toBeGreaterThan(0);
+    expect(rows[0]!.action).toBe("EXIT");
+  });
+});
+
+// ─── Real paper positions: row stamp + legacy ENTER-metadata fallback ────────
+//
+// `SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD` is paper-only, so the floor must work on
+// rows the paper executor actually writes. New entries stamp
+// `positions.entry_overhead_usd`; legacy paper rows kept it only inside the
+// ENTER event JSON. Both paths are exercised end to end through `executePaper`
+// / the scan loop (not a hand-built predicate input).
+
+const PAPER_ENTRY_SIZE_USD = 100;
+const PAPER_ENTRY_HALF_WIDTH_BINS = 20;
+
+const paperStrategy: StrategyApi = {
+  computeMetrics: () => {
+    throw new Error("not used");
+  },
+  checkVolumeAuthenticity: () => ({ score: 1, flags: [] }),
+  computeBinUtilization: () => 1,
+  computeFeeIlRatio: () => 1,
+  recommendBinRange: (activeBinId: number) => ({
+    lowerBinId: activeBinId - PAPER_ENTRY_HALF_WIDTH_BINS,
+    upperBinId: activeBinId + PAPER_ENTRY_HALF_WIDTH_BINS,
+  }),
+  passesPreFilter: () => true,
+};
+
+function paperEntryPool() {
+  return makePool({ address: POOL, currentPrice: 100, activeBinId: 5_000 });
+}
+
+/** Scan pool sits ABOVE the forced single-sided-Y funded band (upper ~4998). */
+function paperScanPool() {
+  return makePool({ address: POOL, currentPrice: 100, activeBinId: 5_035 });
+}
+
+function paperEnterDeps(db: DbApi, trackedPositions: Map<string, PositionRecord>): PaperExecDeps {
+  return {
+    db,
+    trackedPositions,
+    strategy: paperStrategy,
+    entryStrategySpec: "spot",
+    entrySingleSidedSide: "y",
+    harvestTxCostUsdEst: 0.001,
+    runnerSwapCostPct: 0.01,
+    feeCaptureHarvestCostUsd: 0.01,
+    feeCaptureConversionCostPct: 0.05,
+    paperRentLockLamports: 45_000_000,
+    paperPriorityFeeUsd: 0.002,
+    solPriceUsd: 150,
+    cycleSolPriceUsd: 150,
+    rugExitLossPct: 0.5,
+    rugTokenBlockMs: 0,
+    stablecoinMints: new Set<string>(),
+    feeDestination: "accumulate-sol",
+    settlementMaxImpactPct: 5,
+  };
+}
+
+function paperScanConfig(floorUsd: number): Partial<AppConfig> {
+  return scanConfig({ paperTrading: true, singleSidedOorAboveMinNetUsd: floorUsd });
+}
+
+function seedPaperOorFields(row: PositionRecord, feesUsd: number): PositionRecord {
+  return {
+    ...row,
+    currentValueUsd: PAPER_ENTRY_SIZE_USD,
+    cumulativeFeesClaimedUsd: feesUsd,
+    outOfRangeSince: Date.now() - 10 * 60_000,
+    oorCycleCount: 3,
+  };
+}
+
+interface PaperEntryOutcome {
+  readonly decisions: ReadonlyArray<DecisionRow>;
+  readonly entered: PositionRecord;
+  readonly persisted: PositionRecord;
+  readonly enterMeta: { readonly entryOverheadUsd?: number };
+}
+
+/** Enter through the real paper executor, then run one scan cycle on that row. */
+async function runPaperEntryCycle(options: {
+  readonly feesUsd: number;
+  readonly floorUsd: number;
+}): Promise<PaperEntryOutcome> {
+  const layer = makeTestLayer({
+    adapter: makeAdapter({ [POOL]: paperScanPool() }),
+    configOverrides: paperScanConfig(options.floorUsd),
+  });
+  const test = Effect.gen(function* () {
+    const db = yield* DbService;
+    const trackedPositions = new Map<string, PositionRecord>();
+    yield* executePaper(
+      paperEnterDeps(db, trackedPositions),
+      {
+        action: "ENTER",
+        poolAddress: POOL,
+        confidence: 0.8,
+        reasoning: "paper net-floor setup",
+        positionSizeUsd: PAPER_ENTRY_SIZE_USD,
+      },
+      paperEntryPool(),
+    );
+    const entered = [...trackedPositions.values()][0]!;
+    const events = yield* db.getPositionEventsByPosition(entered.positionId);
+    const enterMetaRaw = events.find((event) => event.event === "ENTER")?.metadata ?? null;
+    // SAFETY: the paper executor always writes this ENTER metadata as JSON.
+    const enterMeta = JSON.parse(enterMetaRaw ?? "{}") as { readonly entryOverheadUsd?: number };
+    const saved = yield* db.getPosition(entered.positionId);
+    if (saved === null) throw new Error("paper entry row missing");
+    yield* db.savePosition(seedPaperOorFields(saved, options.feesUsd));
+    yield* runProgramCycle(program, { cycles: 1, fallbackMs: 6_000 });
+    const audit = yield* AuditService;
+    const decisions = yield* audit.getRecentDecisions(200);
+    const persisted = yield* db.getPosition(entered.positionId);
+    if (persisted === null) throw new Error("paper row missing after scan");
+    return { decisions, entered, persisted, enterMeta };
+  });
+  return Effect.runPromise(
+    asOwner<Effect.Effect<PaperEntryOutcome, Error, never>>(Effect.provide(test, layer)),
+  );
+}
+
+/** Legacy paper row: `entryOverheadUsd` NULL, overhead only on the ENTER event. */
+async function runLegacyPaperCycle(options: {
+  readonly feesUsd: number;
+  readonly floorUsd: number;
+  readonly eventOverheadUsd: number;
+}): Promise<ReadonlyArray<DecisionRow>> {
+  const legacyId = "paper-legacy-oor-floor";
+  const layer = makeTestLayer({
+    adapter: makeAdapter({ [POOL]: paperScanPool() }),
+    configOverrides: paperScanConfig(options.floorUsd),
+  });
+  const test = Effect.gen(function* () {
+    const db = yield* DbService;
+    yield* db.savePosition(
+      seedPaperOorFields(
+        {
+          ...makePosition({
+            positionId: legacyId,
+            poolAddress: POOL,
+            positionPubKey: null,
+            depositedUsd: PAPER_ENTRY_SIZE_USD,
+            currentValueUsd: PAPER_ENTRY_SIZE_USD,
+            entryPriceUsd: 100,
+            entryAmountXUsd: 0,
+            entryAmountYUsd: PAPER_ENTRY_SIZE_USD,
+            entryOverheadUsd: null,
+            timestamp: Date.now() - 3_600_000,
+          }),
+          lowerBinId: 4_980,
+          upperBinId: 4_998,
+        },
+        options.feesUsd,
+      ),
+    );
+    yield* db.savePositionEvent({
+      id: "legacy-enter-event",
+      poolAddress: POOL,
+      positionPubKey: null,
+      positionId: legacyId,
+      event: "ENTER",
+      valueUsd: PAPER_ENTRY_SIZE_USD,
+      feesUsd: null,
+      price: 100,
+      metadata: {
+        entryOverheadUsd: options.eventOverheadUsd,
+        entrySwapCostUsd: 0,
+        entryTxGasUsd: 0.001,
+        entryPriorityFeeUsd: 0.002,
+        rentLockLamports: 45_000_000,
+        rentLockUsd: 0.00675,
+      },
+      createdAt: Date.now(),
+    });
+    yield* runProgramCycle(program, { cycles: 1, fallbackMs: 6_000 });
+    const audit = yield* AuditService;
+    return yield* audit.getRecentDecisions(200);
+  });
+  return Effect.runPromise(
+    asOwner<Effect.Effect<ReadonlyArray<DecisionRow>, Error, never>>(Effect.provide(test, layer)),
+  );
+}
+
+describe("real paper positions feed the [oor-above-profit-lock] net floor", () => {
+  it("stamps the entry overhead on the paper row (deposit untouched) so the floor is enforced", async () => {
+    const below = await runPaperEntryCycle({ feesUsd: 0, floorUsd: 1 });
+    expect(below.entered.positionPubKey).toBeNull();
+    // Forced single-sided-Y needs no entry swap: overhead = tx gas + priority.
+    expect(below.entered.entryOverheadUsd).toBeCloseTo(0.003, 9);
+    expect(below.persisted.entryOverheadUsd).toBeCloseTo(0.003, 9);
+    expect(below.persisted.entryOverheadUsd).toBeCloseTo(below.enterMeta.entryOverheadUsd ?? -1, 9);
+    // The stamp never folds the overhead into the deposit.
+    expect(below.persisted.depositedUsd).toBe(PAPER_ENTRY_SIZE_USD);
+    expect(below.persisted.currentValueUsd).toBeCloseTo(PAPER_ENTRY_SIZE_USD, 6);
+    // 100 + 0 fees - 100 deposit - 0.003 overhead < floor 1 -> suppressed.
+    expect(
+      rowsWithTag(below.decisions, "[oor-above-profit-lock]"),
+      stringifySafe(below.decisions),
+    ).toHaveLength(0);
+
+    const above = await runPaperEntryCycle({ feesUsd: 5, floorUsd: 1 });
+    // 100 + 5 fees - 100 deposit - 0.003 overhead = 4.997 >= floor 1.
+    const rows = rowsWithTag(above.decisions, "[oor-above-profit-lock]");
+    expect(rows.length, stringifySafe(above.decisions)).toBeGreaterThan(0);
+    expect(rows[0]!.action).toBe("EXIT");
+  });
+
+  it("falls back to ENTER event metadata for legacy paper rows with no row stamp", async () => {
+    const below = await runLegacyPaperCycle({ feesUsd: 0, floorUsd: 1, eventOverheadUsd: 1.2 });
+    // 100 + 0 - 100 - 1.2 < floor 1 -> suppressed ONLY if the event fallback
+    // supplied the overhead (unknown overhead would have allowed the exit).
+    expect(rowsWithTag(below, "[oor-above-profit-lock]"), stringifySafe(below)).toHaveLength(0);
+
+    const above = await runLegacyPaperCycle({ feesUsd: 3, floorUsd: 1, eventOverheadUsd: 1.2 });
+    const rows = rowsWithTag(above, "[oor-above-profit-lock]");
+    expect(rows.length, stringifySafe(above)).toBeGreaterThan(0);
     expect(rows[0]!.action).toBe("EXIT");
   });
 });

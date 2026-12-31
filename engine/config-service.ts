@@ -1093,11 +1093,11 @@ const loadConfig = Effect.gen(function* () {
     config: resolved,
     explicitKeys: explicitOperatorKeys(env, withDb.dbOverrides),
   });
-  for (const key of guarded.disabledKeys) {
+  for (const { key, raw, applied } of guarded.disabled) {
     recordConfigWarning(
       key,
-      "true",
-      "false [paper-only-guard] (paper-only research flag cannot arm while PAPER_TRADING=false)",
+      raw,
+      `${applied} [paper-only-guard] (paper-only research flag cannot arm while PAPER_TRADING=false)`,
     );
   }
   // Credentials are checked against the EFFECTIVE target (after the sidecar),

@@ -81,7 +81,7 @@ describe("paper-only research registry switches", () => {
       config: base,
       explicitKeys: new Set(["BIN_CROWDING_ENABLED"]),
     });
-    expect(live.disabledKeys).toEqual(["BIN_CROWDING_ENABLED"]);
+    expect(live.disabled).toEqual([{ key: "BIN_CROWDING_ENABLED", raw: "true", applied: "false" }]);
     expect(live.config.binCrowdingEnabled).toBe(false);
     // Default-true TA gate is not explicit, so the guard leaves it alone.
     expect(live.config.taGateEnabled).toBe(true);
@@ -90,7 +90,7 @@ describe("paper-only research registry switches", () => {
       config: { ...base, paperTrading: true },
       explicitKeys: new Set(["BIN_CROWDING_ENABLED"]),
     });
-    expect(paper.disabledKeys).toEqual([]);
+    expect(paper.disabled).toEqual([]);
     expect(paper.config.binCrowdingEnabled).toBe(true);
   });
 });
@@ -100,11 +100,30 @@ describe("runtime paper-only startup guard (loadConfig)", () => {
     clearConfigWarnings();
     const cfg = await loadFromEnv({ ...baseEnvItems(), BIN_CROWDING_ENABLED: "true" });
     expect(cfg.binCrowdingEnabled).toBe(false);
-    expect(
-      configWarnings.find(
-        (w) => w.name === "BIN_CROWDING_ENABLED" && w.applied.includes("[paper-only-guard]"),
-      ),
-    ).toBeDefined();
+    const warning = configWarnings.find(
+      (w) => w.name === "BIN_CROWDING_ENABLED" && w.applied.includes("[paper-only-guard]"),
+    );
+    expect(warning?.raw).toBe("true");
+    expect(warning?.applied).toBe(
+      "false [paper-only-guard] (paper-only research flag cannot arm while PAPER_TRADING=false)",
+    );
+  });
+
+  it("reports a numeric paper-only floor with its actual value (`7 -> 0`, never `true -> false`)", async () => {
+    clearConfigWarnings();
+    const cfg = await loadFromEnv({
+      ...baseEnvItems(),
+      SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD: "7",
+    });
+    expect(cfg.singleSidedOorAboveMinNetUsd).toBe(0);
+    const warning = configWarnings.find(
+      (w) =>
+        w.name === "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD" && w.applied.includes("[paper-only-guard]"),
+    );
+    expect(warning?.raw).toBe("7");
+    expect(warning?.applied).toBe(
+      "0 [paper-only-guard] (paper-only research flag cannot arm while PAPER_TRADING=false)",
+    );
   });
 
   it("disables an armed paper-only switch supplied through a .env layer", async () => {

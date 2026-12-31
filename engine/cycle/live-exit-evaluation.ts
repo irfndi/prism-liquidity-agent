@@ -28,7 +28,7 @@ import {
 } from "./quantized-pool-context.js";
 import { economicExitRoundTripCostUsd } from "../hold-policy.js";
 import { evaluateAgeExitReason } from "./live-exit-age-gates.js";
-import { parseJsonMetadata } from "../paper-ledger.js";
+import { parseJsonMetadata, parsePaperEnterRealityMeta } from "../paper-ledger.js";
 import { computeHodlValueUsd } from "../pnl.js";
 import { isHotWindowSolBidPosition } from "../hot-window-sol-bid.js";
 import { normalBidAskAboveRangeExitReason } from "../normal-bidask-lifecycle.js";
@@ -119,32 +119,64 @@ function trailingStopWindowLabel(config: {
 }
 
 /**
+ * The position's non-refundable entry overhead for the OOR-above net floor.
+ * Live rows and NEW paper rows carry it on the record (`positions.entry_overhead_usd`).
+ * Legacy paper rows (created before the row stamp) persisted it ONLY on their
+ * ENTER event metadata, so that is the fallback — read once, and only when the
+ * floor is armed and the column is missing. New paper entries stamp the column,
+ * so the fallback costs nothing on the normal path. Any read/parse failure is
+ * unknown overhead: the floor fails SAFE and allows the exit.
+ */
+function entryOverheadForFloor(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+): Effect.Effect<number | null | undefined, never> {
+  if (pos.entryOverheadUsd !== null && pos.entryOverheadUsd !== undefined) {
+    return Effect.succeed(pos.entryOverheadUsd);
+  }
+  if (pos.positionPubKey !== null) return Effect.succeed(pos.entryOverheadUsd);
+  return rt.db.getPositionEventsByPosition(pos.positionId).pipe(
+    Effect.map(
+      (events) => parsePaperEnterRealityMeta(events, pos.positionId)?.entryOverheadUsd ?? null,
+    ),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+}
+
+/**
  * Fee-included net-PnL floor for ONLY the discretionary
  * `[oor-above-profit-lock]` exit. Disabled at 0 (byte-identical); unknown
  * valuation/overhead fails SAFE (allows the exit). Sovereign exits never
  * consult this predicate.
  */
-function oorAboveProfitLockAllowed(rt: LiveProgramRuntime, pos: PositionRecord): boolean {
+function oorAboveProfitLockAllowed(
+  rt: LiveProgramRuntime,
+  pos: PositionRecord,
+): Effect.Effect<boolean, never> {
   const minNetUsd = rt.config.singleSidedOorAboveMinNetUsd ?? 0;
-  if (!(minNetUsd > 0)) return true;
-  const verdict = evaluateOorAboveMinNetFloor({
-    minNetUsd,
-    depositedUsd: pos.depositedUsd,
-    currentValueUsd: pos.currentValueUsd,
-    cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
-    cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
-    entryOverheadUsd: pos.entryOverheadUsd,
-    unclaimedFeesIncludedInCurrentValue: false,
-  });
-  if (verdict.allowed) return true;
-  logger.debug("[oor-above-profit-lock] suppressed — fee-included net below floor", {
-    pool: pos.poolAddress,
-    positionId: pos.positionId,
-    feeIncludedNetUsd: verdict.feeIncludedNetUsd,
-    minNetUsd,
-    reason: verdict.reason,
-  });
-  return false;
+  if (!(minNetUsd > 0)) return Effect.succeed(true);
+  return entryOverheadForFloor(rt, pos).pipe(
+    Effect.map((entryOverheadUsd) => {
+      const verdict = evaluateOorAboveMinNetFloor({
+        minNetUsd,
+        depositedUsd: pos.depositedUsd,
+        currentValueUsd: pos.currentValueUsd,
+        cumulativeFeesClaimedUsd: pos.cumulativeFeesClaimedUsd,
+        cumulativeRewardsClaimedUsd: pos.cumulativeRewardsClaimedUsd,
+        entryOverheadUsd,
+        unclaimedFeesIncludedInCurrentValue: false,
+      });
+      if (verdict.allowed) return true;
+      logger.debug("[oor-above-profit-lock] suppressed — fee-included net below floor", {
+        pool: pos.poolAddress,
+        positionId: pos.positionId,
+        feeIncludedNetUsd: verdict.feeIncludedNetUsd,
+        minNetUsd,
+        reason: verdict.reason,
+      });
+      return false;
+    }),
+  );
 }
 
 /** Drop maker-unwind windows for positions no longer tracked (closed rows). */
@@ -646,15 +678,14 @@ export function createExitEvaluationHelpers(
           }),
         () => null,
       ).pipe(
-        Effect.map((aboveRange) => {
-          if (aboveRange === null) return null;
-          if (
-            aboveRange.startsWith("[oor-above-profit-lock]") &&
-            !oorAboveProfitLockAllowed(rt, pos)
-          ) {
-            return null;
+        Effect.flatMap((aboveRange) => {
+          if (aboveRange === null) return Effect.succeed(null);
+          if (!aboveRange.startsWith("[oor-above-profit-lock]")) {
+            return Effect.succeed(frame.conf1PositionExit(pos, aboveRange));
           }
-          return frame.conf1PositionExit(pos, aboveRange);
+          return oorAboveProfitLockAllowed(rt, pos).pipe(
+            Effect.map((allowed) => (allowed ? frame.conf1PositionExit(pos, aboveRange) : null)),
+          );
         }),
       );
     }

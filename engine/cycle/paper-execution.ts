@@ -27,6 +27,7 @@ import {
   resolvePaperEntryFundingGeometry,
   resolvePaperEntryReality,
   savePaperLadderLeg,
+  stampPaperEntryOverhead,
   strategyIdOf,
   type PaperExecDeps,
   type PaperExecPool,
@@ -180,6 +181,18 @@ function finalizePaperEnterPosition(
       cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
       entryMcapUsd: deps.entryMcapUsd,
     });
+    const entryReality = resolvePaperEntryReality(
+      deps,
+      args.positionSizeUsd,
+      deps.entrySingleSidedSide !== undefined,
+    );
+    // Stamp the non-refundable entry overhead on the row BEFORE persistence:
+    // the OOR-above net floor (`SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD`) is
+    // paper-only and reads `pos.entryOverheadUsd`, which used to exist only
+    // inside the ENTER event metadata (making the floor inert on real paper
+    // runs). `depositedUsd` remains the deposit alone; the overhead stays a
+    // separate cash debit, exactly as before.
+    stampPaperEntryOverhead(pos, entryReality);
     deps.trackedPositions.set(pos.positionId, pos);
     yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
     emitPositionOpenedEvent(pos, "paper");
@@ -197,11 +210,6 @@ function finalizePaperEnterPosition(
       );
     }
     yield* clearSolBidFillMarkerIfResearch(deps, pos.positionId);
-    const entryReality = resolvePaperEntryReality(
-      deps,
-      args.positionSizeUsd,
-      deps.entrySingleSidedSide !== undefined,
-    );
     deps.debitPaperCash?.(args.positionSizeUsd + entryReality.totalCashOutUsd);
     deps.lockPaperRent?.(entryReality.rentLockUsd);
     if (pos.positionMode !== "launch") {
