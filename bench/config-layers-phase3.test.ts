@@ -484,8 +484,8 @@ describe("venue paper-book config consolidation (D7)", () => {
       byVenue.set(field.venue, (byVenue.get(field.venue) ?? 0) + 1);
       expect(field.tomlKey).toBe(`venues.${field.venue}.${field.tomlKey.split(".")[2]}`);
     }
-    expect(byVenue.get("raydium")).toBe(16);
-    expect(byVenue.get("orca")).toBe(14);
+    expect(byVenue.get("raydium")).toBe(19);
+    expect(byVenue.get("orca")).toBe(17);
     expect(byVenue.get("dlmm_pro")).toBe(27);
 
     for (const envKey of [

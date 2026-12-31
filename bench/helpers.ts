@@ -556,6 +556,14 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     dlmmProPaperLossCooldownMs: 0,
     dlmmProPaperTrailingTpActivationPct: 0,
     dlmmProPaperTrailingTpDropPct: 0,
+    // Pinned 0 (production default 0) so the Raydium/Orca paper loss cooldown
+    // and trailing take-profit stay inert for every existing program suite.
+    raydiumPaperLossCooldownMs: 0,
+    raydiumPaperTrailingTpActivationPct: 0,
+    raydiumPaperTrailingTpDropPct: 0,
+    orcaPaperLossCooldownMs: 0,
+    orcaPaperTrailingTpActivationPct: 0,
+    orcaPaperTrailingTpDropPct: 0,
     ...overrides,
   };
 }

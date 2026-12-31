@@ -20,19 +20,22 @@ function isTrailingTpFraction(value: number): boolean {
   return value > 0 && value < 1;
 }
 
+type VenuePaperEnvPrefix = "DLMM_PRO_PAPER" | "RAYDIUM_PAPER" | "ORCA_PAPER";
+
 /**
- * Fail-closed normalization of the DLMM Pro paper trailing take-profit pair:
+ * Fail-closed normalization of a venue paper trailing take-profit pair:
  * both fractions must be finite in (0, 1) with drop < activation; any partial
  * or degenerate pair warns only the configured key(s) (or rejects in strict
  * reload) and stays inert.
  */
-function normalizeDlmmProTrailingTpConfig(
+function normalizeVenueTrailingTpConfig(
+  prefix: VenuePaperEnvPrefix,
   paper: VenuePaperBookValues,
   strictReload: boolean,
   warnOrRejectConfigValue: ConfigLoadHelpers["warnOrRejectConfigValue"],
 ): VenuePaperBookValues {
-  const activationPct = paper.trailingTpActivationPct ?? 0;
-  const dropPct = paper.trailingTpDropPct ?? 0;
+  const activationPct = paper.trailingTpActivationPct;
+  const dropPct = paper.trailingTpDropPct;
   if (activationPct === 0 && dropPct === 0) return paper;
   if (
     isTrailingTpFraction(activationPct) &&
@@ -41,12 +44,12 @@ function normalizeDlmmProTrailingTpConfig(
   ) {
     return paper;
   }
-  const warnConfiguredKey = (name: string, value: number): void => {
+  const warnConfiguredKey = (suffix: string, value: number): void => {
     if (value === 0) return;
-    warnOrRejectConfigValue(strictReload, name, String(value), "0");
+    warnOrRejectConfigValue(strictReload, `${prefix}_${suffix}`, String(value), "0");
   };
-  warnConfiguredKey("DLMM_PRO_PAPER_TRAILING_TP_ACTIVATION_PCT", activationPct);
-  warnConfiguredKey("DLMM_PRO_PAPER_TRAILING_TP_DROP_PCT", dropPct);
+  warnConfiguredKey("TRAILING_TP_ACTIVATION_PCT", activationPct);
+  warnConfiguredKey("TRAILING_TP_DROP_PCT", dropPct);
   return { ...paper, trailingTpActivationPct: 0, trailingTpDropPct: 0 };
 }
 
@@ -134,8 +137,18 @@ export function loadLaunchVenuesSection(
     const launchScanMinBinStep = yield* validatedNumber("LAUNCH_SCAN_MIN_BIN_STEP", 0, 50);
     const launchScanMaxBinStep = yield* validatedNumber("LAUNCH_SCAN_MAX_BIN_STEP", 1, 200);
     const raydiumRadar = yield* parseRaydiumRadarConfig(helpers);
-    const raydiumPaper = yield* parseVenuePaperBookConfig(helpers, "RAYDIUM");
-    const orcaPaper = yield* parseVenuePaperBookConfig(helpers, "ORCA");
+    const raydiumPaper = normalizeVenueTrailingTpConfig(
+      "RAYDIUM_PAPER",
+      yield* parseVenuePaperBookConfig(helpers, "RAYDIUM"),
+      strictReload,
+      warnOrRejectConfigValue,
+    );
+    const orcaPaper = normalizeVenueTrailingTpConfig(
+      "ORCA_PAPER",
+      yield* parseVenuePaperBookConfig(helpers, "ORCA"),
+      strictReload,
+      warnOrRejectConfigValue,
+    );
     const dlmmProApiUrlConfigured = yield* Config.String("DLMM_PRO_API_URL").pipe(
       Effect.orElseSucceed(() => ""),
     );
@@ -194,7 +207,8 @@ export function loadLaunchVenuesSection(
       0,
       0.5,
     );
-    const dlmmProPaper = normalizeDlmmProTrailingTpConfig(
+    const dlmmProPaper = normalizeVenueTrailingTpConfig(
+      "DLMM_PRO_PAPER",
       yield* parseVenuePaperBookConfig(helpers, "DLMM_PRO"),
       strictReload,
       warnOrRejectConfigValue,
@@ -441,6 +455,9 @@ export function loadLaunchVenuesSection(
         raydiumPaperTakeProfitPct: raydiumPaper.takeProfitPct,
         raydiumPaperStopLossPct: raydiumPaper.stopLossPct,
         raydiumPaperMaxHoldHours: raydiumPaper.maxHoldHours,
+        raydiumPaperLossCooldownMs: raydiumPaper.lossCooldownMs,
+        raydiumPaperTrailingTpActivationPct: raydiumPaper.trailingTpActivationPct,
+        raydiumPaperTrailingTpDropPct: raydiumPaper.trailingTpDropPct,
         orcaPaperEnabled: orcaPaper.enabled,
         orcaPaperPortfolioUsd: orcaPaper.portfolioUsd,
         orcaPaperEntrySizeUsd: orcaPaper.entrySizeUsd,
@@ -454,6 +471,9 @@ export function loadLaunchVenuesSection(
         orcaPaperTakeProfitPct: orcaPaper.takeProfitPct,
         orcaPaperStopLossPct: orcaPaper.stopLossPct,
         orcaPaperMaxHoldHours: orcaPaper.maxHoldHours,
+        orcaPaperLossCooldownMs: orcaPaper.lossCooldownMs,
+        orcaPaperTrailingTpActivationPct: orcaPaper.trailingTpActivationPct,
+        orcaPaperTrailingTpDropPct: orcaPaper.trailingTpDropPct,
         dlmmProApiUrl,
         dlmmProLiveEnabled,
         dlmmProLiveMaxSizeUsd,
