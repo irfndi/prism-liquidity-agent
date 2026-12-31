@@ -1,0 +1,88 @@
+{
+  "generatedAtMs": 1798761600000,
+  "preMarkerDeploy": {
+    "closedCount": 1,
+    "pricedCount": 1,
+    "unpricedCount": 0,
+    "wins": 1,
+    "winRatePct": 100,
+    "netPnlUsd": 2.5,
+    "grossFeesUsd": 0.5,
+    "priceIlDragUsd": 2,
+    "feeRetentionPct": 500,
+    "exitTagBreakdown": [
+      { "tag": "tp-target", "count": 1, "pricedCount": 1, "wins": 1, "netPnlUsd": 2.5, "feesUsd": 0.5 }
+    ],
+    "repeatLoserPools": []
+  },
+  "preMarkerConfig": {
+    "closedCount": 0,
+    "pricedCount": 0,
+    "unpricedCount": 0,
+    "wins": 0,
+    "winRatePct": null,
+    "netPnlUsd": null,
+    "grossFeesUsd": null,
+    "priceIlDragUsd": null,
+    "feeRetentionPct": null,
+    "exitTagBreakdown": [],
+    "repeatLoserPools": []
+  },
+  "deployEpochs": [
+    {
+      "epochId": "e1",
+      "epochIndex": 1,
+      "prismVersion": "0.31.2",
+      "gitSha": "abc1234",
+      "bundleSha": null,
+      "startedAtMs": 1798754400000,
+      "endedAtMs": 1798761600000,
+      "closedCount": 2,
+      "pricedCount": 1,
+      "unpricedCount": 1,
+      "wins": 1,
+      "winRatePct": 100,
+      "netPnlUsd": 4.25,
+      "grossFeesUsd": 1.5,
+      "priceIlDragUsd": 2.75,
+      "feeRetentionPct": 283.3,
+      "exitTagBreakdown": [
+        { "tag": "ta-exhaustion", "count": 2, "pricedCount": 1, "wins": 1, "netPnlUsd": 4.25, "feesUsd": 1.5 },
+        { "tag": "unknown", "count": 1, "pricedCount": 0, "wins": 0, "netPnlUsd": null, "feesUsd": null }
+      ],
+      "repeatLoserPools": [
+        { "poolAddress": "PoolB222", "losingCloses": 2, "totalCloses": 3, "netPnlUsd": -3.5, "grossFeesUsd": 0.25 }
+      ]
+    }
+  ],
+  "configEpochs": [
+    {
+      "epochId": "c1",
+      "epochIndex": 1,
+      "startedAtMs": 1798754400000,
+      "endedAtMs": null,
+      "prismVersion": "0.31.2",
+      "source": "manual-edit",
+      "label": null,
+      "configHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "changes": [
+        { "key": "MIN_POOL_TVL_USD", "from": null, "to": "10000" },
+        { "key": "SCAN_INTERVAL_MS", "from": "60000", "to": "30000" }
+      ],
+      "closedCount": 1,
+      "pricedCount": 1,
+      "unpricedCount": 0,
+      "wins": 0,
+      "winRatePct": 0,
+      "netPnlUsd": -1.25,
+      "grossFeesUsd": 0.25,
+      "priceIlDragUsd": -1.5,
+      "feeRetentionPct": -500,
+      "exitTagBreakdown": [
+        { "tag": "ta-exhaustion", "count": 1, "pricedCount": 1, "wins": 0, "netPnlUsd": -1.25, "feesUsd": 0.25 }
+      ],
+      "repeatLoserPools": []
+    }
+  ],
+  "note": "diagnostic only"
+}

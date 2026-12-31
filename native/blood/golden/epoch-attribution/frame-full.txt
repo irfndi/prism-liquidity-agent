@@ -1,0 +1,25 @@
+Epoch attribution report (generated 2027-01-01T00:00:00.000Z)
+  deploy epochs: 1 | config epochs: 1
+
+Pre-marker deploy closes:
+  closes 1 (priced 1, unpriced 0) | wins 1 | win rate 100.0%
+  net PnL $2.50 | gross fees $0.50 | price/IL drag $2.00 | fee retention 500.0%
+  exit tags: tp-target: 1 closes (priced 1, 1W, net $2.50, fees $0.50)
+  repeat loser pools: none
+
+Deploy epochs:
+  1. e1 [v0.31.2, abc1234] 2026-12-31T22:00:00.000Z -> 2027-01-01T00:00:00.000Z
+     closes 2 (priced 1, unpriced 1) | wins 1 | win rate 100.0%
+     net PnL $4.25 | gross fees $1.50 | price/IL drag $2.75 | fee retention 283.3%
+     exit tags: ta-exhaustion: 2 closes (priced 1, 1W, net $4.25, fees $1.50); unknown: 1 closes (priced 0, 0W, net n/a, fees n/a)
+     repeat loser pools: PoolB222: 2/3 losing closes, net -$3.50, gross fees $0.25
+
+Config epochs:
+  1. c1 [hash aaaaaaaaaaaa, v0.31.2, source manual-edit] 2026-12-31T22:00:00.000Z -> open
+     changes: MIN_POOL_TVL_USD: null -> "10000"; SCAN_INTERVAL_MS: "60000" -> "30000"
+     closes 1 (priced 1, unpriced 0) | wins 0 | win rate 0.0%
+     net PnL -$1.25 | gross fees $0.25 | price/IL drag -$1.50 | fee retention -500.0%
+     exit tags: ta-exhaustion: 1 closes (priced 1, 0W, net -$1.25, fees $0.25)
+     repeat loser pools: none
+
+note: diagnostic only

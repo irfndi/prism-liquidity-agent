@@ -1,0 +1,351 @@
+// Read-only SQLite ledger read for the `prism forensics --epoch-attribution`
+// report ("epoch-attribution-ledger" family).
+//
+// Opens the Prism ledger database with bsqlite (reader only) and emits the
+// exact inputs the epoch attribution report consumes:
+//   - `deploy_epochs`: raw `deploy_epoch:` metadata values read with a
+//     prefix-range index scan (`key >= prefix AND key < upper`),
+//   - `config_history`: raw `config_history:` metadata values from the same
+//     prefix-range scan (malformed JSON rows travel verbatim; the caller's
+//     parser drops them exactly like the TypeScript read),
+//   - `positions`: every closed row (`closed_at` and/or `paper_exited_at`),
+//     schema-aware for legacy columns,
+//   - `audit`: the EXIT audit rows for those closed positions (schema-aware
+//     for missing columns).
+// Every numeric cell is projected as text with printf('%!.17g', ...) so the
+// transport document round-trips IEEE-754 doubles exactly through JS Number.
+//
+// The TypeScript read in `engine/config-epoch-attribution.ts` stays the
+// fallback on any kernel outage, bsqlite error or malformed document, and the
+// parity oracle is `scripts/blood/oracle-epoch-attribution-ledger.ts` (same
+// SQL over bun:sqlite). No writes, no schema change.
+namespace epoch_attribution_ledger
+
+@derive(std.Json)
+pub struct PositionRow {
+    pub position_id: Option<str>,
+    pub pool_address: Option<str>,
+    pub closed_at: Option<str>,
+    pub realized_pnl_usd: Option<str>,
+    pub cumulative_fees_claimed_usd: Option<str>,
+}
+
+@derive(std.Json)
+pub struct AuditRow {
+    pub position_id: Option<str>,
+    pub action: Option<str>,
+    pub reasoning: Option<str>,
+    pub timestamp: Option<str>,
+    pub executed: Option<str>,
+}
+
+@derive(std.Json)
+pub struct EpochAttributionLedgerDoc {
+    pub deploy_epochs: Vec<str>,
+    pub config_history: Vec<str>,
+    pub positions: Vec<PositionRow>,
+    pub audit: Vec<AuditRow>,
+}
+
+const TABLES_SQL: str = "SELECT CAST(name AS TEXT) AS name FROM sqlite_master WHERE type = 'table'"
+const DEPLOY_PREFIX: str = "deploy_epoch:"
+const DEPLOY_UPPER: str = "deploy_epoch;"
+const CONFIG_PREFIX: str = "config_history:"
+const CONFIG_UPPER: str = "config_history;"
+
+fn col_exists(columns: Vec<str>, name: str) -> bool {
+    for i in 0..columns.len() {
+        if columns[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn has_table(tables: Vec<str>, name: str) -> bool {
+    for i in 0..tables.len() {
+        if tables[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+fn read_rows(rs: bsqlite.RowSet) -> Vec<Vec<Option<str>>> {
+    let rows: Vec<Vec<Option<str>>> = Vec.new()
+    for i in 0..rs.rows.len() {
+        let row = rs.rows.get_view(i) ?? { continue }
+        let vals: Vec<Option<str>> = Vec.new()
+        for c in 0..row.vals.len() {
+            let cell = row.vals.get_view(c) ?? { vals.push(.None); continue }
+            vals.push(cell.as_str())
+        }
+        rows.push(move vals)
+    }
+    rows
+}
+
+fn table_columns(rows: Vec<Vec<Option<str>>>) -> Vec<str> {
+    let columns: Vec<str> = Vec.new()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.len() > 1 && row[1] is .Some(name) {
+            if name.len() > 0 && !col_exists(columns.clone(), name) {
+                columns.push(name.clone())
+            }
+        }
+    }
+    columns
+}
+
+fn metadata_values(
+    mut db: bsqlite.Database,
+    tables: Vec<str>,
+    prefix: str,
+    upper: str,
+) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let empty: Vec<str> = Vec.new()
+    if !has_table(tables.clone(), "metadata") {
+        return .Some(empty)
+    }
+    let info = db.query("PRAGMA table_info(metadata)") ?? { return .None }
+    let cols = table_columns(read_rows(info))
+    if !col_exists(cols.clone(), "key") || !col_exists(cols.clone(), "value") {
+        return .Some(empty)
+    }
+    let params: Vec<bsqlite.OwnedVal> = [
+        bsqlite.OwnedVal.text(prefix),
+        bsqlite.OwnedVal.text(upper),
+    ]
+    let rs = db.query_params(
+        "SELECT CAST(key AS TEXT) AS key, value FROM metadata WHERE key >= ? AND key < ? ORDER BY key ASC",
+        params.view_of(),
+    ) ?? { return .None }
+    let rows = read_rows(rs)
+    let values: Vec<str> = Vec.new()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.len() < 2 {
+            continue
+        }
+        if row[0] is .Some(key) && !key.starts_with(prefix) {
+            continue
+        }
+        if row[1] is .Some(value) {
+            values.push(value.clone())
+        } else {
+            values.push("")
+        }
+    }
+    .Some(values)
+}
+
+fn closed_column(has_closed: bool, has_paper: bool) -> Option<(str, str)> {
+    if !has_closed && !has_paper {
+        return .None
+    }
+    if has_closed && has_paper {
+        return .Some((
+            "COALESCE(p.closed_at, p.paper_exited_at)",
+            "(p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL)",
+        ))
+    }
+    if has_closed {
+        return .Some(("p.closed_at", "p.closed_at IS NOT NULL"))
+    }
+    .Some(("p.paper_exited_at", "p.paper_exited_at IS NOT NULL"))
+}
+
+fn printf_field(column: str, alias: str) -> str {
+    let expr = "CASE WHEN "
+    expr.push(column)
+    expr.push(" IS NULL THEN NULL ELSE printf('%!.17g', ")
+    expr.push(column)
+    expr.push(") END AS ")
+    expr.push(alias)
+    expr
+}
+
+fn read_positions(
+    mut db: bsqlite.Database,
+    tables: Vec<str>,
+) -> Option<Vec<PositionRow>> needs { std.sys.Fs } {
+    let out: Vec<PositionRow> = Vec.new()
+    if !has_table(tables.clone(), "positions") {
+        return .Some(out)
+    }
+    let info = db.query("PRAGMA table_info(positions)") ?? { return .None }
+    let cols = table_columns(read_rows(info))
+    if !col_exists(cols.clone(), "position_id") || !col_exists(cols.clone(), "pool_address") {
+        return .Some(out)
+    }
+    let closed = match closed_column(
+        col_exists(cols.clone(), "closed_at"),
+        col_exists(cols.clone(), "paper_exited_at"),
+    ) {
+        .Some(value) => value,
+        .None => return .Some(out),
+    }
+    let closed_expr = closed.0
+    let closed_where = closed.1
+
+    let sql = "SELECT CAST(p.position_id AS TEXT) AS position_id, CAST(p.pool_address AS TEXT) AS pool_address, "
+    sql.push("CASE WHEN ")
+    sql.push(closed_expr.clone())
+    sql.push(" IS NULL THEN NULL ELSE printf('%!.17g', ")
+    sql.push(closed_expr.clone())
+    sql.push(") END AS closed_at, ")
+    if col_exists(cols.clone(), "realized_pnl_usd") {
+        sql.push(printf_field("p.realized_pnl_usd", "realized_pnl_usd"))
+    } else {
+        sql.push("NULL AS realized_pnl_usd")
+    }
+    sql.push(", ")
+    if col_exists(cols.clone(), "cumulative_fees_claimed_usd") {
+        sql.push(printf_field("p.cumulative_fees_claimed_usd", "cumulative_fees_claimed_usd"))
+    } else {
+        sql.push("NULL AS cumulative_fees_claimed_usd")
+    }
+    sql.push(" FROM positions p WHERE ")
+    sql.push(closed_where)
+    sql.push(" ORDER BY ")
+    sql.push(closed_expr.clone())
+    sql.push(" ASC")
+    if col_exists(cols.clone(), "timestamp") {
+        sql.push(", p.timestamp ASC, p.rowid ASC")
+    }
+    let rs = db.query(sql) ?? { return .None }
+    let rows = read_rows(rs)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.len() < 5 {
+            continue
+        }
+        out.push(PositionRow {
+            position_id: row[0].clone(),
+            pool_address: row[1].clone(),
+            closed_at: row[2].clone(),
+            realized_pnl_usd: row[3].clone(),
+            cumulative_fees_claimed_usd: row[4].clone(),
+        })
+    }
+    .Some(out)
+}
+
+fn vec_has_str(values: Vec<str>, needle: str) -> bool {
+    for i in 0..values.len() {
+        if values[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+fn collect_position_ids(positions: Vec<PositionRow>) -> Vec<str> {
+    let ids: Vec<str> = Vec.new()
+    for i in 0..positions.len() {
+        if positions[i].position_id is .Some(id) {
+            if id.len() > 0 && !vec_has_str(ids.clone(), id.clone()) {
+                ids.push(id.clone())
+            }
+        }
+    }
+    ids
+}
+
+fn id_in(ids: Vec<str>, value: Option<str>) -> bool {
+    match value {
+        .Some(id) => vec_has_str(ids, id),
+        .None => false,
+    }
+}
+
+fn read_audit_rows(
+    mut db: bsqlite.Database,
+    tables: Vec<str>,
+    ids: Vec<str>,
+) -> Option<Vec<AuditRow>> needs { std.sys.Fs } {
+    let out: Vec<AuditRow> = Vec.new()
+    if ids.len() == 0 {
+        return .Some(out)
+    }
+    if !has_table(tables.clone(), "audit") {
+        return .Some(out)
+    }
+    let info = db.query("PRAGMA table_info(audit)") ?? { return .None }
+    let cols = table_columns(read_rows(info))
+    if !col_exists(cols.clone(), "action") || !col_exists(cols.clone(), "position_id") {
+        return .Some(out)
+    }
+    let sql = "SELECT CAST(position_id AS TEXT) AS position_id, CAST(action AS TEXT) AS action, "
+    if col_exists(cols.clone(), "reasoning") {
+        sql.push("CAST(reasoning AS TEXT) AS reasoning")
+    } else {
+        sql.push("NULL AS reasoning")
+    }
+    sql.push(", ")
+    if col_exists(cols.clone(), "timestamp") {
+        sql.push(printf_field("timestamp", "timestamp"))
+    } else {
+        sql.push("NULL AS timestamp")
+    }
+    sql.push(", ")
+    if col_exists(cols.clone(), "executed") {
+        sql.push(printf_field("executed", "executed"))
+    } else {
+        sql.push("NULL AS executed")
+    }
+    sql.push(" FROM audit WHERE action = 'EXIT' ORDER BY rowid ASC")
+    let rs = db.query(sql) ?? { return .None }
+    let rows = read_rows(rs)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.len() < 5 {
+            continue
+        }
+        if !id_in(ids.clone(), row[0].clone()) {
+            continue
+        }
+        out.push(AuditRow {
+            position_id: row[0].clone(),
+            action: row[1].clone(),
+            reasoning: row[2].clone(),
+            timestamp: row[3].clone(),
+            executed: row[4].clone(),
+        })
+    }
+    .Some(out)
+}
+
+pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let table_rs = db.query(TABLES_SQL) ?? { return .None }
+    let table_rows = read_rows(table_rs)
+    let tables: Vec<str> = Vec.new()
+    for i in 0..table_rows.len() {
+        let row = table_rows[i]
+        if row.len() > 0 && row[0] is .Some(name) {
+            tables.push(name.clone())
+        }
+    }
+
+    let deploy_epochs = metadata_values(mut db, tables.clone(), DEPLOY_PREFIX, DEPLOY_UPPER) ?? {
+        return .None
+    }
+    let config_history = metadata_values(mut db, tables.clone(), CONFIG_PREFIX, CONFIG_UPPER) ?? {
+        return .None
+    }
+    let positions = read_positions(mut db, tables.clone()) ?? { return .None }
+    let ids = collect_position_ids(positions.clone())
+    let audit = read_audit_rows(mut db, tables.clone(), ids) ?? { return .None }
+
+    let doc = EpochAttributionLedgerDoc {
+        deploy_epochs: deploy_epochs,
+        config_history: config_history,
+        positions: positions,
+        audit: audit,
+    }
+    .Some(std.json.encode(doc))
+}

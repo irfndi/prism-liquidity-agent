@@ -1839,6 +1839,8 @@ const scorecardSel = requested.length === 0 || requested.includes("strategy-scor
 const venueScorecardSel = requested.length === 0 || requested.includes("venue-scorecard-ledger");
 const venueScorecardDammSel =
   requested.length === 0 || requested.includes("venue-scorecard-damm-ledger");
+const epochAttributionSel =
+  requested.length === 0 || requested.includes("epoch-attribution-ledger");
 if (
   selected.length === 0 &&
   selectedFrames.length === 0 &&
@@ -1856,7 +1858,8 @@ if (
   !harnessLedgerSnapshotSelected &&
   !scorecardSel &&
   !venueScorecardSel &&
-  !venueScorecardDammSel
+  !venueScorecardDammSel &&
+  !epochAttributionSel
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
@@ -1908,6 +1911,7 @@ for (const check of ledgerParityRuns(bin, ledgerFixture, {
   strategyScorecard: scorecardSel,
   venueScorecard: venueScorecardSel,
   venueScorecardDamm: venueScorecardDammSel,
+  epochAttribution: epochAttributionSel,
   jupiterV2Evidence: jupiterV2EvidenceSelected,
   calibrationHoldoutLedger: calibrationHoldoutLedgerSelected,
   promotionReadinessLedger: promotionReadinessLedgerSelected,
@@ -1935,6 +1939,7 @@ if (ok) {
     ...(scorecardSel ? ["strategy-scorecard-ledger"] : []),
     ...(venueScorecardSel ? ["venue-scorecard-ledger"] : []),
     ...(venueScorecardDammSel ? ["venue-scorecard-damm-ledger"] : []),
+    ...(epochAttributionSel ? ["epoch-attribution-ledger"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);

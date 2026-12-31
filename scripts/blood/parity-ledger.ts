@@ -99,6 +99,12 @@ import {
   type VenueScorecardDammLedgerDoc,
   type VenueScorecardLedgerDoc,
 } from "./oracle-venue-scorecard-ledger.js";
+import {
+  canonicalEpochAttributionLedgerDocument,
+  epochAttributionLedgerDocSchema,
+  readEpochAttributionLedgerDoc,
+  type EpochAttributionLedgerDoc,
+} from "./oracle-epoch-attribution-ledger.js";
 
 export const LEDGER_FIXTURE_REL = "bench/fixtures/ledger-parity-fixture.sqlite";
 
@@ -356,6 +362,193 @@ export function venueScorecardDammLedgerParityDiffs(bin: string, dbPath?: string
     });
     const docText = readFileSync(out, "utf8");
     return venueScorecardDammLedgerDiffs(docText, readVenueScorecardDammLedgerDoc(capturePath));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Compare a Blood epoch-attribution-ledger document against the TS oracle document. */
+export function epochAttributionLedgerDiffs(
+  docText: string,
+  want: EpochAttributionLedgerDoc,
+): Diff[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(docText);
+  } catch (error) {
+    return [`blood output is not JSON: ${error instanceof Error ? error.message : String(error)}`];
+  }
+  const parsed = epochAttributionLedgerDocSchema.safeParse(json);
+  if (!parsed.success) {
+    return [`blood output failed the epoch-attribution-ledger schema: ${parsed.error.message}`];
+  }
+  const gotText = canonicalEpochAttributionLedgerDocument(parsed.data);
+  const wantText = canonicalEpochAttributionLedgerDocument(want);
+  return gotText === wantText ? [] : [`blood ${gotText} ts ${wantText}`];
+}
+
+/** Build a tiny synthetic ledger with deploy/config metadata, closes and EXIT audit rows. */
+export function writeEpochAttributionParityFixture(path: string): string {
+  const db = new Database(path);
+  try {
+    db.exec(`
+      CREATE TABLE metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT,
+        updated_at INTEGER
+      );
+      CREATE TABLE positions (
+        position_id TEXT PRIMARY KEY,
+        pool_address TEXT,
+        timestamp REAL,
+        closed_at REAL,
+        paper_exited_at REAL,
+        realized_pnl_usd REAL,
+        cumulative_fees_claimed_usd REAL
+      );
+      CREATE TABLE audit (
+        id TEXT PRIMARY KEY,
+        position_id TEXT,
+        action TEXT,
+        reasoning TEXT,
+        timestamp REAL,
+        executed INTEGER
+      );
+    `);
+    const insertMetadata = db.prepare(
+      "INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, ?)",
+    );
+    const t0 = 1_700_000_000_000;
+    insertMetadata.run(
+      "deploy_epoch:e1",
+      JSON.stringify({
+        epochId: "e1",
+        prismVersion: "0.31.2",
+        gitSha: "abc1234",
+        bundleSha: null,
+        startedAtMs: t0,
+      }),
+      t0,
+    );
+    insertMetadata.run(
+      "deploy_epoch:e2",
+      JSON.stringify({
+        epochId: "e2",
+        prismVersion: "0.31.3",
+        gitSha: "def5678",
+        bundleSha: "bundle-sha",
+        startedAtMs: t0 + 10_800_000,
+      }),
+      t0 + 10_800_000,
+    );
+    insertMetadata.run("deploy_epoch:broken", "not json", t0 + 20_000_000);
+    insertMetadata.run(
+      "config_history:c1",
+      JSON.stringify({
+        id: "c1",
+        timestamp: t0,
+        appliedAt: t0,
+        prismVersion: "0.31.2",
+        configVersion: 2,
+        configHash: "a".repeat(64),
+        source: "baseline",
+        label: "initial config snapshot",
+        changes: [{ key: "SCAN_INTERVAL_MS", from: null, to: "60000" }],
+        snapshot: { SCAN_INTERVAL_MS: "60000", HELIUS_API_KEY: "secret-value" },
+      }),
+      t0,
+    );
+    insertMetadata.run(
+      "config_history:c2",
+      JSON.stringify({
+        id: "c2",
+        timestamp: t0 + 3_600_000,
+        appliedAt: t0 + 3_600_000,
+        prismVersion: "0.31.2",
+        configVersion: 2,
+        configHash: "b".repeat(64),
+        source: "manual-edit",
+        label: null,
+        changes: [{ key: "MIN_POOL_TVL_USD", from: "5000", to: "10000" }],
+        snapshot: {
+          SCAN_INTERVAL_MS: "60000",
+          MIN_POOL_TVL_USD: "10000",
+          CUSTOM_NOTE: "sk-aaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+      }),
+      t0 + 3_600_000,
+    );
+    insertMetadata.run(
+      "config_history:c3",
+      JSON.stringify({
+        id: "c3",
+        timestamp: t0 + 5_000_000,
+        appliedAt: null,
+        prismVersion: "0.31.2",
+        configVersion: 2,
+        configHash: "c".repeat(64),
+        source: "config-set",
+        label: "pending",
+        changes: [],
+        snapshot: { SCAN_INTERVAL_MS: "30000" },
+      }),
+      t0 + 5_000_000,
+    );
+    insertMetadata.run(
+      "config_history:c4",
+      JSON.stringify({
+        id: "c4",
+        timestamp: t0 + 4_000_000,
+        appliedAt: t0 + 4_200_000,
+        prismVersion: "0.31.2",
+        configVersion: 2,
+        configHash: "d".repeat(64),
+        source: "hot-reload",
+        label: "hot reload",
+        changes: [{ key: "SCAN_INTERVAL_MS", from: "60000", to: "30000" }],
+        snapshot: { SCAN_INTERVAL_MS: "30000", MIN_POOL_TVL_USD: "10000" },
+      }),
+      t0 + 4_000_000,
+    );
+    insertMetadata.run("config_history:broken", "not json", t0);
+    insertMetadata.run("unrelated:key", "ignored", t0);
+    const insertPosition = db.prepare(
+      `INSERT INTO positions (position_id, pool_address, timestamp, closed_at,
+         paper_exited_at, realized_pnl_usd, cumulative_fees_claimed_usd)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insertPosition.run("p1", "PoolA111", t0, t0 + 1_800_000, null, 2.5, 0.5);
+    insertPosition.run("p2", "PoolA111", t0, t0 + 7_200_000, null, -1.25, 0.25);
+    insertPosition.run("p3", "PoolB222", t0, null, t0 + 9_000_000, null, 0.1);
+    insertPosition.run("p4", "PoolB222", t0, null, null, 5, 0);
+    const insertAudit = db.prepare(
+      `INSERT INTO audit (id, position_id, action, reasoning, timestamp, executed)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    insertAudit.run("a1", "p1", "EXIT", "[tp-target] take profit", t0 + 1_800_000, 1);
+    insertAudit.run("a2", "p1", "EXIT", "[stop-loss] rejected", t0 + 1_700_000, 0);
+    insertAudit.run("a3", "p2", "EXIT", "[ta-exhaustion] exhausted", t0 + 7_200_000, 1);
+    insertAudit.run("a4", "p1", "ENTER", "[breakout] entry", t0, 1);
+    insertAudit.run("a5", "p4", "EXIT", "[tp-target] not closed", t0 + 9_500_000, 1);
+  } finally {
+    db.close();
+  }
+  return path;
+}
+
+/** Run the Blood epoch-attribution-ledger subcommand and diff against the TS oracle. */
+export function epochAttributionLedgerParityDiffs(bin: string, dbPath?: string): Diff[] {
+  const dir = mkdtempSync(join(tmpdir(), "blood-epoch-attribution-parity-"));
+  try {
+    const fixturePath = dbPath ?? writeEpochAttributionParityFixture(join(dir, "epoch.sqlite"));
+    const out = join(dir, "rows.json");
+    execFileSync(bin, ["epoch-attribution-ledger", fixturePath, out], {
+      encoding: "utf8",
+      timeout: 120_000,
+      stdio: "pipe",
+    });
+    const docText = readFileSync(out, "utf8");
+    return epochAttributionLedgerDiffs(docText, readEpochAttributionLedgerDoc(fixturePath));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -670,6 +863,7 @@ export interface LedgerParitySelection {
   readonly strategyScorecard: boolean;
   readonly venueScorecard: boolean;
   readonly venueScorecardDamm: boolean;
+  readonly epochAttribution: boolean;
   readonly jupiterV2Evidence: boolean;
   readonly calibrationHoldoutLedger: boolean;
   readonly promotionReadinessLedger: boolean;
@@ -748,6 +942,11 @@ export function ledgerParityRuns(
       selected: selection.venueScorecardDamm,
       label: "venue-scorecard-damm-ledger parity",
       run: () => venueScorecardDammLedgerParityDiffs(bin),
+    },
+    {
+      selected: selection.epochAttribution,
+      label: "epoch-attribution-ledger parity",
+      run: () => epochAttributionLedgerParityDiffs(bin),
     },
     {
       selected: selection.jupiterV2Evidence,

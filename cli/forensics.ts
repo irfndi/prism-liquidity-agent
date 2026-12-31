@@ -59,7 +59,12 @@ import {
   buildEpochAttributionReport,
   EpochAttributionReadError,
   renderEpochAttributionReport,
+  type EpochAttributionReport,
 } from "../engine/config-epoch-attribution.js";
+import {
+  readEpochAttributionLedgerRowsKernel,
+  type EpochAttributionLedgerKernelDeps,
+} from "../engine/blood-epoch-attribution-ledger-kernel.js";
 import { readVenueScorecardReport, type VenueScorecardReport } from "../engine/venue-scorecard.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1015,6 +1020,60 @@ function unsupportedEpochAttributionFlags(
   );
 }
 
+/**
+ * Read-only epoch attribution report: the Blood `epoch-attribution-ledger`
+ * read is primary, and any kernel outage, bsqlite error or malformed document
+ * falls back to the schema-aware TypeScript SQLite read in
+ * `engine/config-epoch-attribution.ts` (logged at debug), which is also the
+ * parity oracle. The supersession pass, sanitized snapshot diff and NULL-safe
+ * aggregation stay in `buildEpochAttributionReport`.
+ */
+export function readEpochAttributionReport(
+  dbPath: string,
+  deps: EpochAttributionLedgerKernelDeps = {},
+  generatedAtMs?: number,
+): EpochAttributionReport {
+  const kernelRows = readEpochAttributionLedgerRowsKernel(dbPath, deps);
+  if (kernelRows !== null) {
+    const rowsInput = {
+      kind: "rows" as const,
+      deployEpochs: kernelRows.deployEpochs,
+      configHistoryEvents: kernelRows.configHistoryEvents,
+      positions: kernelRows.positions,
+      auditRows: kernelRows.auditRows,
+    };
+    return buildEpochAttributionReport(
+      generatedAtMs === undefined ? rowsInput : { ...rowsInput, generatedAtMs },
+    );
+  }
+  const sqliteInput = { kind: "sqlite" as const, dbPath };
+  return buildEpochAttributionReport(
+    generatedAtMs === undefined ? sqliteInput : { ...sqliteInput, generatedAtMs },
+  );
+}
+
+/**
+ * The epoch attribution text report, rendered in Blood
+ * (`native/blood/epoch_attribution_frame.blood`) with the TypeScript
+ * renderer as the automatic fallback when no Blood binary is available.
+ */
+function renderEpochAttributionText(
+  report: EpochAttributionReport,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  try {
+    return requireBloodFrame(
+      "prism forensics --epoch-attribution",
+      "epoch-attribution",
+      JSON.stringify(report),
+      "Run `prism forensics --epoch-attribution --json` to emit the JSON document without the renderer.",
+      env,
+    );
+  } catch {
+    return renderEpochAttributionReport(report);
+  }
+}
+
 function runEpochAttributionCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
@@ -1024,9 +1083,9 @@ function runEpochAttributionCommand(
   if (unsupported.length > 0) {
     throw new Error(`--epoch-attribution cannot be combined with ${unsupported.join(", ")}`);
   }
-  const report = buildEpochAttributionReport({ kind: "sqlite", dbPath });
+  const report = readEpochAttributionReport(dbPath);
   console.log(
-    opts.json === true ? JSON.stringify(report, null, 2) : renderEpochAttributionReport(report),
+    opts.json === true ? JSON.stringify(report, null, 2) : renderEpochAttributionText(report),
   );
 }
 

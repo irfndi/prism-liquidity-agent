@@ -83,6 +83,8 @@
 //   prism-blood-kernels calibration-holdout-ledger DB.sqlite OUT.json
 //   prism-blood-kernels promotion-readiness-ledger DB.sqlite OUT.json
 //   prism-blood-kernels tax-export-ledger DB.sqlite OUT.json
+//   prism-blood-kernels epoch-attribution-ledger DB.sqlite OUT.json
+//   prism-blood-kernels epoch-attribution DOCUMENT.json FRAME.txt
 //   prism-blood-kernels serve
 //
 // Each family is a pure `str -> str` transform in its own file; this file only reads the
@@ -96,7 +98,7 @@
 // unchanged — no math here.
 namespace prism_kernels
 
-pub const FAMILIES: [str; 84] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "config-layers", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats", "analytics", "capital-policy", "ledger-parity", "ledger-audit", "forensics-ledger", "report-ledger", "audit-replay-ledger", "jupiter-v2-evidence", "calibration-holdout-ledger", "promotion-readiness-ledger", "tax-export-ledger", "paper-drift-ledger", "strategy-scorecard", "strategy-scorecard-ledger", "harness-ledger-snapshot", "venue-scorecard", "venue-scorecard-ledger", "venue-scorecard-damm-ledger", "net-ev", "quote-allowlist"]
+pub const FAMILIES: [str; 86] = ["pool-score", "cooldown", "cooldown-win", "low-yield", "probe", "provenance", "shortfall", "volume-auth", "bin-utilization", "tvl-threshold", "ticket-sizing", "wallet-reserve", "market-gate", "capital", "epoch", "exit-impact", "fee-il", "entry-band", "policy-guards", "runner-guards", "exit-ta-guards", "ops-market-guards", "rebalance-force", "config-units", "config-layers", "tui", "scan-diag", "backtest-summary", "forensics", "audit-replay", "venue-paper", "report", "market-stage", "falling-knife", "normal-bidask", "ta-profit-floor", "downtrend-guard", "tremor-exit", "maker-unwind", "companion-guard", "companion-card", "token2022", "tx-priority", "version-policy", "copy-signal", "clmm-paper", "sol-bid", "systemone", "strategy-guards", "doctor", "proposals", "watch", "status", "pnl-audit", "portfolio", "robinhood", "fee-decay", "trailing-tp", "robinhood-permissions", "launch-exit", "small-predicates", "decide-guards", "scoring", "range-stats", "analytics", "capital-policy", "ledger-parity", "ledger-audit", "forensics-ledger", "report-ledger", "audit-replay-ledger", "jupiter-v2-evidence", "calibration-holdout-ledger", "promotion-readiness-ledger", "tax-export-ledger", "paper-drift-ledger", "strategy-scorecard", "strategy-scorecard-ledger", "harness-ledger-snapshot", "venue-scorecard", "venue-scorecard-ledger", "venue-scorecard-damm-ledger", "net-ev", "quote-allowlist", "epoch-attribution", "epoch-attribution-ledger"]
 fn run_family(family: str, text: str) -> Option<str> {
     if family == "pool-score" {
         pool_score_kernels.run(text)
@@ -262,6 +264,10 @@ fn run_family(family: str, text: str) -> Option<str> {
         .None
     } else if family == "venue-scorecard-damm-ledger" {
         .None
+    } else if family == "epoch-attribution" {
+        epoch_attribution.run(text)
+    } else if family == "epoch-attribution-ledger" {
+        .None
     } else if family == "net-ev" {
         net_ev_kernels.run(text)
     } else if family == "quote-allowlist" {
@@ -317,7 +323,7 @@ fn prism_main() -> u8 needs { std.sys.Host, tls.Tls } {
         return 2
     }
     let family = args[0]
-    if family == "ledger-parity" || family == "ledger-audit" || family == "forensics-ledger" || family == "report-ledger" || family == "audit-replay-ledger" || family == "jupiter-v2-evidence" || family == "calibration-holdout-ledger" || family == "promotion-readiness-ledger" || family == "tax-export-ledger" || family == "paper-drift-ledger" || family == "strategy-scorecard-ledger" || family == "venue-scorecard-ledger" || family == "venue-scorecard-damm-ledger" || family == "harness-ledger-snapshot" {
+    if family == "ledger-parity" || family == "ledger-audit" || family == "forensics-ledger" || family == "report-ledger" || family == "audit-replay-ledger" || family == "jupiter-v2-evidence" || family == "calibration-holdout-ledger" || family == "promotion-readiness-ledger" || family == "tax-export-ledger" || family == "paper-drift-ledger" || family == "strategy-scorecard-ledger" || family == "venue-scorecard-ledger" || family == "venue-scorecard-damm-ledger" || family == "epoch-attribution-ledger" || family == "harness-ledger-snapshot" {
         if ledger_output_aliases_input(args[1], args[2]) {
             std.sys.Stdio.eprintln("prism-blood-kernels: ${family} output path must differ from the input database")
             return 2
@@ -334,6 +340,8 @@ fn prism_main() -> u8 needs { std.sys.Host, tls.Tls } {
             venue_scorecard_ledger.run_path(args[1])
         } else if family == "venue-scorecard-damm-ledger" {
             venue_scorecard_ledger.run_damm_path(args[1])
+        } else if family == "epoch-attribution-ledger" {
+            epoch_attribution_ledger.run_path(args[1])
         } else if family == "report-ledger" {
             if args.len() >= 6 && args[3] == "snapshots" {
                 let start_ms: i64 = (std.num.parse_u64(args[4]) ?? 0).to_i64()
@@ -423,7 +431,7 @@ fn prism_main() -> u8 needs { std.sys.Host, tls.Tls } {
 }
 
 fn family_known(family: str) -> bool {
-    0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11] || family == FAMILIES[12] || family == FAMILIES[13] || family == FAMILIES[14] || family == FAMILIES[15] || family == FAMILIES[16] || family == FAMILIES[17] || family == FAMILIES[18] || family == FAMILIES[19] || family == FAMILIES[20] || family == FAMILIES[21] || family == FAMILIES[22] || family == FAMILIES[23] || family == FAMILIES[24] || family == FAMILIES[25] || family == FAMILIES[26] || family == FAMILIES[27] || family == FAMILIES[28] || family == FAMILIES[29] || family == FAMILIES[30] || family == FAMILIES[31] || family == FAMILIES[32] || family == FAMILIES[33] || family == FAMILIES[34] || family == FAMILIES[35] || family == FAMILIES[36] || family == FAMILIES[37] || family == FAMILIES[38] || family == FAMILIES[39] || family == FAMILIES[40] || family == FAMILIES[41] || family == FAMILIES[42] || family == FAMILIES[43] || family == FAMILIES[44] || family == FAMILIES[45] || family == FAMILIES[46] || family == FAMILIES[47] || family == FAMILIES[48] || family == FAMILIES[49] || family == FAMILIES[50] || family == FAMILIES[51] || family == FAMILIES[52] || family == FAMILIES[53] || family == FAMILIES[54] || family == FAMILIES[55] || family == FAMILIES[56] || family == FAMILIES[57] || family == FAMILIES[58] || family == FAMILIES[59] || family == FAMILIES[60] || family == FAMILIES[61] || family == FAMILIES[62] || family == FAMILIES[63] || family == FAMILIES[64] || family == FAMILIES[65] || family == FAMILIES[66] || family == FAMILIES[67] || family == FAMILIES[68] || family == FAMILIES[69] || family == FAMILIES[70] || family == FAMILIES[71] || family == FAMILIES[72] || family == FAMILIES[73] || family == FAMILIES[74] || family == FAMILIES[75] || family == FAMILIES[76] || family == FAMILIES[77] || family == FAMILIES[78] || family == FAMILIES[79] || family == FAMILIES[80] || family == FAMILIES[81] || family == FAMILIES[82] || family == FAMILIES[83])
+    0 < FAMILIES.len() && (family == FAMILIES[0] || family == FAMILIES[1] || family == FAMILIES[2] || family == FAMILIES[3] || family == FAMILIES[4] || family == FAMILIES[5] || family == FAMILIES[6] || family == FAMILIES[7] || family == FAMILIES[8] || family == FAMILIES[9] || family == FAMILIES[10] || family == FAMILIES[11] || family == FAMILIES[12] || family == FAMILIES[13] || family == FAMILIES[14] || family == FAMILIES[15] || family == FAMILIES[16] || family == FAMILIES[17] || family == FAMILIES[18] || family == FAMILIES[19] || family == FAMILIES[20] || family == FAMILIES[21] || family == FAMILIES[22] || family == FAMILIES[23] || family == FAMILIES[24] || family == FAMILIES[25] || family == FAMILIES[26] || family == FAMILIES[27] || family == FAMILIES[28] || family == FAMILIES[29] || family == FAMILIES[30] || family == FAMILIES[31] || family == FAMILIES[32] || family == FAMILIES[33] || family == FAMILIES[34] || family == FAMILIES[35] || family == FAMILIES[36] || family == FAMILIES[37] || family == FAMILIES[38] || family == FAMILIES[39] || family == FAMILIES[40] || family == FAMILIES[41] || family == FAMILIES[42] || family == FAMILIES[43] || family == FAMILIES[44] || family == FAMILIES[45] || family == FAMILIES[46] || family == FAMILIES[47] || family == FAMILIES[48] || family == FAMILIES[49] || family == FAMILIES[50] || family == FAMILIES[51] || family == FAMILIES[52] || family == FAMILIES[53] || family == FAMILIES[54] || family == FAMILIES[55] || family == FAMILIES[56] || family == FAMILIES[57] || family == FAMILIES[58] || family == FAMILIES[59] || family == FAMILIES[60] || family == FAMILIES[61] || family == FAMILIES[62] || family == FAMILIES[63] || family == FAMILIES[64] || family == FAMILIES[65] || family == FAMILIES[66] || family == FAMILIES[67] || family == FAMILIES[68] || family == FAMILIES[69] || family == FAMILIES[70] || family == FAMILIES[71] || family == FAMILIES[72] || family == FAMILIES[73] || family == FAMILIES[74] || family == FAMILIES[75] || family == FAMILIES[76] || family == FAMILIES[77] || family == FAMILIES[78] || family == FAMILIES[79] || family == FAMILIES[80] || family == FAMILIES[81] || family == FAMILIES[82] || family == FAMILIES[83] || family == FAMILIES[84] || family == FAMILIES[85])
 }
 
 @derive(std.Json)
