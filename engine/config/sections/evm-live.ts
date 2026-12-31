@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import {
+  EVM_LIVE_DEFAULT_MAX_GAS_USD,
   EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
   EVM_LIVE_HARD_MAX_SIZE_USD,
 } from "../../venues/evm-live-guardrails.js";
@@ -31,7 +32,12 @@ export function loadEvmLiveSection(helpers: ConfigLoadHelpers) {
         EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
       ),
     );
-    const evmLiveMaxGasUsd = yield* validatedNumber("EVM_LIVE_MAX_GAS_USD", 0.01, 0.5, 5);
+    const evmLiveMaxGasUsd = yield* validatedNumber(
+      "EVM_LIVE_MAX_GAS_USD",
+      0.01,
+      EVM_LIVE_DEFAULT_MAX_GAS_USD,
+      5,
+    );
     const evmShadowPaperEnabled = yield* validatedBoolean("EVM_SHADOW_PAPER_ENABLED", true);
     return {
       fields: {

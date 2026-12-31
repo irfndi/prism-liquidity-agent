@@ -477,7 +477,7 @@ describe("prism forensics --evm-shadow CLI", () => {
   }
 
   function runCli(args: string[], env: Readonly<Record<string, string>>) {
-    return Bun.spawnSync([process.execPath, CLI, ...args], {
+    return Bun.spawnSync([process.execPath, "--no-env-file", CLI, ...args], {
       env,
       stdout: "pipe",
       stderr: "pipe",

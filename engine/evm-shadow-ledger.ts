@@ -171,11 +171,17 @@ interface EvmCanarySqlRow {
 }
 
 function nonEmptyText(value: string | null): string | null {
-  return value !== null && value.trim().length > 0 ? value.trim() : null;
+  if (Object.prototype.toString.call(value) !== "[object String]") return null;
+  // SAFETY: tag check establishes a string primitive even for unexpected SQLite column affinity.
+  const trimmed = (value as string).trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function finiteOrNull(value: number | null): number | null {
-  return value !== null && Number.isFinite(value) ? value : null;
+  if (Object.prototype.toString.call(value) !== "[object Number]") return null;
+  // SAFETY: tag check establishes a number primitive even for unexpected SQLite column affinity.
+  const num = value as number;
+  return Number.isFinite(num) ? num : null;
 }
 
 function normalizeTradeRow(row: EvmCanarySqlRow): EvmCanaryTradeRow | null {
@@ -239,14 +245,15 @@ function readTradeRows(db: Database, chainFilter: EvmShadowChain | null): EvmCan
 
 // ─── Summaries ───────────────────────────────────────────────────────────────
 
-function sumMeasured(values: ReadonlyArray<number | null>): number | null {
+function sumMeasured(values: ReadonlyArray<number | null>, allowNegative = true): number | null {
   if (values.length === 0) return null;
   let total = 0;
   for (const value of values) {
     if (value === null || !Number.isFinite(value)) return null;
+    if (!allowNegative && value < 0) return null;
     total += value;
   }
-  return total;
+  return Number.isFinite(total) ? total : null;
 }
 
 function maxAbs(values: ReadonlyArray<number>): number | null {
@@ -291,8 +298,14 @@ function summarizeScope(
     failedCount: rows.filter((row) => row.status === "failed").length,
     liveNetPnlUsd: sumMeasured(closedTrades.map((trade) => trade.row.live.netPnlUsd)),
     paperNetPnlUsd: sumMeasured(closedTrades.map((trade) => trade.row.paper.netPnlUsd)),
-    liveGasUsd: sumMeasured(closedTrades.map((trade) => trade.row.live.gasUsd)),
-    paperGasUsd: sumMeasured(closedTrades.map((trade) => trade.row.paper.gasUsd)),
+    liveGasUsd: sumMeasured(
+      closedTrades.map((trade) => trade.row.live.gasUsd),
+      false,
+    ),
+    paperGasUsd: sumMeasured(
+      closedTrades.map((trade) => trade.row.paper.gasUsd),
+      false,
+    ),
     driftAlertCount: comparables.filter((comparison) => comparison.driftAlert).length,
     incompleteCount: comparables.filter((comparison) => comparison.incomplete).length,
     maxAbsNetPnlDriftUsd: maxAbs(
