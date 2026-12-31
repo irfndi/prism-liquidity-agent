@@ -124,15 +124,27 @@ function nonMajorLegs(
   const legs: Leg[] = [];
   if (!isStableOrSol(pool.tokenX, stablecoins)) legs.push({ mint: pool.tokenX, side: "X" });
   if (!isStableOrSol(pool.tokenY, stablecoins)) legs.push({ mint: pool.tokenY, side: "Y" });
+  // Both-major pairs (SOL/USDC, USDC/USDT, …) intentionally yield NO legs and
+  // therefore `null` leg-derived fields (`unknown-fail-closed`) — an
+  // early-token launch filter has no early-token leg to inspect.
   return legs;
 }
 
 const EMPTY_DATAPI_VIEW: EarlyToken8GateDatapiView = {};
 const EMPTY_DISCOVERED_VIEW: EarlyToken8GateDiscoveredView = {};
 
-function discoveredSideFor(discovered: EarlyToken8GateDiscoveredView, leg: Leg): LegSide {
+/**
+ * Map a non-major pool leg onto the discovered row's side fields.
+ *
+ * Returns `null` when the discovered row carries populated `tokenX`/`tokenY`
+ * mints and NEITHER matches the leg's mint, so callers skip mismatched
+ * discovered metadata instead of reading the wrong token's fields. When the
+ * mints are absent the positional `leg.side` is used.
+ */
+function discoveredSideFor(discovered: EarlyToken8GateDiscoveredView, leg: Leg): LegSide | null {
   if (discovered.tokenX === leg.mint) return "X";
   if (discovered.tokenY === leg.mint) return "Y";
+  if (discovered.tokenX != null || discovered.tokenY != null) return null;
   return leg.side;
 }
 
@@ -153,7 +165,11 @@ function legFreezeDisabled(
     leg.side === "X" ? datapi.tokenXFreezeAuthorityDisabled : datapi.tokenYFreezeAuthorityDisabled;
   const discoveredSide = discoveredSideFor(discovered, leg);
   const discoveredValue =
-    discoveredSide === "X" ? discovered.tokenXFreezeDisabled : discovered.tokenYFreezeDisabled;
+    discoveredSide === "X"
+      ? discovered.tokenXFreezeDisabled
+      : discoveredSide === "Y"
+        ? discovered.tokenYFreezeDisabled
+        : undefined;
   const authState = freezeAuthorityState(auth);
   if (datapiValue === false || discoveredValue === false || authState === "enabled") return false;
   if (datapiValue === true || discoveredValue === true || authState === "disabled") return true;
@@ -164,14 +180,18 @@ function legMintRenounced(
   auth: EarlyToken8GateMintAuthorityView | null,
   risk: EarlyToken8GateTokenRiskView | undefined,
 ): boolean | null {
+  // On-chain authority is the only authoritative proof of renouncement.
   if (auth !== null) return auth.mintAuthority === null;
+  // `TokenRiskSignal.mintAuthorityPresent` is PRESENCE-ONLY: `false` can mean
+  // "field absent" or a GoPlus-only fallback, so only a positive `true` is
+  // trusted (fail-closed). Absent/false stays unknown — never `true`.
   if (risk?.mintAuthorityPresent === true) return false;
-  if (risk?.mintAuthorityPresent === false) return true;
   return null;
 }
 
 function legHolders(discovered: EarlyToken8GateDiscoveredView, leg: Leg): number | null {
   const side = discoveredSideFor(discovered, leg);
+  if (side === null) return null;
   const raw = side === "X" ? discovered.tokenXHolders : discovered.tokenYHolders;
   if (raw == null || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0) return null;
   return raw;
@@ -187,6 +207,7 @@ function legMarketCapUsd(
   );
   if (datapiCap !== null) return datapiCap;
   const side = discoveredSideFor(discovered, leg);
+  if (side === null) return null;
   return positiveFiniteOrNull(
     side === "X" ? discovered.tokenXMarketCapUsd : discovered.tokenYMarketCapUsd,
   );
@@ -194,6 +215,7 @@ function legMarketCapUsd(
 
 function legPriceChange1hPct(discovered: EarlyToken8GateDiscoveredView, leg: Leg): number | null {
   const side = discoveredSideFor(discovered, leg);
+  if (side === null) return null;
   // Discovered row price changes are fractions (0.12 = +12%); the gate takes
   // percent points (12 = +12%).
   const fraction =
@@ -202,6 +224,11 @@ function legPriceChange1hPct(discovered: EarlyToken8GateDiscoveredView, leg: Leg
   return fraction * 100;
 }
 
+// Positive-signal contract: `TokenRiskSignal.isSus` / `goPlusHardRisk` are
+// presence-only upstream (see `engine/token-risk-service.ts`) — clean means
+// "nothing flagged", not "audit present and clean". This is a known limitation
+// until `TokenRiskSignal` carries tri-state `auditPresent`/GoPlus status; do
+// not weaken the rest of the authority gate to compensate.
 function legSus(risk: EarlyToken8GateTokenRiskView | undefined): boolean | null {
   if (risk === undefined) return null;
   if (risk.isSus === true || risk.goPlusHardRisk != null) return true;
@@ -276,11 +303,26 @@ function resolveStatsSource(
   return pool.statsSource ?? null;
 }
 
+/**
+ * Measured-stats sources only: `datapi` and the measured secondary
+ * `geckoterminal`. `heuristic` is fabricated (`tvlUsd × modeled-turnover`), so
+ * pool-derived TVL/volume must never be forwarded to Gate 1/6 from it.
+ */
+function isMeasuredStatsSource(source: StatsSource | null): boolean {
+  return source === "datapi" || source === "geckoterminal";
+}
+
 function resolveTvlUsdMicro(
   pool: EarlyToken8GatePoolView,
   supplied: Partial<EarlyTokenGateSnapshot>,
+  statsSource: StatsSource | null,
 ): number | undefined {
   if (supplied.tvlUsdMicro !== undefined) return supplied.tvlUsdMicro;
+  // When `tvlUsd` is overridden by the caller (including an explicit `null`),
+  // a runtime `pool.tvlUsdMicro` belongs to the OVERRIDDEN tvlUsd and would be
+  // split-brain with the supplied number — never fall back to it.
+  if (supplied.tvlUsd !== undefined) return undefined;
+  if (!isMeasuredStatsSource(statsSource)) return undefined;
   const value = finiteNumberOrNull(pool.tvlUsdMicro);
   return value === null ? undefined : value;
 }
@@ -339,11 +381,16 @@ function buildLaunchEarlyToken8GateSnapshot(
   const nowMs = input.nowMs ?? Date.now();
   const supplied = input.supplemental ?? {};
   const derived = combineLegSignals(input, datapi, discovered, stablecoins);
-  const tvlUsdMicro = resolveTvlUsdMicro(input.pool, supplied);
+  const statsSource = resolveStatsSource(input.pool, supplied);
+  const measuredPoolStats = isMeasuredStatsSource(statsSource);
+  const tvlUsdMicro = resolveTvlUsdMicro(input.pool, supplied, statsSource);
 
   return {
-    statsSource: resolveStatsSource(input.pool, supplied),
-    tvlUsd: overlaySupplied(supplied.tvlUsd, finiteNumberOrNull(input.pool.tvlUsd)),
+    statsSource,
+    tvlUsd: overlaySupplied(
+      supplied.tvlUsd,
+      measuredPoolStats ? finiteNumberOrNull(input.pool.tvlUsd) : null,
+    ),
     ...(tvlUsdMicro !== undefined ? { tvlUsdMicro } : undefined),
     mcapUsd: overlaySupplied(supplied.mcapUsd, derived.mcapUsd),
     ageMinutes: overlaySupplied(supplied.ageMinutes, derivedAgeMinutes(discovered, nowMs)),
@@ -358,7 +405,7 @@ function buildLaunchEarlyToken8GateSnapshot(
     isSus: overlaySupplied(supplied.isSus, derived.isSus),
     volume24hUsd: overlaySupplied(
       supplied.volume24hUsd,
-      finiteNumberOrNull(input.pool.volume24hUsd),
+      measuredPoolStats ? finiteNumberOrNull(input.pool.volume24hUsd) : null,
     ),
     buySellRatio: overlaySupplied(supplied.buySellRatio, null),
     tradeCount: overlaySupplied(supplied.tradeCount, null),

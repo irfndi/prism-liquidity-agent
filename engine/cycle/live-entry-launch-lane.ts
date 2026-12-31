@@ -54,6 +54,7 @@ import {
 import {
   EARLY_TOKEN_8GATE_TAG,
   evaluateLaunchEarlyToken8Gate,
+  type EarlyToken8GateMintAuthorityView,
   type LaunchEarlyToken8GateResult,
 } from "./early-token-8gate-adapter.js";
 
@@ -71,15 +72,10 @@ const DEFAULT_EARLY_TOKEN_8GATE_DEPS: LaunchEarlyToken8GateDeps = {
   evaluate: evaluateLaunchEarlyToken8Gate,
 };
 
-interface LaunchMintAuthorityView {
-  readonly mintAuthority: string | null;
-  readonly freezeAuthority: string | null;
-}
-
 function readLaunchMintAuthorityFailOpen(
   rt: LiveProgramRuntime,
   mint: string,
-): Effect.Effect<LaunchMintAuthorityView | null, never> {
+): Effect.Effect<EarlyToken8GateMintAuthorityView | null, never> {
   return rt.adapter.getMintAuthorities(mint).pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
@@ -123,8 +119,13 @@ function checkLaunchEarlyToken8Gate(
   return Effect.gen(function* () {
     if (rt.config.earlyToken8GateEnabled !== true) return false;
     const riskByMint = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
-    const authX = yield* readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenX);
-    const authY = yield* readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenY);
+    const [authX, authY] = yield* Effect.all(
+      [
+        readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenX),
+        readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenY),
+      ],
+      { concurrency: 2 },
+    );
     const discovered =
       rt.launchRankedByAddress.get(frame.poolAddress)?.pool ??
       rt.marketRankedByAddress.get(frame.poolAddress)?.pool ??
@@ -401,6 +402,11 @@ export function runLaunchLaneStage(
       }
 
       if (yield* checkLaunchDriftGate()) return true;
+      // The opt-in early-token 8-gate filter runs BEFORE the cap/rotation
+      // branch: a challenger the 8-gate filter rejects must NEVER rotate a
+      // real incumbent out or write `rotarm:` metadata. When the flag is
+      // disabled this is an inert `false` (existing gate order untouched).
+      if (yield* checkLaunchEarlyToken8Gate(rt, frame, deps)) return true;
       if (openLaunchPositions >= launchMaxOpenPositions || portfolioFull) {
         // Two triggers share this branch: the launch cap being full,
         // or the portfolio-wide cap being full. The audit row below
@@ -773,7 +779,6 @@ export function runLaunchLaneStage(
       );
       if (gatesRejected) return true;
       if (!isLaunchPool) return false;
-      if (yield* checkLaunchEarlyToken8Gate(rt, frame, deps)) return true;
       return yield* dispatchLaunchEnter();
     });
   }
