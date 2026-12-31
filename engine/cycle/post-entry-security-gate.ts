@@ -11,11 +11,12 @@
  *     authorities feed the documented deployer fallback and come from the
  *     adapter's 1h mint-authority cache (already warmed for held pools).
  *   - `consultTokenRisks` is consulted lazily ONLY when the token-risk overlay
- *     is enabled AND the pool has a non-stablecoin leg (the mint-global TTL
- *     cache + cycle-start prefetch make this one TTL-bounded consult per held
- *     mint — typically 1–3 open positions). This catches a mid-position
- *     Jupiter `isSus` / GoPlus hard-risk even on a renounced-freeze token.
- *     Stablecoin-only pairs incur zero token-risk calls.
+ *     is enabled AND the pool has a non-major leg (excludes stablecoins and
+ *     native SOL; the mint-global TTL cache + cycle-start prefetch make this
+ *     one TTL-bounded consult per held mint — typically 1–3 open positions).
+ *     This catches a mid-position Jupiter `isSus` / GoPlus hard-risk even on a
+ *     renounced-freeze token. Stablecoin/SOL-only pairs incur zero token-risk
+ *     calls.
  *
  * Failure policy: EVERY transport/IO failure (blacklist, mint authority,
  * token-risk consult) fails SAFE — the verdict stays `shouldExit: false`,
@@ -24,6 +25,7 @@
 import * as Effect from "effect/Effect";
 
 import { BlacklistError } from "../errors.js";
+import { isStableOrSol } from "../market-gate.js";
 import { consultTokenRisks, type TokenRiskSignal } from "../token-risk-service.js";
 import {
   evaluatePostEntrySecurityRecheck,
@@ -111,6 +113,19 @@ function readMintAuthoritiesFailSafe(
       });
       return Effect.succeed(null);
     }),
+  );
+}
+
+function readMintAuthoritiesForPoolFailSafe(
+  rt: PostEntrySecurityRuntimeView,
+  pool: PostEntrySecurityPoolView,
+): Effect.Effect<readonly [MintAuthorities | null, MintAuthorities | null], never> {
+  return Effect.all(
+    [
+      readMintAuthoritiesFailSafe(rt, pool, pool.tokenX),
+      readMintAuthoritiesFailSafe(rt, pool, pool.tokenY),
+    ],
+    { concurrency: 2 },
   );
 }
 
@@ -212,17 +227,19 @@ export function evaluatePostEntrySecurityExit(
     }
     // 2. Local/deployer blacklist — local file lookup, no network. Mint
     // authorities feed the deployer fallback; a read failure fails SAFE.
-    const authX = yield* readMintAuthoritiesFailSafe(rt, pool, pool.tokenX);
-    const authY = yield* readMintAuthoritiesFailSafe(rt, pool, pool.tokenY);
+    const [authX, authY] = yield* readMintAuthoritiesForPoolFailSafe(rt, pool);
     const blacklistHitReason = yield* checkPoolHit(rt, pool, authX, authY);
     // 3. Lazy token-risk consult: only when the overlay is enabled and at
-    //    least one leg is a non-stablecoin mint. Mint-global TTL cache makes
-    //    held-position consults cheap; failure fails SAFE (empty map).
+    //    least one leg is a non-major mint (exclude stablecoins AND native
+    //    SOL). Mint-global TTL cache makes held-position consults cheap;
+    //    failure fails SAFE (empty map).
     const stablecoins = rt.config.stablecoinMints ?? new Set<string>();
-    const hasNonStableLeg = !stablecoins.has(pool.tokenX) || !stablecoins.has(pool.tokenY);
-    const consultRisk = tokenRiskScreeningEnabled(rt.config) && hasNonStableLeg;
+    const riskQueryMints = [pool.tokenX, pool.tokenY].filter(
+      (mint) => !isStableOrSol(mint, stablecoins),
+    );
+    const consultRisk = tokenRiskScreeningEnabled(rt.config) && riskQueryMints.length > 0;
     const riskByMint = consultRisk
-      ? yield* readTokenRisksFailSafe(rt, pool, [pool.tokenX, pool.tokenY])
+      ? yield* readTokenRisksFailSafe(rt, pool, riskQueryMints)
       : emptyRiskMap();
 
     return evaluatePostEntrySecurityRecheck(

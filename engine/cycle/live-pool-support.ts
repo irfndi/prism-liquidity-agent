@@ -48,6 +48,8 @@ import {
   isHotBurstEntry,
   resolveHotWindowSizeBand,
 } from "./launch-helpers.js";
+import { consultTokenRisksFailOpen } from "./live-entry-lane-context.js";
+import { resolveLegRiskReason, tokenRiskScreeningEnabled } from "./program-policy.js";
 import * as Effect from "effect/Effect";
 import type { VolumeSpikeResult } from "../hot-window.js";
 import type { MeteoraPoolStats, RiskResult } from "../services.js";
@@ -466,6 +468,23 @@ export function createPoolSupportHelpers(rt: LiveProgramRuntime): PoolSupportHel
         tvlDecision,
       );
       if (enterEval.qualify) {
+        if (tokenRiskScreeningEnabled(rt.config)) {
+          const riskByMint = yield* consultTokenRisksFailOpen(pool, rt.config);
+          const riskReasons = [
+            resolveLegRiskReason(riskByMint, pool.tokenX, pool.tokenXSymbol),
+            resolveLegRiskReason(riskByMint, pool.tokenY, pool.tokenYSymbol),
+          ].filter((reason): reason is string => reason !== null);
+          if (riskReasons.length > 0) {
+            logger.warn("Hot-window ENTER blocked by token-risk", {
+              pool: poolAddress,
+              reasons: riskReasons,
+            });
+            return {
+              hotEnter: null,
+              hotSkipReason: `token-risk: ${riskReasons.join("; ")}`,
+            };
+          }
+        }
         return resolveHotWindowBidEnter({
           poolAddress,
           pool,

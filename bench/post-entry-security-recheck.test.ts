@@ -45,6 +45,7 @@ import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { AgentDecision, PoolState } from "../engine/types.js";
 import { evaluatePostEntrySecurityExit } from "../engine/cycle/post-entry-security-gate.js";
+import { classifyExitCooldownTrigger } from "../engine/cycle/program-policy.js";
 import { createExitEvaluationHelpers } from "../engine/cycle/live-exit-evaluation.js";
 import { program } from "../engine/program.js";
 import { BlacklistError } from "../engine/errors.js";
@@ -58,6 +59,8 @@ import { AgentStateMutable } from "../engine/state-service.js";
 import { ConfigService, type AppConfig } from "../engine/config-service.js";
 import { clearTokenRiskCache } from "../engine/token-risk-service.js";
 import { clearGoPlusCache } from "../engine/goplus-token-security.js";
+import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
+import { clearRugCheckReportCache } from "../engine/rugcheck-service.js";
 import {
   AdapterService,
   BlacklistService,
@@ -84,6 +87,7 @@ import {
   makeDatapiStats,
   makePool,
   makePosition,
+  makeTestLayer,
   mockFetch,
   runProgramCycle,
 } from "./helpers.js";
@@ -118,6 +122,8 @@ function writeBlacklistFiles(deployers: ReadonlyArray<string>, tokens: ReadonlyA
 beforeEach(() => {
   clearTokenRiskCache();
   clearGoPlusCache();
+  resetGeckoOhlcvCache();
+  clearRugCheckReportCache();
 });
 
 afterEach(() => {
@@ -125,6 +131,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
   clearTokenRiskCache();
   clearGoPlusCache();
+  resetGeckoOhlcvCache();
+  clearRugCheckReportCache();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -522,6 +530,60 @@ describe("post-entry security cycle adapter", () => {
     }
   });
 
+  it("excludes native SOL and allowlisted stablecoins from token-risk queries (SOL/USDC zero lookups; SOL never flagged)", async () => {
+    const urls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const url = requestUrl(input);
+      urls.push(url);
+      if (url.includes("api.jup.ag/tokens/v2/search")) {
+        return new Response(
+          JSON.stringify([
+            { address: SOL_MINT, audit: { isSus: true }, isVerified: false },
+            {
+              address: MEME_MINT,
+              audit: { isSus: false },
+              isVerified: true,
+              organicScoreLabel: "high",
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+    try {
+      const solUsdc = {
+        ...poolView,
+        tokenX: SOL_MINT,
+        tokenY: USDC_MINT,
+        tokenXSymbol: "SOL",
+        tokenYSymbol: "USDC",
+      };
+      const rt = baseRuntime({
+        config: { jupiterTokenRiskEnabled: true, stablecoinMints: new Set([USDC_MINT]) },
+      });
+      const verdict = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, solUsdc, stats()));
+      expect(verdict.shouldExit).toBe(false);
+      expect(urls, "SOL/USDC must trigger zero token-risk lookups").toHaveLength(0);
+
+      // SOL/MEME queries only the non-major mint; a false-positive isSus on
+      // native SOL can never force an exit.
+      const solMemeRt = baseRuntime({ config: { jupiterTokenRiskEnabled: true } });
+      const solMeme = await Effect.runPromise(
+        evaluatePostEntrySecurityExit(solMemeRt, poolView, stats()),
+      );
+      expect(solMeme.shouldExit).toBe(false);
+      expect(urls.length).toBeGreaterThan(0);
+      expect(
+        urls.every((url) => !decodeURIComponent(url).includes(SOL_MINT)),
+        `SOL must never be queried: ${stringifySafe(urls)}`,
+      ).toBe(true);
+      expect(urls.some((url) => decodeURIComponent(url).includes(MEME_MINT))).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
   it("exits on an untrusted freeze signal (on-chain authority or Data API false) and respects exemptions", async () => {
     const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: false } });
     const untrusted = await Effect.runPromise(
@@ -674,6 +736,7 @@ type CycleDecisionRow = {
 type CycleOutcome = {
   readonly decisions: ReadonlyArray<CycleDecisionRow>;
   readonly closedPositions: ReadonlyArray<PositionRecord>;
+  readonly cooldown: { readonly cooldownUntil: number; readonly reason: string } | null;
 };
 
 async function runCycleWithHeldPosition(options: {
@@ -708,6 +771,7 @@ async function runCycleWithHeldPosition(options: {
     return {
       decisions: yield* audit.getRecentDecisions(300),
       closedPositions: yield* db.getClosedPositions(),
+      cooldown: yield* db.getPoolCooldown(POOL).pipe(Effect.catch(() => Effect.succeed(null))),
     };
   });
   return Effect.runPromise(
@@ -884,6 +948,55 @@ describe("post-entry security cycle wiring", () => {
     }
   }, 30_000);
 
+  it("maps [post-entry-security] EXITs to the long loss-cap cooldown and arms it even with MIN_REENTRY_COOLDOWN_MS=0", async () => {
+    expect(
+      classifyExitCooldownTrigger(
+        `${POST_ENTRY_SECURITY_TAG} Jupiter token audit flags MEME as suspicious (isSus)`,
+        undefined,
+        3,
+      ),
+    ).toBe("loss-cap");
+
+    const lossCapCooldownMs = 6 * 60 * 60 * 1000;
+    const restore = mockFetch(
+      async () =>
+        new Response(
+          JSON.stringify([
+            { address: MEME_MINT, audit: { isSus: true }, isVerified: null, organicScore: 5 },
+          ]),
+          { status: 200 },
+        ),
+    );
+    try {
+      const outcome = await runCycleWithHeldPosition({
+        configOverrides: {
+          jupiterTokenRiskEnabled: true,
+          minReentryCooldownMs: 0,
+          lossCapCooldownMs,
+        },
+        adapter: makeAdapter({ [POOL]: heldPool() }),
+        datapi: {
+          getPoolData: () =>
+            Effect.succeed(stats({ tokenYFreezeAuthorityDisabled: true, tokenYVerified: true })),
+        },
+      });
+      expect(
+        outcome.decisions.some(
+          (d) => d.action === "EXIT" && d.reasoning.includes(POST_ENTRY_SECURITY_TAG),
+        ),
+      ).toBe(true);
+      expect(
+        outcome.cooldown,
+        "post-entry security EXIT must arm the long cooldown even when MIN_REENTRY_COOLDOWN_MS=0",
+      ).not.toBeNull();
+      expect(outcome.cooldown?.reason).toBe("Loss-cap exit");
+      const horizonMs = (outcome.cooldown?.cooldownUntil ?? 0) - Date.now();
+      expect(horizonMs).toBeGreaterThan(lossCapCooldownMs - 60_000);
+    } finally {
+      restore();
+    }
+  }, 30_000);
+
   it("never invokes the post-entry gate for a positionless pool", async () => {
     let checkCalls = 0;
     const outcome = await runCycleWithHeldPosition({
@@ -909,5 +1022,380 @@ describe("post-entry security cycle wiring", () => {
     expect(outcome.decisions.some((d) => d.reasoning.includes(POST_ENTRY_SECURITY_TAG))).toBe(
       false,
     );
+  }, 30_000);
+});
+
+// ─── 4. Pre-entry ↔ post-entry token-risk parity (hot-window + fallen-angel) ──
+
+describe("pre-entry token-risk parity across lanes", () => {
+  const HOT_POOL = "PostSecHotPool1111111111111111111111111111111";
+  const HOT_MEME = "PostSecHotMeme1111111111111111111111111111111";
+  const FA_POOL = "PostSecFallenPool1111111111111111111111111111";
+  const FA_MEME = "PostSecFallenMeme1111111111111111111111111111";
+
+  const FA_OHLCV_ROWS = (() => {
+    const closes = [10, 8, 8.8, 6, 4.5, 5, 3.2, 2];
+    return closes.map((close, i) => [
+      1_800_000_000 + i * 86_400,
+      close,
+      close,
+      close,
+      close,
+      1_000,
+    ]);
+  })();
+
+  const FA_RUGCHECK = {
+    mint: FA_MEME,
+    score_normalised: 20,
+    rugged: false,
+    token: { mintAuthority: null, freezeAuthority: null },
+    tokenMeta: { mutable: false },
+    totalHolders: 5_000,
+    topHolders: [{ address: "a", owner: null, pct: 10, insider: false }],
+    risks: [{ name: "Mutable metadata", level: "warn" }],
+  };
+
+  function hotPool(): PoolState {
+    return makePool({
+      address: HOT_POOL,
+      tokenX: HOT_MEME,
+      tokenY: SOL_MINT,
+      tokenXSymbol: "MEME",
+      tokenYSymbol: "SOL",
+      binStep: 100,
+      activeBinId: 5_000,
+      currentPrice: 1,
+      tvlUsd: 3_000,
+      volume24hUsd: 40_000,
+      fees24hUsd: 400,
+    });
+  }
+
+  function hotDatapi(): MeteoraDatapiApi {
+    return {
+      getPoolData: (addr: string) =>
+        Effect.succeed(
+          addr === HOT_POOL
+            ? makeDatapiStats({
+                address: HOT_POOL,
+                tvlUsd: 3_000,
+                volume24hUsd: 40_000,
+                fees24hUsd: 400,
+                feeTvlRatio1h: 2,
+                currentPrice: 1,
+                tokenXSymbol: "MEME",
+                tokenYSymbol: "SOL",
+                tokenXPriceUsd: 1,
+                tokenYPriceUsd: 150,
+                tokenXFreezeAuthorityDisabled: true,
+                tokenYFreezeAuthorityDisabled: true,
+              })
+            : null,
+        ),
+    };
+  }
+
+  function fallenPool(): PoolState {
+    return makePool({
+      address: FA_POOL,
+      tokenX: FA_MEME,
+      tokenY: SOL_MINT,
+      tokenXSymbol: "MEME",
+      tokenYSymbol: "SOL",
+      binStep: 100,
+      activeBinId: 5_000,
+      currentPrice: 2,
+      tvlUsd: 100_000,
+      volume24hUsd: 200_000,
+      fees24hUsd: 2_000,
+    });
+  }
+
+  function fallenDatapi(): MeteoraDatapiApi {
+    return {
+      getPoolData: (addr: string) =>
+        Effect.succeed(
+          addr === FA_POOL
+            ? makeDatapiStats({
+                address: FA_POOL,
+                tvlUsd: 100_000,
+                volume24hUsd: 200_000,
+                fees24hUsd: 2_000,
+                currentPrice: 2,
+                tokenXSymbol: "MEME",
+                tokenYSymbol: "SOL",
+                tokenXPriceUsd: 2,
+                tokenYPriceUsd: 150,
+                tokenXFreezeAuthorityDisabled: true,
+                tokenYFreezeAuthorityDisabled: true,
+              })
+            : null,
+        ),
+    };
+  }
+
+  type RoutedFetchOpts = {
+    readonly flaggedMint: string;
+    readonly jupiterSus?: boolean;
+    readonly goPlusHardRisk?: boolean;
+    readonly withFallenAngelFeeds?: boolean;
+  };
+
+  function fallenAngelFeedResponse(url: string, opts: RoutedFetchOpts): Response | null {
+    if (opts.withFallenAngelFeeds !== true) return null;
+    if (url.includes("geckoterminal.com")) {
+      return new Response(JSON.stringify({ data: { attributes: { ohlcv_list: FA_OHLCV_ROWS } } }), {
+        status: 200,
+      });
+    }
+    if (url.includes("rugcheck.xyz")) {
+      return new Response(JSON.stringify(FA_RUGCHECK), { status: 200 });
+    }
+    return null;
+  }
+
+  function tokenRiskResponse(url: string, opts: RoutedFetchOpts): Response | null {
+    if (url.includes("api.jup.ag/tokens/v2/search")) {
+      const body =
+        opts.jupiterSus === true
+          ? [
+              {
+                address: opts.flaggedMint,
+                audit: { isSus: true },
+                isVerified: null,
+                organicScore: 5,
+              },
+            ]
+          : [];
+      return new Response(JSON.stringify(body), { status: 200 });
+    }
+    if (opts.goPlusHardRisk !== true) return null;
+    if (url.includes("api.gopluslabs.io/api/v1/token")) {
+      return new Response(JSON.stringify({ result: { access_token: "tok", expires_in: 3600 } }), {
+        status: 200,
+      });
+    }
+    if (url.includes("api.gopluslabs.io/api/v1/solana/token_security")) {
+      return new Response(
+        JSON.stringify({ result: { [opts.flaggedMint]: { none_transferable: "1" } } }),
+        { status: 200 },
+      );
+    }
+    return null;
+  }
+
+  function routedFetch(urls: string[], opts: RoutedFetchOpts): () => void {
+    return mockFetch(async (input: string | URL | Request) => {
+      const url = requestUrl(input);
+      urls.push(url);
+      return (
+        fallenAngelFeedResponse(url, opts) ??
+        tokenRiskResponse(url, opts) ??
+        new Response("[]", { status: 200 })
+      );
+    });
+  }
+
+  type LaneCycleOutcome = {
+    readonly decisions: ReadonlyArray<CycleDecisionRow>;
+    readonly positions: ReadonlyArray<PositionRecord>;
+  };
+
+  async function runLaneCycle(layer: ReturnType<typeof makeTestLayer>): Promise<LaneCycleOutcome> {
+    const test = Effect.gen(function* () {
+      yield* runProgramCycle(program, { fallbackMs: 5_000 });
+      const audit = yield* AuditService;
+      const db = yield* DbService;
+      return {
+        decisions: yield* audit.getRecentDecisions(100),
+        positions: yield* db.getAllPositions(),
+      };
+    });
+    return Effect.runPromise(
+      asOwner<Effect.Effect<LaneCycleOutcome, Error, never>>(Effect.provide(test, layer)),
+    );
+  }
+
+  it("rejects a renounced-freeze isSus token BEFORE entry on hot-window (zero ENTER→EXIT churn)", async () => {
+    const urls: string[] = [];
+    const restore = routedFetch(urls, { flaggedMint: HOT_MEME, jupiterSus: true });
+    try {
+      const layer = makeTestLayer({
+        adapter: makeAdapter({ [HOT_POOL]: hotPool() }),
+        datapi: hotDatapi(),
+        configOverrides: {
+          watchlistPools: [HOT_POOL],
+          paperTrading: true,
+          paperPortfolioUsd: 10_000,
+          hotWindowEnabled: true,
+          hotWindowEntrySizeUsd: 30,
+          hotWindowHoldMaxMs: 1_800_000,
+          minPoolTvlUsd: 50_000,
+          scanIntervalMs: 3_600_000,
+          jupiterTokenRiskEnabled: true,
+        },
+      });
+      const outcome = await runLaneCycle(layer);
+      expect(
+        outcome.positions,
+        `hot-window entered a flagged token: ${stringifySafe(outcome.positions)}`,
+      ).toHaveLength(0);
+      expect(outcome.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+      expect(outcome.decisions.some((d) => d.reasoning.includes(POST_ENTRY_SECURITY_TAG))).toBe(
+        false,
+      );
+      const riskUrls = urls.filter((url) => url.includes("api.jup.ag/tokens/v2/search"));
+      expect(riskUrls.length).toBeGreaterThan(0);
+      expect(riskUrls.some((url) => decodeURIComponent(url).includes(HOT_MEME))).toBe(true);
+      expect(riskUrls.every((url) => !decodeURIComponent(url).includes(SOL_MINT))).toBe(true);
+    } finally {
+      restore();
+    }
+  }, 30_000);
+
+  it("rejects a renounced-freeze GoPlus hard-risk token BEFORE entry on hot-window", async () => {
+    const urls: string[] = [];
+    const restore = routedFetch(urls, { flaggedMint: HOT_MEME, goPlusHardRisk: true });
+    try {
+      const layer = makeTestLayer({
+        adapter: makeAdapter({ [HOT_POOL]: hotPool() }),
+        datapi: hotDatapi(),
+        configOverrides: {
+          watchlistPools: [HOT_POOL],
+          paperTrading: true,
+          paperPortfolioUsd: 10_000,
+          hotWindowEnabled: true,
+          hotWindowEntrySizeUsd: 30,
+          hotWindowHoldMaxMs: 1_800_000,
+          minPoolTvlUsd: 50_000,
+          scanIntervalMs: 3_600_000,
+          jupiterTokenRiskEnabled: false,
+          goPlusTokenRiskEnabled: true,
+          goPlusApiKey: "app-key",
+          goPlusApiSecret: "app-secret",
+        },
+      });
+      const outcome = await runLaneCycle(layer);
+      expect(outcome.positions).toHaveLength(0);
+      expect(outcome.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+      expect(urls.some((url) => url.includes("api.gopluslabs.io"))).toBe(true);
+    } finally {
+      restore();
+    }
+  }, 30_000);
+
+  it("rejects a renounced-freeze isSus token BEFORE entry on fallen-angel (zero ENTER→EXIT churn)", async () => {
+    const urls: string[] = [];
+    const restore = routedFetch(urls, {
+      flaggedMint: FA_MEME,
+      jupiterSus: true,
+      withFallenAngelFeeds: true,
+    });
+    try {
+      const discovered = {
+        address: FA_POOL,
+        tvlUsd: 100_000,
+        volume24hUsd: 200_000,
+        fees24hUsd: 2_000,
+        apr: 730,
+        binStep: 100,
+        tokenX: FA_MEME,
+        tokenY: SOL_MINT,
+      };
+      const layer = makeTestLayer({
+        adapter: makeAdapter(
+          { [FA_POOL]: fallenPool() },
+          { discoverPools: () => Effect.succeed([discovered]) },
+        ),
+        datapi: fallenDatapi(),
+        configOverrides: {
+          watchlistPools: [FA_POOL],
+          paperTrading: true,
+          paperPortfolioUsd: 10_000,
+          enablePoolDiscovery: true,
+          fallenAngelEnabled: true,
+          fallenAngelMinTvlUsd: 0,
+          jupiterTokenRiskEnabled: true,
+          stablecoinMints: new Set([USDC_MINT]),
+          minPoolTvlUsd: 50_000,
+          scanIntervalMs: 3_600_000,
+        },
+      });
+      const outcome = await runLaneCycle(layer);
+      expect(
+        outcome.positions,
+        `fallen-angel entered a flagged token: ${stringifySafe(outcome.positions)}`,
+      ).toHaveLength(0);
+      expect(outcome.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+      expect(
+        outcome.decisions.some(
+          (d) =>
+            d.reasoning.includes("[token-risk]") &&
+            d.reasoning.includes("fallen-angel ENTER blocked"),
+        ),
+        `expected [token-risk] fallen-angel rejection, got: ${decisionSummary(outcome.decisions)}`,
+      ).toBe(true);
+      expect(outcome.decisions.some((d) => d.reasoning.includes(POST_ENTRY_SECURITY_TAG))).toBe(
+        false,
+      );
+    } finally {
+      restore();
+    }
+  }, 30_000);
+
+  it("rejects a renounced-freeze GoPlus hard-risk token BEFORE entry on fallen-angel", async () => {
+    const urls: string[] = [];
+    const restore = routedFetch(urls, {
+      flaggedMint: FA_MEME,
+      goPlusHardRisk: true,
+      withFallenAngelFeeds: true,
+    });
+    try {
+      const discovered = {
+        address: FA_POOL,
+        tvlUsd: 100_000,
+        volume24hUsd: 200_000,
+        fees24hUsd: 2_000,
+        apr: 730,
+        binStep: 100,
+        tokenX: FA_MEME,
+        tokenY: SOL_MINT,
+      };
+      const layer = makeTestLayer({
+        adapter: makeAdapter(
+          { [FA_POOL]: fallenPool() },
+          { discoverPools: () => Effect.succeed([discovered]) },
+        ),
+        datapi: fallenDatapi(),
+        configOverrides: {
+          watchlistPools: [FA_POOL],
+          paperTrading: true,
+          paperPortfolioUsd: 10_000,
+          enablePoolDiscovery: true,
+          fallenAngelEnabled: true,
+          fallenAngelMinTvlUsd: 0,
+          jupiterTokenRiskEnabled: false,
+          goPlusTokenRiskEnabled: true,
+          goPlusApiKey: "app-key",
+          goPlusApiSecret: "app-secret",
+          stablecoinMints: new Set([USDC_MINT]),
+          minPoolTvlUsd: 50_000,
+          scanIntervalMs: 3_600_000,
+        },
+      });
+      const outcome = await runLaneCycle(layer);
+      expect(outcome.positions).toHaveLength(0);
+      expect(outcome.decisions.some((d) => d.action === "ENTER" && d.executed)).toBe(false);
+      expect(
+        outcome.decisions.some(
+          (d) =>
+            d.reasoning.includes("[token-risk]") &&
+            d.reasoning.includes("fallen-angel ENTER blocked"),
+        ),
+      ).toBe(true);
+    } finally {
+      restore();
+    }
   }, 30_000);
 });

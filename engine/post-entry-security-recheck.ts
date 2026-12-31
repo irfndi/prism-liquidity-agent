@@ -100,8 +100,9 @@ function exitVerdict(
 }
 
 function evaluateFreeze(input: PostEntrySecurityFreezeInput): PostEntrySecurityVerdict {
-  // Pre-entry FREEZE_SMART_SCREENING=true admits unknown freeze legs, so
-  // post-entry must not immediately force-exit the same pool.
+  // Pre-entry FREEZE_SMART_SCREENING=true admits untrusted non-verified freeze
+  // legs (resolveUnknownFreezeLegs), so post-entry must not immediately
+  // force-exit the same pool.
   if (input.freezeSmartScreening === true) return NO_EXIT;
   const untrusted: string[] = [];
   for (const leg of input.legs) {
