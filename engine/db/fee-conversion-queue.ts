@@ -72,6 +72,16 @@ function feeConversionRetryDelayMs(attempts: number): number {
 
 const STRING_TAG = "[object String]";
 const FEE_CONVERSION_IMPACT_ERROR_RE = /price impact exceeds|price_impact_exceeded/i;
+/**
+ * Jupiter v6 `SlippageToleranceExceeded` (Custom 6001 / 0x1771) and the
+ * adapter's simulated min-out check: the filled output landing under the
+ * quote's minimum means THIS chunk is too large for the pool's 50 bps swap
+ * slippage tolerance, so a smaller dyadic chunk can clear (the live 2026-12-31
+ * 122.5M-atomic leg failed at full size while ~35M-55M chunks of the same mint
+ * converted minutes earlier).
+ */
+const FEE_CONVERSION_SLIPPAGE_ERROR_RE =
+  /\bCustom\b["']?\s*[:=]\s*6001\b|\b0x1771\b|SlippageToleranceExceeded|ExceededSlippage|below quoted minimumOutAmountAtomic/i;
 
 function isStringLike<T>(value: T): value is string & T {
   return Object.prototype.toString.call(value) === STRING_TAG;
@@ -92,22 +102,39 @@ function nodeIndicatesImpact<T>(node: T): boolean {
   return isStringLike(message) && FEE_CONVERSION_IMPACT_ERROR_RE.test(message);
 }
 
-/**
- * True when a conversion error is Jupiter's price-impact ceiling (or any
- * wrapped cause carrying it): the signal that a smaller dyadic chunk may
- * quote within the cap. Transient/transport errors return false so the row
- * backs off instead of slicing the sale.
- */
-export function isFeeConversionImpactError<T>(error: T): boolean {
+function nodeIndicatesSlippage<T>(node: T): boolean {
+  if (isStringLike(node)) return FEE_CONVERSION_SLIPPAGE_ERROR_RE.test(node);
+  if (!isObjectLike(node)) return false;
+  const message = "message" in node ? node.message : null;
+  return isStringLike(message) && FEE_CONVERSION_SLIPPAGE_ERROR_RE.test(message);
+}
+
+function feeConversionErrorMatches<T>(error: T, matches: (node: T) => boolean): boolean {
   let current: T = error;
   for (let depth = 0; depth < 6; depth += 1) {
-    if (nodeIndicatesImpact(current)) return true;
+    if (matches(current)) return true;
     if (!isObjectLike(current) || !("cause" in current)) return false;
     // SAFETY: `cause` is the standard Error cause chain; every node is
     // re-validated at the top of the next loop iteration before use.
     current = current.cause as T;
   }
   return false;
+}
+
+/**
+ * True when a conversion error says THIS chunk cannot fill within the swap
+ * caps — Jupiter's price-impact ceiling OR its 50 bps slippage ceiling
+ * (Custom 6001 / 0x1771, `SlippageToleranceExceeded`, or the adapter's
+ * simulated min-out mismatch). A smaller dyadic chunk may clear where the
+ * full amount fails, so the retry loop slices instead of re-quoting the same
+ * oversized swap until the attempt budget dies. Transient/transport errors
+ * return false so the row backs off without slicing the sale.
+ */
+export function isFeeConversionSliceError<T>(error: T): boolean {
+  return feeConversionErrorMatches(
+    error,
+    (node) => nodeIndicatesImpact(node) || nodeIndicatesSlippage(node),
+  );
 }
 
 function getPendingRow(db: Database, id: string): FeeConversionPendingRow | null {
@@ -218,15 +245,21 @@ function enqueuePendingRow(
       const existingUsd = existing.estimated_usd;
       const mergedUsd =
         existingUsd !== null && estimatedUsd !== null ? existingUsd + estimatedUsd : null;
+      // Newly claimed tokens revive the retry budget: the attempts spent on
+      // the previous (typically dust) amount must not terminalize the merged
+      // leg after only one or two tries (2026-12-31: 4 of 6 attempts burned on
+      // a 51-atomic dust row, then the merged $0.345 leg terminalized at 2).
       runOne(
         db,
         `UPDATE fee_conversion_pending
-            SET amount_atomic = ?, estimated_usd = ?, last_error = ?, updated_at = ?
+            SET amount_atomic = ?, estimated_usd = ?, last_error = ?, updated_at = ?,
+                attempts = 0, next_retry_at = ?
           WHERE id = ?`,
         mergedAmount.toString(),
         mergedUsd,
         input.error,
         nowMs,
+        nowMs + feeConversionRetryDelayMs(0),
         existing.id,
       );
       const updated = getPendingRow(db, existing.id);
