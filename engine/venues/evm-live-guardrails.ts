@@ -43,24 +43,24 @@ export interface EvmSettlementTokenDescriptor {
  */
 export const EVM_LIVE_SETTLEMENT_TOKENS: Readonly<
   Record<EvmLiveChainKey, EvmSettlementTokenDescriptor>
-> = {
-  base: {
+> = Object.freeze({
+  base: Object.freeze({
     chain: "base",
     chainId: 8453,
     symbol: "USDC",
     address: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
     decimals: 6,
     requiresZeroResetApprove: false,
-  },
-  bsc: {
+  }),
+  bsc: Object.freeze({
     chain: "bsc",
     chainId: 56,
     symbol: "USDT",
     address: "0x55d398326f99059ff775485246999027b3197955",
     decimals: 18,
     requiresZeroResetApprove: true,
-  },
-};
+  }),
+});
 
 /** Absolute micro-canary ceiling; configuration can only tighten it. */
 export const EVM_LIVE_HARD_MAX_SIZE_USD = 20;
@@ -593,22 +593,30 @@ export function createSequentialNonceManager(
   let invalidationEpoch = 0;
   let queue: Promise<void> = Promise.resolve();
 
-  async function resolveNextNonce(): Promise<number> {
-    if (nextNonce !== null) return nextNonce;
-    const pending = await port.getPendingTransactionCount(owner);
-    if (!isNonNegativeSafeInteger(pending)) {
-      throw new Error(
-        `chain ${chainId} returned an invalid pending transaction count (${String(pending)}) for ${owner}`,
-      );
+  const MAX_NONCE_RESYNC_RETRIES = 8;
+
+  async function resolveNextNonce(): Promise<{ readonly nonce: number; readonly epoch: number }> {
+    for (let attempt = 0; attempt <= MAX_NONCE_RESYNC_RETRIES; attempt += 1) {
+      if (nextNonce !== null) return { nonce: nextNonce, epoch: invalidationEpoch };
+      const readEpoch = invalidationEpoch;
+      const pending = await port.getPendingTransactionCount(owner);
+      if (!isNonNegativeSafeInteger(pending)) {
+        throw new Error(
+          `chain ${chainId} returned an invalid pending transaction count (${String(pending)}) for ${owner}`,
+        );
+      }
+      if (readEpoch !== invalidationEpoch) continue;
+      nextNonce = pending;
+      return { nonce: pending, epoch: readEpoch };
     }
-    nextNonce = pending;
-    return pending;
+    throw new Error(
+      `chain ${chainId} nonce resync invalidated repeatedly for ${owner}; refusing stale nonce`,
+    );
   }
 
   function withNextNonce<T>(task: (nonce: number) => Promise<EvmNonceTaskOutcome<T>>): Promise<T> {
     const run = queue.then(async () => {
-      const nonce = await resolveNextNonce();
-      const epoch = invalidationEpoch;
+      const { nonce, epoch } = await resolveNextNonce();
       let submitted = false;
       let result: T;
       try {
@@ -867,6 +875,12 @@ type GasCap =
   | { readonly ok: false; readonly reason: string };
 
 function resolveGasCap(input: EvmGuardedTransactionInput): GasCap {
+  if (input.isExit === true && input.exitMaxGasUsd !== undefined && input.exitMaxGasUsd !== null) {
+    if (!isFinitePositive(input.exitMaxGasUsd)) {
+      return { ok: false, reason: "exitMaxGasUsd must be finite and > 0" };
+    }
+    return { ok: true, capUsd: input.exitMaxGasUsd, kind: "exit" };
+  }
   const configuredMaxGasUsd = input.maxGasUsd ?? EVM_LIVE_DEFAULT_MAX_GAS_USD;
   if (!isFinitePositive(configuredMaxGasUsd)) {
     return { ok: false, reason: "maxGasUsd must be finite and > 0" };
@@ -874,8 +888,7 @@ function resolveGasCap(input: EvmGuardedTransactionInput): GasCap {
   if (input.isExit !== true) {
     return { ok: true, capUsd: configuredMaxGasUsd, kind: "entry" };
   }
-  const exitMaxGasUsd =
-    input.exitMaxGasUsd ?? Math.max(configuredMaxGasUsd * 5, EVM_LIVE_EXIT_MIN_GAS_CEILING_USD);
+  const exitMaxGasUsd = Math.max(configuredMaxGasUsd * 5, EVM_LIVE_EXIT_MIN_GAS_CEILING_USD);
   if (!isFinitePositive(exitMaxGasUsd)) {
     return { ok: false, reason: "exitMaxGasUsd must be finite and > 0" };
   }
@@ -962,6 +975,8 @@ export async function executeGuardedEvmTransaction(
       `nonce manager is scoped to chain ${input.nonceManager.chainId}, expected ${input.expectedChainId}`,
     );
   }
+  const cap = resolveGasCap(input);
+  if (!cap.ok) return failed("gas-unknown", cap.reason);
   const observed = await readChainId(input.port);
   if (!observed.ok) return failed("chain-id-mismatch", observed.reason);
   if (observed.chainId !== input.expectedChainId) {
@@ -974,8 +989,6 @@ export async function executeGuardedEvmTransaction(
   if (!preflight.ok) return failed("preflight-revert", preflight.reason);
   const gas = await measureGasUsd(input.port, normalizedTx, input.nativePriceUsd);
   if (!gas.ok) return failed("gas-unknown", gas.reason);
-  const cap = resolveGasCap(input);
-  if (!cap.ok) return failed("gas-unknown", cap.reason);
   if (gas.estimatedGasUsd > cap.capUsd) {
     return failed(
       "gas-cap-exceeded",
@@ -1014,10 +1027,10 @@ export interface EvmShadowDriftTolerance {
   readonly maxAbsGasDriftUsd: number;
 }
 
-export const EVM_LIVE_SHADOW_DEFAULT_TOLERANCE: EvmShadowDriftTolerance = {
+export const EVM_LIVE_SHADOW_DEFAULT_TOLERANCE: EvmShadowDriftTolerance = Object.freeze({
   maxAbsNetPnlDriftUsd: 1,
   maxAbsGasDriftUsd: 0.25,
-};
+});
 
 export interface EvmShadowDriftComparison {
   /** Live minus paper fill price in basis points; null when either is unmeasured. */
@@ -1060,7 +1073,8 @@ function subtractMeasured(
   const liveValue = measuredUsd(live, allowNegative);
   const paperValue = measuredUsd(paper, allowNegative);
   if (liveValue === null || paperValue === null) return null;
-  return liveValue - paperValue;
+  const delta = liveValue - paperValue;
+  return Number.isFinite(delta) ? delta : null;
 }
 
 function fillPriceDriftBps(
@@ -1070,7 +1084,8 @@ function fillPriceDriftBps(
   const live = measuredPrice(livePriceUsd);
   const paper = measuredPrice(paperPriceUsd);
   if (live === null || paper === null) return null;
-  return ((live - paper) / paper) * 10_000;
+  const bps = ((live - paper) / paper) * 10_000;
+  return Number.isFinite(bps) ? bps : null;
 }
 
 function exceedsTolerance(value: number | null, limit: number): boolean {

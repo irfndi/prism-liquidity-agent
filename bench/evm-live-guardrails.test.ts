@@ -761,6 +761,43 @@ describe("createSequentialNonceManager — serialized nonces", () => {
     expect(nonce.calls).toEqual([OWNER, OWNER]);
   });
 
+  it("discards a stale pending count when invalidate() fires while getPendingTransactionCount is in flight", async () => {
+    const firstRead = deferred<number>();
+    const reads: number[] = [];
+    const manager = createSequentialNonceManager({
+      chainId: BASE.chainId,
+      ownerAddress: OWNER,
+      port: {
+        getPendingTransactionCount: async () => {
+          const callIndex = reads.length;
+          reads.push(callIndex);
+          if (callIndex === 0) return firstRead.promise;
+          return 11;
+        },
+      },
+    });
+
+    const firstTask = manager.withNextNonce(async (value) => ({
+      submitted: true,
+      result: value,
+    }));
+    // Wait a microtask so the first pending read is in flight, then invalidate.
+    await Promise.resolve();
+    expect(reads).toEqual([0]);
+    manager.invalidate();
+    firstRead.resolve(7);
+
+    expect(await firstTask).toBe(11);
+    expect(reads).toEqual([0, 1]);
+    // Subsequent call advances sequentially from the fresh read (12), never stale 8.
+    const next = await manager.withNextNonce(async (value) => ({
+      submitted: true,
+      result: value,
+    }));
+    expect(next).toBe(12);
+    expect(reads).toEqual([0, 1]);
+  });
+
   it("keeps the second caller waiting until the first task settles", async () => {
     const nonce = createNonceFixture(7);
     const manager = createManager(nonce);
@@ -1059,6 +1096,27 @@ describe("executeGuardedEvmTransaction — pre-flight, gas cap, nonce", () => {
     expect(overflowResult.ok).toBe(false);
     if (!overflowResult.ok) expect(overflowResult.stage).toBe("gas-unknown");
     expect(overflowNonce.calls).toEqual([]);
+  });
+
+  it("rejects invalid gas config before RPC and lets explicit exitMaxGasUsd bypass bad entry maxGasUsd", async () => {
+    const badEntryPort = createPortFixture();
+    const badEntryResult = await executeGuardedEvmTransaction(
+      guardedInput(badEntryPort.port, createManager(createNonceFixture(7)), { maxGasUsd: 0 }),
+    );
+    expect(badEntryResult.ok).toBe(false);
+    if (!badEntryResult.ok) expect(badEntryResult.stage).toBe("gas-unknown");
+    expect(badEntryPort.calls).toEqual([]);
+
+    const exitPort = createPortFixture({ gasLimit: 100_000n, gasPriceWei: 1_000_000_000n });
+    const exitResult = await executeGuardedEvmTransaction(
+      guardedInput(exitPort.port, createManager(createNonceFixture(7)), {
+        isExit: true,
+        maxGasUsd: 0,
+        exitMaxGasUsd: 3,
+        nativePriceUsd: 1_000,
+      }),
+    );
+    expect(exitResult.ok).toBe(true);
   });
 
   it("enforces the entry gas cap before reserving a nonce and allows a retry at the same nonce", async () => {
@@ -1370,5 +1428,15 @@ describe("compareEvmLiveVsPaperShadow — honest drift", () => {
     expect(drift.feesDriftUsd).toBe(0);
     expect(drift.netPnlDriftUsd).toBeCloseTo(-0.05, 12);
     expect(drift.driftAlert).toBe(false);
+  });
+
+  it("returns null (not Infinity) when extreme finite operands overflow subtraction", () => {
+    const drift = compareEvmLiveVsPaperShadow(
+      { fillPriceUsd: 1e308, gasUsd: 0.1, feesUsd: 1, netPnlUsd: 1e308 },
+      { fillPriceUsd: 1e-10, gasUsd: 0.1, feesUsd: 1, netPnlUsd: -1e308 },
+    );
+    expect(drift.fillPriceDriftBps).toBeNull();
+    expect(drift.netPnlDriftUsd).toBeNull();
+    expect(drift.incomplete).toBe(true);
   });
 });
