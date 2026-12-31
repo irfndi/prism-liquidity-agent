@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { getPrismUserConfigDir } from "./paths.js";
 import { checkKeystorePermissions } from "./wallet-keystore.js";
 import type { JsonValue } from "./types.js";
@@ -172,6 +172,61 @@ export function resolveEffectiveEvmWallet(
       source: resolved.source,
       error: "EVM private key could not be loaded as an account.",
     };
+  }
+}
+
+interface LoadEvmLocalAccountOptions {
+  /** Environment source; defaults to `process.env`. */
+  readonly env?: Record<string, string | undefined> | undefined;
+  /** Keystore file override (tests); defaults to `getEvmWalletKeystorePath()`. */
+  readonly keystorePath?: string | undefined;
+  /** Live mode refuses a group/world-readable keystore instead of warning. */
+  readonly live?: boolean | undefined;
+}
+
+export type LoadedEvmLocalAccount =
+  | {
+      readonly ok: true;
+      readonly account: PrivateKeyAccount;
+      readonly source: "env" | "keystore";
+    }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Load the effective EVM signer as a `viem/accounts` local account for
+ * transaction signing. Uses the same resolution order as
+ * `resolveEffectiveEvmWallet` (`EVM_PRIVATE_KEY` first, then the `evm-wallet.json`
+ * keystore) and the same fail-closed rules: a malformed configured key never
+ * falls back to the file, a mismatched keystore address is refused, and
+ * `live: true` throws on a group/world-readable keystore file.
+ *
+ * The raw private key never appears in the returned value or in an error: the
+ * caller gets only the signing account object (or a reason).
+ */
+export function loadEvmLocalAccount(
+  options: LoadEvmLocalAccountOptions = {},
+): LoadedEvmLocalAccount {
+  let resolved: EvmPrivateKeyResolution;
+  try {
+    resolved = resolveEvmPrivateKey(options);
+  } catch (cause) {
+    return {
+      ok: false,
+      error: cause instanceof Error ? cause.message : "EVM keystore could not be loaded.",
+    };
+  }
+  if (resolved === null) {
+    return {
+      ok: false,
+      error:
+        "no EVM signer configured: set EVM_PRIVATE_KEY or run 'prism wallet generate --chain evm'.",
+    };
+  }
+  if ("error" in resolved) return { ok: false, error: resolved.error };
+  try {
+    return { ok: true, account: privateKeyToAccount(resolved.privateKey), source: resolved.source };
+  } catch {
+    return { ok: false, error: "EVM private key could not be loaded as a signing account." };
   }
 }
 

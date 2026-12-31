@@ -140,6 +140,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./wallet.js")).walletCommand]),
   },
   {
+    tokens: ["evm"],
+    stubs: [
+      {
+        name: "evm",
+        options: true,
+        description: "Inspect and dry-run the Base/BSC EVM CLMM micro-canary executor",
+      },
+    ],
+    load: exported(async () => [(await import("./evm.js")).evmCommand]),
+  },
+  {
     tokens: ["link-telegram"],
     stubs: [
       {

@@ -1,0 +1,1261 @@
+/**
+ * Wave 9B: Base/BSC CLMM live micro-canary executor, viem transport port and
+ * the `prism evm` CLI surface.
+ *
+ * Failure modes pinned:
+ *  - single-sided range math: tick-spacing aligned, quote-side strict, and a
+ *    collapse / crossing / non-finite input fails closed;
+ *  - local signer loading: `EVM_PRIVATE_KEY` wins over the keystore, a
+ *    malformed env key fails closed (never falls back), live mode refuses a
+ *    group/world-readable keystore, and the key never reaches an error;
+ *  - dry-run: read-only (zero broadcasts, zero nonce reservations), an exact
+ *    finite approval plan (BSC USDT zero-reset), the mint simulation deferred
+ *    until the allowance covers, and the gas cap enforced only once the mint
+ *    is measurable;
+ *  - open: caps before any send, exact approvals, guarded mint, ERC-721
+ *    tokenId extraction, measured gas USD, partial broadcasts reported;
+ *  - close: EXIT-sovereign (the entry gas cap rejects, the exit still lands),
+ *    decrease -> collect -> burn ordering, empty positions are no-ops;
+ *  - CLI E2E: a real loopback JSON-RPC server drives `prism evm status` and
+ *    `prism evm dry-run`; no RPC URL leaks and nothing is ever broadcast.
+ */
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { fileURLToPath } from "url";
+import * as fc from "fast-check";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { decodeFunctionData, encodeAbiParameters, parseAbi, type Address, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import {
+  generateEvmWalletFile,
+  getEvmWalletKeystorePath,
+  loadEvmLocalAccount,
+} from "../engine/evm-wallet-keystore.js";
+import type { JsonValue } from "../engine/types.js";
+import {
+  EVM_LIVE_SETTLEMENT_TOKENS,
+  createSequentialNonceManager,
+} from "../engine/venues/evm-live-guardrails.js";
+import {
+  closeMicroCanaryPosition,
+  computeBelowSpotSingleSidedTicks,
+  dryRunMicroCanaryOpen,
+  openMicroCanaryPosition,
+  type EvmClmmLivePort,
+} from "../engine/venues/evm-clmm-live.js";
+import {
+  EVM_CLMM_CONTRACTS,
+  type EvmNpmPositionState,
+  type EvmPoolMeta,
+  type EvmPoolSlot0,
+  type EvmTxLog,
+  type EvmTxReceipt,
+} from "../engine/venues/evm-viem-port.js";
+import type { EvmTransactionWithFees } from "../engine/venues/evm-live-guardrails.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(__dirname, "..", "cli", "index.ts");
+const ARTIFACT = path.join(__dirname, "tmp-e2e", "evm-clmm-live-dry-run.json");
+
+const WETH: Address = "0x4200000000000000000000000000000000000006";
+const BASE_USDC: Address = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const BSC_USDT: Address = "0x55d398326f99059ff775485246999027b3197955";
+const WBNB: Address = "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c";
+const BASE_NPM: Address = EVM_CLMM_CONTRACTS.base.nonfungiblePositionManager;
+const BSC_NPM: Address = EVM_CLMM_CONTRACTS.bsc.nonfungiblePositionManager;
+const OWNER: Address = "0x2222222222222222222222222222222222222222";
+const OTHER_OWNER: Address = "0x3333333333333333333333333333333333333333";
+const POOL: Address = "0x00000000000000000000000000000000000000aa";
+const TRANSFER_TOPIC: Hex = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const ZERO_TOPIC: Hex = "0x0000000000000000000000000000000000000000000000000000000000000000";
+const MINT_SELECTOR = "0x88316456";
+const DECREASE_SELECTOR = "0x0c49ccbe";
+const COLLECT_SELECTOR = "0xfc6f7865";
+const BURN_SELECTOR = "0x42966c68";
+const APPROVE_SELECTOR = "0x095ea7b3";
+const TOKEN_ID = 4242n;
+const GAS_PER_TX = 60_000n;
+const GAS_PRICE_WEI = 1_000_000_000n;
+const NATIVE_PRICE_USD = 3_000;
+
+const NPM_TEST_ABI = parseAbi([
+  "function mint((address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint256 amount0Desired, uint256 amount1Desired, uint256 amount0Min, uint256 amount1Min, address recipient, uint256 deadline)) returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
+  "function decreaseLiquidity((uint256 tokenId, uint128 liquidity, uint256 amount0Min, uint256 amount1Min, uint256 deadline)) returns (uint256 amount0, uint256 amount1)",
+  "function collect((uint256 tokenId, address recipient, uint128 amount0Max, uint128 amount1Max)) returns (uint256 amount0, uint256 amount1)",
+  "function burn(uint256 tokenId) payable",
+]);
+
+const HEX_BYTES_RE = /^0x(?:[0-9a-fA-F]{2})*$/;
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+function isHex(value: string): value is Hex {
+  return HEX_BYTES_RE.test(value);
+}
+
+function requireHex(value: string): Hex {
+  if (!isHex(value)) throw new Error(`not hex: ${value}`);
+  return value;
+}
+
+function isAddress(value: string): value is Address {
+  return ADDRESS_RE.test(value);
+}
+
+function requireAddress(value: string): Address {
+  if (!isAddress(value)) throw new Error(`not an address: ${value}`);
+  return value;
+}
+
+function isStringValue(value: unknown): value is string {
+  return Object.prototype.toString.call(value) === "[object String]";
+}
+
+function isJsonObject(value: JsonValue): value is { readonly [key: string]: JsonValue } {
+  return Object.prototype.toString.call(value) === "[object Object]";
+}
+
+function selectorOf(data: string): string {
+  return data.slice(0, 10).toLowerCase();
+}
+
+function addressTopic(address: string): Hex {
+  return requireHex(`0x${address.slice(2).toLowerCase().padStart(64, "0")}`);
+}
+
+function bigintTopic(value: bigint): Hex {
+  return requireHex(`0x${value.toString(16).padStart(64, "0")}`);
+}
+
+// ---------------------------------------------------------------------------
+// Pure range math
+// ---------------------------------------------------------------------------
+
+describe("computeBelowSpotSingleSidedTicks", () => {
+  it("aligns a below-spot band strictly below the active tick when quote is token1", () => {
+    const ticks = computeBelowSpotSingleSidedTicks({
+      currentTick: 80_073,
+      tickSpacing: 10,
+      lowerDropPct: 0.25,
+      upperDropPct: 0.01,
+      quoteIsToken0: false,
+    });
+    expect(ticks).toEqual({ tickLower: 77_190, tickUpper: 79_970 });
+    if (ticks === null) return;
+    expect(ticks.tickUpper).toBeLessThan(80_073);
+  });
+
+  it("mirrors the band above the active tick when quote is token0", () => {
+    const ticks = computeBelowSpotSingleSidedTicks({
+      currentTick: 200_000,
+      tickSpacing: 1,
+      lowerDropPct: 0.25,
+      upperDropPct: 0.01,
+      quoteIsToken0: true,
+    });
+    expect(ticks).toEqual({ tickLower: 200_101, tickUpper: 202_877 });
+    if (ticks === null) return;
+    expect(ticks.tickLower).toBeGreaterThan(200_000);
+  });
+
+  it("fails closed on a collapsed band", () => {
+    expect(
+      computeBelowSpotSingleSidedTicks({
+        currentTick: 80_073,
+        tickSpacing: 100_000,
+        lowerDropPct: 0.25,
+        upperDropPct: 0.01,
+        quoteIsToken0: false,
+      }),
+    ).toBeNull();
+  });
+
+  it("fails closed on invalid ticks, spacing and drop fractions", () => {
+    const base = {
+      currentTick: 80_073,
+      tickSpacing: 10,
+      lowerDropPct: 0.25,
+      upperDropPct: 0.01,
+      quoteIsToken0: false,
+    };
+    expect(computeBelowSpotSingleSidedTicks({ ...base, currentTick: 999_999 })).toBeNull();
+    expect(computeBelowSpotSingleSidedTicks({ ...base, currentTick: Number.NaN })).toBeNull();
+    expect(computeBelowSpotSingleSidedTicks({ ...base, currentTick: 1.5 })).toBeNull();
+    expect(computeBelowSpotSingleSidedTicks({ ...base, tickSpacing: 0 })).toBeNull();
+    expect(computeBelowSpotSingleSidedTicks({ ...base, tickSpacing: 0.5 })).toBeNull();
+    expect(computeBelowSpotSingleSidedTicks({ ...base, upperDropPct: 0 })).toBeNull();
+    expect(computeBelowSpotSingleSidedTicks({ ...base, lowerDropPct: 1 })).toBeNull();
+    expect(computeBelowSpotSingleSidedTicks({ ...base, upperDropPct: 0.5 })).toBeNull();
+    expect(computeBelowSpotSingleSidedTicks({ ...base, lowerDropPct: 0.01 })).toBeNull();
+  });
+
+  it("fails closed when the mirrored band leaves the tick range", () => {
+    expect(
+      computeBelowSpotSingleSidedTicks({
+        currentTick: 885_000,
+        tickSpacing: 1,
+        lowerDropPct: 0.9,
+        upperDropPct: 0.5,
+        quoteIsToken0: true,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps every valid band spaced, ordered and strictly quote-side (property)", async () => {
+    await fc.assert(
+      fc.property(
+        fc.integer({ min: -800_000, max: 800_000 }),
+        fc.integer({ min: 1, max: 200 }),
+        fc.double({ min: 0.001, max: 0.95, noNaN: true }),
+        fc.double({ min: 0.0001, max: 0.95, noNaN: true }),
+        fc.boolean(),
+        (currentTick, tickSpacing, first, second, quoteIsToken0) => {
+          const lowerDropPct = Math.max(first, second);
+          const upperDropPct = Math.min(first, second);
+          fc.pre(upperDropPct < lowerDropPct);
+          const ticks = computeBelowSpotSingleSidedTicks({
+            currentTick,
+            tickSpacing,
+            lowerDropPct,
+            upperDropPct,
+            quoteIsToken0,
+          });
+          if (ticks === null) return;
+          expect(Number.isInteger(ticks.tickLower / tickSpacing)).toBe(true);
+          expect(Number.isInteger(ticks.tickUpper / tickSpacing)).toBe(true);
+          expect(ticks.tickLower).toBeLessThan(ticks.tickUpper);
+          if (quoteIsToken0) {
+            expect(ticks.tickLower).toBeGreaterThan(currentTick);
+          } else {
+            expect(ticks.tickUpper).toBeLessThan(currentTick);
+          }
+        },
+      ),
+      { numRuns: 200 },
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Local signer loading
+// ---------------------------------------------------------------------------
+
+describe("loadEvmLocalAccount", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-evm-live-signer-"));
+    process.env.PRISM_CONFIG_DIR = dir;
+  });
+
+  afterEach(() => {
+    delete process.env.PRISM_CONFIG_DIR;
+    delete process.env.EVM_PRIVATE_KEY;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function readStoredKey(): string {
+    const parsed: JsonValue = JSON.parse(fs.readFileSync(getEvmWalletKeystorePath(), "utf8"));
+    if (!isJsonObject(parsed)) throw new Error("bad keystore");
+    const key = parsed["privateKey"];
+    if (!isStringValue(key)) throw new Error("bad keystore key");
+    return key;
+  }
+
+  it("returns the keystore account and never exposes the raw key", () => {
+    const generated = generateEvmWalletFile();
+    const storedKey = readStoredKey();
+    const loaded = loadEvmLocalAccount();
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) return;
+    expect(loaded.source).toBe("keystore");
+    expect(loaded.account.address).toBe(generated.address);
+    expect(JSON.stringify(loaded)).not.toContain(storedKey);
+  });
+
+  it("prefers EVM_PRIVATE_KEY over the keystore file", () => {
+    generateEvmWalletFile();
+    const envKey = generatePrivateKey();
+    const envAccount = privateKeyToAccount(envKey);
+    process.env.EVM_PRIVATE_KEY = envKey;
+    const loaded = loadEvmLocalAccount();
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) return;
+    expect(loaded.source).toBe("env");
+    expect(loaded.account.address).toBe(envAccount.address);
+  });
+
+  it("fails closed on a malformed env key without echoing it or using the file", () => {
+    generateEvmWalletFile();
+    process.env.EVM_PRIVATE_KEY = "0xnot-a-private-key";
+    const loaded = loadEvmLocalAccount();
+    expect(loaded.ok).toBe(false);
+    if (loaded.ok) return;
+    expect(loaded.error).toContain("EVM_PRIVATE_KEY");
+    expect(loaded.error).not.toContain("0xnot-a-private-key");
+  });
+
+  it("refuses a loose keystore in live mode and loads it in paper mode", () => {
+    generateEvmWalletFile();
+    fs.chmodSync(getEvmWalletKeystorePath(), 0o644);
+    const live = loadEvmLocalAccount({ live: true });
+    expect(live.ok).toBe(false);
+    if (!live.ok) expect(live.error).toContain("Live trading refuses");
+    expect(loadEvmLocalAccount().ok).toBe(true);
+  });
+
+  it("reports a missing signer without inventing one", () => {
+    const loaded = loadEvmLocalAccount();
+    expect(loaded.ok).toBe(false);
+    if (!loaded.ok) expect(loaded.error).toContain("no EVM signer configured");
+  });
+
+  it("rejects a keystore whose stored address does not match its key", () => {
+    generateEvmWalletFile();
+    const storedKey = readStoredKey();
+    const tampered = { address: OTHER_OWNER, privateKey: storedKey };
+    fs.writeFileSync(getEvmWalletKeystorePath(), JSON.stringify(tampered), { mode: 0o600 });
+    const loaded = loadEvmLocalAccount();
+    expect(loaded.ok).toBe(false);
+    if (!loaded.ok) expect(loaded.error).toContain("does not match");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fake transport port
+// ---------------------------------------------------------------------------
+
+interface FakePortState {
+  chainId: number;
+  npm: Address;
+  signerAddress: Address | null;
+  pool: EvmPoolMeta;
+  slot0: EvmPoolSlot0;
+  nativeBalanceWei: bigint;
+  quoteBalanceAtomic: bigint;
+  allowanceAtomic: bigint;
+  position: EvmNpmPositionState;
+  revertingSelectors: ReadonlyArray<string>;
+  revertReason: string;
+  gasPerTx: bigint;
+  gasPriceWei: bigint;
+  receiptStatus: "success" | "reverted";
+  includeMintLog: boolean;
+  tokenId: bigint;
+  sent: Array<{ readonly to: Address; readonly data: string }>;
+  nonceReads: number;
+  receipts: Map<string, EvmTxReceipt>;
+}
+
+interface FakePort {
+  readonly port: EvmClmmLivePort;
+  readonly state: FakePortState;
+}
+
+const BASE_POOL: EvmPoolMeta = { token0: WETH, token1: BASE_USDC, fee: 500, tickSpacing: 10 };
+const BSC_POOL: EvmPoolMeta = { token0: BSC_USDT, token1: WBNB, fee: 100, tickSpacing: 1 };
+const EMPTY_POSITION: EvmNpmPositionState = {
+  token0: WETH,
+  token1: BASE_USDC,
+  fee: 500,
+  tickLower: 77_190,
+  tickUpper: 79_970,
+  liquidity: 0n,
+  tokensOwed0: 0n,
+  tokensOwed1: 0n,
+};
+
+function buildReceipt(state: FakePortState, tx: EvmTransactionWithFees): EvmTxReceipt {
+  const logs: EvmTxLog[] = [];
+  if (state.includeMintLog && selectorOf(tx.data) === MINT_SELECTOR) {
+    const decoded = decodeFunctionData({ abi: NPM_TEST_ABI, data: requireHex(tx.data) });
+    if (decoded.functionName !== "mint") throw new Error("not a mint calldata");
+    const recipient = decoded.args[0].recipient;
+    logs.push({
+      address: state.npm,
+      topics: [TRANSFER_TOPIC, ZERO_TOPIC, addressTopic(recipient), bigintTopic(state.tokenId)],
+      data: "0x",
+    });
+  }
+  return {
+    status: state.receiptStatus,
+    gasUsed: state.gasPerTx,
+    effectiveGasPriceWei: state.gasPriceWei,
+    logs,
+    blockNumber: 1n,
+  };
+}
+
+function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
+  const state: FakePortState = {
+    chainId: EVM_LIVE_SETTLEMENT_TOKENS.base.chainId,
+    npm: BASE_NPM,
+    signerAddress: OWNER,
+    pool: BASE_POOL,
+    slot0: { sqrtPriceX96: 1n << 96n, tick: 80_073 },
+    nativeBalanceWei: 10n ** 18n,
+    quoteBalanceAtomic: 50_000_000n,
+    allowanceAtomic: 0n,
+    position: EMPTY_POSITION,
+    revertingSelectors: [],
+    revertReason: "execution reverted: STF",
+    gasPerTx: GAS_PER_TX,
+    gasPriceWei: GAS_PRICE_WEI,
+    receiptStatus: "success",
+    includeMintLog: true,
+    tokenId: TOKEN_ID,
+    sent: [],
+    nonceReads: 0,
+    receipts: new Map(),
+    ...overrides,
+  };
+  let pendingNonce = 0;
+  const port: EvmClmmLivePort = {
+    signerAddress: state.signerAddress,
+    getChainId: async () => state.chainId,
+    ethCall: async (tx) =>
+      state.revertingSelectors.includes(selectorOf(tx.data))
+        ? { ok: false, revertReason: state.revertReason }
+        : { ok: true, returnData: "0x" },
+    estimateGas: async () => state.gasPerTx,
+    getGasPriceWei: async () => state.gasPriceWei,
+    sendTransaction: async (tx) => {
+      const to = requireAddress(tx.to);
+      state.sent.push({ to, data: tx.data });
+      const txHash = requireHex(`0x${state.sent.length.toString(16).padStart(64, "0")}`);
+      state.receipts.set(txHash, buildReceipt(state, tx));
+      pendingNonce += 1;
+      return { txHash };
+    },
+    getPendingTransactionCount: async () => {
+      state.nonceReads += 1;
+      return pendingNonce;
+    },
+    readErc20Allowance: async () => state.allowanceAtomic,
+    readErc20Balance: async () => state.quoteBalanceAtomic,
+    readNativeBalance: async () => state.nativeBalanceWei,
+    readPoolSlot0: async () => state.slot0,
+    readPoolMeta: async () => state.pool,
+    readNpmPosition: async () => state.position,
+    waitForReceipt: async (txHash) => {
+      const receipt = state.receipts.get(txHash);
+      if (receipt === undefined) throw new Error("no receipt recorded");
+      return receipt;
+    },
+  };
+  return { port, state };
+}
+
+function nonceManagerFor(port: EvmClmmLivePort, chainId = EVM_LIVE_SETTLEMENT_TOKENS.base.chainId) {
+  return createSequentialNonceManager({ chainId, ownerAddress: OWNER, port });
+}
+
+const BASE_DRY_RUN = {
+  chain: "base",
+  enabled: true,
+  poolAddress: POOL,
+  ownerAddress: OWNER,
+  sizeUsd: 20,
+  openPositions: 0,
+  lowerDropPct: 0.25,
+  upperDropPct: 0.01,
+  nativePriceUsd: NATIVE_PRICE_USD,
+  configMaxSizeUsd: 20,
+  configMaxOpenPositions: 1,
+  maxGasUsd: 0.5,
+};
+
+function baseOpenInput(port: EvmClmmLivePort) {
+  return {
+    ...BASE_DRY_RUN,
+    port,
+    nonceManager: nonceManagerFor(port),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Dry run
+// ---------------------------------------------------------------------------
+
+describe("dryRunMicroCanaryOpen", () => {
+  it("plans the exact approval without broadcasting or reserving a nonce", async () => {
+    const { port, state } = createFakePort();
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.ticks.tickUpper).toBeLessThan(result.currentTick);
+    expect(result.quoteAmountAtomic).toBe("20000000");
+    expect(result.approve.requiredAtomic).toBe("20000000");
+    expect(result.approve.steps).toEqual([{ kind: "exact-approve", amountAtomic: "20000000" }]);
+    expect(result.approve.zeroResetRequired).toBe(false);
+    expect(result.gas.mintSimulationDeferred).toBe(true);
+    expect(result.gas.mintUsd).toBeNull();
+    expect(result.gas.totalUsd).toBeNull();
+    expect(result.gasCapEvaluated).toBe(false);
+    expect(result.gas.approvalUsd).not.toBeNull();
+    expect(state.sent).toEqual([]);
+    expect(state.nonceReads).toBe(0);
+  });
+
+  it("simulates the mint and prices gas once the allowance covers the deposit", async () => {
+    const { port, state } = createFakePort({ allowanceAtomic: 50_000_000n });
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.approve.steps).toEqual([]);
+    expect(result.gas.mintSimulationDeferred).toBe(false);
+    expect(result.gas.totalUsd).toBeCloseTo(0.18, 6);
+    expect(result.gasCapEvaluated).toBe(true);
+    expect(state.sent).toEqual([]);
+    expect(state.nonceReads).toBe(0);
+  });
+
+  it("shows the BSC USDT zero-reset before the exact approval", async () => {
+    const { port } = createFakePort({
+      chainId: EVM_LIVE_SETTLEMENT_TOKENS.bsc.chainId,
+      npm: BSC_NPM,
+      pool: BSC_POOL,
+      slot0: { sqrtPriceX96: 1n << 96n, tick: 200_000 },
+      allowanceAtomic: 5n * 10n ** 18n,
+      quoteBalanceAtomic: 50n * 10n ** 18n,
+    });
+    const result = await dryRunMicroCanaryOpen({
+      ...BASE_DRY_RUN,
+      chain: "bsc",
+      port,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.quoteIsToken0).toBe(true);
+    expect(result.ticks.tickLower).toBeGreaterThan(result.currentTick);
+    expect(result.approve.zeroResetRequired).toBe(true);
+    expect(result.approve.steps.map((step) => step.kind)).toEqual(["reset-zero", "exact-approve"]);
+    expect(result.approve.steps[0]?.amountAtomic).toBe("0");
+    expect(result.approve.steps[1]?.amountAtomic).toBe((20n * 10n ** 18n).toString());
+  });
+
+  it("rejects an oversized entry, a full slot and a disabled lane before reads", async () => {
+    const oversized = createFakePort();
+    const size = await dryRunMicroCanaryOpen({
+      ...BASE_DRY_RUN,
+      sizeUsd: 25,
+      port: oversized.port,
+    });
+    expect(size.ok).toBe(false);
+    if (!size.ok) expect(size.stage).toBe("guard");
+
+    const full = createFakePort();
+    const slot = await dryRunMicroCanaryOpen({
+      ...BASE_DRY_RUN,
+      openPositions: 1,
+      port: full.port,
+    });
+    expect(slot.ok).toBe(false);
+    if (!slot.ok) expect(slot.stage).toBe("guard");
+
+    const off = createFakePort();
+    const disabled = await dryRunMicroCanaryOpen({
+      ...BASE_DRY_RUN,
+      enabled: false,
+      port: off.port,
+    });
+    expect(disabled.ok).toBe(false);
+    if (!disabled.ok) expect(disabled.stage).toBe("guard");
+    expect(off.state.nonceReads).toBe(0);
+  });
+
+  it("rejects a pool that does not hold the canonical settlement token", async () => {
+    const { port } = createFakePort({
+      pool: { token0: WETH, token1: WBNB, fee: 500, tickSpacing: 10 },
+    });
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.stage).toBe("range");
+  });
+
+  it("reports a reverted approval simulation instead of broadcasting", async () => {
+    const { port, state } = createFakePort({ revertingSelectors: [APPROVE_SELECTOR] });
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stage).toBe("simulation");
+      expect(result.reason).toContain("STF");
+    }
+    expect(state.sent).toEqual([]);
+  });
+
+  it("rejects a measurable gas bill above the cap", async () => {
+    const { port } = createFakePort({
+      allowanceAtomic: 50_000_000n,
+      gasPerTx: 10_000_000n,
+    });
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stage).toBe("guard");
+      expect(result.reason).toContain("gas-exceeds-cap");
+    }
+  });
+
+  it("fails closed when the wallet cannot fund the quote leg", async () => {
+    const { port } = createFakePort({ quoteBalanceAtomic: 1_000_000n });
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.stage).toBe("funding");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Live open
+// ---------------------------------------------------------------------------
+
+describe("openMicroCanaryPosition", () => {
+  it("approves exactly then mints a single-sided below-spot position", async () => {
+    const { port, state } = createFakePort();
+    const result = await openMicroCanaryPosition(baseOpenInput(port));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.tokenId).toBe(TOKEN_ID.toString());
+    expect(result.approvals).toEqual([
+      {
+        kind: "exact-approve",
+        txHash: requireHex(`0x${(1).toString(16).padStart(64, "0")}`),
+        gasPaidUsd: expect.closeTo(0.18, 6),
+      },
+    ]);
+    expect(result.gasPaidUsd).toBeCloseTo(0.36, 6);
+    expect(state.sent.map((tx) => selectorOf(tx.data))).toEqual([APPROVE_SELECTOR, MINT_SELECTOR]);
+    const mint = decodeFunctionData({
+      abi: NPM_TEST_ABI,
+      data: requireHex(state.sent[1]?.data ?? ""),
+    });
+    if (mint.functionName !== "mint") throw new Error("expected a mint calldata");
+    const params = mint.args[0];
+    expect(params.token0.toLowerCase()).toBe(WETH);
+    expect(params.token1.toLowerCase()).toBe(BASE_USDC);
+    expect(params.amount0Desired).toBe(0n);
+    expect(params.amount1Desired).toBe(20_000_000n);
+    expect(params.amount0Min).toBe(0n);
+    expect(params.amount1Min).toBe(20_000_000n);
+    expect(params.tickUpper).toBeLessThan(80_073);
+    expect(params.recipient).toBe(OWNER);
+    expect(result.shadow).toBeNull();
+  });
+
+  it("runs the USDT zero-reset before the exact approval on BSC", async () => {
+    const { port, state } = createFakePort({
+      chainId: EVM_LIVE_SETTLEMENT_TOKENS.bsc.chainId,
+      npm: BSC_NPM,
+      pool: BSC_POOL,
+      slot0: { sqrtPriceX96: 1n << 96n, tick: 200_000 },
+      allowanceAtomic: 5n * 10n ** 18n,
+      quoteBalanceAtomic: 50n * 10n ** 18n,
+    });
+    const result = await openMicroCanaryPosition({
+      ...BASE_DRY_RUN,
+      chain: "bsc",
+      nativePriceUsd: 600,
+      maxGasUsd: 1,
+      port,
+      nonceManager: nonceManagerFor(port, EVM_LIVE_SETTLEMENT_TOKENS.bsc.chainId),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.approvals.map((approval) => approval.kind)).toEqual([
+      "reset-zero",
+      "exact-approve",
+    ]);
+    expect(state.sent.map((tx) => selectorOf(tx.data))).toEqual([
+      APPROVE_SELECTOR,
+      APPROVE_SELECTOR,
+      MINT_SELECTOR,
+    ]);
+    const reset = decodeFunctionData({
+      abi: parseAbi(["function approve(address spender, uint256 amount) returns (bool)"]),
+      data: requireHex(state.sent[0]?.data ?? ""),
+    });
+    expect(reset.args[1]).toBe(0n);
+  });
+
+  it("refuses an entry above the hard cap before any send", async () => {
+    const { port, state } = createFakePort();
+    const result = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      sizeUsd: 25,
+      configMaxSizeUsd: 25,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.stage).toBe("guard");
+    expect(state.sent).toEqual([]);
+    expect(state.nonceReads).toBe(0);
+  });
+
+  it("refuses an owner the port cannot sign for", async () => {
+    const { port, state } = createFakePort();
+    const mismatch = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      ownerAddress: OTHER_OWNER,
+    });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) expect(mismatch.reason).toContain("does not match");
+    const readOnly = createFakePort({ signerAddress: null });
+    const unsigned = await openMicroCanaryPosition(baseOpenInput(readOnly.port));
+    expect(unsigned.ok).toBe(false);
+    if (!unsigned.ok) expect(unsigned.reason).toContain("no local EVM signer");
+    expect(state.sent).toEqual([]);
+  });
+
+  it("fails closed when the quote balance is short", async () => {
+    const { port, state } = createFakePort({ quoteBalanceAtomic: 1n });
+    const result = await openMicroCanaryPosition(baseOpenInput(port));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.stage).toBe("funding");
+    expect(state.sent).toEqual([]);
+  });
+
+  it("reports a reverted mint pre-flight with the landed approvals", async () => {
+    const { port, state } = createFakePort({ revertingSelectors: [MINT_SELECTOR] });
+    const result = await openMicroCanaryPosition(baseOpenInput(port));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stage).toBe("mint");
+      expect(result.reason).toContain("preflight-revert");
+      expect(result.txHashes).toHaveLength(1);
+      expect(result.gasPaidUsd).toBeCloseTo(0.18, 6);
+    }
+    expect(state.sent.map((tx) => selectorOf(tx.data))).toEqual([APPROVE_SELECTOR]);
+  });
+
+  it("reports a mint that reverted on chain with its hash and gas", async () => {
+    const { port } = createFakePort({ receiptStatus: "reverted", allowanceAtomic: 50_000_000n });
+    const result = await openMicroCanaryPosition(baseOpenInput(port));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stage).toBe("mint");
+      expect(result.txHashes).toHaveLength(1);
+      expect(result.gasPaidUsd).toBeCloseTo(0.18, 6);
+      expect(result.reason).toContain("reverted on chain");
+    }
+  });
+
+  it("refuses to book a mint without an ERC-721 Transfer log", async () => {
+    const { port } = createFakePort({ includeMintLog: false });
+    const result = await openMicroCanaryPosition(baseOpenInput(port));
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stage).toBe("mint");
+      expect(result.reason).toContain("tokenId");
+      expect(result.gasPaidUsd).toBeCloseTo(0.36, 6);
+    }
+  });
+
+  it("compares a supplied paper shadow without fabricating unmeasured legs", async () => {
+    const { port } = createFakePort();
+    const result = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      paperShadow: { fillPriceUsd: null, gasUsd: 1, feesUsd: 1, netPnlUsd: null },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.shadow?.gasDriftUsd).toBeCloseTo(0.36 - 1, 6);
+    expect(result.shadow?.driftAlert).toBe(true);
+    expect(result.shadow?.incomplete).toBe(true);
+    expect(result.shadow?.fillPriceDriftBps).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Live close
+// ---------------------------------------------------------------------------
+
+describe("closeMicroCanaryPosition", () => {
+  it("decreases, collects and burns regardless of the entry gas cap", async () => {
+    const { port, state } = createFakePort({
+      position: {
+        ...EMPTY_POSITION,
+        liquidity: 1_000_000n,
+        tokensOwed0: 0n,
+        tokensOwed1: 2_000n,
+      },
+      gasPerTx: 333_333n,
+    });
+    const result = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: OWNER,
+      nativePriceUsd: NATIVE_PRICE_USD,
+      // An entry cap of $0.01 rejects a $1.00 tx; the exit ceiling must not.
+      maxGasUsd: 0.01,
+      burnEmptyPosition: true,
+      port,
+      nonceManager: nonceManagerFor(port),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.actions.map((action) => action.kind)).toEqual(["decrease", "collect", "burn"]);
+    expect(state.sent.map((tx) => selectorOf(tx.data))).toEqual([
+      DECREASE_SELECTOR,
+      COLLECT_SELECTOR,
+      BURN_SELECTOR,
+    ]);
+    expect(result.gasPaidUsd).toBeCloseTo(3, 5);
+    const decrease = decodeFunctionData({
+      abi: NPM_TEST_ABI,
+      data: requireHex(state.sent[0]?.data ?? ""),
+    });
+    if (decrease.functionName !== "decreaseLiquidity") throw new Error("expected a decrease");
+    expect(decrease.args[0].liquidity).toBe(1_000_000n);
+  });
+
+  it("is an idempotent no-op for an already empty position", async () => {
+    const { port, state } = createFakePort();
+    const result = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: OWNER,
+      nativePriceUsd: NATIVE_PRICE_USD,
+      port,
+      nonceManager: nonceManagerFor(port),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.actions).toEqual([]);
+    expect(result.gasPaidUsd).toBe(0);
+    expect(state.sent).toEqual([]);
+  });
+
+  it("burns an empty NFT when asked", async () => {
+    const { port, state } = createFakePort();
+    const result = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: OWNER,
+      nativePriceUsd: NATIVE_PRICE_USD,
+      burnEmptyPosition: true,
+      port,
+      nonceManager: nonceManagerFor(port),
+    });
+    expect(result.ok).toBe(true);
+    expect(state.sent.map((tx) => selectorOf(tx.data))).toEqual([BURN_SELECTOR]);
+  });
+
+  it("stops at the first failing close step and reports it", async () => {
+    const { port, state } = createFakePort({
+      position: { ...EMPTY_POSITION, liquidity: 1_000n },
+      revertingSelectors: [COLLECT_SELECTOR],
+    });
+    const result = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: OWNER,
+      nativePriceUsd: NATIVE_PRICE_USD,
+      port,
+      nonceManager: nonceManagerFor(port),
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stage).toBe("collect");
+      expect(result.txHashes).toHaveLength(1);
+    }
+    expect(state.sent.map((tx) => selectorOf(tx.data))).toEqual([DECREASE_SELECTOR]);
+  });
+
+  it("refuses an invalid recipient and a cross-chain exit", async () => {
+    const { port } = createFakePort();
+    const invalid = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: "0xnot-an-address",
+      nativePriceUsd: NATIVE_PRICE_USD,
+      port,
+      nonceManager: nonceManagerFor(port),
+    });
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) expect(invalid.stage).toBe("input");
+
+    const wrongChain = createFakePort({ chainId: EVM_LIVE_SETTLEMENT_TOKENS.bsc.chainId });
+    const guard = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: OWNER,
+      nativePriceUsd: NATIVE_PRICE_USD,
+      port: wrongChain.port,
+      nonceManager: nonceManagerFor(wrongChain.port),
+    });
+    expect(guard.ok).toBe(false);
+    if (!guard.ok) expect(guard.stage).toBe("guard");
+    expect(wrongChain.state.sent).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CLI E2E: loopback JSON-RPC server
+// ---------------------------------------------------------------------------
+
+interface FakeRpcServer {
+  readonly url: string;
+  readonly methods: string[];
+  stop(): void;
+}
+
+interface RpcBody {
+  readonly id: JsonValue;
+  readonly method: string;
+  readonly params: ReadonlyArray<JsonValue>;
+}
+
+interface RpcCall {
+  readonly to: string;
+  readonly data: string;
+}
+
+function parseRpcBody(text: string): RpcBody | null {
+  let parsed: JsonValue;
+  try {
+    // SAFETY: JSON.parse yields exactly JSON primitives/arrays/objects — JsonValue.
+    parsed = JSON.parse(text) as JsonValue;
+  } catch {
+    return null;
+  }
+  if (!isJsonObject(parsed)) return null;
+  if (!("method" in parsed) || !("id" in parsed)) return null;
+  const method = parsed.method;
+  if (!isStringValue(method)) return null;
+  const params = "params" in parsed && Array.isArray(parsed.params) ? parsed.params : [];
+  return { id: parsed.id, method, params };
+}
+
+function parseRpcCall(params: ReadonlyArray<JsonValue>): RpcCall | null {
+  const first = params[0];
+  if (first === undefined || !isJsonObject(first)) return null;
+  if (!("to" in first) || !("data" in first)) return null;
+  const to = first.to;
+  const data = first.data;
+  if (!isStringValue(to) || !isStringValue(data)) return null;
+  return { to, data };
+}
+
+function uint256Result(value: bigint): string {
+  return encodeAbiParameters([{ type: "uint256" }], [value]);
+}
+
+function addressResult(value: Address): string {
+  return encodeAbiParameters([{ type: "address" }], [value]);
+}
+
+function poolMetaResult(selector: string): string | null {
+  switch (selector) {
+    case "0x0dfe1681":
+      return addressResult(WETH);
+    case "0xd21220a7":
+      return addressResult(BASE_USDC);
+    case "0xddca3f43":
+      return encodeAbiParameters([{ type: "uint24" }], [500]);
+    case "0xd0c93a7c":
+      return encodeAbiParameters([{ type: "int24" }], [10]);
+    case "0x3850c7bd":
+      return encodeAbiParameters(
+        [
+          { type: "uint160" },
+          { type: "int24" },
+          { type: "uint16" },
+          { type: "uint16" },
+          { type: "uint16" },
+          { type: "uint32" },
+          { type: "bool" },
+        ],
+        [1n << 96n, 80_073, 0, 1, 1, 1, true],
+      );
+    default:
+      return null;
+  }
+}
+
+function tokenCallResult(selector: string, allowanceAtomic: bigint): string | null {
+  switch (selector) {
+    case "0xdd62ed3e":
+      return uint256Result(allowanceAtomic);
+    case "0x70a08231":
+      return uint256Result(50_000_000n);
+    case APPROVE_SELECTOR:
+      return encodeAbiParameters([{ type: "bool" }], [true]);
+    case MINT_SELECTOR:
+      return encodeAbiParameters(
+        [{ type: "uint256" }, { type: "uint128" }, { type: "uint256" }, { type: "uint256" }],
+        [1n, 1n, 0n, 0n],
+      );
+    default:
+      return null;
+  }
+}
+
+function ethCallResult(params: ReadonlyArray<JsonValue>, allowanceAtomic: bigint): string | null {
+  const call = parseRpcCall(params);
+  if (call === null) return null;
+  const selector = selectorOf(call.data);
+  return poolMetaResult(selector) ?? tokenCallResult(selector, allowanceAtomic);
+}
+
+function createFakeRpcServer(allowanceAtomic: bigint): FakeRpcServer {
+  const methods: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (request) => {
+      const body = parseRpcBody(await request.text());
+      if (body === null) return new Response("bad request", { status: 400 });
+      methods.push(body.method);
+      let result: string | null = null;
+      if (body.method === "eth_chainId") result = "0x2105";
+      if (body.method === "eth_gasPrice") result = "0x3b9aca00";
+      if (body.method === "eth_getBalance") result = "0xde0b6b3a7640000";
+      if (body.method === "eth_getTransactionCount") result = "0x0";
+      if (body.method === "eth_estimateGas") result = "0xea60";
+      if (body.method === "eth_call") result = ethCallResult(body.params, allowanceAtomic);
+      const payload =
+        result === null
+          ? { jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "unsupported" } }
+          : { jsonrpc: "2.0", id: body.id, result };
+      return new Response(JSON.stringify(payload), {
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, methods, stop: () => server.stop(true) };
+}
+
+interface CliResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function isolatedCliEnv(configDir: string, extra: Record<string, string>) {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) env[key] = value;
+  }
+  for (const key of [
+    "PRISM_CONFIG_DIR",
+    "PRISM_CALLER_CWD",
+    "WALLET_PRIVATE_KEY",
+    "EVM_PRIVATE_KEY",
+    "BASE_RPC_URL",
+    "BSC_RPC_URL",
+    "HOME",
+  ]) {
+    delete env[key];
+  }
+  env.PRISM_CONFIG_DIR = configDir;
+  env.HOME = configDir;
+  for (const [key, value] of Object.entries(extra)) env[key] = value;
+  return env;
+}
+
+/**
+ * Async spawn on purpose: the fake JSON-RPC server lives in THIS process, so a
+ * blocking `spawnSync` would deadlock the event loop the server needs to answer
+ * the CLI's RPC calls.
+ */
+async function runCli(
+  args: ReadonlyArray<string>,
+  env: Record<string, string>,
+): Promise<CliResult> {
+  const proc = Bun.spawn([process.execPath, "--no-env-file", CLI, ...args], {
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { exitCode: exitCode, stdout, stderr };
+}
+
+describe("prism evm CLI (E2E)", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-evm-cli-"));
+    process.env.PRISM_CONFIG_DIR = dir;
+  });
+
+  afterEach(() => {
+    delete process.env.PRISM_CONFIG_DIR;
+    delete process.env.EVM_PRIVATE_KEY;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("fails closed with an actionable message when no EVM wallet exists", async () => {
+    const result = await runCli(["evm", "status", "--json"], isolatedCliEnv(dir, {}));
+    expect(result.exitCode).toBe(1);
+    const payload: JsonValue = JSON.parse(result.stdout);
+    if (!isJsonObject(payload)) throw new Error("bad json");
+    expect(payload["ok"]).toBe(false);
+  });
+
+  it("reports wallet, caps and RPC funding readiness without leaking the URL", async () => {
+    const generated = generateEvmWalletFile();
+    const server = createFakeRpcServer(50_000_000n);
+    try {
+      const result = await runCli(
+        ["evm", "status", "--chain", "base", "--json"],
+        isolatedCliEnv(dir, { BASE_RPC_URL: server.url }),
+      );
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).not.toContain("127.0.0.1");
+      const payload: JsonValue = JSON.parse(result.stdout);
+      if (!isJsonObject(payload)) throw new Error("bad payload");
+      const wallet = payload["wallet"];
+      const chains = payload["chains"];
+      if (wallet === undefined || !isJsonObject(wallet)) throw new Error("bad wallet");
+      if (!Array.isArray(chains)) throw new Error("bad chains");
+      expect(wallet["address"]).toBe(generated.address);
+      expect(wallet["signerReady"]).toBe(true);
+      expect(payload["caps"]).toEqual({
+        maxEntryUsd: 20,
+        maxOpenPositions: 1,
+        defaultMaxGasUsd: 0.5,
+      });
+      const base = chains[0];
+      if (base === undefined || !isJsonObject(base)) throw new Error("bad base");
+      expect(base["chain"]).toBe("base");
+      expect(base["funding"]).toEqual({ ready: true });
+      expect(base["nextNonce"]).toBe(0);
+      expect(base["settlement"]).toMatchObject({ symbol: "USDC", atomic: "50000000" });
+      expect(server.methods).toContain("eth_getBalance");
+    } finally {
+      server.stop();
+    }
+  });
+
+  it("dry-runs a real plan over JSON-RPC without ever broadcasting", async () => {
+    generateEvmWalletFile();
+    const server = createFakeRpcServer(0n);
+    try {
+      const result = await runCli(
+        [
+          "evm",
+          "dry-run",
+          "--chain",
+          "base",
+          "--pool",
+          POOL,
+          "--native-price-usd",
+          "3000",
+          "--json",
+        ],
+        isolatedCliEnv(dir, { BASE_RPC_URL: server.url }),
+      );
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).not.toContain("127.0.0.1");
+      const payload: JsonValue = JSON.parse(result.stdout);
+      if (!isJsonObject(payload)) throw new Error("bad payload");
+      expect(payload["ok"]).toBe(true);
+      expect(payload["quoteIsToken0"]).toBe(false);
+      expect(payload["approve"]).toMatchObject({
+        zeroResetRequired: false,
+        steps: [{ kind: "exact-approve", amountAtomic: "20000000" }],
+      });
+      expect(payload["gas"]).toMatchObject({ mintSimulationDeferred: true, totalUsd: null });
+      expect(payload["gasCapEvaluated"]).toBe(false);
+      expect(server.methods).toContain("eth_estimateGas");
+      expect(server.methods).not.toContain("eth_sendRawTransaction");
+      expect(server.methods).not.toContain("eth_getTransactionCount");
+      fs.mkdirSync(path.dirname(ARTIFACT), { recursive: true });
+      fs.writeFileSync(ARTIFACT, result.stdout, "utf8");
+      const artifact: JsonValue = JSON.parse(fs.readFileSync(ARTIFACT, "utf8"));
+      if (!isJsonObject(artifact)) throw new Error("bad artifact");
+      expect(artifact["ticks"]).toEqual({ tickLower: 77_190, tickUpper: 79_970 });
+    } finally {
+      server.stop();
+    }
+  });
+
+  it("simulates the mint when allowance already covers and enforces the gas cap", async () => {
+    generateEvmWalletFile();
+    const server = createFakeRpcServer(50_000_000n);
+    try {
+      const covered = await runCli(
+        [
+          "evm",
+          "dry-run",
+          "--chain",
+          "base",
+          "--pool",
+          POOL,
+          "--native-price-usd",
+          "3000",
+          "--json",
+        ],
+        isolatedCliEnv(dir, { BASE_RPC_URL: server.url }),
+      );
+      expect(covered.exitCode).toBe(0);
+      const payload: JsonValue = JSON.parse(covered.stdout);
+      if (!isJsonObject(payload)) throw new Error("bad payload");
+      expect(payload["approve"]).toMatchObject({ steps: [] });
+      expect(payload["gas"]).toMatchObject({ mintSimulationDeferred: false });
+      expect(payload["gasCapEvaluated"]).toBe(true);
+
+      const capped = await runCli(
+        [
+          "evm",
+          "dry-run",
+          "--chain",
+          "base",
+          "--pool",
+          POOL,
+          "--native-price-usd",
+          "3000",
+          "--max-gas-usd",
+          "0.05",
+          "--json",
+        ],
+        isolatedCliEnv(dir, { BASE_RPC_URL: server.url }),
+      );
+      expect(capped.exitCode).toBe(1);
+      const rejected: JsonValue = JSON.parse(capped.stdout);
+      if (!isJsonObject(rejected)) throw new Error("bad rejected");
+      expect(rejected["ok"]).toBe(false);
+      expect(rejected["stage"]).toBe("guard");
+      expect(server.methods).not.toContain("eth_sendRawTransaction");
+    } finally {
+      server.stop();
+    }
+  });
+
+  it("requires --pool and a configured RPC for dry-run", async () => {
+    generateEvmWalletFile();
+    const missingPool = await runCli(
+      ["evm", "dry-run", "--chain", "base"],
+      isolatedCliEnv(dir, {}),
+    );
+    expect(missingPool.exitCode).not.toBe(0);
+    const missingRpc = await runCli(
+      ["evm", "dry-run", "--chain", "base", "--pool", POOL],
+      isolatedCliEnv(dir, {}),
+    );
+    expect(missingRpc.exitCode).toBe(1);
+    expect(missingRpc.stderr).toContain("BASE_RPC_URL is not configured");
+  });
+
+  it("uses EVM_PRIVATE_KEY when no keystore exists and never echoes it", async () => {
+    const envKey = generatePrivateKey();
+    const envAccount = privateKeyToAccount(envKey);
+    const result = await runCli(
+      ["evm", "status", "--chain", "base", "--json"],
+      isolatedCliEnv(dir, { EVM_PRIVATE_KEY: envKey }),
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain(envKey);
+    const payload: JsonValue = JSON.parse(result.stdout);
+    if (!isJsonObject(payload)) throw new Error("bad json");
+    expect(payload["wallet"]).toMatchObject({
+      address: envAccount.address,
+      source: "env",
+      signerReady: true,
+    });
+  });
+});
