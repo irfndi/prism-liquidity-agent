@@ -226,7 +226,7 @@ function parseRugCheckTopHolders<T>(raw: T): ParsedTopHolders {
       continue;
     }
     const pct = readFiniteNumber(h.pct);
-    if (pct === null) {
+    if (pct === null || pct < 0 || pct > 100) {
       complete = false;
       continue;
     }

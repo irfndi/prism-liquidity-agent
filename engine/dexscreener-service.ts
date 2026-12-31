@@ -121,6 +121,20 @@ interface RawDexscreenerToken {
   readonly address: unknown;
 }
 
+interface RawTxnsWindow {
+  readonly buys?: unknown;
+  readonly sells?: unknown;
+}
+
+interface RawTxns {
+  readonly h24?: unknown;
+}
+
+interface RawPriceChange {
+  readonly m5?: unknown;
+  readonly h1?: unknown;
+}
+
 interface RawDexscreenerPair {
   readonly pairAddress?: unknown;
   readonly volume: unknown;
@@ -129,6 +143,8 @@ interface RawDexscreenerPair {
   readonly priceNative: unknown;
   readonly baseToken: unknown;
   readonly quoteToken: unknown;
+  readonly txns?: unknown;
+  readonly priceChange?: unknown;
 }
 
 interface RawDexscreenerResponse {
@@ -191,6 +207,47 @@ function readDexLiquidityUsd(pair: RawDexscreenerPair): number | null {
   return liquidity;
 }
 
+/** Non-negative finite integer or null (counts must never be negative/fractional). */
+function readNonNegativeInteger<T>(value: T): number | null {
+  const parsed = readFiniteNumber(value);
+  return parsed !== null && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+interface DexTxns24h {
+  readonly buys: number | null;
+  readonly sells: number | null;
+}
+
+/** Read `pair.txns.h24.{buys,sells}`; absent/invalid fields stay unknown. */
+function readDexTxns24h(pair: RawDexscreenerPair): DexTxns24h {
+  if (!isNonNullObject(pair.txns)) return { buys: null, sells: null };
+  // SAFETY: the non-null object guard above establishes the txns envelope shape.
+  const h24 = (pair.txns as RawTxns).h24;
+  if (!isNonNullObject(h24)) return { buys: null, sells: null };
+  // SAFETY: the non-null object guard above establishes the h24 window shape.
+  const window = h24 as RawTxnsWindow;
+  return {
+    buys: readNonNegativeInteger(window.buys),
+    sells: readNonNegativeInteger(window.sells),
+  };
+}
+
+interface DexPriceChange {
+  readonly m5: number | null;
+  readonly h1: number | null;
+}
+
+/** Read `pair.priceChange.{m5,h1}` in PERCENT points; absent/invalid stay unknown. */
+function readDexPriceChange(pair: RawDexscreenerPair): DexPriceChange {
+  if (!isNonNullObject(pair.priceChange)) return { m5: null, h1: null };
+  // SAFETY: the non-null object guard above establishes the priceChange shape.
+  const change = pair.priceChange as RawPriceChange;
+  return {
+    m5: readFiniteNumber(change.m5),
+    h1: readFiniteNumber(change.h1),
+  };
+}
+
 /**
  * Resolve an optional base-URL override (env, then default) to a clean
  * endpoint. An explicitly empty override (configured or env) falls back to
@@ -235,12 +292,18 @@ function parseDexscreenerPairStats(
   // the same derivation parseDexscreenerTokenPrices uses per mint (#325).
   const quotePriceUsd =
     basePriceUsd !== null && priceNative !== null ? basePriceUsd / priceNative : null;
+  const txns24h = readDexTxns24h(pair);
+  const priceChange = readDexPriceChange(pair);
   return {
     tvlUsd: readDexLiquidityUsd(pair),
     volume24hUsd: volume,
     fees24hUsd: volume * baseFeeRate,
     basePriceUsd,
     quotePriceUsd: quotePriceUsd !== null && Number.isFinite(quotePriceUsd) ? quotePriceUsd : null,
+    txns24hBuys: txns24h.buys,
+    txns24hSells: txns24h.sells,
+    priceChange5mPct: priceChange.m5,
+    priceChange1hPct: priceChange.h1,
   };
 }
 

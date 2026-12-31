@@ -16,6 +16,7 @@
 import type * as Effect from "effect/Effect";
 import type { AdapterApi } from "../contracts/adapter.js";
 import type { DiscoveredPool } from "../contracts/adapter-types.js";
+import type { DexscreenerPoolStats } from "../contracts/market-and-external.js";
 import type { MeteoraPoolStats } from "../datapi-contract.js";
 import {
   DEFAULT_EARLY_TOKEN_GATE_CONFIG,
@@ -26,6 +27,7 @@ import {
   type EarlyTokenGateSnapshot,
 } from "../early-token-gates.js";
 import { isStableOrSol } from "../market-gate.js";
+import type { RugCheckReport } from "../rugcheck-service.js";
 import type { TokenRiskSignal } from "../token-risk-service.js";
 import type { PoolState, StatsSource } from "../types.js";
 
@@ -87,6 +89,25 @@ export interface LaunchEarlyToken8GateInput {
     readonly tokenY?: EarlyToken8GateMintAuthorityView | null;
   } | null;
   readonly stablecoinMints?: ReadonlySet<string> | null;
+  /**
+   * Measured DexScreener pair telemetry (order-flow counts + price changes).
+   * Absent/null or non-finite fields stay unknown — never fabricated.
+   */
+  readonly dexscreenerStats?:
+    | Pick<
+        DexscreenerPoolStats,
+        "txns24hBuys" | "txns24hSells" | "priceChange5mPct" | "priceChange1hPct"
+      >
+    | null
+    | undefined;
+  /**
+   * RugCheck reports keyed by mint for the pool's non-major legs. Every
+   * non-major leg must have a finite `[0, 100]` `top10HolderPct` or the
+   * aggregate stays unknown (fail-closed).
+   */
+  readonly rugCheckReports?: ReadonlyMap<string, Pick<RugCheckReport, "top10HolderPct">> | null;
+  /** Measured ~1h snapshot price change in PERCENT points (15 = +15%). */
+  readonly snapshotPriceChange1hPct?: number | null;
   /**
    * Explicitly supplied snapshot fields already known from another source
    * (e.g. RugCheck holder concentration or order-flow telemetry). Omitted or
@@ -310,6 +331,61 @@ function overlaySupplied<T>(supplied: T | null | undefined, derived: T | null): 
   return supplied !== undefined ? supplied : derived;
 }
 
+function nonNegativeIntegerOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function percentPointOrNull(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  return value >= 0 && value <= 100 ? value : null;
+}
+
+interface DerivedOrderFlow {
+  readonly tradeCount: number | null;
+  readonly buySellRatio: number | null;
+}
+
+function deriveOrderFlow(stats: LaunchEarlyToken8GateInput["dexscreenerStats"]): DerivedOrderFlow {
+  const buys = nonNegativeIntegerOrNull(stats?.txns24hBuys);
+  const sells = nonNegativeIntegerOrNull(stats?.txns24hSells);
+  if (buys === null || sells === null) return { tradeCount: null, buySellRatio: null };
+  const tradeCount = buys + sells;
+  const ratio = sells > 0 ? buys / sells : null;
+  return {
+    tradeCount: Number.isSafeInteger(tradeCount) ? tradeCount : null,
+    buySellRatio: ratio !== null && Number.isFinite(ratio) ? ratio : null,
+  };
+}
+
+function deriveTop10HolderPct(
+  input: LaunchEarlyToken8GateInput,
+  stablecoins: ReadonlySet<string>,
+): number | null {
+  const reports = input.rugCheckReports ?? null;
+  if (reports === null) return null;
+  const values: Array<number | null> = [];
+  for (const leg of nonMajorLegs(input.pool, stablecoins)) {
+    values.push(percentPointOrNull(reports.get(leg.mint)?.top10HolderPct));
+  }
+  return maxKnown(values);
+}
+
+function derivePriceChange5mPct(
+  stats: LaunchEarlyToken8GateInput["dexscreenerStats"],
+): number | null {
+  return finiteNumberOrNull(stats?.priceChange5mPct);
+}
+
+function derivePriceChange1hPct(
+  input: LaunchEarlyToken8GateInput,
+  discoveredPriceChange1hPct: number | null,
+): number | null {
+  const dexChange = finiteNumberOrNull(input.dexscreenerStats?.priceChange1hPct);
+  if (dexChange !== null) return dexChange;
+  if (discoveredPriceChange1hPct !== null) return discoveredPriceChange1hPct;
+  return finiteNumberOrNull(input.snapshotPriceChange1hPct);
+}
+
 function resolveStatsSource(
   pool: EarlyToken8GatePoolView,
   supplied: Partial<EarlyTokenGateSnapshot>,
@@ -413,6 +489,10 @@ function buildLaunchEarlyToken8GateSnapshot(
   const statsSource = resolveStatsSource(input.pool, supplied);
   const measuredPoolStats = isPoolStatsMeasured(input.pool, statsSource);
   const tvlUsdMicro = resolveTvlUsdMicro(input.pool, supplied, measuredPoolStats);
+  const orderFlow = deriveOrderFlow(input.dexscreenerStats);
+  const top10HolderPct = deriveTop10HolderPct(input, stablecoins);
+  const priceChange5mPct = derivePriceChange5mPct(input.dexscreenerStats);
+  const priceChange1hPct = derivePriceChange1hPct(input, derived.priceChange1hPct);
 
   return {
     statsSource,
@@ -424,7 +504,7 @@ function buildLaunchEarlyToken8GateSnapshot(
     mcapUsd: overlaySupplied(supplied.mcapUsd, derived.mcapUsd),
     ageMinutes: overlaySupplied(supplied.ageMinutes, derivedAgeMinutes(discovered, nowMs)),
     holders: overlaySupplied(supplied.holders, derived.holders),
-    top10HolderPct: overlaySupplied(supplied.top10HolderPct, null),
+    top10HolderPct: overlaySupplied(supplied.top10HolderPct, top10HolderPct),
     freezeDisabled: overlaySupplied(supplied.freezeDisabled, derived.freezeDisabled),
     mintRenounced: overlaySupplied(supplied.mintRenounced, derived.mintRenounced),
     isBlacklisted: overlaySupplied(
@@ -436,10 +516,10 @@ function buildLaunchEarlyToken8GateSnapshot(
       supplied.volume24hUsd,
       measuredPoolNumber(measuredPoolStats, input.pool.volume24hUsd),
     ),
-    buySellRatio: overlaySupplied(supplied.buySellRatio, null),
-    tradeCount: overlaySupplied(supplied.tradeCount, null),
-    priceChange1hPct: overlaySupplied(supplied.priceChange1hPct, derived.priceChange1hPct),
-    priceChange5mPct: overlaySupplied(supplied.priceChange5mPct, null),
+    buySellRatio: overlaySupplied(supplied.buySellRatio, orderFlow.buySellRatio),
+    tradeCount: overlaySupplied(supplied.tradeCount, orderFlow.tradeCount),
+    priceChange1hPct: overlaySupplied(supplied.priceChange1hPct, priceChange1hPct),
+    priceChange5mPct: overlaySupplied(supplied.priceChange5mPct, priceChange5mPct),
   };
 }
 

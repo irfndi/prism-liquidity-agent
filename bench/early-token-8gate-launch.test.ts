@@ -18,6 +18,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { resetGeckoOhlcvCache } from "../engine/gecko-ohlcv-service.js";
 import { setGeckoRequestIntervalMsForTest } from "../engine/gecko-pacer.js";
 import {
@@ -38,7 +39,10 @@ import {
   EARLY_TOKEN_8GATE_TAG,
   evaluateLaunchEarlyToken8Gate,
   type EarlyToken8GateMintAuthorityView,
+  type LaunchEarlyToken8GateInput,
 } from "../engine/cycle/early-token-8gate-adapter.js";
+import { clearRugCheckReportCache } from "../engine/rugcheck-service.js";
+import { clearTokenRiskCache } from "../engine/token-risk-service.js";
 import {
   runLaunchLaneStage,
   type LaunchEarlyToken8GateDeps,
@@ -106,6 +110,55 @@ function passingAuthority(
   overrides: Partial<EarlyToken8GateMintAuthorityView> = {},
 ): EarlyToken8GateMintAuthorityView {
   return { mintAuthority: null, freezeAuthority: null, ...overrides };
+}
+
+/** Complete input sourced ONLY from real upstream feeds — zero supplemental. */
+function completeUpstreamInput(
+  overrides: Partial<LaunchEarlyToken8GateInput> = {},
+): LaunchEarlyToken8GateInput {
+  return {
+    pool: makePool({
+      address: POOL,
+      tokenX: SOL_MINT,
+      tokenY: MEME_MINT,
+      statsSource: "datapi",
+      tvlUsd: 20_000,
+      volume24hUsd: 60_000,
+    }),
+    datapiStats: makeDatapiStats({
+      address: POOL,
+      isBlacklisted: false,
+      tokenXFreezeAuthorityDisabled: true,
+      tokenYFreezeAuthorityDisabled: true,
+      tokenYMarketCapUsd: 1_000_000,
+    }),
+    discovered: {
+      tokenX: SOL_MINT,
+      tokenY: MEME_MINT,
+      createdAtMs: NOW - 120 * 60_000,
+      tokenYHolders: 2_000,
+    },
+    tokenRiskSignals: new Map([
+      [MEME_MINT, { isSus: false, goPlusHardRisk: null, mintAuthorityPresent: false }],
+    ]),
+    mintAuthorities: { tokenX: passingAuthority(), tokenY: passingAuthority() },
+    stablecoinMints: new Set<string>(),
+    dexscreenerStats: {
+      txns24hBuys: 1_500,
+      txns24hSells: 1_000,
+      priceChange5mPct: 0,
+      priceChange1hPct: 5,
+    },
+    rugCheckReports: new Map([[MEME_MINT, { top10HolderPct: 30 }]]),
+    snapshotPriceChange1hPct: null,
+    nowMs: NOW,
+    ...overrides,
+  };
+}
+
+function rejectedDetails(result: ReturnType<typeof evaluateLaunchEarlyToken8Gate>) {
+  if (result.allowed) throw new Error("expected rejection");
+  return result;
 }
 
 describe("early-token 8-gate config surface", () => {
@@ -839,9 +892,330 @@ describe("early-token 8-gate launch adapter", () => {
   });
 });
 
+describe("early-token 8-gate upstream telemetry derivation", () => {
+  it("passes all 8 gates from real upstream feeds with zero supplemental overrides", () => {
+    expect(evaluateLaunchEarlyToken8Gate(completeUpstreamInput())).toEqual({ allowed: true });
+  });
+
+  it("derives top10HolderPct as the worst non-major leg and fails closed on missing/invalid reports", () => {
+    const SECOND_MEME = "MemeSecond1111111111111111111111111111";
+    const twoLegs = completeUpstreamInput({
+      pool: makePool({
+        address: POOL,
+        tokenX: MEME_MINT,
+        tokenY: SECOND_MEME,
+        statsSource: "datapi",
+        tvlUsd: 20_000,
+        volume24hUsd: 60_000,
+      }),
+      datapiStats: makeDatapiStats({
+        address: POOL,
+        isBlacklisted: false,
+        tokenXFreezeAuthorityDisabled: true,
+        tokenYFreezeAuthorityDisabled: true,
+        tokenXMarketCapUsd: 1_000_000,
+        tokenYMarketCapUsd: 1_000_000,
+      }),
+      discovered: {
+        tokenX: MEME_MINT,
+        tokenY: SECOND_MEME,
+        createdAtMs: NOW - 120 * 60_000,
+        tokenXHolders: 2_000,
+        tokenYHolders: 2_000,
+      },
+      tokenRiskSignals: new Map([
+        [MEME_MINT, { isSus: false, goPlusHardRisk: null, mintAuthorityPresent: false }],
+        [SECOND_MEME, { isSus: false, goPlusHardRisk: null, mintAuthorityPresent: false }],
+      ]),
+      rugCheckReports: new Map([
+        [MEME_MINT, { top10HolderPct: 20 }],
+        [SECOND_MEME, { top10HolderPct: 45 }],
+      ]),
+    });
+    expect(evaluateLaunchEarlyToken8Gate(twoLegs)).toEqual({ allowed: true });
+
+    const worstWins = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate({
+        ...twoLegs,
+        rugCheckReports: new Map([
+          [MEME_MINT, { top10HolderPct: 60 }],
+          [SECOND_MEME, { top10HolderPct: 30 }],
+        ]),
+      }),
+    );
+    expect(worstWins.failedGates).toEqual(["holder-concentration"]);
+    expect(worstWins.reason).toContain("fail:holder-concentration:top10-concentration-above-cap");
+
+    const missingOneLeg = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate({
+        ...twoLegs,
+        rugCheckReports: new Map([[MEME_MINT, { top10HolderPct: 20 }]]),
+      }),
+    );
+    expect(missingOneLeg.unknownGates).toContain("holder-concentration");
+    expect(missingOneLeg.reason).toContain("unknown:holder-concentration");
+
+    for (const invalid of [null, -1, 100.5, Number.NaN]) {
+      const badReport = rejectedDetails(
+        evaluateLaunchEarlyToken8Gate({
+          ...completeUpstreamInput(),
+          rugCheckReports: new Map([[MEME_MINT, { top10HolderPct: invalid }]]),
+        }),
+      );
+      expect(badReport.unknownGates, String(invalid)).toContain("holder-concentration");
+    }
+  });
+
+  it("derives order-flow from DexScreener txns only when both counts are valid integers", () => {
+    expect(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          dexscreenerStats: {
+            txns24hBuys: 60,
+            txns24hSells: 60,
+            priceChange5mPct: 0,
+            priceChange1hPct: 5,
+          },
+        }),
+      ),
+    ).toEqual({ allowed: true });
+
+    const lowTradeCount = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          dexscreenerStats: {
+            txns24hBuys: 40,
+            txns24hSells: 40,
+            priceChange5mPct: 0,
+            priceChange1hPct: 5,
+          },
+        }),
+      ),
+    );
+    expect(lowTradeCount.failedGates).toEqual(["order-flow"]);
+    expect(lowTradeCount.reason).toContain("fail:order-flow:trade-count-below-floor");
+
+    const sellPressure = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          dexscreenerStats: {
+            txns24hBuys: 90,
+            txns24hSells: 100,
+            priceChange5mPct: 0,
+            priceChange1hPct: 5,
+          },
+        }),
+      ),
+    );
+    expect(sellPressure.failedGates).toEqual(["order-flow"]);
+    expect(sellPressure.reason).toContain("fail:order-flow:buy-sell-ratio-below-floor");
+
+    // Zero sells: tradeCount is derivable (buys + 0) but buy/sell ratio is
+    // undefined (would be Infinity) → gate stays unknown-fail-closed.
+    const zeroSells = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          dexscreenerStats: {
+            txns24hBuys: 500,
+            txns24hSells: 0,
+            priceChange5mPct: 0,
+            priceChange1hPct: 5,
+          },
+        }),
+      ),
+    );
+    expect(zeroSells.unknownGates).toEqual(["order-flow"]);
+    expect(zeroSells.reason).toContain("unknown:order-flow");
+
+    for (const dexscreenerStats of [
+      { txns24hBuys: 1_500, priceChange5mPct: 0, priceChange1hPct: 5 },
+      { txns24hBuys: 1_500, txns24hSells: null, priceChange5mPct: 0, priceChange1hPct: 5 },
+      { txns24hBuys: -1, txns24hSells: 1_000, priceChange5mPct: 0, priceChange1hPct: 5 },
+      { txns24hBuys: 1_500, txns24hSells: 1_000.5, priceChange5mPct: 0, priceChange1hPct: 5 },
+    ]) {
+      const unknown = rejectedDetails(
+        evaluateLaunchEarlyToken8Gate(completeUpstreamInput({ dexscreenerStats })),
+      );
+      expect(unknown.unknownGates, JSON.stringify(dexscreenerStats)).toEqual(["order-flow"]);
+    }
+  });
+
+  it("derives overextension from DexScreener with priority dex 1h → discovered 1h → snapshot 1h", () => {
+    const bad5m = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          dexscreenerStats: {
+            txns24hBuys: 1_500,
+            txns24hSells: 1_000,
+            priceChange5mPct: -15,
+            priceChange1hPct: 5,
+          },
+        }),
+      ),
+    );
+    expect(bad5m.failedGates).toEqual(["overextension"]);
+    expect(bad5m.reason).toContain("fail:overextension:5m-below-floor");
+
+    const bad1hDex = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          discovered: {
+            tokenX: SOL_MINT,
+            tokenY: MEME_MINT,
+            createdAtMs: NOW - 120 * 60_000,
+            tokenYHolders: 2_000,
+            tokenYPriceChange1hPct: 0.05,
+          },
+          snapshotPriceChange1hPct: 5,
+          dexscreenerStats: {
+            txns24hBuys: 1_500,
+            txns24hSells: 1_000,
+            priceChange5mPct: 0,
+            priceChange1hPct: 30,
+          },
+        }),
+      ),
+    );
+    expect(bad1hDex.failedGates).toEqual(["overextension"]);
+    expect(bad1hDex.reason).toContain("fail:overextension:1h-above-ceiling");
+
+    // Dex 1h unknown → discovered fraction (0.05 = +5%) wins over snapshot.
+    expect(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          discovered: {
+            tokenX: SOL_MINT,
+            tokenY: MEME_MINT,
+            createdAtMs: NOW - 120 * 60_000,
+            tokenYHolders: 2_000,
+            tokenYPriceChange1hPct: 0.05,
+          },
+          snapshotPriceChange1hPct: 40,
+          dexscreenerStats: {
+            txns24hBuys: 1_500,
+            txns24hSells: 1_000,
+            priceChange5mPct: 0,
+            priceChange1hPct: null,
+          },
+        }),
+      ),
+    ).toEqual({ allowed: true });
+
+    const bad1hSnapshot = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          snapshotPriceChange1hPct: 40,
+          dexscreenerStats: {
+            txns24hBuys: 1_500,
+            txns24hSells: 1_000,
+            priceChange5mPct: 0,
+            priceChange1hPct: null,
+          },
+        }),
+      ),
+    );
+    expect(bad1hSnapshot.failedGates).toEqual(["overextension"]);
+    expect(bad1hSnapshot.reason).toContain("fail:overextension:1h-above-ceiling");
+
+    expect(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          snapshotPriceChange1hPct: 5,
+          dexscreenerStats: {
+            txns24hBuys: 1_500,
+            txns24hSells: 1_000,
+            priceChange5mPct: 0,
+            priceChange1hPct: null,
+          },
+        }),
+      ),
+    ).toEqual({ allowed: true });
+
+    const missing5m = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          dexscreenerStats: {
+            txns24hBuys: 1_500,
+            txns24hSells: 1_000,
+            priceChange1hPct: 5,
+          },
+        }),
+      ),
+    );
+    expect(missing5m.unknownGates).toEqual(["overextension"]);
+
+    const nanSnapshot = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          snapshotPriceChange1hPct: Number.NaN,
+          dexscreenerStats: {
+            txns24hBuys: 1_500,
+            txns24hSells: 1_000,
+            priceChange5mPct: 0,
+            priceChange1hPct: null,
+          },
+        }),
+      ),
+    );
+    expect(nanSnapshot.unknownGates).toEqual(["overextension"]);
+  });
+
+  it("keeps supplemental overrides authoritative over upstream-derived values including explicit null", () => {
+    // Upstream DexScreener says -20% on 5m (would fail); supplemental wins.
+    expect(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          dexscreenerStats: {
+            txns24hBuys: 1_500,
+            txns24hSells: 1_000,
+            priceChange5mPct: -20,
+            priceChange1hPct: 30,
+          },
+          supplemental: { priceChange5mPct: 0, priceChange1hPct: 5 },
+        }),
+      ),
+    ).toEqual({ allowed: true });
+
+    // Missing RugCheck report; supplemental supplies holder concentration.
+    expect(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          rugCheckReports: null,
+          supplemental: { top10HolderPct: 30 },
+        }),
+      ),
+    ).toEqual({ allowed: true });
+
+    // Explicit null supplemental overrides a passing upstream value as unknown.
+    const explicitNull = rejectedDetails(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({ supplemental: { top10HolderPct: null } }),
+      ),
+    );
+    expect(explicitNull.unknownGates).toEqual(["holder-concentration"]);
+
+    // Explicit null order-flow upstream overridden by supplemental telemetry.
+    expect(
+      evaluateLaunchEarlyToken8Gate(
+        completeUpstreamInput({
+          dexscreenerStats: {
+            txns24hBuys: 500,
+            txns24hSells: 0,
+            priceChange5mPct: 0,
+            priceChange1hPct: 5,
+          },
+          supplemental: { buySellRatio: 1.5, tradeCount: 500 },
+        }),
+      ),
+    ).toEqual({ allowed: true });
+  });
+});
+
 describe("launch-lane integration (paper)", () => {
   beforeEach(() => {
     resetGeckoOhlcvCache();
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
     setGeckoRequestIntervalMsForTest(0);
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json({}, { status: 404 }),
@@ -851,6 +1225,8 @@ describe("launch-lane integration (paper)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     resetGeckoOhlcvCache();
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
     setGeckoRequestIntervalMsForTest(2_100);
   });
 
@@ -1355,5 +1731,474 @@ describe("launch-lane integration (paper)", () => {
     expect(stageResult).toBe(true);
     expect(rawDecisions).toHaveLength(0);
     expect(recorded).toHaveLength(0);
+  });
+
+  function directEarlyTokenRuntime(options: {
+    readonly earlyToken8GateEnabled: boolean;
+    readonly auditRows: AgentDecision[];
+    readonly dexScreener?: Pick<import("../engine/services.js").DexScreenerApi, "getPoolStats">;
+    readonly dexscreenerEnabled?: boolean;
+    readonly db?: Partial<LiveProgramRuntime["db"]>;
+    readonly getMintAuthorities?: LiveProgramRuntime["adapter"]["getMintAuthorities"];
+    readonly jupiterTokenRiskEnabled?: boolean;
+  }): LiveProgramRuntime {
+    const config = defaultAppConfig({
+      paperTrading: true,
+      launchScanEnabled: true,
+      launchExecutionEnabled: true,
+      launchPositionMaxSizeUsd: 100,
+      launchPositionMaxSizePct: 0,
+      launchMaxOpenPositions: 3,
+      maxOpenPositions: 5,
+      maxPositionsPerPool: 1,
+      maxEntrySizePct: 0,
+      maxPerPoolAllocationPct: 0.4,
+      earlyToken8GateEnabled: options.earlyToken8GateEnabled,
+      dexscreenerEnabled: options.dexscreenerEnabled ?? true,
+      marketScanRunnerEnabled: false,
+      jupiterTokenRiskEnabled: options.jupiterTokenRiskEnabled ?? true,
+      goPlusTokenRiskEnabled: false,
+    });
+    const discoveredRow = {
+      pool: {
+        address: POOL,
+        tvlUsd: 100_000,
+        volume24hUsd: 500_000,
+        fees24hUsd: 5_000,
+        apr: 60,
+        binStep: 10,
+        tokenX: SOL_MINT,
+        tokenY: MEME_MINT,
+        createdAtMs: Date.now() - 120 * 60_000,
+        tokenYHolders: 2_000,
+        tokenYFreezeDisabled: true,
+        tokenYMarketCapUsd: 1_000_000,
+        isBlacklisted: false,
+      },
+      feeYield1hPct: 5,
+      volume1hUsd: 100_000,
+      score: 1,
+      notes: [],
+    };
+    return asOwner<LiveProgramRuntime>({
+      config,
+      trackedPositions: new Map(),
+      positionRangeStatsCache: new Map(),
+      binHistory: new Map(),
+      launchRankedByAddress: new Map([[POOL, discoveredRow]]),
+      marketRankedByAddress: new Map(),
+      launchScanPools: new Set([POOL]),
+      audit: {
+        recordDecision: (row: AgentDecision) =>
+          Effect.sync(() => {
+            options.auditRows.push(row);
+          }),
+      },
+      db: options.db,
+      dexscreenerOption:
+        options.dexScreener !== undefined
+          ? Option.some(
+              asOwner<import("../engine/services.js").DexScreenerApi>(options.dexScreener),
+            )
+          : Option.none(),
+      adapter: makeAdapter(
+        {},
+        {
+          getMintAuthorities:
+            options.getMintAuthorities ?? (() => Effect.succeed(passingAuthority())),
+        },
+      ),
+      entrySolPriceUsd: 150,
+      liveCycleSolPriceUsd: 150,
+      paperCashUsd: 10_000,
+      paperRentLockedUsd: 0,
+      lastWalletBalanceUsd: 10_000,
+      resolveEntryStrategySpec: () => Promise.resolve("spot" as const),
+    });
+  }
+
+  function directEarlyTokenFrame(nowMs: number) {
+    const rawDecisions: unknown[] = [];
+    const frame = asOwner<LivePoolFrame>({
+      poolAddress: POOL,
+      cycleId: "cycle-early-token-upstreams",
+      pool: makePool({
+        address: POOL,
+        tokenX: SOL_MINT,
+        tokenY: MEME_MINT,
+        statsSource: "datapi",
+        tvlUsd: 100_000,
+        volume24hUsd: 500_000,
+        fees24hUsd: 5_000,
+        binStep: 10,
+        activeBinId: 5_000,
+        currentPrice: 100,
+        timestamp: nowMs,
+      }),
+      datapiStats: makeDatapiStats({
+        address: POOL,
+        isBlacklisted: false,
+        tokenXFreezeAuthorityDisabled: true,
+        tokenYFreezeAuthorityDisabled: true,
+        tokenYMarketCapUsd: 1_000_000,
+      }),
+      metrics: asOwner<PoolMetrics>({
+        provenance: "heuristic",
+        volumeAuthenticity: 0,
+        binUtilization: 0,
+        binUtilizationKnown: false,
+        netDriftBins: 0,
+      }),
+      recentBins: [],
+      known24hPriceChangePct: null,
+      netDriftBins: 0,
+      volatilityStddev: 0,
+      poolHasNonMajorLeg: true,
+      solBidResearch: false,
+      isMarketRunner: () => false,
+      mintAuthorityRunnerExempt: false,
+      walletBalanceUsd: 10_000,
+      portfolioValueUsd: 10_000,
+      openPositions: [],
+      rawDecisions: asOwner<LivePoolFrame["rawDecisions"]>(rawDecisions),
+    });
+    return { frame, rawDecisions };
+  }
+
+  function requestUrl(input: string | URL | Request): string {
+    if (input instanceof Request) return input.url;
+    if (input instanceof URL) return input.href;
+    return input;
+  }
+
+  function directLaneContext(): EnterLaneContext {
+    return asOwner<EnterLaneContext>({
+      entrySizeActiveBinDepthFraction: 0,
+      activeBandDepthUsd: null,
+      depthCapUsd: null,
+    });
+  }
+
+  function mockEarlyTokenProviders() {
+    vi.restoreAllMocks();
+    const urls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      urls.push(url);
+      if (url.startsWith("https://api.jup.ag/tokens/v2/search")) {
+        return Response.json([{ address: MEME_MINT, isVerified: true, audit: { isSus: false } }]);
+      }
+      if (url.includes("rugcheck")) {
+        return Response.json({
+          mint: MEME_MINT,
+          topHolders: [{ address: "holder1", owner: "owner1", pct: 30, insider: false }],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    return { urls };
+  }
+
+  it("makes zero upstream calls when EARLY_TOKEN_8GATE_ENABLED is OFF", async () => {
+    const auditRows: AgentDecision[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Response.json({}, { status: 404 }));
+    const dexGetPoolStats = vi.fn(() => Effect.succeed(null));
+    const dbGetAnchors = vi.fn(() => Effect.succeed([]));
+    const getMintAuthorities = vi.fn(() => Effect.succeed(passingAuthority()));
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: false,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      db: asOwner<Partial<LiveProgramRuntime["db"]>>({
+        getSnapshotPriceAnchors: dbGetAnchors,
+      }),
+      getMintAuthorities,
+      jupiterTokenRiskEnabled: false,
+    });
+    const { frame, rawDecisions } = directEarlyTokenFrame(Date.now());
+    const stageResult = await Effect.runPromise(
+      runLaunchLaneStage(rt, frame, directLaneContext(), false),
+    );
+    expect(stageResult).toBe(true);
+    expect(rawDecisions).toHaveLength(1);
+    expect(dexGetPoolStats).not.toHaveBeenCalled();
+    expect(dbGetAnchors).not.toHaveBeenCalled();
+    expect(getMintAuthorities).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("skips DexScreener telemetry when DEXSCREENER_ENABLED is false", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    mockEarlyTokenProviders();
+    const auditRows: AgentDecision[] = [];
+    const dexGetPoolStats = vi.fn(() => Effect.succeed(null));
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      dexscreenerEnabled: false,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame, rawDecisions } = directEarlyTokenFrame(Date.now());
+    const stageResult = await Effect.runPromise(
+      runLaunchLaneStage(rt, frame, directLaneContext(), false),
+    );
+    expect(stageResult).toBe(true);
+    expect(rawDecisions).toHaveLength(0);
+    expect(dexGetPoolStats).not.toHaveBeenCalled();
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.reasoning).toContain("unknown:order-flow");
+  });
+
+  it("passes all 8 gates in the launch lane from real DexScreener, RugCheck, token-risk and discovered feeds", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    const { urls } = mockEarlyTokenProviders();
+    const auditRows: AgentDecision[] = [];
+    const dexGetPoolStats = vi.fn((_pool: string, _rate: number) =>
+      Effect.succeed({
+        tvlUsd: 100_000,
+        volume24hUsd: 500_000,
+        fees24hUsd: 5_000,
+        basePriceUsd: 0.01,
+        quotePriceUsd: 150,
+        txns24hBuys: 1_500,
+        txns24hSells: 1_000,
+        priceChange5mPct: 1.2,
+        priceChange1hPct: 6,
+      }),
+    );
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      jupiterTokenRiskEnabled: true,
+    });
+    const nowMs = Date.now();
+    const { frame, rawDecisions } = directEarlyTokenFrame(nowMs);
+    const stageResult = await Effect.runPromise(
+      runLaunchLaneStage(rt, frame, directLaneContext(), false),
+    );
+    expect(stageResult).toBe(true);
+    expect(auditRows).toHaveLength(0);
+    expect(rawDecisions).toHaveLength(1);
+    const entered = asOwner<{ action: string; poolAddress: string }>(rawDecisions[0]);
+    expect(entered.action).toBe("ENTER");
+    expect(entered.poolAddress).toBe(POOL);
+    // binStep 10 → modeled base fee 0.0025 + 10/1e4 = 0.0035.
+    expect(dexGetPoolStats).toHaveBeenCalledWith(POOL, 0.0035);
+    expect(urls.some((url) => url.includes(`/tokens/${MEME_MINT}/report`))).toBe(true);
+    expect(urls.some((url) => url.startsWith("https://api.jup.ag/tokens/v2/search"))).toBe(true);
+  });
+
+  it("derives the 1h price change from DB snapshot anchors for tokenY candidate (inverted orientation)", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    mockEarlyTokenProviders();
+    const auditRows: AgentDecision[] = [];
+    const nowMs = Date.now();
+    // Pool is SOL (X) / MEME (Y), so currentPrice = MEME per SOL.
+    // A +40% MEME pump drops currentPrice from 100 -> 100/1.4 (~71.4286).
+    const dbGetAnchors = vi.fn(() =>
+      Effect.succeed([
+        {
+          poolAddress: POOL,
+          timestamp: nowMs - 60 * 60_000,
+          currentPrice: 100,
+          tvlUsd: 100_000,
+          volume24hUsd: 500_000,
+          statsSource: "datapi",
+        },
+      ]),
+    );
+    const dexGetPoolStats = vi.fn(() =>
+      Effect.succeed({
+        tvlUsd: 100_000,
+        volume24hUsd: 500_000,
+        fees24hUsd: 5_000,
+        basePriceUsd: 0.01,
+        quotePriceUsd: 150,
+        txns24hBuys: 1_500,
+        txns24hSells: 1_000,
+        priceChange5mPct: 0,
+        priceChange1hPct: null,
+      }),
+    );
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      db: asOwner<Partial<LiveProgramRuntime["db"]>>({
+        getSnapshotPriceAnchors: dbGetAnchors,
+      }),
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame, rawDecisions } = directEarlyTokenFrame(nowMs);
+    frame.pool.currentPrice = 100 / 1.4;
+    const stageResult = await Effect.runPromise(
+      runLaunchLaneStage(rt, frame, directLaneContext(), false),
+    );
+    expect(stageResult).toBe(true);
+    expect(rawDecisions).toHaveLength(0);
+    expect(dbGetAnchors).toHaveBeenCalledTimes(1);
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.reasoning).toContain(EARLY_TOKEN_8GATE_TAG);
+    expect(auditRows[0]?.reasoning).toContain("fail:overextension:1h-above-ceiling");
+    expect(auditRows[0]?.reasoning).not.toContain("unknown:holder-concentration");
+    expect(auditRows[0]?.reasoning).not.toContain("unknown:order-flow");
+  });
+
+  it("derives the 1h price change from DB snapshot anchors for tokenX candidate (direct orientation) and returns null for both-non-major", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    mockEarlyTokenProviders();
+    const auditRows: AgentDecision[] = [];
+    const nowMs = Date.now();
+    // Pool is MEME (X) / SOL (Y): currentPrice rising 70 -> 100 is a +42.9% pump.
+    const dbGetAnchors = vi.fn(() =>
+      Effect.succeed([
+        {
+          poolAddress: POOL,
+          timestamp: nowMs - 60 * 60_000,
+          currentPrice: 70,
+          tvlUsd: 100_000,
+          volume24hUsd: 500_000,
+          statsSource: "datapi",
+        },
+      ]),
+    );
+    const dexGetPoolStats = vi.fn(() =>
+      Effect.succeed({
+        tvlUsd: 100_000,
+        volume24hUsd: 500_000,
+        fees24hUsd: 5_000,
+        basePriceUsd: 0.01,
+        quotePriceUsd: 150,
+        txns24hBuys: 1_500,
+        txns24hSells: 1_000,
+        priceChange5mPct: 0,
+        priceChange1hPct: null,
+      }),
+    );
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      db: asOwner<Partial<LiveProgramRuntime["db"]>>({
+        getSnapshotPriceAnchors: dbGetAnchors,
+      }),
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame: xFrame, rawDecisions: xDecisions } = directEarlyTokenFrame(nowMs);
+    xFrame.pool.tokenX = MEME_MINT;
+    xFrame.pool.tokenY = SOL_MINT;
+    xFrame.pool.currentPrice = 100;
+    await Effect.runPromise(runLaunchLaneStage(rt, xFrame, directLaneContext(), false));
+    expect(xDecisions).toHaveLength(0);
+    expect(auditRows[0]?.reasoning).toContain("fail:overextension:1h-above-ceiling");
+
+    // Both legs non-major: snapshot ratio is ambiguous -> must leave 1h unknown.
+    const otherAudit: AgentDecision[] = [];
+    const bothDbAnchors = vi.fn(() => Effect.succeed([]));
+    const rtBoth = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows: otherAudit,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      db: asOwner<Partial<LiveProgramRuntime["db"]>>({
+        getSnapshotPriceAnchors: bothDbAnchors,
+      }),
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame: bothFrame, rawDecisions: bothDecisions } = directEarlyTokenFrame(nowMs);
+    bothFrame.pool.tokenX = MEME_MINT;
+    bothFrame.pool.tokenY = "SecondMemeToken1111111111111111111111111111";
+    await Effect.runPromise(runLaunchLaneStage(rtBoth, bothFrame, directLaneContext(), false));
+    expect(bothDecisions).toHaveLength(0);
+    expect(bothDbAnchors).not.toHaveBeenCalled();
+    expect(otherAudit[0]?.reasoning).toContain("unknown:overextension");
+  });
+
+  it("rejects malformed RugCheck holder percentages outside [0, 100] (e.g. [-20, 70]) as unknown", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.startsWith("https://api.jup.ag/tokens/v2/search")) {
+        return Response.json([{ address: MEME_MINT, isVerified: true, audit: { isSus: false } }]);
+      }
+      if (url.includes("rugcheck")) {
+        return Response.json({
+          mint: MEME_MINT,
+          topHolders: [
+            { address: "holder1", owner: "owner1", pct: -20, insider: false },
+            { address: "holder2", owner: "owner2", pct: 70, insider: false },
+          ],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    const auditRows: AgentDecision[] = [];
+    const dexGetPoolStats = vi.fn(() =>
+      Effect.succeed({
+        tvlUsd: 100_000,
+        volume24hUsd: 500_000,
+        fees24hUsd: 5_000,
+        basePriceUsd: 0.01,
+        quotePriceUsd: 150,
+        txns24hBuys: 1_500,
+        txns24hSells: 1_000,
+        priceChange5mPct: 1,
+        priceChange1hPct: 5,
+      }),
+    );
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame, rawDecisions } = directEarlyTokenFrame(Date.now());
+    await Effect.runPromise(runLaunchLaneStage(rt, frame, directLaneContext(), false));
+    expect(rawDecisions).toHaveLength(0);
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.reasoning).toContain("unknown:holder-concentration");
+  });
+
+  it("fails open to null on upstream provider errors and rejects unknown without crashing", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    vi.restoreAllMocks();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      throw new Error("provider down");
+    });
+    const auditRows: AgentDecision[] = [];
+    const dexGetPoolStats = vi.fn(() => Effect.die(new Error("dex down")));
+    const dbGetAnchors = vi.fn(() => Effect.fail(new Error("db down")));
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      auditRows,
+      dexScreener: { getPoolStats: dexGetPoolStats },
+      db: asOwner<Partial<LiveProgramRuntime["db"]>>({
+        getSnapshotPriceAnchors: dbGetAnchors,
+      }),
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame, rawDecisions } = directEarlyTokenFrame(Date.now());
+    const stageResult = await Effect.runPromise(
+      runLaunchLaneStage(rt, frame, directLaneContext(), false),
+    );
+    expect(stageResult).toBe(true);
+    expect(rawDecisions).toHaveLength(0);
+    expect(auditRows).toHaveLength(1);
+    const reasoning = auditRows[0]?.reasoning ?? "";
+    expect(reasoning).toContain(EARLY_TOKEN_8GATE_TAG);
+    expect(reasoning).toContain("unknown:holder-concentration");
+    expect(reasoning).toContain("unknown:order-flow");
+    expect(reasoning).toContain("unknown:overextension");
+    expect(fetchSpy).toHaveBeenCalled();
   });
 });
