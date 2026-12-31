@@ -2207,6 +2207,44 @@ private def runKernel : String → List String → Option String
           prepSlippageBps overheadKnown staticMinTicketFloorMicro
       return
         s!"{result.status}|{result.binding}|{result.minTicketFloorMicro}|{result.ticketMicro}|{result.deployedCeilingMicro}|{result.maxPositions}"
+  -- Wave-riding exit integer state machine (Issue #554).
+  | "wave_riding_step",
+      [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o] => do
+      let securityBreach ← parseBool a
+      let pnlBps ← parseSigned b
+      let prevPeakBps ← parseSigned c
+      let prevStage ← parseNat d
+      let prevFloorBps ← parseSigned e
+      let prevArmed ← parseBool f
+      let holdMs ← parseNat g
+      let hardStopLossBps ← parseNat h
+      let tp1Bps ← parseNat i
+      let tp2Bps ← parseNat j
+      let tp3Bps ← parseNat k
+      let softGivebackBps ← parseNat l
+      let tightGivebackBps ← parseNat m
+      let stagnantMs ← parseNat n
+      let stagnantMinPnlBps ← parseSigned o
+      let result :=
+        wave_riding_step securityBreach pnlBps prevPeakBps prevStage prevFloorBps prevArmed
+          holdMs hardStopLossBps tp1Bps tp2Bps tp3Bps softGivebackBps tightGivebackBps
+          stagnantMs stagnantMinPnlBps
+      return
+        s!"{result.action}|{result.reason}|{result.nextPeakBps}|{result.nextStage}|{result.nextFloorBps}|{result.nextArmed}"
+  -- Net-EV entry verdict integer kernel.
+  | "net_ev_verdict", [a, b, c, d, e, f, g, h] => do
+      let feesKnown ← parseBool a
+      let ilKnown ← parseBool b
+      let costKnown ← parseBool c
+      let expectedFeesMicro ← parseSigned d
+      let expectedIlMicro ← parseSigned e
+      let roundTripCostMicro ← parseSigned f
+      let minNetMicro ← parseSigned g
+      let minFeeToCostRatioBps ← parseSigned h
+      let result :=
+        net_ev_verdict feesKnown ilKnown costKnown expectedFeesMicro expectedIlMicro
+          roundTripCostMicro minNetMicro minFeeToCostRatioBps
+      return s!"{result.status}|{result.reason}|{renderOptSigned result.netEvMicro}"
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

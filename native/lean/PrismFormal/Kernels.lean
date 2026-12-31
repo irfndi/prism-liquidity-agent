@@ -3763,3 +3763,154 @@ def derive_capital_policy
       fixed_overhead_micro.toNat overhead_multiple_bps.toNat prep_slippage_bps.toNat
       static_min_ticket_floor_micro.toNat
   else capital_policy_refused
+
+
+/-! ## Wave-riding exit state machine (Issue #554, `engine/wave-riding-exit.ts` / `engine/wave-riding-exit-integer.ts`)
+
+Integer bps/ms twin of `stepWaveRidingExit` plus post-entry security breach
+and a four-stage TP ladder (stages 0..3). Safety sovereignty is explicit:
+a security breach exits unconditionally (even if the rest of the config is
+degenerate), then invalid config holds with `invalid-config` and the prior
+state unchanged, then a valid config checks the hard stop first, the
+ratcheting trailing floor second, and the stagnant time stop last.
+
+Codes:
+  action: 0 = hold, 1 = exit
+  reason: 0 none, 1 security-breach, 2 hard-stop, 3 wave-trailing-stop,
+          4 stagnant-time-stop, 5 invalid-config
+State invariants: `nextPeakBps >= prevPeakBps`, `nextStage >= prevStage`,
+`nextFloorBps >= prevFloorBps`, and once armed the machine stays armed. -/
+
+structure WaveRidingResult where
+  action : Nat
+  reason : Nat
+  nextPeakBps : Int
+  nextStage : Nat
+  nextFloorBps : Int
+  nextArmed : Bool
+  deriving DecidableEq, Repr
+
+def wave_riding_valid_config
+    (hard_stop_loss_bps tp1_bps tp2_bps tp3_bps
+      soft_giveback_bps tight_giveback_bps : Nat) : Bool :=
+  decide (1 ≤ hard_stop_loss_bps) && decide (hard_stop_loss_bps ≤ 10000) &&
+    decide (tp1_bps ≤ tp2_bps) && decide (tp2_bps ≤ tp3_bps) &&
+    decide (1 ≤ tight_giveback_bps) && decide (tight_giveback_bps ≤ soft_giveback_bps)
+
+def wave_riding_valid_state (prev_peak_bps prev_floor_bps : Int)
+    (prev_stage : Nat) : Bool :=
+  decide (prev_floor_bps ≤ prev_peak_bps) && decide (prev_stage ≤ 3)
+
+def wave_riding_valid_inputs
+    (prev_peak_bps prev_floor_bps : Int) (prev_stage : Nat)
+    (hard_stop_loss_bps tp1_bps tp2_bps tp3_bps
+      soft_giveback_bps tight_giveback_bps : Nat) : Bool :=
+  wave_riding_valid_config hard_stop_loss_bps tp1_bps tp2_bps tp3_bps
+      soft_giveback_bps tight_giveback_bps &&
+    wave_riding_valid_state prev_peak_bps prev_floor_bps prev_stage
+
+def wave_riding_reached_stage
+    (pnl_bps : Int) (tp1_bps tp2_bps tp3_bps : Nat) : Nat :=
+  if decide (Int.ofNat tp3_bps ≤ pnl_bps) then 3
+  else if decide (Int.ofNat tp2_bps ≤ pnl_bps) then 2
+  else if decide (Int.ofNat tp1_bps ≤ pnl_bps) then 1
+  else 0
+
+def wave_riding_giveback_bps
+    (peak_bps : Int) (tp3_bps soft_giveback_bps tight_giveback_bps : Nat) : Nat :=
+  if decide (Int.ofNat tp3_bps ≤ peak_bps) then tight_giveback_bps else soft_giveback_bps
+
+def wave_riding_step
+    (security_breach : Bool)
+    (pnl_bps prev_peak_bps : Int)
+    (prev_stage : Nat)
+    (prev_floor_bps : Int)
+    (prev_armed : Bool)
+    (hold_ms hard_stop_loss_bps tp1_bps tp2_bps tp3_bps
+      soft_giveback_bps tight_giveback_bps stagnant_ms : Nat)
+    (stagnant_min_pnl_bps : Int) : WaveRidingResult :=
+  if security_breach then
+    { action := 1, reason := 1, nextPeakBps := prev_peak_bps, nextStage := prev_stage,
+      nextFloorBps := prev_floor_bps, nextArmed := prev_armed }
+  else if !wave_riding_valid_inputs prev_peak_bps prev_floor_bps prev_stage
+      hard_stop_loss_bps tp1_bps tp2_bps tp3_bps soft_giveback_bps tight_giveback_bps then
+    { action := 0, reason := 5, nextPeakBps := prev_peak_bps, nextStage := prev_stage,
+      nextFloorBps := prev_floor_bps, nextArmed := prev_armed }
+  else
+    let next_peak := max prev_peak_bps pnl_bps
+    let next_stage := max prev_stage
+      (wave_riding_reached_stage pnl_bps tp1_bps tp2_bps tp3_bps)
+    let next_armed := prev_armed || decide (1 ≤ next_stage)
+    let should_ratchet := next_armed || decide (0 < next_peak)
+    let giveback :=
+      wave_riding_giveback_bps next_peak tp3_bps soft_giveback_bps tight_giveback_bps
+    let candidate_floor := next_peak - Int.ofNat giveback
+    let next_floor :=
+      if should_ratchet then max prev_floor_bps candidate_floor else prev_floor_bps
+    let next_state :=
+      { action := 0, reason := 0, nextPeakBps := next_peak, nextStage := next_stage,
+        nextFloorBps := next_floor, nextArmed := next_armed }
+    if pnl_bps ≤ -(Int.ofNat hard_stop_loss_bps) then
+      { next_state with action := 1, reason := 2 }
+    else if next_armed && decide (pnl_bps ≤ next_floor) then
+      { next_state with action := 1, reason := 3 }
+    else if decide (stagnant_ms ≤ hold_ms) && decide (pnl_bps < stagnant_min_pnl_bps) then
+      { next_state with action := 1, reason := 4 }
+    else next_state
+
+
+/-! ## Net-EV entry verdict (`engine/net-ev-entry.ts` / `engine/net-ev-entry-integer.ts`)
+
+Integer micro-USD / basis-point twin of `scoreNetEvEntry`. Fail-closed:
+unknown inputs yield `unknown-ev` (never `allow`), invalid negative ratio
+config rejects without allowing, then the net-EV floor is checked first and
+the fee/cost ratio second.
+
+Codes:
+  status: 0 = allow, 1 = reject, 2 = unknown-ev
+  reject reason: 0 none, 1 unknown-inputs, 2 net-ev-below-floor,
+                 3 fee-to-cost-below-floor, 4 invalid-config
+The ratio check is exact integer cross-multiplication with a zero-cost
+subcase: when `min_fee_to_cost_ratio_bps > 0`, a positive fee stream against
+zero cost passes (infinite ratio), while zero fees against zero cost fails
+closed. -/
+
+structure NetEvResult where
+  status : Nat
+  reason : Nat
+  netEvMicro : Option Int
+  deriving DecidableEq, Repr
+
+def net_ev_inputs_known (fees_known il_known cost_known : Bool) : Bool :=
+  fees_known && il_known && cost_known
+
+def net_ev_valid_config (min_fee_to_cost_ratio_bps : Int) : Bool :=
+  decide (0 ≤ min_fee_to_cost_ratio_bps)
+
+def net_ev_ratio_ok
+    (expected_fees_micro round_trip_cost_micro min_fee_to_cost_ratio_bps : Int) : Bool :=
+  if decide (min_fee_to_cost_ratio_bps ≤ 0) then true
+  else if decide (0 < expected_fees_micro) then
+    if decide (round_trip_cost_micro ≤ 0) then true
+    else decide (round_trip_cost_micro * min_fee_to_cost_ratio_bps ≤
+      expected_fees_micro * 10000)
+  else false
+
+def net_ev_verdict
+    (fees_known il_known cost_known : Bool)
+    (expected_fees_micro expected_il_micro round_trip_cost_micro : Int)
+    (min_net_micro min_fee_to_cost_ratio_bps : Int) : NetEvResult :=
+  if !net_ev_inputs_known fees_known il_known cost_known then
+    { status := 2, reason := 1, netEvMicro := none }
+  else if !net_ev_valid_config min_fee_to_cost_ratio_bps then
+    { status := 1, reason := 4,
+      netEvMicro := some (expected_fees_micro - expected_il_micro - round_trip_cost_micro) }
+  else
+    let net_ev := expected_fees_micro - expected_il_micro - round_trip_cost_micro
+    if net_ev < min_net_micro then
+      { status := 1, reason := 2, netEvMicro := some net_ev }
+    else if !net_ev_ratio_ok expected_fees_micro round_trip_cost_micro
+        min_fee_to_cost_ratio_bps then
+      { status := 1, reason := 3, netEvMicro := some net_ev }
+    else
+      { status := 0, reason := 0, netEvMicro := some net_ev }
