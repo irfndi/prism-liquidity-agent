@@ -1,0 +1,913 @@
+/**
+ * Issue #554 Track 1 — continuous post-entry security re-check for held
+ * positions.
+ *
+ * Failure modes enumerated BEFORE the code:
+ *  1. Pure evaluator precedence:
+ *     - Data API `isBlacklisted=true` MUST force exit (`datapi-blacklisted`)
+ *       and is NEVER exempted by stablecoin/verified flags.
+ *     - `blacklist.checkPool` hit MUST force exit (`blacklist-hit`) even for
+ *       verified/stablecoin legs.
+ *     - Jupiter `isSus` / GoPlus hard-risk MUST force exit BEFORE any verified
+ *       exemption (`jupiter-sus` / `goplus-hard-risk`).
+ *     - Untrusted freeze ONLY on a POSITIVE freeze signal (Data API false or
+ *       on-chain authority set), NEVER on null/unknown; respects
+ *       `STABLECOIN_MINTS`, `datapiVerified`, `jupiterVerified`, and
+ *       `FREEZE_SMART_SCREENING=true`.
+ *     - Missing/unknown inputs fail SAFE (`shouldExit: false`).
+ *  2. Adapter (`evaluatePostEntrySecurityExit`):
+ *     - Data API blacklist short-circuits with zero RPC/token-risk calls.
+ *     - `blacklist.checkPool` BlacklistError → hit; generic Error → fail safe.
+ *     - `getMintAuthorities` failure → fail safe (never force-exit).
+ *     - `consultTokenRisks` failure → fail safe (never force-exit).
+ *     - Stablecoin-only / disabled overlay → zero token-risk fetch.
+ *  3. Cycle wiring (`runPhase1ExitEvaluation`):
+ *     - Held pool + Data API blacklist / blacklist hit / Jupiter isSus emits a
+ *       deterministic confidence-1 `[post-entry-security]` EXIT even for a
+ *       `hot-window` position (before the hot-lane skip).
+ *     - Transport failures never emit the post-entry EXIT.
+ *     - Positionless pools never invoke the post-entry gate.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import {
+  POST_ENTRY_SECURITY_TAG,
+  evaluatePostEntrySecurityRecheck,
+  type PostEntrySecurityFreezeLeg,
+  type PostEntrySecurityVerdict,
+} from "../engine/post-entry-security-recheck.js";
+import type { LivePoolFrame } from "../engine/cycle/live-pool-types.js";
+import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
+import type { PositionRecord } from "../engine/db-service.js";
+import type { AgentDecision, PoolState } from "../engine/types.js";
+import { evaluatePostEntrySecurityExit } from "../engine/cycle/post-entry-security-gate.js";
+import { createExitEvaluationHelpers } from "../engine/cycle/live-exit-evaluation.js";
+import { program } from "../engine/program.js";
+import { BlacklistError } from "../engine/errors.js";
+import { BlacklistLive } from "../engine/blacklist-service.js";
+import { StrategyLive } from "../engine/strategy-service.js";
+import { DbLive } from "../engine/db-service.js";
+import { MemoryLive } from "../engine/memory-service.js";
+import { RiskLive } from "../engine/risk-service.js";
+import { AuditLive } from "../engine/audit-service.js";
+import { AgentStateMutable } from "../engine/state-service.js";
+import { ConfigService, type AppConfig } from "../engine/config-service.js";
+import { clearTokenRiskCache } from "../engine/token-risk-service.js";
+import { clearGoPlusCache } from "../engine/goplus-token-security.js";
+import {
+  AdapterService,
+  BlacklistService,
+  AuditService,
+  ScreenerService,
+  RevenueConfigService,
+  HttpStatusServerService,
+  EntryPrepService,
+  MeteoraDatapiService,
+  GeckoTerminalService,
+  AlertService,
+  DbService,
+  type AdapterApi,
+  type BlacklistApi,
+  type DbApi,
+  type MeteoraDatapiApi,
+  type MeteoraPoolStats,
+} from "../engine/services.js";
+import { stringifySafe } from "../engine/bigint-json.js";
+import {
+  asOwner,
+  defaultAppConfig,
+  makeAdapter,
+  makeDatapiStats,
+  makePool,
+  makePosition,
+  mockFetch,
+  runProgramCycle,
+} from "./helpers.js";
+
+const POOL = "PostEntrySecPool111111111111111111111111111111";
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+const MEME_MINT = "MemeSecToken111111111111111111111111111111111";
+const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+/** Pool fixture whose legs match the adapter-test `poolView` mints/symbols. */
+function heldPool(): PoolState {
+  return makePool({
+    address: POOL,
+    tokenX: SOL_MINT,
+    tokenY: MEME_MINT,
+    tokenXSymbol: "SOL",
+    tokenYSymbol: "MEME",
+  });
+}
+
+const tmpDir = path.resolve("bench/tmp-post-entry-security");
+const deployerPath = path.join(tmpDir, "deployer-blacklist.json");
+const tokenPath = path.join(tmpDir, "token-blacklist.json");
+
+function writeBlacklistFiles(deployers: ReadonlyArray<string>, tokens: ReadonlyArray<string>) {
+  fs.mkdirSync(tmpDir, { recursive: true });
+  fs.writeFileSync(deployerPath, stringifySafe(deployers));
+  fs.writeFileSync(tokenPath, stringifySafe(tokens));
+}
+
+beforeEach(() => {
+  clearTokenRiskCache();
+  clearGoPlusCache();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  clearTokenRiskCache();
+  clearGoPlusCache();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+function expectExit(
+  verdict: PostEntrySecurityVerdict,
+): Extract<PostEntrySecurityVerdict, { readonly shouldExit: true }> {
+  if (!verdict.shouldExit) throw new Error("expected shouldExit=true");
+  return verdict;
+}
+
+// ─── 1. Pure evaluator ───────────────────────────────────────────────────────
+
+function freezeLeg(
+  overrides: Partial<PostEntrySecurityFreezeLeg> = {},
+): PostEntrySecurityFreezeLeg {
+  return {
+    label: "MEME (MemeMint)",
+    stablecoin: false,
+    freezeAuthorityDisabled: false,
+    freezeAuthorityEnabled: true,
+    datapiVerified: null,
+    jupiterVerified: null,
+    ...overrides,
+  };
+}
+
+describe("post-entry security pure evaluator", () => {
+  it("returns no exit for missing/unknown inputs (fail safe)", () => {
+    expect(evaluatePostEntrySecurityRecheck({})).toEqual({
+      shouldExit: false,
+      signal: null,
+      reason: null,
+    });
+    expect(
+      evaluatePostEntrySecurityRecheck(
+        { datapiBlacklisted: null, blacklistHitReason: "", jupiterSusLeg: "  " },
+        { legs: [], freezeSmartScreening: false },
+      ),
+    ).toEqual({ shouldExit: false, signal: null, reason: null });
+  });
+
+  it("forces exit on Data API blacklist and never exempts it", () => {
+    const verdict = expectExit(
+      evaluatePostEntrySecurityRecheck(
+        {
+          datapiBlacklisted: true,
+          blacklistHitReason: "local hit",
+          jupiterSusLeg: "MEME (MemeMint)",
+        },
+        { legs: [freezeLeg({ stablecoin: true, datapiVerified: true, jupiterVerified: true })] },
+      ),
+    );
+    expect(verdict.signal).toBe("datapi-blacklisted");
+    expect(verdict.reason.startsWith(POST_ENTRY_SECURITY_TAG)).toBe(true);
+    expect(verdict.reason).toContain("blacklisted");
+  });
+
+  it("forces exit on a local/deployer blacklist hit", () => {
+    const verdict = expectExit(
+      evaluatePostEntrySecurityRecheck({
+        datapiBlacklisted: false,
+        blacklistHitReason: "Token Y MemeMint is blacklisted",
+      }),
+    );
+    expect(verdict.signal).toBe("blacklist-hit");
+    expect(verdict.reason).toContain("Token Y MemeMint is blacklisted");
+  });
+
+  it("forces exit on Jupiter isSus and GoPlus hard-risk BEFORE any verified exemption", () => {
+    const sus = expectExit(
+      evaluatePostEntrySecurityRecheck(
+        { jupiterSusLeg: "MEME (MemeMint)" },
+        { legs: [freezeLeg({ datapiVerified: true, jupiterVerified: true })] },
+      ),
+    );
+    expect(sus.signal).toBe("jupiter-sus");
+    expect(sus.reason).toContain("MEME (MemeMint)");
+
+    const goPlusOnly = expectExit(
+      evaluatePostEntrySecurityRecheck(
+        { goPlusHardRiskLeg: "MEME (MemeMint)" },
+        { legs: [freezeLeg({ datapiVerified: true })] },
+      ),
+    );
+    expect(goPlusOnly.signal).toBe("goplus-hard-risk");
+    expect(goPlusOnly.reason).toContain("contract-level hard risk");
+  });
+
+  it("forces exit on a positive untrusted freeze signal", () => {
+    const verdict = expectExit(
+      evaluatePostEntrySecurityRecheck({}, { legs: [freezeLeg()], freezeSmartScreening: false }),
+    );
+    expect(verdict.signal).toBe("untrusted-freeze");
+    expect(verdict.reason).toContain("MEME (MemeMint)");
+  });
+
+  it("respects stablecoin, Data API verified, and Jupiter verified freeze exemptions", () => {
+    for (const leg of [
+      freezeLeg({ stablecoin: true }),
+      freezeLeg({ datapiVerified: true }),
+      freezeLeg({ jupiterVerified: true }),
+    ]) {
+      expect(
+        evaluatePostEntrySecurityRecheck({}, { legs: [leg], freezeSmartScreening: false }),
+      ).toEqual({ shouldExit: false, signal: null, reason: null });
+    }
+  });
+
+  it("respects FREEZE_SMART_SCREENING=true (pre-entry admitted the unknown freeze leg)", () => {
+    expect(
+      evaluatePostEntrySecurityRecheck({}, { legs: [freezeLeg()], freezeSmartScreening: true }),
+    ).toEqual({ shouldExit: false, signal: null, reason: null });
+  });
+
+  it("never exits on null/unknown freeze flags", () => {
+    for (const disabled of [null, undefined, true]) {
+      const leg = freezeLeg({
+        freezeAuthorityDisabled: disabled,
+        freezeAuthorityEnabled: disabled === true ? false : null,
+      });
+      expect(
+        evaluatePostEntrySecurityRecheck({}, { legs: [leg], freezeSmartScreening: false }),
+      ).toEqual({ shouldExit: false, signal: null, reason: null });
+    }
+  });
+
+  it("names only the untrusted leg when a sibling leg is verified", () => {
+    const verdict = expectExit(
+      evaluatePostEntrySecurityRecheck(
+        {},
+        {
+          legs: [
+            freezeLeg({
+              label: "USDC (USDC)",
+              stablecoin: true,
+              freezeAuthorityDisabled: false,
+            }),
+            freezeLeg({
+              label: "MEME (MemeMint)",
+              freezeAuthorityDisabled: false,
+              datapiVerified: false,
+            }),
+          ],
+          freezeSmartScreening: false,
+        },
+      ),
+    );
+    expect(verdict.signal).toBe("untrusted-freeze");
+    expect(verdict.reason).toContain("MEME (MemeMint)");
+    expect(verdict.reason).not.toContain("USDC (USDC)");
+  });
+});
+
+// ─── 2. Adapter ──────────────────────────────────────────────────────────────
+
+const poolView = {
+  address: POOL,
+  tokenX: SOL_MINT,
+  tokenY: MEME_MINT,
+  tokenXSymbol: "SOL",
+  tokenYSymbol: "MEME",
+};
+
+function baseRuntime(overrides: {
+  checkPool?: BlacklistApi["checkPool"];
+  getMintAuthorities?: AdapterApi["getMintAuthorities"];
+  config?: Partial<AppConfig>;
+}) {
+  return {
+    blacklist: {
+      isDeployerBlacklisted: () => false,
+      isTokenBlacklisted: () => false,
+      checkPool: overrides.checkPool ?? (() => Effect.void),
+    },
+    adapter: {
+      getMintAuthorities:
+        overrides.getMintAuthorities ??
+        (() => Effect.succeed({ mintAuthority: null, freezeAuthority: null })),
+    },
+    config: defaultAppConfig({
+      jupiterTokenRiskEnabled: false,
+      ...overrides.config,
+    }),
+  };
+}
+
+function stats(overrides: Partial<MeteoraPoolStats> = {}): MeteoraPoolStats {
+  return makeDatapiStats({
+    address: POOL,
+    tokenXFreezeAuthorityDisabled: true,
+    tokenYFreezeAuthorityDisabled: true,
+    ...overrides,
+  });
+}
+
+function requestUrl(input: string | URL | Request): string {
+  return input instanceof Request ? input.url : String(input);
+}
+
+describe("post-entry security cycle adapter", () => {
+  it("Data API isBlacklisted=true exits immediately without mint-authority or token-risk calls", async () => {
+    let mintCalls = 0;
+    let checkCalls = 0;
+    const rt = baseRuntime({
+      getMintAuthorities: () =>
+        Effect.sync(() => {
+          mintCalls += 1;
+          return { mintAuthority: null, freezeAuthority: null };
+        }),
+      checkPool: () =>
+        Effect.sync(() => {
+          checkCalls += 1;
+          return undefined;
+        }),
+      config: { jupiterTokenRiskEnabled: true },
+    });
+    const verdict = await Effect.runPromise(
+      evaluatePostEntrySecurityExit(rt, poolView, stats({ isBlacklisted: true })),
+    );
+    expect(expectExit(verdict).signal).toBe("datapi-blacklisted");
+    expect(mintCalls).toBe(0);
+    expect(checkCalls).toBe(0);
+  });
+
+  it("blacklist.checkPool BlacklistError forces exit even for a verified/stablecoin pool", async () => {
+    const rt = baseRuntime({
+      checkPool: () =>
+        Effect.fail(new BlacklistError({ message: "Token X is blacklisted", poolAddress: POOL })),
+    });
+    const verdict = await Effect.runPromise(
+      evaluatePostEntrySecurityExit(
+        rt,
+        poolView,
+        stats({
+          tokenXFreezeAuthorityDisabled: false,
+          tokenYFreezeAuthorityDisabled: false,
+          tokenXVerified: true,
+          tokenYVerified: true,
+        }),
+      ),
+    );
+    const exit = expectExit(verdict);
+    expect(exit.signal).toBe("blacklist-hit");
+    expect(exit.reason).toContain("Token X is blacklisted");
+  });
+
+  it("blacklist.checkPool transport error fails SAFE (no exit)", async () => {
+    const rt = baseRuntime({
+      checkPool: () => Effect.fail(new Error("disk read failed")),
+    });
+    const verdict = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, poolView, stats()));
+    expect(verdict.shouldExit).toBe(false);
+  });
+
+  it("getMintAuthorities failure fails SAFE (no exit) when the Data API has no positive freeze signal", async () => {
+    let checkDeployers: Array<string | undefined> = [];
+    const rt = baseRuntime({
+      getMintAuthorities: () => Effect.fail(new Error("rpc down")),
+      checkPool: (_pool, _x, _y, depX, depY) =>
+        Effect.sync(() => {
+          checkDeployers = [depX, depY];
+          return undefined;
+        }),
+    });
+    const verdict = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, poolView, stats()));
+    expect(verdict.shouldExit).toBe(false);
+    expect(checkDeployers).toEqual([undefined, undefined]);
+  });
+
+  it("still exits on a positive Data API freeze flag when the on-chain authority read fails", async () => {
+    const rt = baseRuntime({
+      getMintAuthorities: () => Effect.fail(new Error("rpc down")),
+    });
+    const verdict = await Effect.runPromise(
+      evaluatePostEntrySecurityExit(rt, poolView, stats({ tokenYFreezeAuthorityDisabled: false })),
+    );
+    expect(expectExit(verdict).signal).toBe("untrusted-freeze");
+  });
+
+  it("detects a mid-position Jupiter isSus on a renounced-freeze token when overlay enabled", async () => {
+    const restore = mockFetch(
+      async () =>
+        new Response(
+          JSON.stringify([
+            { address: MEME_MINT, audit: { isSus: true }, isVerified: null, organicScore: 5 },
+          ]),
+          { status: 200 },
+        ),
+    );
+    try {
+      const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: true } });
+      const verdict = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, poolView, stats()));
+      const exit = expectExit(verdict);
+      expect(exit.signal).toBe("jupiter-sus");
+      expect(exit.reason).toContain(`MEME (${MEME_MINT})`);
+    } finally {
+      restore();
+    }
+  });
+
+  it("detects a mid-position GoPlus hard-risk when GoPlus is configured", async () => {
+    const calls: string[] = [];
+    const restore = mockFetch(async (input: string | URL | Request) => {
+      const target = requestUrl(input);
+      calls.push(target);
+      if (target.includes("api.gopluslabs.io/api/v1/token")) {
+        return new Response(JSON.stringify({ result: { access_token: "tok", expires_in: 3600 } }), {
+          status: 200,
+        });
+      }
+      if (target.includes("api.gopluslabs.io/api/v1/solana/token_security")) {
+        return new Response(
+          JSON.stringify({
+            result: {
+              [MEME_MINT]: {
+                none_transferable: "1",
+                closable: { status: "0" },
+                balance_mutable_authority: { status: "0" },
+                transfer_hook: "",
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      // Jupiter tokens search (enabled by default in AppConfig); return empty.
+      return new Response("[]", { status: 200 });
+    });
+    try {
+      const rt = baseRuntime({
+        config: {
+          jupiterTokenRiskEnabled: false,
+          goPlusTokenRiskEnabled: true,
+          goPlusApiKey: "app-key",
+          goPlusApiSecret: "app-secret",
+        },
+      });
+      const verdict = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, poolView, stats()));
+      const exit = expectExit(verdict);
+      expect(exit.signal).toBe("goplus-hard-risk");
+      expect(exit.reason).toContain(`MEME (${MEME_MINT})`);
+      expect(calls.some((c) => c.includes("api.gopluslabs.io"))).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it("token-risk consult rejection fails SAFE (no exit)", async () => {
+    const restore = mockFetch(async () => {
+      throw new Error("network down");
+    });
+    try {
+      const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: true } });
+      const verdict = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, poolView, stats()));
+      expect(verdict.shouldExit).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("consults no token-risk when the pair is stablecoin-only or the overlay is disabled", async () => {
+    let calls = 0;
+    const restore = mockFetch(async () => {
+      calls += 1;
+      return new Response("[]", { status: 200 });
+    });
+    try {
+      const stablePair = {
+        ...poolView,
+        tokenX: USDC_MINT,
+        tokenY: USDT_MINT,
+        tokenXSymbol: "USDC",
+        tokenYSymbol: "USDT",
+      };
+      const rt = baseRuntime({
+        config: {
+          jupiterTokenRiskEnabled: true,
+          stablecoinMints: new Set([USDC_MINT, USDT_MINT]),
+        },
+      });
+      await Effect.runPromise(
+        evaluatePostEntrySecurityExit(
+          rt,
+          stablePair,
+          stats({ tokenXFreezeAuthorityDisabled: false, tokenYFreezeAuthorityDisabled: false }),
+        ),
+      );
+      expect(calls).toBe(0);
+
+      const disabled = baseRuntime({ config: { jupiterTokenRiskEnabled: false } });
+      await Effect.runPromise(evaluatePostEntrySecurityExit(disabled, poolView, stats()));
+      expect(calls).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it("exits on an untrusted freeze signal (on-chain authority or Data API false) and respects exemptions", async () => {
+    const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: false } });
+    const untrusted = await Effect.runPromise(
+      evaluatePostEntrySecurityExit(rt, poolView, stats({ tokenYFreezeAuthorityDisabled: false })),
+    );
+    expect(expectExit(untrusted).signal).toBe("untrusted-freeze");
+
+    // Data API verified → exempt
+    const verified = await Effect.runPromise(
+      evaluatePostEntrySecurityExit(
+        rt,
+        poolView,
+        stats({ tokenYFreezeAuthorityDisabled: false, tokenYVerified: true }),
+      ),
+    );
+    expect(verified.shouldExit).toBe(false);
+
+    // Stablecoin allowlist → exempt
+    const stableRt = baseRuntime({
+      config: { jupiterTokenRiskEnabled: false, stablecoinMints: new Set([MEME_MINT]) },
+    });
+    const stable = await Effect.runPromise(
+      evaluatePostEntrySecurityExit(
+        stableRt,
+        poolView,
+        stats({ tokenYFreezeAuthorityDisabled: false }),
+      ),
+    );
+    expect(stable.shouldExit).toBe(false);
+
+    // FREEZE_SMART_SCREENING=true → exempt (pre-entry admitted it)
+    const smartRt = baseRuntime({
+      config: { jupiterTokenRiskEnabled: false, freezeSmartScreening: true },
+    });
+    const smart = await Effect.runPromise(
+      evaluatePostEntrySecurityExit(
+        smartRt,
+        poolView,
+        stats({ tokenYFreezeAuthorityDisabled: false }),
+      ),
+    );
+    expect(smart.shouldExit).toBe(false);
+  });
+
+  it("fails SAFE when datapiStats is null and no other positive signal exists", async () => {
+    const rt = baseRuntime({ config: { jupiterTokenRiskEnabled: false } });
+    const verdict = await Effect.runPromise(evaluatePostEntrySecurityExit(rt, poolView, null));
+    expect(verdict.shouldExit).toBe(false);
+  });
+});
+
+// ─── 3. Cycle wiring (`runPhase1ExitEvaluation` + program cycle) ────────────
+
+function makeBlacklistLayer(opts: {
+  adapter: AdapterApi;
+  blacklist: BlacklistApi;
+  datapi?: MeteoraDatapiApi | undefined;
+  configOverrides?: Partial<AppConfig> | undefined;
+}) {
+  const config = defaultAppConfig({
+    watchlistPools: [POOL],
+    scanIntervalMs: 3_600_000,
+    paperTrading: true,
+    agentHttpPort: 0,
+    ...opts.configOverrides,
+  });
+  const dbLayer = DbLive(":memory:");
+  const datapiLayer = opts.datapi ?? { getPoolData: () => Effect.succeed(null) };
+  return Layer.mergeAll(
+    Layer.succeed(ConfigService, config),
+    Layer.succeed(AdapterService, opts.adapter),
+    StrategyLive,
+    Layer.provide(MemoryLive, dbLayer),
+    RiskLive({
+      confidenceThreshold: 0.65,
+      maxRebalanceRangeBins: 50,
+      stopLossPct: 0.15,
+      maxPerPoolAllocationPct: 0.4,
+      maxPositionsPerPool: 2,
+    }),
+    Layer.succeed(BlacklistService, opts.blacklist),
+    Layer.provide(AuditLive, dbLayer),
+    Layer.succeed(ScreenerService, { screenPools: () => Effect.succeed([]) }),
+    dbLayer,
+    Layer.succeed(RevenueConfigService, {
+      getConfig: () =>
+        Effect.succeed({
+          tier: "free",
+          platformFeeRate: 0,
+          revenueShareEnabled: false,
+          revenueShareOperatorPct: 0,
+          feeWalletAddress: "",
+        }),
+      refreshConfig: () =>
+        Effect.succeed({
+          tier: "free",
+          platformFeeRate: 0,
+          revenueShareEnabled: false,
+          revenueShareOperatorPct: 0,
+          feeWalletAddress: "",
+        }),
+    }),
+    AgentStateMutable().layer,
+    Layer.succeed(HttpStatusServerService, { start: () => Effect.void, stop: () => Effect.void }),
+    Layer.succeed(EntryPrepService, { prepareEntryTokens: () => Effect.succeed(undefined) }),
+    Layer.succeed(MeteoraDatapiService, datapiLayer),
+    Layer.succeed(GeckoTerminalService, { getPoolStats: () => Effect.succeed(null) }),
+    Layer.succeed(AlertService, {
+      sendAlert: () => Effect.void,
+      recordFeeClaim: () => Effect.void,
+    }),
+  );
+}
+
+const permissiveBlacklist: BlacklistApi = {
+  isDeployerBlacklisted: () => false,
+  isTokenBlacklisted: () => false,
+  checkPool: () => Effect.void,
+};
+
+/**
+ * Minimal runtime view for the direct `runPhase1ExitEvaluation` test. The
+ * helper factory only reads the fields populated here plus `frame.conf1PositionExit`.
+ */
+function minimalExitRuntime(): LiveProgramRuntime {
+  return asOwner<LiveProgramRuntime>({
+    config: defaultAppConfig({
+      jupiterTokenRiskEnabled: false,
+      paperTrading: true,
+      rwaMarketHoursGuardEnabled: false,
+    }),
+    trackedPositions: new Map<string, PositionRecord>(),
+    tremorTracker: { prune: () => undefined },
+    blacklist: permissiveBlacklist,
+    adapter: {
+      getMintAuthorities: () => Effect.succeed({ mintAuthority: null, freezeAuthority: null }),
+    },
+  });
+}
+
+type CycleDecisionRow = {
+  poolAddress: string;
+  action: string;
+  confidence: number;
+  executed: boolean;
+  reasoning: string;
+  riskResult: { approved: boolean; reason: string };
+};
+
+type CycleOutcome = {
+  readonly decisions: ReadonlyArray<CycleDecisionRow>;
+  readonly closedPositions: ReadonlyArray<PositionRecord>;
+};
+
+async function runCycleWithHeldPosition(options: {
+  adapter?: AdapterApi;
+  blacklist?: BlacklistApi;
+  datapi?: MeteoraDatapiApi;
+  configOverrides?: Partial<AppConfig>;
+  positionMode?: string | null;
+  seedPosition?: boolean;
+}): Promise<CycleOutcome> {
+  const layer = makeBlacklistLayer({
+    adapter: options.adapter ?? makeAdapter({ [POOL]: heldPool() }),
+    blacklist: options.blacklist ?? permissiveBlacklist,
+    datapi: options.datapi,
+    configOverrides: options.configOverrides,
+  });
+  const positionOverrides: Partial<PositionRecord> = {
+    poolAddress: POOL,
+    positionPubKey: null,
+    timestamp: Date.now() - 3_600_000,
+    depositedUsd: 100,
+    currentValueUsd: 100,
+  };
+  if (options.positionMode !== undefined) positionOverrides.positionMode = options.positionMode;
+  const test = Effect.gen(function* () {
+    const db: DbApi = yield* DbService;
+    if (options.seedPosition !== false) {
+      yield* db.savePosition(makePosition(positionOverrides));
+    }
+    yield* runProgramCycle(program);
+    const audit = yield* AuditService;
+    return {
+      decisions: yield* audit.getRecentDecisions(300),
+      closedPositions: yield* db.getClosedPositions(),
+    };
+  });
+  return Effect.runPromise(
+    asOwner<Effect.Effect<CycleOutcome, Error, never>>(Effect.provide(test, layer)),
+  );
+}
+
+function decisionSummary(decisions: ReadonlyArray<CycleDecisionRow>): string {
+  return JSON.stringify(
+    decisions.map((d) => `${d.action}:${d.confidence}:${d.executed}:${d.reasoning}`),
+  );
+}
+
+describe("post-entry security cycle wiring", () => {
+  it("forces a confidence-1 [post-entry-security] EXIT on a held position when Data API blacklists the pool", async () => {
+    const outcome = await runCycleWithHeldPosition({
+      datapi: {
+        getPoolData: () => Effect.succeed(stats({ isBlacklisted: true })),
+      },
+    });
+    const exit = outcome.decisions.find(
+      (d) =>
+        d.action === "EXIT" &&
+        d.confidence === 1 &&
+        d.reasoning.includes(POST_ENTRY_SECURITY_TAG) &&
+        d.reasoning.includes("blacklisted"),
+    );
+    expect(
+      exit,
+      `expected [post-entry-security] EXIT, got: ${decisionSummary(outcome.decisions)}`,
+    ).toBeDefined();
+    expect(outcome.closedPositions.length).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("forces a confidence-1 EXIT on a hot-window position before the hot-lane skip", async () => {
+    const pos = makePosition({
+      positionId: "pos-hot",
+      poolAddress: POOL,
+      positionMode: "hot-window",
+    });
+    const rawDecisions: AgentDecision[] = [];
+    const conf1PositionExit = (p: PositionRecord, reasoning: string): AgentDecision => ({
+      action: "EXIT",
+      poolAddress: POOL,
+      positionId: p.positionId,
+      confidence: 1,
+      reasoning,
+    });
+    const helpers = createExitEvaluationHelpers(
+      minimalExitRuntime(),
+      asOwner<LivePoolFrame>({
+        poolAddress: POOL,
+        pool: makePool({ address: POOL }),
+        datapiStats: stats({ isBlacklisted: true }),
+        poolPositions: [pos],
+        rawDecisions,
+        poolExitFired: false,
+        hotLane: [{ action: "HOLD", poolAddress: POOL, confidence: 0.5, reasoning: "hot hold" }],
+        staleForcedExitIds: new Set<string>(),
+        staleSinceMsByPosition: new Map<string, number>(),
+        conf1PositionExit,
+      }),
+    );
+    await Effect.runPromise(helpers.runPhase1ExitEvaluation());
+    const exit = rawDecisions.find(
+      (d) => d.action === "EXIT" && d.reasoning.includes(POST_ENTRY_SECURITY_TAG),
+    );
+    expect(exit).toBeDefined();
+    expect(exit?.reasoning).toContain("blacklisted");
+  });
+
+  it("forces a confidence-1 EXIT on a local/deployer blacklist hit even for verified stablecoin legs", async () => {
+    writeBlacklistFiles([], [MEME_MINT]);
+    const blacklist = Effect.runSync(
+      Effect.provide(
+        Effect.gen(function* () {
+          return yield* BlacklistService;
+        }),
+        BlacklistLive({ deployerBlacklistPath: deployerPath, tokenBlacklistPath: tokenPath }),
+      ),
+    );
+    const outcome = await runCycleWithHeldPosition({
+      blacklist,
+      datapi: {
+        getPoolData: () =>
+          Effect.succeed(
+            stats({
+              tokenXFreezeAuthorityDisabled: false,
+              tokenYFreezeAuthorityDisabled: false,
+              tokenXVerified: true,
+              tokenYVerified: true,
+            }),
+          ),
+      },
+    });
+    const exit = outcome.decisions.find(
+      (d) =>
+        d.action === "EXIT" &&
+        d.confidence === 1 &&
+        d.reasoning.includes(POST_ENTRY_SECURITY_TAG) &&
+        d.reasoning.includes("blacklist hit"),
+    );
+    expect(
+      exit,
+      `expected [post-entry-security] blacklist EXIT, got: ${decisionSummary(outcome.decisions)}`,
+    ).toBeDefined();
+  }, 30_000);
+
+  it("forces a confidence-1 EXIT on Jupiter isSus for a held position", async () => {
+    const restore = mockFetch(
+      async () =>
+        new Response(
+          JSON.stringify([
+            { address: MEME_MINT, audit: { isSus: true }, isVerified: null, organicScore: 5 },
+          ]),
+          { status: 200 },
+        ),
+    );
+    try {
+      const outcome = await runCycleWithHeldPosition({
+        configOverrides: { jupiterTokenRiskEnabled: true },
+        adapter: makeAdapter({ [POOL]: heldPool() }),
+        datapi: {
+          getPoolData: () =>
+            Effect.succeed(
+              stats({
+                tokenYFreezeAuthorityDisabled: false,
+                tokenYVerified: true,
+              }),
+            ),
+        },
+      });
+      const exit = outcome.decisions.find(
+        (d) =>
+          d.action === "EXIT" &&
+          d.confidence === 1 &&
+          d.reasoning.includes(POST_ENTRY_SECURITY_TAG) &&
+          d.reasoning.includes("suspicious"),
+      );
+      expect(
+        exit,
+        `expected [post-entry-security] Jupiter isSus EXIT, got: ${decisionSummary(outcome.decisions)}`,
+      ).toBeDefined();
+    } finally {
+      restore();
+    }
+  }, 30_000);
+
+  it("transport failures fail SAFE: no [post-entry-security] EXIT is emitted", async () => {
+    const restore = mockFetch(async () => {
+      throw new Error("provider outage");
+    });
+    try {
+      const outcome = await runCycleWithHeldPosition({
+        configOverrides: { jupiterTokenRiskEnabled: true },
+        adapter: makeAdapter(
+          { [POOL]: heldPool() },
+          { getMintAuthorities: () => Effect.fail(new Error("rpc down")) },
+        ),
+        blacklist: {
+          isDeployerBlacklisted: () => false,
+          isTokenBlacklisted: () => false,
+          checkPool: () => Effect.fail(new Error("blacklist io failed")),
+        },
+        datapi: {
+          getPoolData: () => Effect.succeed(stats({ isBlacklisted: null })),
+        },
+      });
+      expect(outcome.decisions.some((d) => d.reasoning.includes(POST_ENTRY_SECURITY_TAG))).toBe(
+        false,
+      );
+    } finally {
+      restore();
+    }
+  }, 30_000);
+
+  it("never invokes the post-entry gate for a positionless pool", async () => {
+    let checkCalls = 0;
+    const outcome = await runCycleWithHeldPosition({
+      seedPosition: false,
+      adapter: makeAdapter({ [POOL]: heldPool() }),
+      blacklist: {
+        isDeployerBlacklisted: () => false,
+        isTokenBlacklisted: () => false,
+        checkPool: () =>
+          Effect.sync(() => {
+            checkCalls += 1;
+            return undefined;
+          }),
+      },
+      datapi: {
+        getPoolData: () => Effect.succeed(stats()),
+      },
+    });
+    // Positionless pool runs pre-entry safety screening once (one blacklist
+    // check); a second call would mean the post-entry gate ran without a
+    // held position.
+    expect(checkCalls).toBe(1);
+    expect(outcome.decisions.some((d) => d.reasoning.includes(POST_ENTRY_SECURITY_TAG))).toBe(
+      false,
+    );
+  }, 30_000);
+});

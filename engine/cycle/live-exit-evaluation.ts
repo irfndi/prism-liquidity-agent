@@ -87,6 +87,8 @@ import { failOpenPromise } from "../promise-seam.js";
 import { evaluateWaveRidingExitGate } from "./wave-riding-exit-gate.js";
 import { readSnapshotSeries } from "./snapshot-history.js";
 import { rwaMarketHoursExitReason } from "./rwa-market-hours-gate.js";
+import { evaluatePostEntrySecurityExit } from "./post-entry-security-gate.js";
+import type { PostEntrySecurityVerdict } from "../post-entry-security-recheck.js";
 import {
   bonusStageExitReason,
   bonusStageIsActive,
@@ -1391,6 +1393,35 @@ export function createExitEvaluationHelpers(
     }
     return true;
   }
+  // Issue #554 Track 1: continuous post-entry security re-check. Fires before
+  // the hot-window skip and before every mark-dependent / lane exit so EXIT
+  // sovereignty holds across normal, launch, and hot-window positions. The
+  // verdict fails SAFE on transport/unknown data (never force-liquidates).
+  function pushPostEntrySecurityExit(
+    pos: PositionRecord,
+    verdict: PostEntrySecurityVerdict | null,
+  ): boolean {
+    if (verdict === null || !verdict.shouldExit) return false;
+    logger.warn("Post-entry security re-check triggered deterministic EXIT", {
+      positionId: pos.positionId,
+      pool: frame.poolAddress,
+      signal: verdict.signal,
+      reason: verdict.reason,
+    });
+    const alreadyExiting = frame.rawDecisions.some(
+      (decision) => decision.action === "EXIT" && decision.positionId === pos.positionId,
+    );
+    if (!alreadyExiting) {
+      frame.rawDecisions.push(frame.conf1PositionExit(pos, verdict.reason));
+      frame.poolExitFired = true;
+    }
+    return true;
+  }
+  /** One post-entry security re-check per held pool; zero cost for positionless pools. */
+  function evaluateHeldPostEntrySecurity(): Effect.Effect<PostEntrySecurityVerdict | null, never> {
+    if (frame.poolPositions.length === 0) return Effect.succeed(null);
+    return evaluatePostEntrySecurityExit(rt, frame.pool, frame.datapiStats);
+  }
   /** True while an opt-in maker-unwind window is tracked for this position. */
   function makerUnwindWindowActive(pos: PositionRecord): boolean {
     return (
@@ -1509,9 +1540,13 @@ export function createExitEvaluationHelpers(
         () => rwaMarketHoursExitReason(Date.now(), frame.pool, rt.config),
         () => null,
       );
+      // Issue #554 Track 1: one post-entry security re-check per held pool
+      // (only when positions are open — zero cost for positionless pools).
+      const postEntrySecurityVerdict = yield* evaluateHeldPostEntrySecurity();
       for (const pos of frame.poolPositions) {
         if (pushStaleForcedExit(pos)) continue;
         if (pushRwaMarketHoursExit(pos, rwaExitReason)) continue;
+        if (pushPostEntrySecurityExit(pos, postEntrySecurityVerdict)) continue;
         if (frame.hotLane !== null && pos.positionMode === "hot-window") continue;
         // Price-triggered exits read pool.currentPrice: a cached pool
         // state must not fire them (the mark itself may still be fresh
