@@ -1,10 +1,11 @@
 // Read-only MCP stdio server backed directly by bsqlite (opt-in prototype).
 //
-// Exposes five read-only tools over MCP (`pkg/mcp` + `pkg/mcp/stdio`) with zero
+// Exposes seven read-only tools over MCP (`pkg/mcp` + `pkg/mcp/stdio`) with zero
 // wallet/secret access and mandatory `tls.Disabled` at the DI entrypoint:
 // `prism_status`, `prism_audit_pnl`, `prism_forensics`, `prism_report`,
-// `prism_paper_drift`. Every handler opens the ledger reader-only through
-// bsqlite and returns JSON text; nothing writes, proposes, approves or executes.
+// `prism_paper_drift`, `venue_scorecard` and `epoch_attribution`. Every handler
+// opens the ledger reader-only through bsqlite and returns JSON text; nothing
+// writes, proposes, approves or executes.
 // All write/proposal tools stay in the TypeScript `prism mcp` server, and this
 // subcommand is never selected by the production path.
 namespace readonly_mcp
@@ -435,6 +436,18 @@ fn handle_call(allowed_dir: str, db_path: str, call: mcp.Tool.Call) -> mcp.Tool.
         }
         return mcp.Tool.Result.text(std.json.encode(doc))
     }
+    if call.name == "venue_scorecard" {
+        let doc = venue_scorecard_ledger.run_path(db_path) ?? {
+            return error_result("venue_scorecard: ledger unreadable")
+        }
+        return ok_document("venue_scorecard", doc)
+    }
+    if call.name == "epoch_attribution" {
+        let doc = epoch_attribution_ledger.run_path(db_path) ?? {
+            return error_result("epoch_attribution: ledger unreadable")
+        }
+        return ok_document("epoch_attribution", doc)
+    }
     error_result("unknown tool")
 }
 
@@ -480,6 +493,22 @@ fn serve_readonly(db_path: str) -> u8 needs { std.sys.Host } fails { mcp.Error, 
             "prism_paper_drift",
             "Read-only paper-vs-live drift summary over two SQLite ledgers (both opened reader-only via bsqlite): matched-pool deltas, bounded verdict and window ending at the current time unless nowMs is supplied. Both paths must live in the server ledger directory. Advisory only.",
             move paper_schema,
+        ),
+        mcp.Tool.Annotations { read_only_hint: .Some(true) },
+    ))
+    tools.push(mcp.Tool.with_annotations(
+        mcp.Tool.new(
+            "venue_scorecard",
+            "Read-only paper-book venue ledger rows from SQLite via bsqlite: Meteora DLMM Classic paper closes and the isolated DLMM Pro, Raydium CLMM and Orca Whirlpool paper books.",
+            mcp.Schema.empty_object(),
+        ),
+        mcp.Tool.Annotations { read_only_hint: .Some(true) },
+    ))
+    tools.push(mcp.Tool.with_annotations(
+        mcp.Tool.new(
+            "epoch_attribution",
+            "Read-only epoch attribution ledger rows from SQLite via bsqlite: deploy_epoch and config_history metadata values, closed positions and EXIT audit rows.",
+            mcp.Schema.empty_object(),
         ),
         mcp.Tool.Annotations { read_only_hint: .Some(true) },
     ))

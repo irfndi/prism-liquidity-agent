@@ -18,13 +18,17 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  epochAttributionLedgerDiffs,
   forensicsLedgerDiffs,
   ledgerAuditDiffs,
   reportLedgerDiffs,
+  venueScorecardLedgerDiffs,
 } from "../scripts/blood/parity-ledger.js";
 import { readForensicsLedgerDoc } from "../scripts/blood/oracle-forensics-ledger.js";
 import { readLedgerAuditDoc } from "../scripts/blood/oracle-ledger-audit.js";
 import { readReportLedgerDoc } from "../scripts/blood/oracle-report-ledger.js";
+import { readEpochAttributionLedgerDoc } from "../scripts/blood/oracle-epoch-attribution-ledger.js";
+import { readVenueScorecardLedgerDoc } from "../scripts/blood/oracle-venue-scorecard-ledger.js";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const FIXTURE = join(ROOT, "bench/fixtures/ledger-parity-fixture.sqlite");
@@ -33,11 +37,13 @@ const BLOOD_BIN = existsSync(LOCAL_BIN) ? LOCAL_BIN : null;
 const CLI = join(ROOT, "cli/index.ts");
 
 const EXPECTED_TOOLS = [
+  "epoch_attribution",
   "prism_audit_pnl",
   "prism_forensics",
   "prism_paper_drift",
   "prism_report",
   "prism_status",
+  "venue_scorecard",
 ] as const;
 
 interface RpcTool {
@@ -335,7 +341,7 @@ async function reportBenchmark(blood: McpClient, ts: McpClient): Promise<void> {
   console.log(`blood-readonly-mcp-bench ${JSON.stringify(summary)}`);
 
   expect(bloodRss).not.toBeNull();
-  expect(bloodRss ?? Number.MAX_SAFE_INTEGER).toBeLessThan(64 * 1024 * 1024);
+  expect(bloodRss ?? Number.MAX_SAFE_INTEGER).toBeLessThan(32 * 1024 * 1024);
   expect(bloodLatency.p95Ms).toBeLessThan(100);
 }
 
@@ -385,8 +391,25 @@ function checkReportDocument(dbPath: string, report: LedgerDocument): void {
   ).toEqual([]);
 }
 
+function checkVenueScorecardDocument(dbPath: string, venue: LedgerDocument): void {
+  expect(venue.ok).toBe(true);
+  expect(
+    venueScorecardLedgerDiffs(JSON.stringify(venue.document), readVenueScorecardLedgerDoc(dbPath)),
+  ).toEqual([]);
+}
+
+function checkEpochAttributionDocument(dbPath: string, epoch: LedgerDocument): void {
+  expect(epoch.ok).toBe(true);
+  expect(
+    epochAttributionLedgerDiffs(
+      JSON.stringify(epoch.document),
+      readEpochAttributionLedgerDoc(dbPath),
+    ),
+  ).toEqual([]);
+}
+
 describe.skipIf(BLOOD_BIN === null)("Blood read-only MCP stdio server", () => {
-  it("lists only the five read-only tools and answers every call without writing", async () => {
+  it("lists only the seven read-only tools and answers every call without writing", async () => {
     if (BLOOD_BIN === null) return;
     const dir = mkdtempSync(join(tmpdir(), "blood-readonly-mcp-"));
     const dbPath = join(dir, "ledger.sqlite");
@@ -422,7 +445,13 @@ describe.skipIf(BLOOD_BIN === null)("Blood read-only MCP stdio server", () => {
       });
       checkDriftDocument(drift);
 
-      const rejected = await client.call(8, "tools/call", {
+      const venue = await callTool<LedgerDocument>(client, 8, "venue_scorecard", {});
+      checkVenueScorecardDocument(dbPath, venue);
+
+      const epoch = await callTool<LedgerDocument>(client, 9, "epoch_attribution", {});
+      checkEpochAttributionDocument(dbPath, epoch);
+
+      const rejected = await client.call(10, "tools/call", {
         name: "prism_paper_drift",
         arguments: { paperDbPath: "/etc/passwd" },
       });

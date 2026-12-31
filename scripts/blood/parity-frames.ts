@@ -66,6 +66,13 @@ export const FRAME_FAMILIES: ReadonlyArray<FrameFamily> = [
     fixtures: ["full", "empty"],
   },
   {
+    id: "epoch-attribution",
+    subcommand: "epoch-attribution",
+    dir: join(PACKAGE_DIR, "golden/epoch-attribution"),
+    golden: (name) => `frame-${name}.txt`,
+    fixtures: ["full", "empty"],
+  },
+  {
     id: "audit-replay",
     subcommand: "audit-replay",
     dir: join(PACKAGE_DIR, "golden/audit-replay"),

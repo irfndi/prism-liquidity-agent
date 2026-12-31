@@ -1,0 +1,32 @@
+{
+  "generatedAtMs": 1798761600000,
+  "preMarkerDeploy": {
+    "closedCount": 0,
+    "pricedCount": 0,
+    "unpricedCount": 0,
+    "wins": 0,
+    "winRatePct": null,
+    "netPnlUsd": null,
+    "grossFeesUsd": null,
+    "priceIlDragUsd": null,
+    "feeRetentionPct": null,
+    "exitTagBreakdown": [],
+    "repeatLoserPools": []
+  },
+  "preMarkerConfig": {
+    "closedCount": 0,
+    "pricedCount": 0,
+    "unpricedCount": 0,
+    "wins": 0,
+    "winRatePct": null,
+    "netPnlUsd": null,
+    "grossFeesUsd": null,
+    "priceIlDragUsd": null,
+    "feeRetentionPct": null,
+    "exitTagBreakdown": [],
+    "repeatLoserPools": []
+  },
+  "deployEpochs": [],
+  "configEpochs": [],
+  "note": "diagnostic only"
+}
