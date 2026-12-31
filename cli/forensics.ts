@@ -1173,14 +1173,21 @@ function renderVenueScorecardReport(
   );
 }
 
+function venueScorecardConflictFlags(opts: ForensicsCommandOptions): string[] {
+  const flagged = [
+    { flag: "--reconcile", present: opts.reconcile === true },
+    { flag: "--strategy-scorecard", present: opts.strategyScorecard !== undefined },
+    { flag: "--paper-drift", present: opts.paperDrift !== undefined },
+    { flag: "--paper-db", present: opts.paperDb !== undefined },
+    { flag: "--epoch-attribution", present: opts.epochAttribution === true },
+    { flag: "--rwa-readiness", present: opts.rwaReadiness === true },
+    { flag: "--rwa-mints", present: opts.rwaMints !== undefined },
+  ];
+  return flagged.filter((entry) => entry.present).map((entry) => entry.flag);
+}
+
 function runVenueScorecardCommand(opts: ForensicsCommandOptions, dbPath: string): void {
-  const conflicts = [
-    opts.reconcile === true ? "--reconcile" : null,
-    opts.strategyScorecard !== undefined ? "--strategy-scorecard" : null,
-    opts.paperDrift !== undefined ? "--paper-drift" : null,
-    opts.paperDb !== undefined ? "--paper-db" : null,
-    opts.epochAttribution === true ? "--epoch-attribution" : null,
-  ].filter((flag): flag is string => flag !== null);
+  const conflicts = venueScorecardConflictFlags(opts);
   if (conflicts.length > 0) {
     throw new Error(`--venue-scorecard cannot be combined with ${conflicts.join(", ")}`);
   }
@@ -1203,6 +1210,12 @@ function runStrategyScorecardCommand(
   }
   if (opts.paperDrift !== undefined) {
     throw new Error("--strategy-scorecard cannot be combined with --paper-drift");
+  }
+  if (opts.rwaReadiness === true) {
+    throw new Error("--strategy-scorecard cannot be combined with --rwa-readiness");
+  }
+  if (opts.rwaMints !== undefined) {
+    throw new Error("--strategy-scorecard cannot be combined with --rwa-mints");
   }
   const { liveDbPath, paperDbPath } = resolveScorecardPaths(opts, dbPath);
   const report = readStrategyScorecardReport(liveDbPath, {

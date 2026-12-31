@@ -11,6 +11,7 @@
  */
 import { statSync } from "node:fs";
 import { Database } from "bun:sqlite";
+import { classifyLedgerRow } from "./ledger-classification.js";
 import {
   classifyRwaPool,
   evaluateRwaPaperEligibility,
@@ -23,10 +24,8 @@ import {
 import { classifyTokenizedStockLeg } from "./stock-lookalike.js";
 import type { StatsProvenance } from "./types.js";
 
-const MAX_DATE_MS = 8.64e15;
-
 const RWA_READINESS_NOTE =
-  "evidence only — read-only RWA provenance, stock-lookalike, and paper-eligibility audit; no trading authority; never fabricates mints, TVL, or APR; eligibility requires datapi-measured stats; unpriced closes (realized_pnl_usd NULL) are counted separately and monetary summaries stay null/n/a when pricedCloses is 0";
+  "evidence only — read-only RWA provenance, stock-lookalike, and paper-eligibility audit; no trading authority; never fabricates mints, TVL, or APR; eligibility requires datapi-measured stats (raw fees_24h_usd, never stored APR); non-economic quarantined closes (empty reap / tx_history_backfill / zero fill / zero deposit) are excluded from economic PnL and counted separately in quarantinedCloses; unpriced closes (realized_pnl_usd NULL) are counted separately, monetary summaries stay null/n/a when pricedCloses is 0, and grossFeesUsd stays null when any priced close lacks a finite measured fee";
 
 const EMPTY_RWA_MINTS_WARNING =
   "No RWA_MINTS configured — all ticker-matching pools classify as stock-lookalike; pass --rwa-mints or configure RWA_MINTS.";
@@ -59,12 +58,14 @@ export interface RwaReadinessPoolRow {
   readonly tokenXSymbol: string | null;
   readonly tokenYSymbol: string | null;
   readonly tvlUsd: number | null;
+  readonly fees24hUsd?: number | null;
   readonly feeAprPct: number | null;
   readonly statsSource: StatsProvenance | null;
   readonly observedAtMs: number | null;
 }
 
 export interface RwaReadinessClosedPositionRow {
+  readonly positionId?: string | null | undefined;
   readonly poolAddress: string;
   readonly tokenXMint: string | null;
   readonly tokenYMint: string | null;
@@ -72,7 +73,11 @@ export interface RwaReadinessClosedPositionRow {
   readonly tokenYSymbol: string | null;
   readonly realizedPnlUsd: number | null;
   readonly feesClaimedUsd: number | null;
-  readonly depositedUsd: number | null;
+  readonly depositedUsd?: number | null;
+  readonly provenanceKind?: string | null;
+  readonly emptyReap?: boolean | null;
+  readonly entryFillVerified?: boolean | null;
+  readonly repaired?: boolean | null | undefined;
 }
 
 interface RwaReadinessSqliteSource {
@@ -152,6 +157,7 @@ interface RwaClosedPnlSummary {
   readonly closes: number;
   readonly pricedCloses: number;
   readonly unpricedCloses: number;
+  readonly quarantinedCloses: number;
   readonly wins: number;
   readonly winRatePct: number | null;
   readonly netPnlUsd: number | null;
@@ -186,10 +192,12 @@ interface MutablePostureSummary {
 
 interface ClosedClassAccumulator {
   closes: number;
+  quarantinedCloses: number;
   pricedCloses: number;
   wins: number;
   netPnlUsd: number;
   grossFeesUsd: number;
+  grossFeesUnknown: boolean;
 }
 
 interface EvaluationContext {
@@ -200,7 +208,7 @@ interface EvaluationContext {
 }
 
 function isValidTimestamp(value: number): boolean {
-  return Number.isFinite(value) && Math.abs(value) <= MAX_DATE_MS;
+  return Number.isFinite(value) && value >= 0 && Number.isFinite(new Date(value).getTime());
 }
 
 function resolveGeneratedAtMs(value: number | undefined): number {
@@ -228,21 +236,31 @@ function normalizeStatsSource(value: string | null | undefined): StatsProvenance
 
 function normalizePoolRow(row: RwaReadinessPoolRow): RwaReadinessPoolRow {
   const observedAtMs = finiteOrNull(row.observedAtMs);
+  const tvlUsd = finiteOrNull(row.tvlUsd);
+  const fees24hUsd = finiteOrNull(row.fees24hUsd);
+  const statsSource = row.statsSource ?? null;
+  const storedOrProvidedApr = finiteOrNull(row.feeAprPct);
+  const feeAprPct =
+    statsSource === "datapi"
+      ? (storedOrProvidedApr ?? measuredFeeAprPct(statsSource, tvlUsd, fees24hUsd))
+      : null;
   return {
     poolAddress: row.poolAddress.trim(),
     tokenXMint: nonEmptyOrNull(row.tokenXMint),
     tokenYMint: nonEmptyOrNull(row.tokenYMint),
     tokenXSymbol: nonEmptyOrNull(row.tokenXSymbol),
     tokenYSymbol: nonEmptyOrNull(row.tokenYSymbol),
-    tvlUsd: finiteOrNull(row.tvlUsd),
-    feeAprPct: finiteOrNull(row.feeAprPct),
-    statsSource: row.statsSource ?? null,
+    tvlUsd,
+    fees24hUsd,
+    feeAprPct,
+    statsSource,
     observedAtMs: observedAtMs !== null && isValidTimestamp(observedAtMs) ? observedAtMs : null,
   };
 }
 
 function normalizeClosedRow(row: RwaReadinessClosedPositionRow): RwaReadinessClosedPositionRow {
   return {
+    positionId: row.positionId ?? null,
     poolAddress: row.poolAddress.trim(),
     tokenXMint: nonEmptyOrNull(row.tokenXMint),
     tokenYMint: nonEmptyOrNull(row.tokenYMint),
@@ -251,6 +269,10 @@ function normalizeClosedRow(row: RwaReadinessClosedPositionRow): RwaReadinessClo
     realizedPnlUsd: finiteOrNull(row.realizedPnlUsd),
     feesClaimedUsd: finiteOrNull(row.feesClaimedUsd),
     depositedUsd: finiteOrNull(row.depositedUsd),
+    provenanceKind: row.provenanceKind ?? null,
+    emptyReap: row.emptyReap ?? null,
+    entryFillVerified: row.entryFillVerified ?? null,
+    repaired: row.repaired ?? null,
   };
 }
 
@@ -301,13 +323,6 @@ function pairLabel(tokenXSymbol: string | null, tokenYSymbol: string | null): st
   return `${tokenXSymbol ?? "?"}/${tokenYSymbol ?? "?"}`;
 }
 
-function deriveFees24hUsd(tvlUsd: number | null, feeAprPct: number | null): number | null {
-  if (tvlUsd === null || feeAprPct === null) return null;
-  if (!Number.isFinite(tvlUsd) || !Number.isFinite(feeAprPct) || tvlUsd <= 0) return null;
-  const fees = (feeAprPct * tvlUsd) / (365 * 100);
-  return Number.isFinite(fees) ? fees : null;
-}
-
 function poolInputFor(
   row: Pick<RwaReadinessPoolRow, "tokenXMint" | "tokenYMint" | "tokenXSymbol" | "tokenYSymbol">,
   rwaMints: ReadonlySet<string>,
@@ -325,7 +340,7 @@ function statsForRow(row: RwaReadinessPoolRow): RwaPoolStats {
   return {
     statsSource: row.statsSource,
     tvlUsd: row.tvlUsd,
-    fees24hUsd: deriveFees24hUsd(row.tvlUsd, row.feeAprPct),
+    fees24hUsd: row.fees24hUsd ?? null,
   };
 }
 
@@ -418,21 +433,49 @@ function lookalikeTickersFor(
 }
 
 function emptyClosedAccumulator(): ClosedClassAccumulator {
-  return { closes: 0, pricedCloses: 0, wins: 0, netPnlUsd: 0, grossFeesUsd: 0 };
+  return {
+    closes: 0,
+    quarantinedCloses: 0,
+    pricedCloses: 0,
+    wins: 0,
+    netPnlUsd: 0,
+    grossFeesUsd: 0,
+    grossFeesUnknown: false,
+  };
+}
+
+function isQuarantinedClosedRow(row: RwaReadinessClosedPositionRow): boolean {
+  const classification = classifyLedgerRow({
+    depositedUsd: row.depositedUsd,
+    realizedPnlUsd: row.realizedPnlUsd,
+    provenanceKind: row.provenanceKind,
+    emptyReap: row.emptyReap,
+    entryFillVerified: row.entryFillVerified,
+    repaired: row.repaired,
+  });
+  return !classification.economic && classification.quarantineReason !== null;
 }
 
 function accumulateClosedPosition(
   acc: ClosedClassAccumulator,
   row: RwaReadinessClosedPositionRow,
 ): void {
+  if (isQuarantinedClosedRow(row)) {
+    acc.quarantinedCloses += 1;
+    return;
+  }
   acc.closes += 1;
   const pnl = row.realizedPnlUsd;
   if (pnl === null || !Number.isFinite(pnl)) return;
   acc.pricedCloses += 1;
   if (pnl > 0) acc.wins += 1;
   acc.netPnlUsd += pnl;
-  acc.grossFeesUsd +=
-    row.feesClaimedUsd !== null && Number.isFinite(row.feesClaimedUsd) ? row.feesClaimedUsd : 0;
+  const fees = row.feesClaimedUsd;
+  if (fees === null || !Number.isFinite(fees)) {
+    acc.grossFeesUnknown = true;
+    return;
+  }
+  acc.grossFeesUsd += fees;
 }
 
 function closedPnlSummary(acc: ClosedClassAccumulator): RwaClosedPnlSummary {
@@ -441,10 +484,11 @@ function closedPnlSummary(acc: ClosedClassAccumulator): RwaClosedPnlSummary {
     closes: acc.closes,
     pricedCloses: acc.pricedCloses,
     unpricedCloses: acc.closes - acc.pricedCloses,
+    quarantinedCloses: acc.quarantinedCloses,
     wins: acc.wins,
     winRatePct: hasPriced ? (acc.wins / acc.pricedCloses) * 100 : null,
     netPnlUsd: hasPriced ? acc.netPnlUsd : null,
-    grossFeesUsd: hasPriced ? acc.grossFeesUsd : null,
+    grossFeesUsd: hasPriced && !acc.grossFeesUnknown ? acc.grossFeesUsd : null,
   };
 }
 
@@ -506,7 +550,6 @@ interface SnapshotSqlRow {
   readonly timestamp: number | null;
   readonly tvl_usd: number | null;
   readonly fees_24h_usd: number | null;
-  readonly apr: number | null;
   readonly stats_source: string | null;
   readonly token_x_mint: string | null;
   readonly token_y_mint: string | null;
@@ -514,20 +557,25 @@ interface SnapshotSqlRow {
   readonly token_y_symbol: string | null;
 }
 
-function effectiveFeeAprPct(
+/** Measured fee APR from raw fees/TVL — datapi-only, never a stored/modeled fallback. */
+function measuredFeeAprPct(
+  statsSource: StatsProvenance | null,
   tvlUsd: number | null,
   fees24hUsd: number | null,
-  storedApr: number | null,
 ): number | null {
-  const derivedApr =
-    tvlUsd !== null && tvlUsd > 0 && fees24hUsd !== null ? (fees24hUsd * 365 * 100) / tvlUsd : null;
-  return derivedApr !== null && Number.isFinite(derivedApr) ? derivedApr : storedApr;
+  if (statsSource !== "datapi") return null;
+  if (tvlUsd === null || tvlUsd <= 0 || fees24hUsd === null) return null;
+  if (!Number.isFinite(tvlUsd) || !Number.isFinite(fees24hUsd) || fees24hUsd < 0) return null;
+  const apr = (fees24hUsd * 365 * 100) / tvlUsd;
+  return Number.isFinite(apr) ? apr : null;
 }
 
 function snapshotRowToPool(row: SnapshotSqlRow): RwaReadinessPoolRow | null {
   const poolAddress = row.pool_address?.trim() ?? "";
   if (poolAddress.length === 0) return null;
   const tvlUsd = finiteOrNull(row.tvl_usd);
+  const fees24hUsd = finiteOrNull(row.fees_24h_usd);
+  const statsSource = normalizeStatsSource(row.stats_source);
   return {
     poolAddress,
     tokenXMint: nonEmptyOrNull(row.token_x_mint),
@@ -535,8 +583,9 @@ function snapshotRowToPool(row: SnapshotSqlRow): RwaReadinessPoolRow | null {
     tokenXSymbol: nonEmptyOrNull(row.token_x_symbol),
     tokenYSymbol: nonEmptyOrNull(row.token_y_symbol),
     tvlUsd,
-    feeAprPct: effectiveFeeAprPct(tvlUsd, finiteOrNull(row.fees_24h_usd), finiteOrNull(row.apr)),
-    statsSource: normalizeStatsSource(row.stats_source),
+    fees24hUsd,
+    feeAprPct: measuredFeeAprPct(statsSource, tvlUsd, fees24hUsd),
+    statsSource,
     observedAtMs: finiteOrNull(row.timestamp),
   };
 }
@@ -553,7 +602,6 @@ function readLatestSnapshotPools(db: Database): RwaReadinessPoolRow[] {
         s.timestamp AS timestamp,
         ${aliasedColumnExpr(db, "pool_snapshots", "s", "tvl_usd")} AS tvl_usd,
         ${aliasedColumnExpr(db, "pool_snapshots", "s", "fees_24h_usd")} AS fees_24h_usd,
-        ${aliasedColumnExpr(db, "pool_snapshots", "s", "apr")} AS apr,
         ${aliasedColumnExpr(db, "pool_snapshots", "s", "stats_source")} AS stats_source,
         ${aliasedColumnExpr(db, "pool_snapshots", "s", "token_x_mint")} AS token_x_mint,
         ${aliasedColumnExpr(db, "pool_snapshots", "s", "token_y_mint")} AS token_y_mint,
@@ -566,13 +614,18 @@ function readLatestSnapshotPools(db: Database): RwaReadinessPoolRow[] {
         GROUP BY pool_address
       ) latest
         ON latest.pool_address = s.pool_address AND latest.max_timestamp = s.timestamp
-      ORDER BY s.pool_address ASC`;
+      ORDER BY s.pool_address ASC, s.timestamp DESC, s.rowid DESC`;
   // SAFETY: the SELECT list is fixed and matches SnapshotSqlRow field-for-field (or NULL literals).
   const rows = db.query(sql).all() as SnapshotSqlRow[];
   const pools: RwaReadinessPoolRow[] = [];
+  const seen = new Set<string>();
   for (const row of rows) {
     const pool = snapshotRowToPool(row);
-    if (pool !== null) pools.push(pool);
+    if (pool === null) continue;
+    // Deterministic newest-rowid-wins tie-break on equal timestamps.
+    if (seen.has(pool.poolAddress)) continue;
+    seen.add(pool.poolAddress);
+    pools.push(pool);
   }
   return pools;
 }
@@ -584,6 +637,24 @@ interface PositionPoolSqlRow {
   readonly token_x_symbol: string | null;
   readonly token_y_symbol: string | null;
   readonly observed_at: number | null;
+}
+
+function positionPoolRowToRwaPool(row: PositionPoolSqlRow): RwaReadinessPoolRow | null {
+  const poolAddress = row.pool_address?.trim() ?? "";
+  if (poolAddress.length === 0) return null;
+  return {
+    poolAddress,
+    tokenXMint: nonEmptyOrNull(row.token_x_mint),
+    tokenYMint: nonEmptyOrNull(row.token_y_mint),
+    tokenXSymbol: nonEmptyOrNull(row.token_x_symbol),
+    tokenYSymbol: nonEmptyOrNull(row.token_y_symbol),
+    // No snapshot observation exists for this pool: stats stay unknown/null.
+    tvlUsd: null,
+    fees24hUsd: null,
+    feeAprPct: null,
+    statsSource: null,
+    observedAtMs: finiteOrNull(row.observed_at),
+  };
 }
 
 function readPositionPoolRows(db: Database): RwaReadinessPoolRow[] {
@@ -604,30 +675,22 @@ function readPositionPoolRows(db: Database): RwaReadinessPoolRow[] {
       ) latest
         ON latest.pool_address = p.pool_address
         AND ${hasTimestamp ? "COALESCE(p.timestamp, 0)" : "p.rowid"} = latest.max_timestamp
-      ORDER BY p.pool_address ASC`;
+      ORDER BY p.pool_address ASC, ${timestampKey} DESC, p.rowid DESC`;
   // SAFETY: the SELECT list is fixed and matches PositionPoolSqlRow field-for-field (or NULL literals).
   const rows = db.query(sql).all() as PositionPoolSqlRow[];
   const pools: RwaReadinessPoolRow[] = [];
+  const seen = new Set<string>();
   for (const row of rows) {
-    const poolAddress = row.pool_address?.trim() ?? "";
-    if (poolAddress.length === 0) continue;
-    pools.push({
-      poolAddress,
-      tokenXMint: nonEmptyOrNull(row.token_x_mint),
-      tokenYMint: nonEmptyOrNull(row.token_y_mint),
-      tokenXSymbol: nonEmptyOrNull(row.token_x_symbol),
-      tokenYSymbol: nonEmptyOrNull(row.token_y_symbol),
-      // No snapshot observation exists for this pool: stats stay unknown/null.
-      tvlUsd: null,
-      feeAprPct: null,
-      statsSource: null,
-      observedAtMs: finiteOrNull(row.observed_at),
-    });
+    const pool = positionPoolRowToRwaPool(row);
+    if (pool === null || seen.has(pool.poolAddress)) continue;
+    seen.add(pool.poolAddress);
+    pools.push(pool);
   }
   return pools;
 }
 
 interface ClosedPositionSqlRow {
+  readonly position_id: string | null;
   readonly pool_address: string | null;
   readonly token_x_mint: string | null;
   readonly token_y_mint: string | null;
@@ -636,35 +699,68 @@ interface ClosedPositionSqlRow {
   readonly realized_pnl_usd: number | null;
   readonly cumulative_fees_claimed_usd: number | null;
   readonly deposited_usd: number | null;
+  readonly provenance_kind: string | null;
+  readonly empty_reap: number | null;
+  readonly entry_fill_verified: number | null;
+  readonly repaired_flag: number | null;
 }
 
-function readClosedPositionRows(db: Database): RwaReadinessClosedPositionRow[] {
-  if (!tableExists(db, "positions") || !hasColumn(db, "positions", "pool_address")) return [];
+function hasPositionEvents(db: Database): boolean {
+  if (!tableExists(db, "position_events")) return false;
+  return (
+    hasColumn(db, "position_events", "position_id") &&
+    hasColumn(db, "position_events", "event") &&
+    hasColumn(db, "position_events", "metadata") &&
+    hasColumn(db, "position_events", "created_at")
+  );
+}
+
+function closedPositionCondition(db: Database): string | null {
   const hasClosed = hasColumn(db, "positions", "closed_at");
   const hasPaperExited = hasColumn(db, "positions", "paper_exited_at");
-  if (!hasClosed && !hasPaperExited) return [];
-  let condition: string;
-  if (hasClosed && hasPaperExited) {
-    condition = "(closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)";
-  } else if (hasClosed) {
-    condition = "closed_at IS NOT NULL";
-  } else {
-    condition = "paper_exited_at IS NOT NULL";
+  if (!hasClosed && !hasPaperExited) return null;
+  if (hasClosed && hasPaperExited) return "(closed_at IS NOT NULL OR paper_exited_at IS NOT NULL)";
+  return hasClosed ? "closed_at IS NOT NULL" : "paper_exited_at IS NOT NULL";
+}
+
+interface ClosedEventMetadataExprs {
+  readonly provenanceKind: string;
+  readonly emptyReap: string;
+  readonly entryFillVerified: string;
+  readonly repaired: string;
+}
+
+function closedEventMetadataExprs(db: Database): ClosedEventMetadataExprs {
+  if (!hasPositionEvents(db) || !hasColumn(db, "positions", "position_id")) {
+    return {
+      provenanceKind: "NULL",
+      emptyReap: "NULL",
+      entryFillVerified: "NULL",
+      repaired: "NULL",
+    };
   }
-  const sql = `SELECT pool_address,
-        ${columnExpr(db, "positions", "token_x_mint")} AS token_x_mint,
-        ${columnExpr(db, "positions", "token_y_mint")} AS token_y_mint,
-        ${columnExpr(db, "positions", "token_x_symbol")} AS token_x_symbol,
-        ${columnExpr(db, "positions", "token_y_symbol")} AS token_y_symbol,
-        ${columnExpr(db, "positions", "realized_pnl_usd")} AS realized_pnl_usd,
-        ${columnExpr(db, "positions", "cumulative_fees_claimed_usd")} AS cumulative_fees_claimed_usd,
-        ${columnExpr(db, "positions", "deposited_usd")} AS deposited_usd
-      FROM positions
-      WHERE ${condition}
-      ORDER BY rowid ASC`;
-  // SAFETY: the SELECT list is fixed and matches ClosedPositionSqlRow field-for-field (or NULL literals).
-  const rows = db.query(sql).all() as ClosedPositionSqlRow[];
-  return rows.map((row) => ({
+  return {
+    provenanceKind: `(SELECT COALESCE(json_extract(e.metadata, '$.kind'), json_extract(e2.metadata, '$.kind'))
+         FROM position_events e
+         LEFT JOIN position_events e2
+           ON e2.position_id = e.position_id AND e2.event = 'ENTER'
+        WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
+        ORDER BY e.created_at, e.rowid LIMIT 1)`,
+    emptyReap: `(SELECT json_extract(e.metadata, '$.emptyReap') FROM position_events e
+        WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
+        ORDER BY e.created_at, e.rowid LIMIT 1)`,
+    entryFillVerified: `(SELECT json_extract(e.metadata, '$.fillVerified') FROM position_events e
+        WHERE e.position_id = positions.position_id AND e.event = 'ENTER'
+        ORDER BY e.created_at, e.rowid LIMIT 1)`,
+    repaired: `(SELECT json_extract(e.metadata, '$.chainLedgerRepaired') FROM position_events e
+        WHERE e.position_id = positions.position_id AND e.event = 'EXIT'
+        ORDER BY e.created_at, e.rowid LIMIT 1)`,
+  };
+}
+
+function closedPositionSqlRowToRwaRow(row: ClosedPositionSqlRow): RwaReadinessClosedPositionRow {
+  return {
+    positionId: row.position_id,
     poolAddress: row.pool_address?.trim() ?? "",
     tokenXMint: nonEmptyOrNull(row.token_x_mint),
     tokenYMint: nonEmptyOrNull(row.token_y_mint),
@@ -673,7 +769,37 @@ function readClosedPositionRows(db: Database): RwaReadinessClosedPositionRow[] {
     realizedPnlUsd: finiteOrNull(row.realized_pnl_usd),
     feesClaimedUsd: finiteOrNull(row.cumulative_fees_claimed_usd),
     depositedUsd: finiteOrNull(row.deposited_usd),
-  }));
+    provenanceKind: nonEmptyOrNull(row.provenance_kind),
+    emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+    entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
+    repaired: row.repaired_flag === 1,
+  };
+}
+
+function readClosedPositionRows(db: Database): RwaReadinessClosedPositionRow[] {
+  if (!tableExists(db, "positions") || !hasColumn(db, "positions", "pool_address")) return [];
+  const condition = closedPositionCondition(db);
+  if (condition === null) return [];
+  const events = closedEventMetadataExprs(db);
+  const sql = `SELECT ${columnExpr(db, "positions", "position_id")} AS position_id,
+        pool_address,
+        ${columnExpr(db, "positions", "token_x_mint")} AS token_x_mint,
+        ${columnExpr(db, "positions", "token_y_mint")} AS token_y_mint,
+        ${columnExpr(db, "positions", "token_x_symbol")} AS token_x_symbol,
+        ${columnExpr(db, "positions", "token_y_symbol")} AS token_y_symbol,
+        ${columnExpr(db, "positions", "realized_pnl_usd")} AS realized_pnl_usd,
+        ${columnExpr(db, "positions", "cumulative_fees_claimed_usd")} AS cumulative_fees_claimed_usd,
+        ${columnExpr(db, "positions", "deposited_usd")} AS deposited_usd,
+        ${events.provenanceKind} AS provenance_kind,
+        ${events.emptyReap} AS empty_reap,
+        ${events.entryFillVerified} AS entry_fill_verified,
+        ${events.repaired} AS repaired_flag
+      FROM positions
+      WHERE ${condition}
+      ORDER BY rowid ASC`;
+  // SAFETY: the SELECT list is fixed and matches ClosedPositionSqlRow field-for-field (or NULL literals).
+  const rows = db.query(sql).all() as ClosedPositionSqlRow[];
+  return rows.map(closedPositionSqlRowToRwaRow);
 }
 
 interface RwaReadinessRowsData {
@@ -687,8 +813,21 @@ function mergePoolRows(
 ): RwaReadinessPoolRow[] {
   const byAddress = new Map<string, RwaReadinessPoolRow>();
   for (const pool of snapshotPools) byAddress.set(pool.poolAddress, pool);
-  for (const pool of positionPools) {
-    if (!byAddress.has(pool.poolAddress)) byAddress.set(pool.poolAddress, pool);
+  for (const positionPool of positionPools) {
+    const existing = byAddress.get(positionPool.poolAddress);
+    if (existing === undefined) {
+      byAddress.set(positionPool.poolAddress, positionPool);
+      continue;
+    }
+    // Pre-v30 snapshots carry NULL mint columns; coalesce them from the
+    // positions row so a verified-rwa pool is never misclassified.
+    byAddress.set(positionPool.poolAddress, {
+      ...existing,
+      tokenXMint: existing.tokenXMint ?? positionPool.tokenXMint,
+      tokenYMint: existing.tokenYMint ?? positionPool.tokenYMint,
+      tokenXSymbol: existing.tokenXSymbol ?? positionPool.tokenXSymbol,
+      tokenYSymbol: existing.tokenYSymbol ?? positionPool.tokenYSymbol,
+    });
   }
   return [...byAddress.values()];
 }
@@ -720,7 +859,7 @@ function resolveEvaluationContext(
   generatedAtMs: number,
 ): ResolvedEvaluation {
   const nowMs = input.nowMs === undefined ? generatedAtMs : input.nowMs;
-  const evaluatedAtMs = nowMs !== null && Number.isFinite(nowMs) ? nowMs : null;
+  const evaluatedAtMs = nowMs !== null && isValidTimestamp(nowMs) ? nowMs : null;
   return {
     context: {
       nowMs,
@@ -918,7 +1057,7 @@ function postureVerdictLabel(verdict: RwaPostureVerdict): string {
 }
 
 function renderClosedClassLine(label: string, summary: RwaClosedPnlSummary): string {
-  return `    ${label}: closes ${summary.closes} (priced ${summary.pricedCloses}, unpriced ${summary.unpricedCloses}) | wins ${summary.wins} | win rate ${formatPct(summary.winRatePct)} | net PnL ${formatUsd(summary.netPnlUsd)} | gross fees ${formatUsd(summary.grossFeesUsd)}`;
+  return `    ${label}: closes ${summary.closes} (priced ${summary.pricedCloses}, unpriced ${summary.unpricedCloses}, quarantined ${summary.quarantinedCloses}) | wins ${summary.wins} | win rate ${formatPct(summary.winRatePct)} | net PnL ${formatUsd(summary.netPnlUsd)} | gross fees ${formatUsd(summary.grossFeesUsd)}`;
 }
 
 /** Crisp deterministic text rendering beside the JSON report. */

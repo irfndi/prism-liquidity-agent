@@ -62,6 +62,7 @@ function poolRow(overrides: Partial<RwaReadinessPoolRow> = {}): RwaReadinessPool
     tokenXSymbol: "TSLAx",
     tokenYSymbol: "USDC",
     tvlUsd: 100_000,
+    fees24hUsd: 4_109.58904109589,
     feeAprPct: 1_500,
     statsSource: "datapi",
     observedAtMs: OPEN_NOW - 60_000,
@@ -223,8 +224,8 @@ describe("buildRwaReadinessReport rows mode", () => {
       poolRow({ poolAddress: "PoolHeuristic", statsSource: "heuristic" }),
       poolRow({ poolAddress: "PoolGecko", statsSource: "geckoterminal" }),
       poolRow({ poolAddress: "PoolLowTvl", tvlUsd: 10_000 }),
-      poolRow({ poolAddress: "PoolLowApr", feeAprPct: 50 }),
-      poolRow({ poolAddress: "PoolMissingApr", feeAprPct: null }),
+      poolRow({ poolAddress: "PoolLowApr", fees24hUsd: 136.99 }),
+      poolRow({ poolAddress: "PoolMissingFees", fees24hUsd: null }),
       poolRow({ poolAddress: "PoolUnknownStats", statsSource: null }),
     ];
     const report = buildRwaReadinessReport({
@@ -254,12 +255,12 @@ describe("buildRwaReadinessReport rows mode", () => {
       eligible: false,
       reason: "fee-apr-below-floor",
     });
-    expect(verdictFor("PoolMissingApr")).toMatchObject({
+    expect(verdictFor("PoolMissingFees")).toMatchObject({
       eligible: false,
       reason: "invalid-stats",
     });
 
-    for (const nowMs of [Number.NaN, null]) {
+    for (const nowMs of [Number.NaN, null, 1e20]) {
       const invalid = buildRwaReadinessReport({
         kind: "rows",
         pools: [poolRow()],
@@ -275,6 +276,88 @@ describe("buildRwaReadinessReport rows mode", () => {
         });
       }
     }
+  });
+
+  it("hides modeled feeAprPct for non-datapi pools while keeping their rejection", () => {
+    const report = buildRwaReadinessReport({
+      kind: "rows",
+      pools: [
+        poolRow({ poolAddress: "PoolHeuristic", statsSource: "heuristic", feeAprPct: 999 }),
+        poolRow({
+          poolAddress: "PoolGecko",
+          statsSource: "geckoterminal",
+          feeAprPct: 750,
+        }),
+      ],
+      rwaMints: TEST_MINT_A,
+      nowMs: OPEN_NOW,
+      generatedAtMs: OPEN_NOW,
+    });
+    const heuristic = report.verifiedRwaPools.find((pool) => pool.poolAddress === "PoolHeuristic");
+    const gecko = report.verifiedRwaPools.find((pool) => pool.poolAddress === "PoolGecko");
+    expect(heuristic?.feeAprPct).toBeNull();
+    expect(gecko?.feeAprPct).toBeNull();
+    expect(heuristic?.eligibilityByPosture.always).toMatchObject({
+      eligible: false,
+      reason: "unmeasured-stats",
+    });
+    expect(renderRwaReadinessReport(report)).toContain("feeApr n/a stats heuristic");
+  });
+
+  it("excludes quarantined closed rows via classifyLedgerRow and counts them separately", () => {
+    const report = buildRwaReadinessReport({
+      kind: "rows",
+      pools: [poolRow()],
+      closedPositions: [
+        closedRow({ realizedPnlUsd: 2.5, feesClaimedUsd: 0.5 }),
+        // Empty reap with a manual-close realized 0 must never enter priced closes.
+        closedRow({ realizedPnlUsd: 0, feesClaimedUsd: 0, emptyReap: true }),
+        // Synthetic backfill row (zero deposit, NULL realized) is quarantined too.
+        closedRow({
+          realizedPnlUsd: null,
+          feesClaimedUsd: null,
+          depositedUsd: 0,
+          provenanceKind: "tx_history_backfill",
+        }),
+      ],
+      rwaMints: TEST_MINT_A,
+      nowMs: OPEN_NOW,
+      generatedAtMs: OPEN_NOW,
+    });
+    expect(report.closedPnlByClass.verifiedRwa).toEqual({
+      closes: 1,
+      pricedCloses: 1,
+      unpricedCloses: 0,
+      quarantinedCloses: 2,
+      wins: 1,
+      winRatePct: 100,
+      netPnlUsd: 2.5,
+      grossFeesUsd: 0.5,
+    });
+    const rendered = renderRwaReadinessReport(report);
+    expect(rendered).toContain("verified-rwa: closes 1 (priced 1, unpriced 0, quarantined 2)");
+  });
+
+  it("keeps grossFeesUsd null when any economic priced close lacks measured fees", () => {
+    const report = buildRwaReadinessReport({
+      kind: "rows",
+      pools: [poolRow()],
+      closedPositions: [
+        closedRow({ realizedPnlUsd: 2.5, feesClaimedUsd: 0.5 }),
+        closedRow({ realizedPnlUsd: -1, feesClaimedUsd: null }),
+      ],
+      rwaMints: TEST_MINT_A,
+      nowMs: OPEN_NOW,
+      generatedAtMs: OPEN_NOW,
+    });
+    expect(report.closedPnlByClass.verifiedRwa).toMatchObject({
+      closes: 2,
+      pricedCloses: 2,
+      quarantinedCloses: 0,
+      netPnlUsd: 1.5,
+      grossFeesUsd: null,
+    });
+    expect(renderRwaReadinessReport(report)).toContain("gross fees n/a");
   });
 
   it("warns when RWA_MINTS is empty and reports invalid allowlist entries", () => {
@@ -346,6 +429,7 @@ describe("buildRwaReadinessReport rows mode", () => {
       closes: 3,
       pricedCloses: 2,
       unpricedCloses: 1,
+      quarantinedCloses: 0,
       wins: 1,
       winRatePct: 50,
       netPnlUsd: 1.5,
@@ -355,6 +439,7 @@ describe("buildRwaReadinessReport rows mode", () => {
       closes: 1,
       pricedCloses: 0,
       unpricedCloses: 1,
+      quarantinedCloses: 0,
       wins: 0,
       winRatePct: null,
       netPnlUsd: null,
@@ -364,6 +449,7 @@ describe("buildRwaReadinessReport rows mode", () => {
       closes: 1,
       pricedCloses: 1,
       unpricedCloses: 0,
+      quarantinedCloses: 0,
       wins: 1,
       winRatePct: 100,
       netPnlUsd: 1,
@@ -373,9 +459,9 @@ describe("buildRwaReadinessReport rows mode", () => {
     const rendered = renderRwaReadinessReport(report);
     expect(rendered).toContain("evidence only");
     expect(rendered).toContain(
-      "stock-lookalike: closes 1 (priced 0, unpriced 1) | wins 0 | win rate n/a | net PnL n/a | gross fees n/a",
+      "stock-lookalike: closes 1 (priced 0, unpriced 1, quarantined 0) | wins 0 | win rate n/a | net PnL n/a | gross fees n/a",
     );
-    expect(rendered).toContain("verified-rwa: closes 3 (priced 2, unpriced 1)");
+    expect(rendered).toContain("verified-rwa: closes 3 (priced 2, unpriced 1, quarantined 0)");
     expect(rendered).toContain("net PnL $1.50");
     expect(rendered).toContain("market-hours-only: eligible 1 | rejected 3");
     expect(rendered).not.toContain("$0.00");
@@ -627,12 +713,14 @@ describe("buildRwaReadinessReport sqlite mode", () => {
     expect(report.closedPnlByClass.verifiedRwa).toMatchObject({
       closes: 1,
       pricedCloses: 1,
+      quarantinedCloses: 0,
       netPnlUsd: 2.5,
     });
     expect(report.closedPnlByClass.stockLookalike).toEqual({
       closes: 1,
       pricedCloses: 0,
       unpricedCloses: 1,
+      quarantinedCloses: 0,
       wins: 0,
       winRatePct: null,
       netPnlUsd: null,
@@ -717,6 +805,206 @@ describe("buildRwaReadinessReport sqlite mode", () => {
     });
     expect(emptyReport.counts.totalPools).toBe(0);
     expect(emptyReport.closedPnlByClass.verifiedRwa.netPnlUsd).toBeNull();
+  });
+
+  it("reads quarantine metadata from position_events and separates empty reaps", () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "quarantine.db");
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE pool_snapshots (
+        pool_address TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        tvl_usd REAL,
+        fees_24h_usd REAL,
+        apr REAL,
+        stats_source TEXT,
+        token_x_mint TEXT,
+        token_y_mint TEXT,
+        token_x_symbol TEXT,
+        token_y_symbol TEXT
+      );
+      CREATE TABLE positions (
+        position_id TEXT PRIMARY KEY,
+        pool_address TEXT NOT NULL,
+        timestamp INTEGER,
+        closed_at INTEGER,
+        realized_pnl_usd REAL,
+        cumulative_fees_claimed_usd REAL,
+        deposited_usd REAL,
+        token_x_mint TEXT,
+        token_y_mint TEXT,
+        token_x_symbol TEXT,
+        token_y_symbol TEXT
+      );
+      CREATE TABLE position_events (
+        id TEXT PRIMARY KEY,
+        position_id TEXT,
+        event TEXT NOT NULL,
+        metadata TEXT,
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO pool_snapshots (pool_address, timestamp, tvl_usd, fees_24h_usd, apr,
+        stats_source, token_x_mint, token_y_mint, token_x_symbol, token_y_symbol)
+        VALUES ('${POOL_VERIFIED}', ${OPEN_NOW - 1000}, 100000, 4000, 1460, 'datapi',
+          '${TEST_MINT_A}', '${USDC_MINT}', 'TSLAx', 'USDC');
+      INSERT INTO positions (position_id, pool_address, timestamp, closed_at,
+        realized_pnl_usd, cumulative_fees_claimed_usd, deposited_usd,
+        token_x_mint, token_y_mint, token_x_symbol, token_y_symbol)
+        VALUES ('p-empty-reap', '${POOL_VERIFIED}', ${OPEN_NOW - 5000}, ${OPEN_NOW - 1000},
+          0, 0, 100, '${TEST_MINT_A}', '${USDC_MINT}', 'TSLAx', 'USDC');
+      INSERT INTO position_events (id, position_id, event, metadata, created_at)
+        VALUES ('e-exit', 'p-empty-reap', 'EXIT', '{"emptyReap":true,"kind":"normal"}', ${OPEN_NOW - 1000});
+    `);
+    db.close();
+
+    const report = buildRwaReadinessReport({
+      kind: "sqlite",
+      dbPath,
+      rwaMints: TEST_MINT_A,
+      nowMs: OPEN_NOW,
+      generatedAtMs: OPEN_NOW,
+    });
+    expect(report.closedPnlByClass.verifiedRwa).toEqual({
+      closes: 0,
+      pricedCloses: 0,
+      unpricedCloses: 0,
+      quarantinedCloses: 1,
+      wins: 0,
+      winRatePct: null,
+      netPnlUsd: null,
+      grossFeesUsd: null,
+    });
+  });
+
+  it("coalesces pre-v30 NULL snapshot mints from the positions row", () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "pre-v30.db");
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE pool_snapshots (
+        pool_address TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        tvl_usd REAL,
+        fees_24h_usd REAL,
+        stats_source TEXT,
+        token_x_mint TEXT,
+        token_y_mint TEXT,
+        token_x_symbol TEXT,
+        token_y_symbol TEXT
+      );
+      CREATE TABLE positions (
+        position_id TEXT PRIMARY KEY,
+        pool_address TEXT NOT NULL,
+        timestamp INTEGER,
+        token_x_mint TEXT,
+        token_y_mint TEXT,
+        token_x_symbol TEXT,
+        token_y_symbol TEXT
+      );
+      INSERT INTO pool_snapshots (pool_address, timestamp, tvl_usd, fees_24h_usd,
+        stats_source, token_x_mint, token_y_mint, token_x_symbol, token_y_symbol)
+        VALUES ('${POOL_VERIFIED}', ${OPEN_NOW - 1000}, 100000, 4000, 'datapi',
+          NULL, NULL, 'TSLAx', 'USDC');
+      INSERT INTO positions (position_id, pool_address, timestamp,
+        token_x_mint, token_y_mint, token_x_symbol, token_y_symbol)
+        VALUES ('p-v45', '${POOL_VERIFIED}', ${OPEN_NOW - 2000},
+          '${TEST_MINT_A}', '${USDC_MINT}', 'TSLAx', 'USDC');
+    `);
+    db.close();
+
+    const report = buildRwaReadinessReport({
+      kind: "sqlite",
+      dbPath,
+      rwaMints: TEST_MINT_A,
+      nowMs: OPEN_NOW,
+      generatedAtMs: OPEN_NOW,
+    });
+    expect(report.counts).toEqual({
+      totalPools: 1,
+      verifiedRwa: 1,
+      stockLookalike: 0,
+      nonRwa: 0,
+    });
+    expect(report.verifiedRwaPools[0]?.matchedMints).toEqual([TEST_MINT_A]);
+  });
+
+  it("fails closed when raw fees_24h_usd is NULL even if stored apr looks high", () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "null-fees.db");
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE pool_snapshots (
+        pool_address TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        tvl_usd REAL,
+        fees_24h_usd REAL,
+        apr REAL,
+        stats_source TEXT,
+        token_x_mint TEXT,
+        token_y_mint TEXT,
+        token_x_symbol TEXT,
+        token_y_symbol TEXT
+      );
+      INSERT INTO pool_snapshots (pool_address, timestamp, tvl_usd, fees_24h_usd, apr,
+        stats_source, token_x_mint, token_y_mint, token_x_symbol, token_y_symbol)
+        VALUES ('${POOL_VERIFIED}', ${OPEN_NOW - 1000}, 100000, NULL, 500, 'datapi',
+          '${TEST_MINT_A}', '${USDC_MINT}', 'TSLAx', 'USDC');
+    `);
+    db.close();
+
+    const report = buildRwaReadinessReport({
+      kind: "sqlite",
+      dbPath,
+      rwaMints: TEST_MINT_A,
+      nowMs: OPEN_NOW,
+      generatedAtMs: OPEN_NOW,
+    });
+    const verified = report.verifiedRwaPools[0];
+    expect(verified?.feeAprPct).toBeNull();
+    expect(verified?.eligibilityByPosture.always).toMatchObject({
+      eligible: false,
+      reason: "invalid-stats",
+    });
+  });
+
+  it("breaks equal-timestamp snapshot ties deterministically by newest rowid", () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "tie.db");
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE pool_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pool_address TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        tvl_usd REAL,
+        fees_24h_usd REAL,
+        apr REAL,
+        stats_source TEXT,
+        token_x_mint TEXT,
+        token_y_mint TEXT,
+        token_x_symbol TEXT,
+        token_y_symbol TEXT
+      );
+      INSERT INTO pool_snapshots (pool_address, timestamp, tvl_usd, fees_24h_usd, apr,
+        stats_source, token_x_mint, token_y_mint, token_x_symbol, token_y_symbol)
+        VALUES ('${POOL_VERIFIED}', ${OPEN_NOW - 1000}, 100000, 4000, 1460, 'datapi',
+          '${TEST_MINT_A}', '${USDC_MINT}', 'TSLAx', 'USDC');
+      INSERT INTO pool_snapshots (pool_address, timestamp, tvl_usd, fees_24h_usd, apr,
+        stats_source, token_x_mint, token_y_mint, token_x_symbol, token_y_symbol)
+        VALUES ('${POOL_VERIFIED}', ${OPEN_NOW - 1000}, 90000, 3000, 1216.67, 'datapi',
+          '${TEST_MINT_A}', '${USDC_MINT}', 'TSLAx', 'USDC');
+    `);
+    db.close();
+
+    const report = buildRwaReadinessReport({
+      kind: "sqlite",
+      dbPath,
+      rwaMints: TEST_MINT_A,
+      nowMs: OPEN_NOW,
+      generatedAtMs: OPEN_NOW,
+    });
+    expect(report.verifiedRwaPools[0]?.tvlUsd).toBe(90_000);
   });
 
   it("throws safe errors for missing, directory, and corrupt databases", () => {
