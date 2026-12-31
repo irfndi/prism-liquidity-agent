@@ -435,6 +435,18 @@ run_must_fail RwaMarketHours.tla RwaMarketHoursIgnoreEnterBuggy.cfg "buggy rwa g
 run_must_fail RwaMarketHours.tla RwaMarketHoursExitWithoutOpenBuggy.cfg "buggy rwa guard exits without an open position" ExitRequiresOpenPosition
 run_must_fail RwaMarketHours.tla RwaMarketHoursBlockWhenOpenBuggy.cfg "buggy rwa guard blocks open-session ENTER" OpenSessionNeverBlocks
 
+# EvmMicroCanary: the Base/BSC EVM live micro-canary contract (size and slot
+# caps, exact-only approvals incl. the BSC USDT non-zero reset, eth_call
+# preflight before every submit, strictly sequential nonces, and EXIT
+# sovereignty while the live switch is off / gas is high / the book is full).
+run_must_pass EvmMicroCanary.tla EvmMicroCanaryFixed.cfg "EvmMicroCanaryFixed (size/slot caps, exact allowance, preflight, strict nonces, EXIT sovereignty)"
+run_must_fail EvmMicroCanary.tla EvmMicroCanarySizeCapBuggy.cfg "buggy EVM canary size cap" SizeCapRespected
+run_must_fail EvmMicroCanary.tla EvmMicroCanarySlotCapBuggy.cfg "buggy EVM canary slot cap" SlotCapRespected
+run_must_fail EvmMicroCanary.tla EvmMicroCanaryUnlimitedApproveBuggy.cfg "buggy EVM canary unlimited approval" NoUnlimitedApprove
+run_must_fail EvmMicroCanary.tla EvmMicroCanarySkipPreflightBuggy.cfg "buggy EVM canary skipped preflight" PreflightBeforeSubmit
+run_must_fail EvmMicroCanary.tla EvmMicroCanaryNonceGapBuggy.cfg "buggy EVM canary nonce gap" NonceStrictlySequential
+run_must_fail EvmMicroCanary.tla EvmMicroCanaryExitBlockedBuggy.cfg "buggy EVM canary blocked exit" ExitNeverBlocked
+
 # WaveRidingExit: the wave-riding exit state machine (#554), 1:1 with
 # engine/wave-riding-exit.ts and engine/cycle/wave-riding-exit-gate.ts. A fixed
 # machine always exits on a post-entry security breach or hard loss cap
