@@ -44,7 +44,10 @@
 # (blacklist never exempted, hard-risk beats verified, provider outage defers
 # freeze-only liquidation, stablecoin/verified freeze exempt, security-tagged
 # EXIT arms the long loss-cap cooldown at MinReentryCooldown = 0 including on a
-# pre-existing hot-window EXIT), each with the negative control that proves
+# pre-existing hot-window EXIT), and NormalBidAskFlip (unfilled below-spot bid
+# never chases/prematurely locks, sovereign phase-1 EXITs override active maker
+# Ask, Ask strictly above active bin, timeout forces taker EXIT, filled bid
+# OOR-above lock unblocked when enabled), each with the negative control that proves
 # the model still detects the defect it was written for.
 # (Also called by scripts/verify.sh and CI.)
 #
@@ -496,6 +499,23 @@ run_must_fail PostEntrySecurity.tla PostEntrySecurityHardRiskExemptBuggy.cfg "bu
 run_must_fail PostEntrySecurity.tla PostEntrySecurityOutageLiquidateBuggy.cfg "buggy post-entry security liquidates freeze on provider outage" ProviderOutageDefersFreezeExit
 run_must_fail PostEntrySecurity.tla PostEntrySecurityFreezeExemptBuggy.cfg "buggy post-entry security ignores freeze exemption" StablecoinOrVerifiedFreezeExempt
 run_must_fail PostEntrySecurity.tla PostEntrySecurityCooldownLostBuggy.cfg "buggy post-entry security drops tag on pre-existing exit (cooldown lost)" SecurityExitArmsCooldownAtZeroMin
+
+# NormalBidAskFlip: abstract lifecycle model of the normal-lane Below-Spot SOL
+# Bid -> Maker-Unwind Ask Flip (positionMode "normal-bidask" +
+# MAKER_UNWIND_ENABLED + SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED with matured
+# grace), aligned with engine/normal-bidask-lifecycle.ts,
+# engine/cycle/live-maker-unwind-wiring.ts, engine/cycle/live-exit-evaluation.ts
+# and engine/cycle/live-rebalance-evaluation.ts. Unfilled above-band bids are
+# never chased or prematurely locked, phase-1 security/loss-cap EXITs override
+# an active Ask, the Ask lower edge is strictly above the active bin, timeout
+# forces the taker EXIT, and a filled bid recovering above its band is never
+# blocked from taking the OOR-above profit lock.
+run_must_pass NormalBidAskFlip.tla NormalBidAskFlipFixed.cfg "NormalBidAskFlipFixed (unfilled no chase/lock, sovereign override, Ask above active, timeout taker exit, filled OOR-above lock)"
+run_must_fail NormalBidAskFlip.tla NormalBidAskFlipUnfilledChaseBuggy.cfg "buggy normal-bidask unfilled chase/premature lock" UnfilledBidNeverChasesOrPrematureLocks
+run_must_fail NormalBidAskFlip.tla NormalBidAskFlipSovereignSuppressBuggy.cfg "buggy normal-bidask sovereign exit suppressed in maker Ask" SecurityOrLossCapAlwaysOverridesMakerAsk
+run_must_fail NormalBidAskFlip.tla NormalBidAskFlipAskAtActiveBuggy.cfg "buggy normal-bidask Ask placed at active bin" MakerAskStrictlyAboveActive
+run_must_fail NormalBidAskFlip.tla NormalBidAskFlipAskTimeoutBuggy.cfg "buggy normal-bidask Ask timeout fallback dropped" MakerAskTimeoutForcesTakerExit
+run_must_fail NormalBidAskFlip.tla NormalBidAskFlipFilledLockBlockedBuggy.cfg "buggy normal-bidask filled bid blocked from OOR-above lock" FilledBidNeverBlockedFromOorAboveLock
 
 TLA_JOBS="${TLA_JOBS:-}"
 if [ -z "$TLA_JOBS" ]; then
