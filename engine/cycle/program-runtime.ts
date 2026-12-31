@@ -222,6 +222,7 @@ export const program = Effect.gen(function* () {
   const meteoraDatapi = yield* MeteoraDatapiService;
   const gecko = yield* GeckoTerminalService;
   const dexscreenerOption = yield* Effect.serviceOption(DexScreenerService);
+  const dexScreener = dexscreenerOption._tag === "Some" ? dexscreenerOption.value : undefined;
   const raydiumMarketOption = yield* Effect.serviceOption(RaydiumMarketService);
   const orcaMarketOption = yield* Effect.serviceOption(OrcaMarketService);
   const dlmmProMarketOption = yield* Effect.serviceOption(DlmmProMarketService);
@@ -250,6 +251,7 @@ export const program = Effect.gen(function* () {
     meteoraDatapi,
     gecko,
     dexscreenerOption,
+    dexScreener,
     raydiumMarketOption,
     orcaMarketOption,
     dlmmProMarketOption,

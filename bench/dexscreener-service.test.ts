@@ -119,6 +119,111 @@ describe("parseDexscreenerPoolStats", () => {
   });
 });
 
+describe("parseDexscreenerPoolStats order-flow and price-change telemetry", () => {
+  interface PairTelemetryOverrides {
+    readonly txns?: unknown;
+    readonly priceChange?: unknown;
+  }
+
+  function pairWithTelemetry(extra: PairTelemetryOverrides = {}) {
+    return {
+      pairs: [
+        {
+          volume: { h24: 1_000_000 },
+          liquidity: { usd: 100_000 },
+          priceUsd: "1",
+          priceNative: "1",
+          txns: { h24: { buys: 1_200, sells: 800 } },
+          priceChange: { m5: 1.25, h1: -3.5 },
+          ...extra,
+        },
+      ],
+    };
+  }
+
+  it("parses txns.h24 counts and priceChange.{m5,h1} percent points from the same pair JSON", () => {
+    const stats = parseDexscreenerPoolStats(pairWithTelemetry(), BASE_FEE_RATE);
+    expect(stats).not.toBeNull();
+    expect(stats!.txns24hBuys).toBe(1_200);
+    expect(stats!.txns24hSells).toBe(800);
+    expect(stats!.priceChange5mPct).toBe(1.25);
+    expect(stats!.priceChange1hPct).toBe(-3.5);
+    // Existing measured fields stay untouched.
+    expect(stats!.volume24hUsd).toBe(1_000_000);
+    expect(stats!.tvlUsd).toBe(100_000);
+  });
+
+  it("keeps absent/unparseable telemetry null instead of fabricating values", () => {
+    const absent = parseDexscreenerPoolStats(
+      pairWithTelemetry({ txns: undefined, priceChange: undefined }),
+      BASE_FEE_RATE,
+    );
+    expect(absent).not.toBeNull();
+    expect(absent!.txns24hBuys).toBeNull();
+    expect(absent!.txns24hSells).toBeNull();
+    expect(absent!.priceChange5mPct).toBeNull();
+    expect(absent!.priceChange1hPct).toBeNull();
+
+    const malformed = parseDexscreenerPoolStats(
+      pairWithTelemetry({
+        txns: { h24: { buys: -1, sells: 1.5 } },
+        priceChange: { m5: "n/a", h1: null },
+      }),
+      BASE_FEE_RATE,
+    );
+    expect(malformed!.txns24hBuys).toBeNull();
+    expect(malformed!.txns24hSells).toBeNull();
+    expect(malformed!.priceChange5mPct).toBeNull();
+    expect(malformed!.priceChange1hPct).toBeNull();
+
+    const nonFinite = parseDexscreenerPoolStats(
+      pairWithTelemetry({
+        txns: { h24: { buys: Number.NaN, sells: Number.POSITIVE_INFINITY } },
+        priceChange: { m5: Number.NaN, h1: Number.NEGATIVE_INFINITY },
+      }),
+      BASE_FEE_RATE,
+    );
+    expect(nonFinite!.txns24hBuys).toBeNull();
+    expect(nonFinite!.txns24hSells).toBeNull();
+    expect(nonFinite!.priceChange5mPct).toBeNull();
+    expect(nonFinite!.priceChange1hPct).toBeNull();
+  });
+
+  it("accepts zero transaction counts as valid non-negative integers", () => {
+    const stats = parseDexscreenerPoolStats(
+      pairWithTelemetry({ txns: { h24: { buys: 0, sells: 0 } } }),
+      BASE_FEE_RATE,
+    );
+    expect(stats!.txns24hBuys).toBe(0);
+    expect(stats!.txns24hSells).toBe(0);
+  });
+
+  it("carries telemetry through multi-pair batch parsing", () => {
+    const parsed = parseDexscreenerPoolsStats(
+      {
+        pairs: [
+          {
+            pairAddress: "PoolTelemetry111",
+            volume: { h24: 1_000_000 },
+            liquidity: { usd: 100_000 },
+            priceUsd: "1",
+            priceNative: "1",
+            txns: { h24: { buys: 300, sells: 200 } },
+            priceChange: { m5: -2.5, h1: 7.5 },
+          },
+        ],
+      },
+      {},
+    );
+    const stats = parsed.get("PoolTelemetry111");
+    expect(stats).toBeDefined();
+    expect(stats!.txns24hBuys).toBe(300);
+    expect(stats!.txns24hSells).toBe(200);
+    expect(stats!.priceChange5mPct).toBe(-2.5);
+    expect(stats!.priceChange1hPct).toBe(7.5);
+  });
+});
+
 describe("getDexscreenerPoolStats", () => {
   beforeEach(() => {
     clearDexscreenerCacheForTest();
@@ -236,6 +341,38 @@ describe("getDexscreenerPoolStats", () => {
     expect(second?.tvlUsd).toBe(200_000);
     expect(fetchA).toHaveBeenCalledTimes(1);
     expect(fetchB).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads pair telemetry from the same single HTTP response (zero extra requests)", async () => {
+    const fetchImpl = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            pairs: [
+              {
+                volume: { h24: 1_000_000 },
+                liquidity: { usd: 100_000 },
+                priceUsd: "1",
+                priceNative: "1",
+                txns: { h24: { buys: 900, sells: 600 } },
+                priceChange: { m5: 0.5, h1: 4.25 },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const stats = await getDexscreenerPoolStats("TelemetryPool", {
+      baseFeeRate: BASE_FEE_RATE,
+      fetchImpl,
+    });
+    expect(stats).not.toBeNull();
+    expect(stats!.txns24hBuys).toBe(900);
+    expect(stats!.txns24hSells).toBe(600);
+    expect(stats!.priceChange5mPct).toBe(0.5);
+    expect(stats!.priceChange1hPct).toBe(4.25);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
 

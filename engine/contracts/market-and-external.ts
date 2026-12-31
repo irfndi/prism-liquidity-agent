@@ -27,6 +27,14 @@ export interface GeckoPoolStats {
   readonly fees24hUsd: number;
   readonly basePriceUsd: number | null;
   readonly quotePriceUsd: number | null;
+  /** 24h buy transaction count (non-negative integer); absent = unknown. */
+  readonly txns24hBuys?: number | null;
+  /** 24h sell transaction count (non-negative integer); absent = unknown. */
+  readonly txns24hSells?: number | null;
+  /** 5-minute price change in PERCENT points (1.5 = +1.5%); absent = unknown. */
+  readonly priceChange5mPct?: number | null;
+  /** 1-hour price change in PERCENT points (-3.5 = -3.5%); absent = unknown. */
+  readonly priceChange1hPct?: number | null;
 }
 
 export interface GeckoTerminalApi {

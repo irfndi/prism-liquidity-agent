@@ -1,8 +1,17 @@
 /** Launch/runner ENTER lane: drift + cap gates, sizing, allocation and ENTER dispatch. */
 
 import { SOL_MINT } from "../constants.js";
+import type { DexscreenerPoolStats } from "../contracts/market-and-external.js";
+import {
+  ENTRY_OVEREXTENSION_ANCHOR_GRACE_MS,
+  ENTRY_OVEREXTENSION_WINDOW_MS,
+  resolveEntry1hPriceChangePct,
+} from "../entry-overextension.js";
 import { taggedExitReason } from "../exit-reason.js";
-import { rangeActiveShare, runnerNetAprPct } from "../fee-capture.js";
+import { rangeActiveShare, resolveModeledBaseFeeRate, runnerNetAprPct } from "../fee-capture.js";
+import { isStableOrSol } from "../market-gate.js";
+import { getCachedRugCheckReport, type RugCheckReport } from "../rugcheck-service.js";
+import type { TokenRiskSignal } from "../token-risk-service.js";
 import { applyMintAuthorityRunnerCap, launchEntrySizeUsd } from "../launch-position.js";
 import {
   DEFAULT_ROTATION_APR_MULT,
@@ -38,6 +47,7 @@ import {
   resolveEmpiricalTimeInRangePct,
   resolvePositionRealizedTimeInRangePct,
 } from "./runtime-lane-helpers.js";
+import { readPreviousSnapshots } from "./snapshot-history.js";
 import {
   effectiveMaxOpenPositions,
   launchPositionMaxSizeUsdFor,
@@ -79,6 +89,139 @@ function readLaunchMintAuthorityFailOpen(
   return rt.adapter.getMintAuthorities(mint).pipe(Effect.catch(() => Effect.succeed(null)));
 }
 
+type EarlyToken8GateRugCheckMap = ReadonlyMap<string, Pick<RugCheckReport, "top10HolderPct">>;
+
+interface EarlyToken8GateUpstreams {
+  readonly riskByMint: ReadonlyMap<string, TokenRiskSignal>;
+  readonly authX: EarlyToken8GateMintAuthorityView | null;
+  readonly authY: EarlyToken8GateMintAuthorityView | null;
+  readonly dexscreenerStats: DexscreenerPoolStats | null;
+  readonly rugCheckReports: EarlyToken8GateRugCheckMap;
+  readonly snapshotPriceChange1hPct: number | null;
+}
+
+/** Non-major legs the 8-gate upstream feeds inspect (SOL/stablecoins skipped). */
+function earlyTokenNonMajorMints(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): ReadonlyArray<string> {
+  const stablecoins = rt.config.stablecoinMints ?? new Set<string>();
+  const mints: string[] = [];
+  if (!isStableOrSol(frame.pool.tokenX, stablecoins)) mints.push(frame.pool.tokenX);
+  if (!isStableOrSol(frame.pool.tokenY, stablecoins)) mints.push(frame.pool.tokenY);
+  return mints;
+}
+
+function earlyTokenBaseFeeRate(frame: LivePoolFrame): number {
+  return (
+    resolveModeledBaseFeeRate({
+      baseFeePct: frame.pool.baseFeePct,
+      baseFeeRate: frame.pool.baseFeeRate,
+      binStep: frame.pool.binStep,
+    })?.rate ?? 0
+  );
+}
+
+function fetchEarlyTokenDexTelemetryFailOpen(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): Effect.Effect<DexscreenerPoolStats | null, never> {
+  const client = rt.dexScreener;
+  if (client === undefined) return Effect.succeed(null);
+  return client
+    .getPoolStats(frame.poolAddress, earlyTokenBaseFeeRate(frame))
+    .pipe(Effect.catchCause(() => Effect.succeed(null)));
+}
+
+function fetchEarlyTokenRugCheckReportsFailOpen(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): Effect.Effect<EarlyToken8GateRugCheckMap, never> {
+  return Effect.gen(function* () {
+    const mints = earlyTokenNonMajorMints(rt, frame);
+    if (mints.length === 0) return new Map();
+    const baseUrl = rt.config.rugcheckApiUrl ?? "";
+    const reports = yield* Effect.all(
+      mints.map((mint) =>
+        failOpenPromise(
+          "cycle.early-token-8gate-rugcheck",
+          () => getCachedRugCheckReport(mint, { baseUrl }),
+          () => null,
+        ).pipe(Effect.map((report) => ({ mint, report }))),
+      ),
+      { concurrency: 2 },
+    );
+    const byMint = new Map<string, Pick<RugCheckReport, "top10HolderPct">>();
+    for (const { mint, report } of reports) {
+      if (report !== null) byMint.set(mint, { top10HolderPct: report.top10HolderPct });
+    }
+    return byMint;
+  });
+}
+
+function resolveEarlyTokenSnapshotGraceMs(scanIntervalMs: number): number {
+  const intervalGraceMs =
+    Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
+      ? Math.min(scanIntervalMs, ENTRY_OVEREXTENSION_WINDOW_MS)
+      : 0;
+  return Math.max(ENTRY_OVEREXTENSION_ANCHOR_GRACE_MS, intervalGraceMs);
+}
+
+function readEarlyTokenSnapshotPriceChange1hPctFailOpen(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): Effect.Effect<number | null, never> {
+  if (earlyTokenNonMajorMints(rt, frame).length === 0) return Effect.succeed(null);
+  const db = rt.db;
+  if (db === undefined) return Effect.succeed(null);
+  if (db.getSnapshotPriceAnchors === undefined && db.getLightSnapshots === undefined) {
+    return Effect.succeed(null);
+  }
+  const nowMs = frame.pool.timestamp;
+  if (!Number.isFinite(nowMs) || !(frame.pool.currentPrice > 0)) return Effect.succeed(null);
+  const graceMs = resolveEarlyTokenSnapshotGraceMs(rt.config.scanIntervalMs);
+  const windowEndMs = nowMs - ENTRY_OVEREXTENSION_WINDOW_MS;
+  return readPreviousSnapshots(db, frame.poolAddress, windowEndMs - graceMs, windowEndMs, 1).pipe(
+    Effect.map((anchors) =>
+      resolveEntry1hPriceChangePct({
+        anchors,
+        currentPrice: frame.pool.currentPrice,
+        nowMs,
+        graceMs,
+      }),
+    ),
+    Effect.catchCause(() => Effect.succeed(null)),
+  );
+}
+
+function loadEarlyToken8GateUpstreams(
+  rt: LiveProgramRuntime,
+  frame: LivePoolFrame,
+): Effect.Effect<EarlyToken8GateUpstreams, never> {
+  return Effect.gen(function* () {
+    const [riskByMint, authX, authY, dexscreenerStats, rugCheckReports, snapshotPriceChange1hPct] =
+      yield* Effect.all(
+        [
+          consultTokenRisksFailOpen(frame.pool, rt.config),
+          readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenX),
+          readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenY),
+          fetchEarlyTokenDexTelemetryFailOpen(rt, frame),
+          fetchEarlyTokenRugCheckReportsFailOpen(rt, frame),
+          readEarlyTokenSnapshotPriceChange1hPctFailOpen(rt, frame),
+        ],
+        { concurrency: 6 },
+      );
+    return {
+      riskByMint,
+      authX,
+      authY,
+      dexscreenerStats,
+      rugCheckReports,
+      snapshotPriceChange1hPct,
+    };
+  });
+}
+
 function recordEarlyToken8GateRejection(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
@@ -118,25 +261,21 @@ function checkLaunchEarlyToken8Gate(
 ): Effect.Effect<boolean, never> {
   return Effect.gen(function* () {
     if (rt.config.earlyToken8GateEnabled !== true) return false;
-    const riskByMint = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
-    const [authX, authY] = yield* Effect.all(
-      [
-        readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenX),
-        readLaunchMintAuthorityFailOpen(rt, frame.pool.tokenY),
-      ],
-      { concurrency: 2 },
-    );
     const discovered =
       rt.launchRankedByAddress.get(frame.poolAddress)?.pool ??
       rt.marketRankedByAddress.get(frame.poolAddress)?.pool ??
       null;
+    const upstreams = yield* loadEarlyToken8GateUpstreams(rt, frame);
     const verdict = deps.evaluate({
       pool: frame.pool,
       datapiStats: frame.datapiStats,
       discovered,
-      tokenRiskSignals: riskByMint,
-      mintAuthorities: { tokenX: authX, tokenY: authY },
+      tokenRiskSignals: upstreams.riskByMint,
+      mintAuthorities: { tokenX: upstreams.authX, tokenY: upstreams.authY },
       stablecoinMints: rt.config.stablecoinMints ?? new Set<string>(),
+      dexscreenerStats: upstreams.dexscreenerStats,
+      rugCheckReports: upstreams.rugCheckReports,
+      snapshotPriceChange1hPct: upstreams.snapshotPriceChange1hPct,
       nowMs: Date.now(),
     });
     if (verdict.allowed) return false;
