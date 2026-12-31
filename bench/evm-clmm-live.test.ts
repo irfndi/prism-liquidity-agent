@@ -74,6 +74,7 @@ import {
 } from "../engine/venues/evm-tx-replacement.js";
 import {
   EVM_CLMM_CONTRACTS,
+  EvmReplacementRejectedError,
   createViemEvmExecutionPort,
   type EvmNpmPositionState,
   type EvmPoolMeta,
@@ -345,9 +346,12 @@ describe("loadEvmLocalAccount", () => {
   it("refuses a loose keystore in live mode and loads it in paper mode", () => {
     generateEvmWalletFile();
     fs.chmodSync(getEvmWalletKeystorePath(), 0o644);
-    const live = loadEvmLocalAccount({ env: EMPTY_ENV, live: true });
-    expect(live.ok).toBe(false);
-    if (!live.ok) expect(live.error).toContain("Live trading refuses");
+    if (process.platform !== "win32") {
+      // Windows has no POSIX mode bits; the live loader skips that check there.
+      const live = loadEvmLocalAccount({ env: EMPTY_ENV, live: true });
+      expect(live.ok).toBe(false);
+      if (!live.ok) expect(live.error).toContain("Live trading refuses");
+    }
     expect(loadEvmLocalAccount({ env: EMPTY_ENV }).ok).toBe(true);
   });
 
@@ -1358,7 +1362,11 @@ describe("evm-clmm-math", () => {
           quoteIsToken0,
           quoteAmountAtomic: amount,
         });
-        if (minimums === null) continue;
+        if (minimums === null) {
+          throw new Error(
+            `expected minimums for band ${tickLower}..${tickUpper} quoteIsToken0=${quoteIsToken0}`,
+          );
+        }
         if (quoteIsToken0) {
           expect(minimums.amount1Min).toBe(0n);
           expect(minimums.amount0Min).toBeGreaterThan(0n);
@@ -1629,7 +1637,20 @@ describe("viem receipt waiter (E2E)", () => {
         rpcUrl: server.url,
         senderAddress: OWNER,
       });
-      await expect(port.waitForReceipt(ORIGINAL_TX_HASH, hint)).rejects.toThrow(/cancellation/);
+      let rejected: unknown;
+      try {
+        await port.waitForReceipt(ORIGINAL_TX_HASH, hint);
+      } catch (cause) {
+        rejected = cause;
+      }
+      expect(rejected).toBeInstanceOf(EvmReplacementRejectedError);
+      if (!(rejected instanceof EvmReplacementRejectedError)) {
+        throw new Error("expected a replacement rejection");
+      }
+      expect(rejected.reason).toContain("cancellation");
+      expect(rejected.receipt.transactionHash).toBe(REPLACEMENT_TX_HASH);
+      expect(rejected.receipt.status).toBe("success");
+      expect(rejected.receipt.gasUsed).toBeGreaterThan(0n);
     } finally {
       server.stop();
     }
@@ -2063,6 +2084,21 @@ describe("prism evm CLI (E2E)", () => {
     );
     expect(missingRpc.exitCode).toBe(1);
     expect(missingRpc.stderr).toContain("BASE_RPC_URL is not configured");
+  });
+
+  it("emits the JSON usage envelope when a commander option argument is missing", async () => {
+    generateEvmWalletFile();
+    const result = await runCli(
+      ["evm", "dry-run", "--json", "--chain", "base", "--pool", POOL, "--size"],
+      isolatedCliEnv(dir, {}),
+    );
+    expect(result.exitCode).toBe(1);
+    const payload: JsonValue = JSON.parse(result.stdout);
+    if (!isJsonObject(payload)) throw new Error("bad json");
+    expect(payload["ok"]).toBe(false);
+    const error = payload["error"];
+    if (error === undefined || !isJsonObject(error)) throw new Error("bad error envelope");
+    expect(error["code"]).toBe("usage_error");
   });
 
   it("uses EVM_PRIVATE_KEY when no keystore exists and never echoes it", async () => {

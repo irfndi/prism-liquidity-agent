@@ -640,7 +640,8 @@ export const evmCommand = new Command("evm")
       .option("--json", "Machine-readable JSON output")
       .action(async (options: EvmCommandOptions) => {
         await evmStatus(options);
-      }),
+      })
+      .exitOverride(),
   )
   .addCommand(
     new Command("dry-run")
@@ -657,5 +658,9 @@ export const evmCommand = new Command("evm")
       .option("--json", "Machine-readable JSON output")
       .action(async (options: EvmDryRunOptions) => {
         await evmDryRun(options);
-      }),
-  );
+      })
+      .exitOverride(),
+  )
+  // Subcommands do not inherit the root exitOverride; this makes usage errors
+  // throw into the envelope catch in cli/index.ts so `--json` is never bypassed.
+  .exitOverride();

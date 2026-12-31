@@ -307,6 +307,23 @@ function resolvePortConfig(options: EvmViemPortOptions) {
 }
 
 /**
+ * The awaited transaction was replaced by a different call (or a cancellation)
+ * that consumed its nonce. The replacement did execute, so its receipt and gas
+ * travel with the failure for reconciliation.
+ */
+export class EvmReplacementRejectedError extends Error {
+  readonly reason: string;
+  readonly receipt: EvmTxReceipt;
+
+  constructor(reason: string, receipt: EvmTxReceipt) {
+    super("evm receipt wait failed: the awaited transaction was replaced");
+    this.name = "EvmReplacementRejectedError";
+    this.reason = reason;
+    this.receipt = receipt;
+  }
+}
+
+/**
  * Create the viem transport port. Throws before any request when the RPC URL is
  * unsafe/missing, the sender is ambiguous, or the chain is unsupported.
  */
@@ -528,11 +545,7 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
       // A repriced/re-broadcast replacement carries the same calldata and its
       // receipt IS this call's receipt; a cancel or a different call means the
       // awaited transaction never executed, so never book it.
-      const rejected = replacementRejection(replacement);
-      if (rejected !== null) {
-        throw new Error(`evm receipt wait failed: transaction ${hash} ${rejected}`);
-      }
-      return {
+      const mappedReceipt: EvmTxReceipt = {
         status: receipt.status,
         transactionHash: receipt.transactionHash,
         gasUsed: receipt.gasUsed,
@@ -546,6 +559,11 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
           data: log.data,
         })),
       };
+      const rejected = replacementRejection(replacement);
+      if (rejected !== null) {
+        throw new EvmReplacementRejectedError(rejected, mappedReceipt);
+      }
+      return mappedReceipt;
     },
   };
 }

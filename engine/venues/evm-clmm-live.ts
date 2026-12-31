@@ -36,7 +36,6 @@
  */
 import { encodeFunctionData, maxUint128, parseAbi, type Address, type Hex } from "viem";
 import {
-  EVM_LIVE_SETTLEMENT_TOKENS,
   EVM_LIVE_SHADOW_DEFAULT_TOLERANCE,
   EVM_MAX_UINT256,
   compareEvmLiveVsPaperShadow,
@@ -65,7 +64,18 @@ export {
   type BelowSpotTicks,
   type BelowSpotTicksInput,
 } from "./evm-clmm-range.js";
-import { EVM_CLMM_CONTRACTS } from "./evm-viem-port.js";
+import { EvmReplacementRejectedError } from "./evm-viem-port.js";
+import {
+  MAX_DEADLINE_SECONDS,
+  MIN_DEADLINE_SECONDS,
+  deadlineEpochSeconds,
+  receiptGasUsd,
+  resolveDeadlineSeconds,
+  resolveSettlementContext,
+  toAtomicAmount,
+  weiToUsd,
+  type SettlementContext,
+} from "./evm-clmm-context.js";
 import type {
   EvmClmmContracts,
   EvmClmmReadPort,
@@ -89,11 +99,6 @@ export interface EvmClmmLivePort extends EvmTxExecutionPort, EvmPendingNoncePort
   readonly signerAddress: Address | null;
 }
 
-const MICRO_USD_SCALE = 1_000_000;
-const MAX_TOKEN_DECIMALS = 18;
-const DEFAULT_DEADLINE_SECONDS = 600;
-const MIN_DEADLINE_SECONDS = 30;
-const MAX_DEADLINE_SECONDS = 3_600;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 
@@ -111,93 +116,6 @@ function isEvmAddress(value: string): value is Address {
 // ---------------------------------------------------------------------------
 // Settlement context, amounts and deadlines
 // ---------------------------------------------------------------------------
-
-interface SettlementContext {
-  readonly settlement: EvmSettlementTokenDescriptor;
-  readonly settlementAddress: Address;
-  readonly contracts: EvmClmmContracts;
-}
-
-function settlementContextFor(
-  chain: string,
-  settlement: EvmSettlementTokenDescriptor,
-): SettlementContext | null {
-  if (!isEvmAddress(settlement.address)) return null;
-  if (chain === "base") {
-    return {
-      settlement,
-      settlementAddress: settlement.address,
-      contracts: EVM_CLMM_CONTRACTS.base,
-    };
-  }
-  if (chain === "bsc") {
-    return { settlement, settlementAddress: settlement.address, contracts: EVM_CLMM_CONTRACTS.bsc };
-  }
-  return null;
-}
-
-function resolveSettlementContext(chain: string): SettlementContext | null {
-  if (chain === "base") {
-    return settlementContextFor(chain, EVM_LIVE_SETTLEMENT_TOKENS.base);
-  }
-  if (chain === "bsc") {
-    return settlementContextFor(chain, EVM_LIVE_SETTLEMENT_TOKENS.bsc);
-  }
-  return null;
-}
-
-function toAtomicAmount(sizeUsd: number, decimals: number): bigint | null {
-  if (!Number.isFinite(sizeUsd) || sizeUsd <= 0) return null;
-  if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > MAX_TOKEN_DECIMALS) return null;
-  const microUsd = Math.round(sizeUsd * MICRO_USD_SCALE);
-  if (!Number.isSafeInteger(microUsd) || microUsd <= 0) return null;
-  if (decimals >= 6) return BigInt(microUsd) * 10n ** BigInt(decimals - 6);
-  const scaled = BigInt(microUsd) / 10n ** BigInt(6 - decimals);
-  return scaled > 0n ? scaled : null;
-}
-
-function weiToUsd(wei: bigint, nativePriceUsd: number | null): number | null {
-  if (nativePriceUsd === null || !Number.isFinite(nativePriceUsd) || nativePriceUsd <= 0) {
-    return null;
-  }
-  const usd = (Number(wei) / 1e18) * nativePriceUsd;
-  return Number.isFinite(usd) && usd >= 0 ? usd : null;
-}
-
-/**
- * Receipt-measured gas cost in USD: L2 execution gas plus the OP-stack L1 data
- * fee Base charges. The entry gas CAP is evaluated before broadcast against L2
- * gas only (the L1 fee depends on the encoded block and is not estimable), so
- * the measured receipt can exceed the cap by that fee. Returns null when the
- * chain charges an L1 fee and the receipt does not report it — never 0.
- */
-function receiptGasUsd(
-  receipt: EvmTxReceipt,
-  nativePriceUsd: number,
-  chainId: number,
-): number | null {
-  if (receipt.l1FeeWei === null && chainId === EVM_LIVE_SETTLEMENT_TOKENS.base.chainId) {
-    return null;
-  }
-  const totalWei = receipt.gasUsed * receipt.effectiveGasPriceWei + (receipt.l1FeeWei ?? 0n);
-  return weiToUsd(totalWei, nativePriceUsd);
-}
-
-function resolveDeadlineSeconds(value: number | undefined): number | null {
-  if (value === undefined) return DEFAULT_DEADLINE_SECONDS;
-  if (
-    !Number.isSafeInteger(value) ||
-    value < MIN_DEADLINE_SECONDS ||
-    value > MAX_DEADLINE_SECONDS
-  ) {
-    return null;
-  }
-  return value;
-}
-
-function deadlineEpochSeconds(seconds: number): bigint {
-  return BigInt(Math.floor(Date.now() / 1000) + seconds);
-}
 
 function describeFailure(cause: unknown): string {
   return cause instanceof Error ? cause.message : "non-Error thrown";
@@ -1254,6 +1172,18 @@ async function runGuardedStep(input: GuardedStepInput): Promise<GuardedStepOutco
           },
     );
   } catch (cause) {
+    if (cause instanceof EvmReplacementRejectedError) {
+      // The nonce was consumed by a different call: the original hash can never
+      // mine, so report the replacement's hash and measured gas instead.
+      return {
+        ok: false,
+        reason: `receipt wait failed: transaction ${submitted.txHash} was replaced; ${cause.reason}; replacement ${cause.receipt.transactionHash} mined`,
+        txHash: cause.receipt.transactionHash,
+        gasPaidUsd: receiptGasUsd(cause.receipt, input.nativePriceUsd, input.chainId),
+        submitted: false,
+        attemptedNonce: null,
+      };
+    }
     return {
       ok: false,
       reason: `receipt wait failed: ${describeFailure(cause)}`,
@@ -1474,6 +1404,10 @@ async function recoveredOpenSuccess(
   mint: RecoveredMint,
 ): Promise<PlanStep<EvmMicroCanaryOpenSuccess>> {
   const npm = context.contracts.nonfungiblePositionManager;
+  // The mint is already known and paid for: every later failure must still
+  // report its hash and measured gas so reconciliation never loses them.
+  const recoveredFailure = (stage: EvmMicroCanaryStage, reason: string) =>
+    failure(stage, reason, { txHashes: [mint.txHash], gasPaidUsd: mint.gasPaidUsd });
   const reads = await readOnlyStep(
     () =>
       Promise.all([
@@ -1483,7 +1417,7 @@ async function recoveredOpenSuccess(
       ]),
     "reads",
   );
-  if (!reads.ok) return reads;
+  if (!reads.ok) return recoveredFailure(reads.stage, reads.reason);
   const [pool, slot0, position] = reads.value;
   const canonical = await canonicalPoolFailure(
     input.port,
@@ -1492,10 +1426,10 @@ async function recoveredOpenSuccess(
     pool,
     input.chain,
   );
-  if (canonical !== null) return canonical;
+  if (canonical !== null) return recoveredFailure(canonical.stage, canonical.reason);
   const quoteIsToken0 = resolveQuoteSide(pool, context.settlement);
   if (quoteIsToken0 === null) {
-    return planFailure(
+    return recoveredFailure(
       "range",
       `${context.settlement.symbol} is not a pool token; the canary deposits settlement quote only`,
     );
@@ -1505,20 +1439,20 @@ async function recoveredOpenSuccess(
     position.token1.toLowerCase() !== pool.token1.toLowerCase() ||
     position.fee !== pool.fee
   ) {
-    return planFailure(
+    return recoveredFailure(
       "reads",
       `position ${mint.tokenId} does not belong to pool ${input.poolAddress}`,
     );
   }
   const quoteAmountAtomic = quoteIsToken0 ? mint.amount0 : mint.amount1;
   if (quoteAmountAtomic <= 0n) {
-    return planFailure(
+    return recoveredFailure(
       "reads",
       `position ${mint.tokenId} recorded no ${context.settlement.symbol} deposit in its mint receipt`,
     );
   }
   if (position.tickLower >= position.tickUpper) {
-    return planFailure("reads", `position ${mint.tokenId} has a collapsed tick range`);
+    return recoveredFailure("reads", `position ${mint.tokenId} has a collapsed tick range`);
   }
   return {
     ok: true,
@@ -1705,6 +1639,32 @@ async function executeOpen(
       },
     );
   }
+  const consumed = increaseLiquidityAmounts(
+    mint.receipt,
+    plan.context.contracts.nonfungiblePositionManager,
+    tokenId,
+  );
+  if (consumed === null) {
+    return failure(
+      "mint",
+      `mint ${mint.txHash} confirmed but its IncreaseLiquidity log is missing; cannot measure the deposit`,
+      {
+        txHashes: [...approvals.value.txHashes, mint.txHash],
+        gasPaidUsd: approvals.value.gasPaidUsd + mint.gasPaidUsd,
+      },
+    );
+  }
+  const consumedQuoteAtomic = plan.quoteIsToken0 ? consumed.amount0 : consumed.amount1;
+  if (consumedQuoteAtomic <= 0n) {
+    return failure(
+      "mint",
+      `mint ${mint.txHash} confirmed but deposited no ${plan.context.settlement.symbol}`,
+      {
+        txHashes: [...approvals.value.txHashes, mint.txHash],
+        gasPaidUsd: approvals.value.gasPaidUsd + mint.gasPaidUsd,
+      },
+    );
+  }
   const gasPaidUsd = approvals.value.gasPaidUsd + mint.gasPaidUsd;
   const shadow = shadowFor(gasPaidUsd, input.paperShadow, input.shadowTolerance);
   return {
@@ -1727,7 +1687,7 @@ async function executeOpen(
     ownerAddress: plan.ownerAddress,
     currentTick: plan.slot0.tick,
     ticks: plan.ticks,
-    quoteAmountAtomic: plan.quoteAmountAtomic.toString(),
+    quoteAmountAtomic: consumedQuoteAtomic.toString(),
     tokenId: tokenId.toString(),
     mintTxHash: mint.txHash,
     approvalOutcomes: approvals.value.approvals,
