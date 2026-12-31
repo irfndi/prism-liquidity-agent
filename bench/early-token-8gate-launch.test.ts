@@ -28,6 +28,7 @@ import {
 import { KNOWN_CONFIG_KEYS } from "../engine/config/fields.js";
 import { RESEARCH_FLAG_REGISTRY } from "../engine/config/research-registry.js";
 import {
+  DEFAULT_EARLY_TOKEN_GATE_CONFIG,
   EARLY_TOKEN_GATE_IDS,
   evaluateEarlyToken8Gates,
   formatEarlyTokenGateSummary,
@@ -84,6 +85,23 @@ function passingSnapshot(overrides: Partial<EarlyTokenGateSnapshot> = {}): Early
   };
 }
 
+function snapshotLaunchInput(
+  supplemental: Partial<EarlyTokenGateSnapshot> = {},
+  config?: Parameters<typeof evaluateLaunchEarlyToken8Gate>[0]["config"],
+) {
+  return {
+    pool: makePool({
+      address: POOL,
+      tokenX: SOL_MINT,
+      tokenY: MEME_MINT,
+      statsSource: "heuristic",
+      tvlUsd: 0,
+      volume24hUsd: 0,
+    }),
+    supplemental,
+    ...(config !== undefined ? { config } : undefined),
+  };
+}
 function passingAuthority(
   overrides: Partial<EarlyToken8GateMintAuthorityView> = {},
 ): EarlyToken8GateMintAuthorityView {
@@ -181,13 +199,14 @@ describe("early-token 8-gate launch adapter", () => {
     const snapshot = passingSnapshot();
     const expected = evaluateEarlyToken8Gates(snapshot);
     expect(expected.status).toBe("pass");
-    expect(evaluateLaunchEarlyToken8Gate(snapshot)).toEqual({ allowed: true });
+    expect(evaluateLaunchEarlyToken8Gate(snapshotLaunchInput(snapshot))).toEqual({ allowed: true });
   });
 
   it("fails closed on a missing/empty snapshot with [early-token-8gate] and unknown:<gate>", () => {
-    const result = evaluateLaunchEarlyToken8Gate({});
+    const result = evaluateLaunchEarlyToken8Gate(snapshotLaunchInput({ statsSource: null }));
     expect(result.allowed).toBe(false);
     if (result.allowed) throw new Error("expected rejection");
+    expect(result.kind).toBe("rejected");
     expect(result.status).toBe("unknown-fail-closed");
     expect(result.failedGates).toEqual([]);
     expect(result.unknownGates).toEqual(EARLY_TOKEN_GATE_IDS);
@@ -275,34 +294,90 @@ describe("early-token 8-gate launch adapter", () => {
   });
 
   it("reports exact failed gates for liquidity, authority and overextension", () => {
-    const lowTvl = evaluateLaunchEarlyToken8Gate(passingSnapshot({ tvlUsd: 4_000 }));
+    const lowTvl = evaluateLaunchEarlyToken8Gate(
+      snapshotLaunchInput(passingSnapshot({ tvlUsd: 4_000 })),
+    );
     expect(lowTvl.allowed).toBe(false);
     if (lowTvl.allowed) throw new Error("expected rejection");
+    expect(lowTvl.kind).toBe("rejected");
     expect(lowTvl.status).toBe("fail");
     expect(lowTvl.failedGates).toEqual(["liquidity"]);
     expect(lowTvl.unknownGates).toEqual([]);
     expect(lowTvl.reason.startsWith(EARLY_TOKEN_8GATE_TAG)).toBe(true);
     expect(lowTvl.reason).toContain("fail:liquidity:tvl-below-floor");
 
-    const authority = evaluateLaunchEarlyToken8Gate(passingSnapshot({ isBlacklisted: true }));
+    const authority = evaluateLaunchEarlyToken8Gate(
+      snapshotLaunchInput(passingSnapshot({ isBlacklisted: true })),
+    );
     expect(authority.allowed).toBe(false);
     if (authority.allowed) throw new Error("expected rejection");
     expect(authority.failedGates).toEqual(["authority-safety"]);
 
-    const overextended = evaluateLaunchEarlyToken8Gate(passingSnapshot({ priceChange1hPct: 30 }));
+    const overextended = evaluateLaunchEarlyToken8Gate(
+      snapshotLaunchInput(passingSnapshot({ priceChange1hPct: 30 })),
+    );
     expect(overextended.allowed).toBe(false);
     if (overextended.allowed) throw new Error("expected rejection");
     expect(overextended.failedGates).toEqual(["overextension"]);
 
-    const knife = evaluateLaunchEarlyToken8Gate(passingSnapshot({ priceChange5mPct: -20 }));
+    const knife = evaluateLaunchEarlyToken8Gate(
+      snapshotLaunchInput(passingSnapshot({ priceChange5mPct: -20 })),
+    );
     expect(knife.allowed).toBe(false);
     if (knife.allowed) throw new Error("expected rejection");
     expect(knife.failedGates).toEqual(["overextension"]);
   });
 
+  it("separates invalid-config errors from candidate rejections", () => {
+    const bad = evaluateLaunchEarlyToken8Gate(
+      snapshotLaunchInput(passingSnapshot(), {
+        ...DEFAULT_EARLY_TOKEN_GATE_CONFIG,
+        minTvlUsd: -1,
+      }),
+    );
+    expect(bad.allowed).toBe(false);
+    if (bad.allowed) throw new Error("expected invalid-config");
+    expect(bad.kind).toBe("invalid-config");
+    expect(bad.status).toBe("invalid-config");
+    expect(bad.reason).toContain("invalid gate config");
+  });
+
+  it("does not forward heuristic pool TVL/volume when supplemental overrides statsSource", () => {
+    const result = evaluateLaunchEarlyToken8Gate({
+      pool: makePool({
+        address: POOL,
+        tokenX: SOL_MINT,
+        tokenY: MEME_MINT,
+        statsSource: "heuristic",
+        tvlUsd: 25_000,
+        tvlUsdMicro: 25_000_000_000,
+        volume24hUsd: 75_000,
+      }),
+      supplemental: {
+        statsSource: "datapi",
+        mcapUsd: 1_000_000,
+        ageMinutes: 120,
+        holders: 2_000,
+        top10HolderPct: 30,
+        freezeDisabled: true,
+        mintRenounced: true,
+        isBlacklisted: false,
+        isSus: false,
+        buySellRatio: 1.5,
+        tradeCount: 500,
+        priceChange1hPct: 5,
+        priceChange5mPct: 0,
+      },
+      nowMs: NOW,
+    });
+    expect(result.allowed).toBe(false);
+    if (result.allowed) throw new Error("expected rejection");
+    expect(result.unknownGates).toEqual(["liquidity", "turnover-authenticity"]);
+  });
+
   it("fails authority-safety for isBlacklisted, isSus and goPlusHardRisk", () => {
     for (const overrides of [{ isBlacklisted: true }, { isSus: true }]) {
-      const result = evaluateLaunchEarlyToken8Gate(passingSnapshot(overrides));
+      const result = evaluateLaunchEarlyToken8Gate(snapshotLaunchInput(passingSnapshot(overrides)));
       expect(result.allowed, JSON.stringify(overrides)).toBe(false);
       if (result.allowed) throw new Error("expected rejection");
       expect(result.failedGates, JSON.stringify(overrides)).toEqual(["authority-safety"]);
@@ -389,7 +464,7 @@ describe("early-token 8-gate launch adapter", () => {
     expect(result.reason).not.toContain("fail:turnover-authenticity");
   });
 
-  it("never split-brainds supplemental.tvlUsd with pool.tvlUsdMicro", () => {
+  it("never split-brains supplemental.tvlUsd with pool.tvlUsdMicro", () => {
     const base = {
       pool: makePool({
         address: POOL,
@@ -908,7 +983,7 @@ describe("launch-lane integration (paper)", () => {
   it("permits the launch ENTER when the complete snapshot passes all 8 gates", async () => {
     const complete = passingSnapshot();
     const deps: LaunchEarlyToken8GateDeps = {
-      evaluate: () => evaluateLaunchEarlyToken8Gate(complete),
+      evaluate: () => evaluateLaunchEarlyToken8Gate(snapshotLaunchInput(complete)),
     };
     const config = defaultAppConfig({
       paperTrading: true,
@@ -1180,5 +1255,105 @@ describe("launch-lane integration (paper)", () => {
     expect(rejected).toBeDefined();
     expect(rejected?.action).toBe("ENTER");
     expect(rejected?.reasoning).toContain("early-token 8-gate");
+  });
+
+  it("fails closed on invalid-config without recording a candidate-rejection ENTER audit row", async () => {
+    const deps: LaunchEarlyToken8GateDeps = {
+      evaluate: () => ({
+        allowed: false,
+        kind: "invalid-config",
+        status: "invalid-config",
+        reason: `${EARLY_TOKEN_8GATE_TAG} invalid gate config — early-token 8-gate: INVALID-CONFIG`,
+        failedGates: [],
+        unknownGates: [],
+      }),
+    };
+    const config = defaultAppConfig({
+      paperTrading: true,
+      launchScanEnabled: true,
+      launchExecutionEnabled: true,
+      launchPositionMaxSizeUsd: 100,
+      launchPositionMaxSizePct: 0,
+      launchMaxOpenPositions: 3,
+      maxOpenPositions: 5,
+      maxPositionsPerPool: 1,
+      maxEntrySizePct: 0,
+      maxPerPoolAllocationPct: 0.4,
+      earlyToken8GateEnabled: true,
+      marketScanRunnerEnabled: false,
+      jupiterTokenRiskEnabled: false,
+    });
+    const recorded: AgentDecision[] = [];
+    const rawDecisions: unknown[] = [];
+    const rt = asOwner<LiveProgramRuntime>({
+      config,
+      trackedPositions: new Map(),
+      positionRangeStatsCache: new Map(),
+      binHistory: new Map(),
+      launchRankedByAddress: new Map(),
+      marketRankedByAddress: new Map(),
+      launchScanPools: new Set([POOL]),
+      audit: {
+        recordDecision: (row: AgentDecision) =>
+          Effect.sync(() => {
+            recorded.push(row);
+          }),
+      },
+      adapter: makeAdapter(
+        {},
+        {
+          getMintAuthorities: () => Effect.succeed(passingAuthority()),
+        },
+      ),
+      entrySolPriceUsd: 150,
+      liveCycleSolPriceUsd: 150,
+      paperCashUsd: 10_000,
+      paperRentLockedUsd: 0,
+      lastWalletBalanceUsd: 10_000,
+      resolveEntryStrategySpec: () => Promise.resolve("spot" as const),
+    });
+    const frame = asOwner<LivePoolFrame>({
+      poolAddress: POOL,
+      cycleId: "cycle-early-token-invalid-config",
+      pool: makePool({
+        address: POOL,
+        tokenX: SOL_MINT,
+        tokenY: MEME_MINT,
+        statsSource: "datapi",
+        tvlUsd: 20_000,
+        volume24hUsd: 60_000,
+        binStep: 10,
+        activeBinId: 5_000,
+      }),
+      datapiStats: makeDatapiStats({ address: POOL }),
+      metrics: asOwner<PoolMetrics>({
+        provenance: "datapi",
+        volumeAuthenticity: 0.9,
+        binUtilization: 0.8,
+        binUtilizationKnown: true,
+        netDriftBins: 0,
+      }),
+      recentBins: [],
+      known24hPriceChangePct: null,
+      netDriftBins: 0,
+      volatilityStddev: 0,
+      poolHasNonMajorLeg: true,
+      solBidResearch: false,
+      isMarketRunner: () => false,
+      mintAuthorityRunnerExempt: false,
+      walletBalanceUsd: 10_000,
+      portfolioValueUsd: 10_000,
+      openPositions: [],
+      rawDecisions: asOwner<LivePoolFrame["rawDecisions"]>(rawDecisions),
+    });
+    const lane = asOwner<EnterLaneContext>({
+      entrySizeActiveBinDepthFraction: 0,
+      activeBandDepthUsd: null,
+      depthCapUsd: null,
+    });
+    const stageResult = await Effect.runPromise(runLaunchLaneStage(rt, frame, lane, false, deps));
+    expect(stageResult).toBe(true);
+    expect(rawDecisions).toHaveLength(0);
+    expect(recorded).toHaveLength(0);
   });
 });

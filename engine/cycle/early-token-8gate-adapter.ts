@@ -3,8 +3,8 @@
  * filter (`engine/early-token-gates.ts`, Issue #554 Track 1 M0).
  *
  * The adapter builds the gate snapshot HONESTLY from the runtime data already
- * on the cycle frame (pool stats, Data API stats, launch/market discovered
- * row, token-risk signals, mint authorities). Inputs that are not present in
+ * on the cycle frame (pool stats, Meteora stats, discovery metadata,
+ * token-risk signals, mint authorities). Inputs that are not present in
  * the runtime data are passed as `null` so the pure evaluator fails closed
  * with `unknown:<gate>` — a missing input is never guessed or defaulted to a
  * passing value.
@@ -13,63 +13,69 @@
  * (paper-only; default false). When disabled the launch/runner lane is
  * byte-identical to the pre-gate behavior.
  */
+import type * as Effect from "effect/Effect";
+import type { AdapterApi } from "../contracts/adapter.js";
+import type { DiscoveredPool } from "../contracts/adapter-types.js";
+import type { MeteoraPoolStats } from "../datapi-contract.js";
 import {
   DEFAULT_EARLY_TOKEN_GATE_CONFIG,
   evaluateEarlyToken8Gates,
   formatEarlyTokenGateSummary,
-  type EarlyTokenGateAggregateStatus,
   type EarlyTokenGateConfig,
   type EarlyTokenGateId,
   type EarlyTokenGateSnapshot,
 } from "../early-token-gates.js";
 import { isStableOrSol } from "../market-gate.js";
-import type { StatsSource } from "../types.js";
+import type { TokenRiskSignal } from "../token-risk-service.js";
+import type { PoolState, StatsSource } from "../types.js";
 
 /** Forward-leg reason prefix that tags an early-token 8-gate ENTER rejection. */
 export const EARLY_TOKEN_8GATE_TAG = "[early-token-8gate]";
 
-interface EarlyToken8GatePoolView {
-  readonly tokenX: string;
-  readonly tokenY: string;
-  readonly statsSource?: StatsSource | null | undefined;
-  readonly tvlUsd: number;
-  readonly tvlUsdMicro?: number | undefined;
-  readonly volume24hUsd: number;
-}
+type EarlyToken8GatePoolView = Readonly<
+  Pick<PoolState, "tokenX" | "tokenY" | "statsSource" | "tvlUsd" | "tvlUsdMicro" | "volume24hUsd">
+>;
 
-interface EarlyToken8GateDatapiView {
-  readonly isBlacklisted?: boolean | null;
-  readonly tokenXFreezeAuthorityDisabled?: boolean | null;
-  readonly tokenYFreezeAuthorityDisabled?: boolean | null;
-  readonly tokenXMarketCapUsd?: number | null;
-  readonly tokenYMarketCapUsd?: number | null;
-}
+type EarlyToken8GateDatapiView = Partial<
+  Pick<
+    MeteoraPoolStats,
+    | "isBlacklisted"
+    | "tokenXFreezeAuthorityDisabled"
+    | "tokenYFreezeAuthorityDisabled"
+    | "tokenXMarketCapUsd"
+    | "tokenYMarketCapUsd"
+  >
+>;
 
-interface EarlyToken8GateDiscoveredView {
-  readonly tokenX?: string;
-  readonly tokenY?: string;
-  readonly createdAtMs?: number;
-  readonly isBlacklisted?: boolean;
-  readonly tokenXHolders?: number;
-  readonly tokenYHolders?: number;
-  readonly tokenXFreezeDisabled?: boolean;
-  readonly tokenYFreezeDisabled?: boolean;
-  readonly tokenXMarketCapUsd?: number;
-  readonly tokenYMarketCapUsd?: number;
-  readonly tokenXPriceChange1hPct?: number;
-  readonly tokenYPriceChange1hPct?: number;
-}
+type EarlyToken8GateDiscoveredView = Partial<
+  Pick<
+    DiscoveredPool,
+    | "tokenX"
+    | "tokenY"
+    | "createdAtMs"
+    | "isBlacklisted"
+    | "tokenXHolders"
+    | "tokenYHolders"
+    | "tokenXFreezeDisabled"
+    | "tokenYFreezeDisabled"
+    | "tokenXMarketCapUsd"
+    | "tokenYMarketCapUsd"
+    | "tokenXPriceChange1hPct"
+    | "tokenYPriceChange1hPct"
+  >
+>;
 
-interface EarlyToken8GateTokenRiskView {
-  readonly isSus: boolean;
-  readonly goPlusHardRisk: string | null;
-  readonly mintAuthorityPresent?: boolean | undefined;
-}
+type EarlyToken8GateTokenRiskView = Pick<
+  TokenRiskSignal,
+  "isSus" | "goPlusHardRisk" | "mintAuthorityPresent"
+>;
 
-export interface EarlyToken8GateMintAuthorityView {
-  readonly mintAuthority: string | null;
-  readonly freezeAuthority: string | null;
-}
+export type EarlyToken8GateMintAuthorityView = Readonly<
+  Pick<
+    Effect.Success<ReturnType<AdapterApi["getMintAuthorities"]>>,
+    "mintAuthority" | "freezeAuthority"
+  >
+>;
 
 export interface LaunchEarlyToken8GateInput {
   readonly pool: EarlyToken8GatePoolView;
@@ -96,8 +102,17 @@ export type LaunchEarlyToken8GateResult =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
+      readonly kind: "rejected";
       readonly reason: string;
-      readonly status: Exclude<EarlyTokenGateAggregateStatus, "pass">;
+      readonly status: "fail" | "unknown-fail-closed";
+      readonly failedGates: ReadonlyArray<EarlyTokenGateId>;
+      readonly unknownGates: ReadonlyArray<EarlyTokenGateId>;
+    }
+  | {
+      readonly allowed: false;
+      readonly kind: "invalid-config";
+      readonly reason: string;
+      readonly status: "invalid-config";
       readonly failedGates: ReadonlyArray<EarlyTokenGateId>;
       readonly unknownGates: ReadonlyArray<EarlyTokenGateId>;
     };
@@ -315,14 +330,14 @@ function isMeasuredStatsSource(source: StatsSource | null): boolean {
 function resolveTvlUsdMicro(
   pool: EarlyToken8GatePoolView,
   supplied: Partial<EarlyTokenGateSnapshot>,
-  statsSource: StatsSource | null,
+  poolStatsMeasured: boolean,
 ): number | undefined {
   if (supplied.tvlUsdMicro !== undefined) return supplied.tvlUsdMicro;
   // When `tvlUsd` is overridden by the caller (including an explicit `null`),
   // a runtime `pool.tvlUsdMicro` belongs to the OVERRIDDEN tvlUsd and would be
   // split-brain with the supplied number — never fall back to it.
   if (supplied.tvlUsd !== undefined) return undefined;
-  if (!isMeasuredStatsSource(statsSource)) return undefined;
+  if (!poolStatsMeasured) return undefined;
   const value = finiteNumberOrNull(pool.tvlUsdMicro);
   return value === null ? undefined : value;
 }
@@ -372,6 +387,20 @@ function combineLegSignals(
   };
 }
 
+function isPoolStatsMeasured(
+  pool: EarlyToken8GatePoolView,
+  resolvedSource: StatsSource | null,
+): boolean {
+  // Gate pool-derived TVL/volume on BOTH the resolved statsSource and the
+  // pool's own statsSource so overriding `supplemental.statsSource` on a
+  // heuristic pool never forwards fabricated heuristic pool numbers.
+  return isMeasuredStatsSource(resolvedSource) && isMeasuredStatsSource(pool.statsSource ?? null);
+}
+
+function measuredPoolNumber(measured: boolean, value: number): number | null {
+  return measured ? finiteNumberOrNull(value) : null;
+}
+
 function buildLaunchEarlyToken8GateSnapshot(
   input: LaunchEarlyToken8GateInput,
 ): EarlyTokenGateSnapshot {
@@ -382,14 +411,14 @@ function buildLaunchEarlyToken8GateSnapshot(
   const supplied = input.supplemental ?? {};
   const derived = combineLegSignals(input, datapi, discovered, stablecoins);
   const statsSource = resolveStatsSource(input.pool, supplied);
-  const measuredPoolStats = isMeasuredStatsSource(statsSource);
-  const tvlUsdMicro = resolveTvlUsdMicro(input.pool, supplied, statsSource);
+  const measuredPoolStats = isPoolStatsMeasured(input.pool, statsSource);
+  const tvlUsdMicro = resolveTvlUsdMicro(input.pool, supplied, measuredPoolStats);
 
   return {
     statsSource,
     tvlUsd: overlaySupplied(
       supplied.tvlUsd,
-      measuredPoolStats ? finiteNumberOrNull(input.pool.tvlUsd) : null,
+      measuredPoolNumber(measuredPoolStats, input.pool.tvlUsd),
     ),
     ...(tvlUsdMicro !== undefined ? { tvlUsdMicro } : undefined),
     mcapUsd: overlaySupplied(supplied.mcapUsd, derived.mcapUsd),
@@ -405,7 +434,7 @@ function buildLaunchEarlyToken8GateSnapshot(
     isSus: overlaySupplied(supplied.isSus, derived.isSus),
     volume24hUsd: overlaySupplied(
       supplied.volume24hUsd,
-      measuredPoolStats ? finiteNumberOrNull(input.pool.volume24hUsd) : null,
+      measuredPoolNumber(measuredPoolStats, input.pool.volume24hUsd),
     ),
     buySellRatio: overlaySupplied(supplied.buySellRatio, null),
     tradeCount: overlaySupplied(supplied.tradeCount, null),
@@ -414,29 +443,34 @@ function buildLaunchEarlyToken8GateSnapshot(
   };
 }
 
-function isLaunchInput(
-  input: LaunchEarlyToken8GateInput | EarlyTokenGateSnapshot,
-): input is LaunchEarlyToken8GateInput {
-  return "pool" in input;
-}
-
 /**
  * Evaluate the 8-gate early-token filter for a launch/runner ENTER candidate.
  *
- * Accepts either the launch adapter input (runtime sources, from which the
- * snapshot is built honestly) or a pre-built `EarlyTokenGateSnapshot`.
+ * Accepts a single canonical `LaunchEarlyToken8GateInput` (building the
+ * snapshot honestly from runtime sources + any explicit `supplemental` fields)
+ * with optional gate config in `input.config` (defaulting to
+ * `DEFAULT_EARLY_TOKEN_GATE_CONFIG`).
  */
 export function evaluateLaunchEarlyToken8Gate(
-  input: LaunchEarlyToken8GateInput | EarlyTokenGateSnapshot,
-  config: EarlyTokenGateConfig = DEFAULT_EARLY_TOKEN_GATE_CONFIG,
+  input: LaunchEarlyToken8GateInput,
 ): LaunchEarlyToken8GateResult {
-  const isLaunch = isLaunchInput(input);
-  const snapshot = isLaunch ? buildLaunchEarlyToken8GateSnapshot(input) : input;
-  const effectiveConfig = isLaunch ? (input.config ?? config) : config;
+  const snapshot = buildLaunchEarlyToken8GateSnapshot(input);
+  const effectiveConfig = input.config ?? DEFAULT_EARLY_TOKEN_GATE_CONFIG;
   const result = evaluateEarlyToken8Gates(snapshot, effectiveConfig);
   if (result.status === "pass") return { allowed: true };
+  if (result.status === "invalid-config") {
+    return {
+      allowed: false,
+      kind: "invalid-config",
+      reason: `${EARLY_TOKEN_8GATE_TAG} invalid gate config — ${formatEarlyTokenGateSummary(result)}`,
+      status: "invalid-config",
+      failedGates: result.failedGates,
+      unknownGates: result.unknownGates,
+    };
+  }
   return {
     allowed: false,
+    kind: "rejected",
     reason: `${EARLY_TOKEN_8GATE_TAG} launch ENTER blocked — ${formatEarlyTokenGateSummary(result)}`,
     status: result.status,
     failedGates: result.failedGates,

@@ -60,7 +60,7 @@ import {
 
 type LaunchEarlyToken8GateRejection = Extract<
   LaunchEarlyToken8GateResult,
-  { readonly allowed: false }
+  { readonly allowed: false; readonly kind: "rejected" }
 >;
 
 /** Injectable evaluator seam for the opt-in early-token 8-gate filter. */
@@ -140,6 +140,14 @@ function checkLaunchEarlyToken8Gate(
       nowMs: Date.now(),
     });
     if (verdict.allowed) return false;
+    if (verdict.kind === "invalid-config") {
+      // Configuration error, not a candidate verdict: fail closed without
+      // polluting the ENTER decision audit trail as if the token failed.
+      logger.warn(
+        `${EARLY_TOKEN_8GATE_TAG} Invalid gate configuration for ${frame.poolAddress} — failing closed without ENTER audit: ${verdict.reason}`,
+      );
+      return true;
+    }
     return yield* recordEarlyToken8GateRejection(rt, frame, verdict);
   });
 }
