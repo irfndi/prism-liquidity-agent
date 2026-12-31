@@ -29,7 +29,7 @@ import {
   createFeeConversionQueueStore,
   feeConversionProbeChunks,
   feeConversionQueueMigration,
-  isFeeConversionImpactError,
+  isFeeConversionSliceError,
 } from "../engine/db/fee-conversion-queue.js";
 import { AdapterError, SwapValidationError } from "../engine/errors.js";
 import { summarizeFeeDisposition } from "../engine/fee-disposition.js";
@@ -397,15 +397,34 @@ describe("fee-conversion queue pure helpers", () => {
     expect(await feeConversionProbeChunks(0n)).toEqual([]);
   });
 
-  it("classifies only impact errors (including wrapped causes) as chunk-worthy", () => {
-    expect(isFeeConversionImpactError(impactError())).toBe(true);
+  it("classifies impact and Jupiter slippage (6001) failures as chunk-worthy slices", () => {
+    const instruction6001 = new Error(
+      'swapToken failed: Error: {"InstructionError":[3,{"Custom":6001}]}',
+    );
+    expect(isFeeConversionSliceError(instruction6001)).toBe(true);
     expect(
-      isFeeConversionImpactError(new AdapterError({ message: "failed", cause: impactError() })),
+      isFeeConversionSliceError(
+        new AdapterError({
+          message: "Failed to convert pending fee token",
+          cause: new Error('Swap simulation failed: {"InstructionError":[2,{"Custom":6001}]}'),
+        }),
+      ),
     ).toBe(true);
-    expect(isFeeConversionImpactError(new Error("Swap price impact exceeds 100bps"))).toBe(true);
-    expect(isFeeConversionImpactError(new Error("Jupiter 429 rate limited"))).toBe(false);
-    expect(isFeeConversionImpactError(new AdapterError({ message: "network down" }))).toBe(false);
-    expect(isFeeConversionImpactError(null)).toBe(false);
+    expect(isFeeConversionSliceError(new Error("custom program error: 0x1771"))).toBe(true);
+    expect(isFeeConversionSliceError(new Error("SlippageToleranceExceeded"))).toBe(true);
+    expect(
+      isFeeConversionSliceError(
+        new Error("Swap simulation output 0 lamports below quoted minimumOutAmountAtomic 213415"),
+      ),
+    ).toBe(true);
+    expect(isFeeConversionSliceError(impactError())).toBe(true);
+    expect(
+      isFeeConversionSliceError(new AdapterError({ message: "failed", cause: impactError() })),
+    ).toBe(true);
+    expect(isFeeConversionSliceError(new Error("Swap price impact exceeds 100bps"))).toBe(true);
+    expect(isFeeConversionSliceError(new Error("Jupiter 429 rate limited"))).toBe(false);
+    expect(isFeeConversionSliceError(new AdapterError({ message: "network down" }))).toBe(false);
+    expect(isFeeConversionSliceError(null)).toBe(false);
   });
 });
 
@@ -456,6 +475,7 @@ describe("fee-conversion queue repository", () => {
       expect(merged.estimatedUsd).toBe(7);
       expect(merged.lastError).toBe("impact 200bps");
       expect(merged.updatedAt).toBe(2_000);
+      expect(merged.attempts).toBe(0);
       expect(Effect.runSync(store.listFeeConversionPending())).toHaveLength(1);
     } finally {
       db.close();
@@ -515,6 +535,51 @@ describe("fee-conversion queue repository", () => {
         }),
       );
       expect(after?.status).toBe("converted");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("revives the retry budget when a new claimed amount merges into a failing row", () => {
+    const { db, store } = freshStore();
+    try {
+      const row = Effect.runSync(
+        store.enqueueFeeConversionPending({
+          positionId: POS_ID,
+          poolAddress: POOL,
+          mint: MEME_MINT,
+          amountAtomic: 100n,
+          estimatedUsd: 5,
+          error: "quote failed: 400",
+          nowMs: 1_000,
+        }),
+      );
+      for (let attempt = 1; attempt <= 4; attempt += 1) {
+        Effect.runSync(
+          store.recordFeeConversionAttempt({
+            id: row.id,
+            nowMs: 1_000 + attempt * 60_000,
+            outcome: { kind: "failed", error: "quote failed: 400" },
+          }),
+        );
+      }
+      const spent = Effect.runSync(store.listFeeConversionPending())[0]!;
+      expect(spent.attempts).toBe(4);
+      const merged = Effect.runSync(
+        store.enqueueFeeConversionPending({
+          positionId: POS_ID,
+          poolAddress: POOL,
+          mint: MEME_MINT,
+          amountAtomic: 122_542_224n,
+          estimatedUsd: 0.345,
+          error: "swap simulation failed",
+          nowMs: 5_000_000,
+        }),
+      );
+      expect(merged.id).toBe(row.id);
+      expect(merged.amountAtomic).toBe((122_542_224n + 100n).toString());
+      expect(merged.attempts).toBe(0);
+      expect(merged.nextRetryAt).toBe(5_060_000);
     } finally {
       db.close();
     }
@@ -651,6 +716,52 @@ describe("claimed-fee failure -> durable retry queue (program integration)", () 
     expect(summary.convertedToSolUsd).toBeCloseTo(4.9, 6);
     expect(summary.conversionShortfallUsd).toBeCloseTo(0.1, 6);
     expect(summary.idleFeeTokensUsd).toBeCloseTo(0, 6);
+  }, 30_000);
+
+  it("slices a Jupiter 6001 slippage failure down to a chunk that fills", async () => {
+    const attempted: bigint[] = [];
+    const slippageError = () =>
+      new SwapValidationError({
+        stage: "simulate",
+        reason: "simulation_failed",
+        message:
+          'Swap simulation failed: {"InstructionError":[3,{"Custom":6001}]}; logs: Program JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4 failed: custom program error: 0x1771',
+      });
+    const convertFeeTokenAmount = vi.fn(
+      (input: {
+        readonly mint: string;
+        readonly amountAtomic: bigint;
+        readonly destination: "accumulate-quote" | "accumulate-sol";
+      }) => {
+        attempted.push(input.amountAtomic);
+        if (input.amountAtomic > 25n) return Effect.fail(slippageError());
+        return Effect.succeed({
+          mint: input.mint,
+          amountAtomic: input.amountAtomic.toString(),
+          destination: input.destination,
+          targetMint: SOL_MINT,
+          signature: `slippage-swap-${attempted.length}`,
+          outputAtomic: 1_000_000n,
+          outputUsd: 0.2,
+        });
+      },
+    );
+    const { layer } = makeQueueLayer({ legStatus: "failed", convertFeeTokenAmount });
+
+    const first = await seedAndRunCycle(layer);
+    expect(first.pending).toHaveLength(1);
+    expect(first.pending[0]).toMatchObject({ amountAtomic: "100", attempts: 0 });
+    expect(convertFeeTokenAmount).not.toHaveBeenCalled();
+
+    const second = await seedAndRunCycle(layer, { forceDue: true });
+    // Full 100 -> half 50 -> quarter 25: the 6001 slippage error slices like
+    // an impact refusal instead of re-quoting the oversized swap until terminal.
+    expect(attempted).toEqual([100n, 50n, 25n]);
+    expect(second.pending[0]).toMatchObject({
+      amountAtomic: "75",
+      status: "partial",
+      attempts: 0,
+    });
   }, 30_000);
 
   it("terminalizes a persistently failing retry without crashing the cycle", async () => {

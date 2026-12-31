@@ -31,10 +31,7 @@ import { claimIntervalMsForPosition, compoundYieldGateFor } from "./derived-mone
 import { evaluateHarvestGate, evaluateRewardClaimRentFloor } from "./paper-economics.js";
 import { toRiskPosition } from "./position-reconcile.js";
 import { resolveRedeployPortfolioValueUsd } from "./program-policy.js";
-import {
-  feeConversionProbeChunks,
-  isFeeConversionImpactError,
-} from "../db/fee-conversion-queue.js";
+import { feeConversionProbeChunks, isFeeConversionSliceError } from "../db/fee-conversion-queue.js";
 import { randomUUID } from "crypto";
 import {
   parsePendingFeeClaimIntent,
@@ -1674,9 +1671,9 @@ export function createClaimFeesHelpers(rt: LiveProgramRuntime): ClaimFeesHelpers
               return;
             }
             lastError = errorMessage(attempt.error);
-            // Only Jupiter's impact ceiling justifies a smaller dyadic chunk;
-            // transient errors back off without slicing the sale.
-            if (!isFeeConversionImpactError(attempt.error)) break;
+            // Impact or slippage (6001) ceilings mean this chunk is too large
+            // for the pool; transient errors back off without slicing the sale.
+            if (!isFeeConversionSliceError(attempt.error)) break;
           }
           yield* recordPendingConversionFailure(row, lastError, claimOwner);
         });
