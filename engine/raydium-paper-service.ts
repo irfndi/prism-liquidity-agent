@@ -67,6 +67,9 @@ export function raydiumPaperConfigFrom(
     takeProfitPct: config.raydiumPaperTakeProfitPct,
     stopLossPct: config.raydiumPaperStopLossPct,
     maxHoldHours: config.raydiumPaperMaxHoldHours,
+    lossCooldownMs: config.raydiumPaperLossCooldownMs,
+    trailingTpActivationPct: config.raydiumPaperTrailingTpActivationPct,
+    trailingTpDropPct: config.raydiumPaperTrailingTpDropPct,
   });
 }
 

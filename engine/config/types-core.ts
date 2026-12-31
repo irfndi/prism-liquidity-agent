@@ -773,6 +773,18 @@ export interface AppConfigCore {
   readonly raydiumPaperTakeProfitPct?: number;
   readonly raydiumPaperStopLossPct?: number;
   readonly raydiumPaperMaxHoldHours?: number;
+  /** Per-pool loss cooldown after a losing close (ms, 0 = off, 0..604800000). */
+  readonly raydiumPaperLossCooldownMs?: number;
+  /** Trailing take-profit activation gain fraction (0 = off, 0..1; armed only with drop < activation < 1). */
+  readonly raydiumPaperTrailingTpActivationPct?: number;
+  /** Trailing take-profit pullback fraction from peak (0 = off, 0..1). */
+  readonly raydiumPaperTrailingTpDropPct?: number;
+  /** Per-pool loss cooldown after a losing close (ms, 0 = off, 0..604800000). */
+  readonly orcaPaperLossCooldownMs?: number;
+  /** Trailing take-profit activation gain fraction (0 = off, 0..1; armed only with drop < activation < 1). */
+  readonly orcaPaperTrailingTpActivationPct?: number;
+  /** Trailing take-profit pullback fraction from peak (0 = off, 0..1). */
+  readonly orcaPaperTrailingTpDropPct?: number;
 
   // ─── Meteora DLMM Pro paper-only lane (simulation; NO live execution) ────
   // Opt-in paper-first lane. Runs ONLY when PAPER_TRADING=true and

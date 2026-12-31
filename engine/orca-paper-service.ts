@@ -66,6 +66,9 @@ export function orcaPaperConfigFrom(config: AppConfig, refreshIntervalMs: number
     takeProfitPct: config.orcaPaperTakeProfitPct,
     stopLossPct: config.orcaPaperStopLossPct,
     maxHoldHours: config.orcaPaperMaxHoldHours,
+    lossCooldownMs: config.orcaPaperLossCooldownMs,
+    trailingTpActivationPct: config.orcaPaperTrailingTpActivationPct,
+    trailingTpDropPct: config.orcaPaperTrailingTpDropPct,
   });
 }
 
