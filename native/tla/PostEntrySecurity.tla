@@ -38,10 +38,11 @@
 \*
 \* The model is a multi-cycle held-position lifecycle:
 \*   ~open -> Enter (open' = TRUE) -> Check (one security re-check per cycle:
-\*   any positive signal emits/reasons a single EXIT decision carrying the
-\*   [post-entry-security] tag and arms the long "loss-cap" cooldown) ->
-\*   CloseExit (only a non-exited position stays open) -> CooldownClear (the
-\*   long horizon elapses) -> Enter again.
+\*   any positive signal emits/augments a single EXIT decision carrying the
+\*   [post-entry-security] tag and arms the long "loss-cap" cooldown; a clean
+\*   non-exiting check can advance via NextCycle to run another Check on a
+\*   later cycle) -> CloseExit -> CooldownClear (the long horizon elapses) ->
+\*   Enter again.
 \*
 \* Switches (all FALSE = fixed production policy; each TRUE isolates exactly
 \* one negative control):
@@ -200,6 +201,25 @@ Check ==
        /\ steps' = steps + 1
   /\ UNCHANGED <<open, lastExitWasSecurity, cooldownArmed>>
 
+\* Advance a clean, non-exiting held position into the next scan cycle so a
+\* subsequent Check can observe newly arriving security signals (preserving
+\* any queued EXIT by guarding on exitReason = "none").
+NextCycle ==
+  /\ steps < MaxSteps
+  /\ open
+  /\ checked
+  /\ exitReason = "none"
+  /\ checked' = FALSE
+  /\ datapiVerif' = "unknown"
+  /\ jupVerif' = "unknown"
+  /\ freezeSignal' = "unknown"
+  /\ isStablecoin' = FALSE
+  /\ smartScreening' = FALSE
+  /\ flags' = "none"
+  /\ securitySignal' = "none"
+  /\ steps' = steps + 1
+  /\ UNCHANGED <<open, exitReason, lastExitWasSecurity, cooldownArmed>>
+
 \* Apply the queued single EXIT decision (close the position): arm cooldown
 \* iff EffectiveCooldown(exitReason = "security-exit") > 0, matching
 \* blood-exit-pipeline.ts where loss-cap floors LossCapCooldown against
@@ -237,6 +257,7 @@ Stutter == UNCHANGED vars
 Next ==
   \/ Enter
   \/ Check
+  \/ NextCycle
   \/ CloseExit
   \/ CooldownClear
   \/ Stutter
@@ -301,9 +322,10 @@ SecurityExitArmsCooldownAtZeroMin ==
   /\ ((~open /\ lastExitWasSecurity /\ LossCapCooldown > 0) => cooldownArmed)
 
 \* (Non-vacuity is verified directly on the explored graph at MaxSteps = 5:
-\* every signal kind, provider-outage deferral, pre-existing hot-exit
-\* augmentation, close-time cooldown arming, CooldownClear, and post-cooldown
-\* re-entry are all reachable.)
+\* every signal kind, clean-cycle -> NextCycle -> later-cycle positive Check ->
+\* CloseExit, provider-outage deferral, pre-existing hot-exit augmentation,
+\* close-time cooldown arming, CooldownClear, and post-cooldown re-entry are
+\* all reachable.)
 
 
 ====
