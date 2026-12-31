@@ -941,6 +941,13 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "singleSidedOorAboveExitEnabled",
   },
   {
+    envKey: "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD",
+    kind: "number",
+    field: "singleSidedOorAboveMinNetUsd",
+    min: 0,
+    max: 1000,
+  },
+  {
     envKey: "NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED",
     kind: "boolean",
     field: "normalEntryBelowSpotBidaskEnabled",

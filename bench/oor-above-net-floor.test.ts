@@ -27,6 +27,7 @@ import {
 import { enforcePaperOnlyStartupGuard } from "../engine/config/paper-only-guard.js";
 import { RESEARCH_FLAG_REGISTRY } from "../engine/config/research-registry.js";
 import { HOT_RELOADABLE_CONFIG_FIELD_NAMES, KNOWN_CONFIG_KEYS } from "../engine/config/fields.js";
+import { findDbConfigSpec, parseDbConfigValue } from "../engine/db-config.js";
 import type { AppConfig } from "../engine/config-service.js";
 import type { PositionRecord } from "../engine/db-service.js";
 import type { PoolState } from "../engine/types.js";
@@ -174,6 +175,18 @@ describe("SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD registration + paper-only guard", (
     expect(KNOWN_CONFIG_KEYS).toContain("SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD");
     expect([...KNOWN_CONFIG_KEYS]).toEqual([...KNOWN_CONFIG_KEYS].sort());
     expect(HOT_RELOADABLE_CONFIG_FIELD_NAMES.has("singleSidedOorAboveMinNetUsd")).toBe(true);
+    const dbSpec = findDbConfigSpec("SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD");
+    expect(dbSpec).toMatchObject({
+      envKey: "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD",
+      kind: "number",
+      field: "singleSidedOorAboveMinNetUsd",
+      min: 0,
+      max: 1000,
+    });
+    expect(parseDbConfigValue(dbSpec!, "5")).toBe(5);
+    expect(parseDbConfigValue(dbSpec!, "-1")).toBe(0);
+    expect(parseDbConfigValue(dbSpec!, "1001")).toBe(1000);
+    expect(parseDbConfigValue(dbSpec!, "NaN")).toBeNull();
     const entry = RESEARCH_FLAG_REGISTRY.find(
       (candidate) => candidate.key === "SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD",
     );
