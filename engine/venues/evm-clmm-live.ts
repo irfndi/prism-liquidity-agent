@@ -11,8 +11,9 @@
  *  - The ENTER is a single-sided QUOTE deposit strictly on the quote side of
  *    the active tick (`tickUpper < currentTick` when quote is token1,
  *    `tickLower > currentTick` when quote is token0), so the mint swaps
- *    nothing: the canary never pays a router or a slippage leg. Both amount
- *    minimums equal their desired amounts, so a price move into the band
+ *    nothing: the canary never pays a router or a slippage leg. The funded
+ *    leg's minimum is the exact TickMath round-up amount its derived liquidity
+ *    consumes, and the unfunded leg stays zero, so a price move into the band
  *    reverts the mint instead of filling a partial two-sided position.
  *  - Dry-run and live open share ONE planning path, so the simulation an
  *    operator inspects cannot drift from what the executor submits.
@@ -584,6 +585,35 @@ function encodeMintCalldata(input: {
   });
 }
 
+/**
+ * Refuse a pool that is not the factory's canonical pool for its own
+ * token0/token1/fee triple: a lookalike contract can answer every read for any
+ * pair, and the mint would then target a different pool than the one planned.
+ */
+async function canonicalPoolFailure(
+  port: EvmClmmLivePort,
+  contracts: EvmClmmContracts,
+  poolAddress: string,
+  pool: EvmPoolMeta,
+  chain: string,
+): Promise<EvmMicroCanaryFailure | null> {
+  const canonicalPool = await readOnlyStep(
+    () => port.readFactoryPool(contracts.factory, pool.token0, pool.token1, pool.fee),
+    "reads",
+  );
+  if (!canonicalPool.ok) return canonicalPool;
+  if (
+    !isEvmAddress(canonicalPool.value) ||
+    canonicalPool.value.toLowerCase() !== poolAddress.toLowerCase()
+  ) {
+    return planFailure(
+      "range",
+      `${poolAddress} is not the canonical ${chain} pool for its token0/token1/fee; factory ${contracts.factory} reports ${canonicalPool.value}`,
+    );
+  }
+  return null;
+}
+
 async function readPlanGeometry(
   header: PlanHeader,
   input: OpenPlanInput,
@@ -598,28 +628,14 @@ async function readPlanGeometry(
   );
   if (!reads.ok) return reads;
   const [pool, slot0] = reads.value;
-  // A lookalike contract can answer token0/token1/fee/slot0 for any pair, so
-  // the pool must be the factory's canonical pool for that exact triple.
-  const canonicalPool = await readOnlyStep(
-    () =>
-      input.port.readFactoryPool(
-        header.context.contracts.factory,
-        pool.token0,
-        pool.token1,
-        pool.fee,
-      ),
-    "reads",
+  const canonical = await canonicalPoolFailure(
+    input.port,
+    header.context.contracts,
+    input.poolAddress,
+    pool,
+    input.chain,
   );
-  if (!canonicalPool.ok) return canonicalPool;
-  if (
-    !isEvmAddress(canonicalPool.value) ||
-    canonicalPool.value.toLowerCase() !== input.poolAddress.toLowerCase()
-  ) {
-    return planFailure(
-      "range",
-      `${input.poolAddress} is not the canonical ${input.chain} pool for its token0/token1/fee; factory ${header.context.contracts.factory} reports ${canonicalPool.value}`,
-    );
-  }
+  if (canonical !== null) return canonical;
   const quoteIsToken0 = resolveQuoteSide(pool, header.context.settlement);
   if (quoteIsToken0 === null) {
     return planFailure(
@@ -1469,6 +1485,14 @@ async function recoveredOpenSuccess(
   );
   if (!reads.ok) return reads;
   const [pool, slot0, position] = reads.value;
+  const canonical = await canonicalPoolFailure(
+    input.port,
+    context.contracts,
+    input.poolAddress,
+    pool,
+    input.chain,
+  );
+  if (canonical !== null) return canonical;
   const quoteIsToken0 = resolveQuoteSide(pool, context.settlement);
   if (quoteIsToken0 === null) {
     return planFailure(

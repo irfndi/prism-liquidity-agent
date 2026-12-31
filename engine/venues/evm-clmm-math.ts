@@ -110,7 +110,7 @@ export function evmAmount0Delta(
   liquidity: bigint,
   roundUp: boolean,
 ): bigint {
-  if (liquidity <= 0n || sqrtUpper <= sqrtLower) return 0n;
+  if (liquidity <= 0n || sqrtLower <= 0n || sqrtUpper <= sqrtLower) return 0n;
   const numerator1 = liquidity << 96n;
   const numerator2 = sqrtUpper - sqrtLower;
   return roundUp

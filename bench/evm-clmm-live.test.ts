@@ -1019,6 +1019,22 @@ describe("openMicroCanaryPosition", () => {
     expect(state.sent).toEqual([]);
   });
 
+  it("refuses to reconstruct a recovered mint from a non-canonical pool", async () => {
+    const recovered = recoveredMintReceipt();
+    const { port, state } = createFakePort({
+      extraReceipts: new Map([[PREVIOUS_MINT_HASH, recovered]]),
+    });
+    state.factoryPool = "0x00000000000000000000000000000000000000ff";
+    const result = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      previousMintTxHash: PREVIOUS_MINT_HASH,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain("is not the canonical");
+    expect(state.sent).toEqual([]);
+  });
+
   it("fails closed when a previous mint's outcome is unknown", async () => {
     const { port, state } = createFakePort();
     const result = await openMicroCanaryPosition({
@@ -1278,7 +1294,11 @@ describe("exported surface types", () => {
   });
 
   it("keeps the replacement views assignable", () => {
-    const call: EvmReplacementTransactionView = { input: CALLDATA };
+    const call: EvmReplacementTransactionView = {
+      input: CALLDATA,
+      to: "0x00000000000000000000000000000000000000aa",
+      value: 0n,
+    };
     expect(
       replacementRejection({ reason: "repriced", replacedTransaction: call, transaction: call }),
     ).toBeNull();
@@ -1382,7 +1402,11 @@ describe("evm-clmm-math", () => {
 
 describe("replacementRejection", () => {
   it("accepts a repriced re-send and refuses a cancel or a different call", () => {
-    const same = { input: "0xdeadbeef" };
+    const same = {
+      input: "0xdeadbeef",
+      to: "0x00000000000000000000000000000000000000aa",
+      value: 0n,
+    };
     expect(
       replacementRejection({ reason: "repriced", replacedTransaction: same, transaction: same }),
     ).toBeNull();
@@ -1390,14 +1414,43 @@ describe("replacementRejection", () => {
       replacementRejection({
         reason: "cancelled",
         replacedTransaction: same,
-        transaction: { input: "0x" },
+        transaction: { input: "0x", to: same.to, value: 0n },
       }),
     ).toContain("cancellation");
     expect(
       replacementRejection({
         reason: "replaced",
         replacedTransaction: same,
-        transaction: { input: "0xfeedface" },
+        transaction: { input: "0xfeedface", to: same.to, value: 0n },
+      }),
+    ).toContain("different call");
+  });
+
+  it("refuses a same-calldata replacement sent to a different recipient or value", () => {
+    const same = {
+      input: "0xdeadbeef",
+      to: "0x00000000000000000000000000000000000000aa",
+      value: 0n,
+    };
+    expect(
+      replacementRejection({
+        reason: "replaced",
+        replacedTransaction: same,
+        transaction: { ...same, to: "0x00000000000000000000000000000000000000bb" },
+      }),
+    ).toContain("different call");
+    expect(
+      replacementRejection({
+        reason: "replaced",
+        replacedTransaction: same,
+        transaction: { ...same, value: 1n },
+      }),
+    ).toContain("different call");
+    expect(
+      replacementRejection({
+        reason: "replaced",
+        replacedTransaction: same,
+        transaction: { ...same, to: null },
       }),
     ).toContain("different call");
   });

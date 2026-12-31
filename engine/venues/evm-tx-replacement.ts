@@ -17,6 +17,9 @@
 
 export interface EvmReplacementTransactionView {
   readonly input: string;
+  /** Recipient; a missing recipient can never match a contract call. */
+  readonly to: string | null;
+  readonly value: bigint;
 }
 
 export interface EvmReplacementEventView {
@@ -36,7 +39,15 @@ export function replacementRejection(
   if (event.reason === "cancelled") {
     return "the transaction was replaced by a cancellation; nothing executed";
   }
-  if (event.transaction.input.toLowerCase() !== event.replacedTransaction.input.toLowerCase()) {
+  const awaited = event.replacedTransaction;
+  const mined = event.transaction;
+  if (
+    awaited.input.toLowerCase() !== mined.input.toLowerCase() ||
+    awaited.to === null ||
+    mined.to === null ||
+    awaited.to.toLowerCase() !== mined.to.toLowerCase() ||
+    awaited.value !== mined.value
+  ) {
     return "the transaction was replaced by a different call; nothing executed";
   }
   return null;
