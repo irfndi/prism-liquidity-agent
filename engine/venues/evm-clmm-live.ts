@@ -19,10 +19,19 @@
  *  - A mint can only be simulated once the allowance covers the deposit (an
  *    `eth_call` cannot observe a later `approve`), so the plan reports the
  *    mint simulation as deferred while the approval is pending and never
- *    invents its gas.
- *  - EXIT is sovereign: `validateEvmLiveExitGuard` takes no enabled flag, size,
- *    slot or drift input, so a disabled lane or a drifting paper shadow can
- *    never strand an open position.
+ *    invents its gas. A USDT zero-reset has the same shape one step earlier:
+ *    the exact approval after the reset cannot be simulated against the
+ *    pre-reset allowance, so its simulation is deferred too.
+ *  - EXIT is sovereign with respect to ENTRY policy: `validateEvmLiveExitGuard`
+ *    takes no enabled flag, size, slot or drift input, so a disabled lane or a
+ *    drifting paper shadow can never strand an open position. It is not
+ *    independent of the native-asset price: every guarded transaction prices
+ *    its gas ceiling in USD, so an unknown `nativePriceUsd` refuses the EXIT
+ *    (a value the operator must supply) rather than closing unpriced.
+ *  - Gas accounting includes the OP-stack L1 data fee that Base charges on top
+ *    of L2 execution gas. The entry gas CAP covers L2 gas only (the L1 fee is
+ *    not estimable before the transaction), so `gasPaidUsd` measured from the
+ *    receipt can exceed the cap by that fee.
  */
 import { encodeFunctionData, maxUint128, parseAbi, type Address, type Hex } from "viem";
 import {
@@ -46,6 +55,15 @@ import {
   type EvmTradeSnapshot,
   type EvmTxExecutionPort,
 } from "./evm-live-guardrails.js";
+import { computeBelowSpotSingleSidedTicks, type BelowSpotTicks } from "./evm-clmm-range.js";
+import { evmSingleSidedQuoteMinimums } from "./evm-clmm-math.js";
+import { increaseLiquidityAmounts, mintedTokenId } from "./evm-clmm-receipts.js";
+
+export {
+  computeBelowSpotSingleSidedTicks,
+  type BelowSpotTicks,
+  type BelowSpotTicksInput,
+} from "./evm-clmm-range.js";
 import { EVM_CLMM_CONTRACTS } from "./evm-viem-port.js";
 import type {
   EvmClmmContracts,
@@ -53,7 +71,6 @@ import type {
   EvmNpmPositionState,
   EvmPoolMeta,
   EvmPoolSlot0,
-  EvmTxLog,
   EvmTxReceipt,
 } from "./evm-viem-port.js";
 
@@ -71,35 +88,13 @@ export interface EvmClmmLivePort extends EvmTxExecutionPort, EvmPendingNoncePort
   readonly signerAddress: Address | null;
 }
 
-// ---------------------------------------------------------------------------
-// Pure single-sided range math
-// ---------------------------------------------------------------------------
-
-interface BelowSpotTicksInput {
-  readonly currentTick: number;
-  readonly tickSpacing: number;
-  readonly lowerDropPct: number;
-  readonly upperDropPct: number;
-  readonly quoteIsToken0: boolean;
-}
-
-interface BelowSpotTicks {
-  readonly tickLower: number;
-  readonly tickUpper: number;
-}
-
-const MIN_TICK = -887_272;
-const MAX_TICK = 887_272;
-const TICK_BASE = 1.0001;
 const MICRO_USD_SCALE = 1_000_000;
 const MAX_TOKEN_DECIMALS = 18;
 const DEFAULT_DEADLINE_SECONDS = 600;
 const MIN_DEADLINE_SECONDS = 30;
 const MAX_DEADLINE_SECONDS = 3_600;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-const ERC721_TRANSFER_TOPIC: Hex =
-  "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
-const ZERO_TOPIC: Hex = "0x0000000000000000000000000000000000000000000000000000000000000000";
+const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 
 const NPM_ABI = parseAbi([
   "function mint((address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint256 amount0Desired, uint256 amount1Desired, uint256 amount0Min, uint256 amount1Min, address recipient, uint256 deadline)) returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
@@ -110,103 +105,6 @@ const NPM_ABI = parseAbi([
 
 function isEvmAddress(value: string): value is Address {
   return EVM_ADDRESS_RE.test(value);
-}
-
-function isDropFraction(value: number): boolean {
-  return Number.isFinite(value) && value > 0 && value < 1;
-}
-
-/** Whole ticks crossed by a `dropPct` fall from spot (strictly negative). */
-function dropTickDelta(dropPct: number): number | null {
-  const delta = Math.floor(Math.log(1 - dropPct) / Math.log(TICK_BASE));
-  return Number.isSafeInteger(delta) && delta < 0 ? delta : null;
-}
-
-function alignDown(tick: number, spacing: number): number {
-  return Math.floor(tick / spacing) * spacing;
-}
-
-function alignUp(tick: number, spacing: number): number {
-  return Math.ceil(tick / spacing) * spacing;
-}
-
-function strictlyBelow(tick: number, currentTick: number, spacing: number): number {
-  let candidate = alignDown(tick, spacing);
-  while (candidate >= currentTick) candidate -= spacing;
-  return candidate;
-}
-
-function strictlyAbove(tick: number, currentTick: number, spacing: number): number {
-  let candidate = alignUp(tick, spacing);
-  while (candidate <= currentTick) candidate += spacing;
-  return candidate;
-}
-
-function validateTicks(
-  ticks: BelowSpotTicks,
-  currentTick: number,
-  quoteIsToken0: boolean,
-): BelowSpotTicks | null {
-  if (ticks.tickLower < MIN_TICK || ticks.tickUpper > MAX_TICK) return null;
-  if (ticks.tickLower >= ticks.tickUpper) return null;
-  if (quoteIsToken0 ? ticks.tickLower <= currentTick : ticks.tickUpper >= currentTick) return null;
-  return ticks;
-}
-
-/**
- * Align a `[lowerDropPct, upperDropPct]` band onto `tickSpacing` strictly on
- * the single-sided QUOTE side of the active tick, so the mint deposits only the
- * settlement quote token (zero entry swap).
- *
- * - quote is token1 (USDC on Base, USDT on BSC when it sorts second): the band
- *   sits BELOW spot, so `tickUpper < currentTick`;
- * - quote is token0: the band mirrors ABOVE spot, so `tickLower > currentTick`.
- *
- * Returns null (fail closed) for non-finite / out-of-range ticks, a crossing or
- * collapsed band, an invalid spacing or drop fractions.
- */
-function belowSpotInputsValid(input: BelowSpotTicksInput): boolean {
-  if (
-    !Number.isSafeInteger(input.currentTick) ||
-    input.currentTick < MIN_TICK ||
-    input.currentTick > MAX_TICK
-  ) {
-    return false;
-  }
-  if (!Number.isSafeInteger(input.tickSpacing) || input.tickSpacing <= 0) return false;
-  if (!isDropFraction(input.lowerDropPct) || !isDropFraction(input.upperDropPct)) return false;
-  return input.upperDropPct < input.lowerDropPct;
-}
-
-export function computeBelowSpotSingleSidedTicks(
-  input: BelowSpotTicksInput,
-): BelowSpotTicks | null {
-  if (!belowSpotInputsValid(input)) return null;
-  const farDelta = dropTickDelta(input.lowerDropPct);
-  const nearDelta = dropTickDelta(input.upperDropPct);
-  if (farDelta === null || nearDelta === null) return null;
-  const spacing = input.tickSpacing;
-  const currentTick = input.currentTick;
-  if (input.quoteIsToken0) {
-    // Mirrored above spot: the deeper drop is the HIGHER price edge, so the far
-    // distance maps to tickUpper and the near distance to tickLower.
-    return validateTicks(
-      {
-        tickLower: strictlyAbove(currentTick - nearDelta, currentTick, spacing),
-        tickUpper: strictlyAbove(currentTick - farDelta, currentTick, spacing),
-      },
-      currentTick,
-      true,
-    );
-  }
-  return validateTicks(
-    {
-      tickLower: strictlyBelow(currentTick + farDelta, currentTick, spacing),
-      tickUpper: strictlyBelow(currentTick + nearDelta, currentTick, spacing),
-    },
-    currentTick,
-    false,
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -265,10 +163,23 @@ function weiToUsd(wei: bigint, nativePriceUsd: number | null): number | null {
   return Number.isFinite(usd) && usd >= 0 ? usd : null;
 }
 
-function receiptGasUsd(receipt: EvmTxReceipt, nativePriceUsd: number): number {
-  const usd = weiToUsd(receipt.gasUsed * receipt.effectiveGasPriceWei, nativePriceUsd);
-  if (usd === null) throw new Error("gas cost overflowed a finite USD value");
-  return usd;
+/**
+ * Receipt-measured gas cost in USD: L2 execution gas plus the OP-stack L1 data
+ * fee Base charges. The entry gas CAP is evaluated before broadcast against L2
+ * gas only (the L1 fee depends on the encoded block and is not estimable), so
+ * the measured receipt can exceed the cap by that fee. Returns null when the
+ * chain charges an L1 fee and the receipt does not report it — never 0.
+ */
+function receiptGasUsd(
+  receipt: EvmTxReceipt,
+  nativePriceUsd: number,
+  chainId: number,
+): number | null {
+  if (receipt.l1FeeWei === null && chainId === EVM_LIVE_SETTLEMENT_TOKENS.base.chainId) {
+    return null;
+  }
+  const totalWei = receipt.gasUsed * receipt.effectiveGasPriceWei + (receipt.l1FeeWei ?? 0n);
+  return weiToUsd(totalWei, nativePriceUsd);
 }
 
 function resolveDeadlineSeconds(value: number | undefined): number | null {
@@ -295,7 +206,7 @@ function describeFailure(cause: unknown): string {
 // Result types
 // ---------------------------------------------------------------------------
 
-type EvmMicroCanaryPlanStage =
+export type EvmMicroCanaryPlanStage =
   | "input"
   | "chain-read"
   | "guard"
@@ -305,50 +216,69 @@ type EvmMicroCanaryPlanStage =
   | "approval-plan"
   | "simulation";
 
-type EvmMicroCanaryExecutionStage = "approval" | "mint" | "decrease" | "collect" | "burn";
+export type EvmMicroCanaryExecutionStage = "approval" | "mint" | "decrease" | "collect" | "burn";
 
-interface EvmMicroCanaryFailure {
+/** Every stage a dry-run plan or a live open/close can fail in. */
+export type EvmMicroCanaryStage = EvmMicroCanaryPlanStage | EvmMicroCanaryExecutionStage;
+
+/**
+ * The one failure envelope every result uses.
+ *
+ * `gasPaidUsd` is null when nothing landed OR when a landed transaction's gas
+ * could not be measured (for example a receipt that never became readable).
+ * Null is never zero: the cost is still on chain — re-read the receipt for the
+ * hash in `txHashes` once the node serves it to recover the real value.
+ */
+export interface EvmMicroCanaryFailure {
   readonly ok: false;
-  readonly stage: EvmMicroCanaryPlanStage | EvmMicroCanaryExecutionStage;
+  readonly stage: EvmMicroCanaryStage;
   readonly reason: string;
-  /** Broadcast hashes, in submission order. */
+  /** Broadcast hashes in submission order; a replacement's hash when one mined. */
   readonly txHashes: ReadonlyArray<string>;
-  /** Gas confirmed so far; null when nothing landed. */
+  /** Measured gas so far in USD; null when nothing landed or gas is unmeasured. */
   readonly gasPaidUsd: number | null;
 }
 
-interface EvmMicroCanarySettlementView {
+export interface EvmMicroCanarySettlementView {
   readonly symbol: string;
   readonly address: string;
   readonly decimals: number;
 }
 
-interface EvmMicroCanaryPoolView {
+export interface EvmMicroCanaryPoolView {
   readonly token0: string;
   readonly token1: string;
   readonly fee: number;
   readonly tickSpacing: number;
 }
 
-interface EvmMicroCanaryApproveStepView {
+export interface EvmMicroCanaryApproveStepView {
   readonly kind: "reset-zero" | "exact-approve";
   readonly amountAtomic: string;
 }
 
-interface EvmMicroCanaryGasView {
-  /** Approve-step gas priced in USD; null when the native price is unknown. */
+export interface EvmMicroCanaryGasView {
+  /** Approve-step gas priced in USD; null when deferred or the native price is unknown. */
   readonly approvalUsd: number | null;
   /** Mint gas priced in USD; null when deferred or the native price is unknown. */
   readonly mintUsd: number | null;
   /** approvalUsd + mintUsd; null unless both are known. */
   readonly totalUsd: number | null;
-  /** Total gas in wei for the measurable steps; null when the mint is deferred. */
+  /** Total gas in wei for the measurable steps; null when a step is deferred. */
   readonly totalWei: string | null;
   readonly nativeBalanceWei: string;
   readonly mintSimulationDeferred: boolean;
+  /** True when an approval after a USDT zero-reset could not be simulated. */
+  readonly approvalSimulationDeferred: boolean;
 }
 
-interface EvmMicroCanaryDryRunSuccess {
+export interface EvmMicroCanaryApprovalPlanView {
+  readonly requiredAtomic: string;
+  readonly zeroResetRequired: boolean;
+  readonly steps: ReadonlyArray<EvmMicroCanaryApproveStepView>;
+}
+
+export interface EvmMicroCanaryDryRunSuccess {
   readonly ok: true;
   readonly dryRun: true;
   readonly chain: EvmLiveChainKey;
@@ -365,11 +295,8 @@ interface EvmMicroCanaryDryRunSuccess {
   readonly quoteAmountAtomic: string;
   readonly quoteBalanceAtomic: string;
   readonly allowanceAtomic: string;
-  readonly approve: {
-    readonly requiredAtomic: string;
-    readonly zeroResetRequired: boolean;
-    readonly steps: ReadonlyArray<EvmMicroCanaryApproveStepView>;
-  };
+  /** What the executor WOULD submit; nothing has been signed. */
+  readonly approvalPlan: EvmMicroCanaryApprovalPlanView;
   readonly gas: EvmMicroCanaryGasView;
   readonly gasCapEvaluated: boolean;
   readonly guard: {
@@ -380,21 +307,15 @@ interface EvmMicroCanaryDryRunSuccess {
   readonly warnings: ReadonlyArray<string>;
 }
 
-type EvmMicroCanaryDryRunResult =
-  | EvmMicroCanaryDryRunSuccess
-  | {
-      readonly ok: false;
-      readonly stage: EvmMicroCanaryFailure["stage"];
-      readonly reason: string;
-    };
+export type EvmMicroCanaryDryRunResult = EvmMicroCanaryDryRunSuccess | EvmMicroCanaryFailure;
 
-interface EvmMicroCanaryApprovalOutcome {
+export interface EvmMicroCanaryApprovalOutcome {
   readonly kind: "reset-zero" | "exact-approve";
   readonly txHash: string;
   readonly gasPaidUsd: number;
 }
 
-interface EvmMicroCanaryOpenSuccess {
+export interface EvmMicroCanaryOpenSuccess {
   readonly ok: true;
   readonly chain: EvmLiveChainKey;
   readonly chainId: number;
@@ -408,20 +329,21 @@ interface EvmMicroCanaryOpenSuccess {
   readonly quoteAmountAtomic: string;
   readonly tokenId: string;
   readonly mintTxHash: string;
-  readonly approvals: ReadonlyArray<EvmMicroCanaryApprovalOutcome>;
+  /** What THIS attempt broadcast before the mint; empty on a recovered mint. */
+  readonly approvalOutcomes: ReadonlyArray<EvmMicroCanaryApprovalOutcome>;
   readonly gasPaidUsd: number;
   readonly shadow: EvmShadowDriftComparison | null;
 }
 
-type EvmMicroCanaryOpenResult = EvmMicroCanaryOpenSuccess | EvmMicroCanaryFailure;
+export type EvmMicroCanaryOpenResult = EvmMicroCanaryOpenSuccess | EvmMicroCanaryFailure;
 
-interface EvmMicroCanaryCloseAction {
+export interface EvmMicroCanaryCloseAction {
   readonly kind: "decrease" | "collect" | "burn";
   readonly txHash: string;
   readonly gasPaidUsd: number;
 }
 
-interface EvmMicroCanaryCloseSuccess {
+export interface EvmMicroCanaryCloseSuccess {
   readonly ok: true;
   readonly chain: EvmLiveChainKey;
   readonly chainId: number;
@@ -438,11 +360,11 @@ interface EvmMicroCanaryCloseSuccess {
   readonly shadow: EvmShadowDriftComparison | null;
 }
 
-type EvmMicroCanaryCloseResult = EvmMicroCanaryCloseSuccess | EvmMicroCanaryFailure;
+export type EvmMicroCanaryCloseResult = EvmMicroCanaryCloseSuccess | EvmMicroCanaryFailure;
 
 type PlanStep<T> = { readonly ok: true; readonly value: T } | EvmMicroCanaryFailure;
 
-function planFailure(stage: EvmMicroCanaryPlanStage, reason: string): EvmMicroCanaryFailure {
+function planFailure(stage: EvmMicroCanaryStage, reason: string): EvmMicroCanaryFailure {
   return { ok: false, stage, reason, txHashes: [], gasPaidUsd: null };
 }
 
@@ -487,6 +409,8 @@ interface PlanGeometry {
   readonly ticks: BelowSpotTicks;
   readonly amount0Desired: bigint;
   readonly amount1Desired: bigint;
+  readonly amount0Min: bigint;
+  readonly amount1Min: bigint;
   readonly mintCalldata: Hex;
 }
 
@@ -505,14 +429,18 @@ interface PlanFunding {
 interface PlanSimulationStep {
   readonly kind: "reset-zero" | "exact-approve" | "mint";
   readonly ok: boolean;
+  /** True when the step cannot be simulated against pre-state; gas stays unknown. */
+  readonly deferred: boolean;
   readonly revertReason: string | null;
   readonly gasLimit: bigint;
 }
 
 interface PlanGas {
   readonly approvalSimulations: ReadonlyArray<PlanSimulationStep>;
+  readonly approvalSimulationDeferred: boolean;
   readonly mintSimulation: PlanSimulationStep | null;
-  readonly approvalGasWei: bigint;
+  /** Approval gas in wei; null when a step was deferred and cannot be measured. */
+  readonly approvalGasWei: bigint | null;
   readonly mintGasWei: bigint | null;
 }
 
@@ -533,8 +461,9 @@ interface OpenPlan {
   readonly approveSteps: ReadonlyArray<EvmErc20ApproveStep>;
   readonly approveCalldata: ReadonlyArray<string>;
   readonly approvalSimulations: ReadonlyArray<PlanSimulationStep>;
+  readonly approvalSimulationDeferred: boolean;
   readonly mintSimulation: PlanSimulationStep | null;
-  readonly approvalGasWei: bigint;
+  readonly approvalGasWei: bigint | null;
   readonly mintGasWei: bigint | null;
   readonly approvalUsd: number | null;
   readonly mintUsd: number | null;
@@ -593,6 +522,8 @@ function encodeMintCalldata(input: {
   readonly deadline: bigint;
   readonly amount0Desired: bigint;
   readonly amount1Desired: bigint;
+  readonly amount0Min: bigint;
+  readonly amount1Min: bigint;
 }): Hex {
   return encodeFunctionData({
     abi: NPM_ABI,
@@ -606,10 +537,12 @@ function encodeMintCalldata(input: {
         tickUpper: input.ticks.tickUpper,
         amount0Desired: input.amount0Desired,
         amount1Desired: input.amount1Desired,
-        // Exact single-sided fill or revert: a price move into the band would
-        // otherwise mint a partial two-sided position from one funded leg.
-        amount0Min: input.amount0Desired,
-        amount1Min: input.amount1Desired,
+        // Exact single-sided fill or revert: the minimum is the amount the
+        // desired amount's liquidity consumes (TickMath BigInt, rounded up),
+        // so a price move into the band cannot mint a partial two-sided
+        // position and a one-wei liquidity rounding cannot revert the mint.
+        amount0Min: input.amount0Min,
+        amount1Min: input.amount1Min,
         recipient: input.ownerAddress,
         deadline: input.deadline,
       },
@@ -631,6 +564,28 @@ async function readPlanGeometry(
   );
   if (!reads.ok) return reads;
   const [pool, slot0] = reads.value;
+  // A lookalike contract can answer token0/token1/fee/slot0 for any pair, so
+  // the pool must be the factory's canonical pool for that exact triple.
+  const canonicalPool = await readOnlyStep(
+    () =>
+      input.port.readFactoryPool(
+        header.context.contracts.factory,
+        pool.token0,
+        pool.token1,
+        pool.fee,
+      ),
+    "reads",
+  );
+  if (!canonicalPool.ok) return canonicalPool;
+  if (
+    !isEvmAddress(canonicalPool.value) ||
+    canonicalPool.value.toLowerCase() !== input.poolAddress.toLowerCase()
+  ) {
+    return planFailure(
+      "range",
+      `${input.poolAddress} is not the canonical ${input.chain} pool for its token0/token1/fee; factory ${header.context.contracts.factory} reports ${canonicalPool.value}`,
+    );
+  }
   const quoteIsToken0 = resolveQuoteSide(pool, header.context.settlement);
   if (quoteIsToken0 === null) {
     return planFailure(
@@ -652,6 +607,18 @@ async function readPlanGeometry(
     );
   }
   const amounts = singleSidedAmounts(quoteIsToken0, header.quoteAmountAtomic);
+  const minimums = evmSingleSidedQuoteMinimums({
+    tickLower: ticks.tickLower,
+    tickUpper: ticks.tickUpper,
+    quoteIsToken0,
+    quoteAmountAtomic: header.quoteAmountAtomic,
+  });
+  if (minimums === null) {
+    return planFailure(
+      "range",
+      "single-sided quote amount cannot be represented by a positive liquidity at this band",
+    );
+  }
   const mintCalldata = encodeMintCalldata({
     pool,
     ticks,
@@ -659,8 +626,23 @@ async function readPlanGeometry(
     deadline: header.deadline,
     amount0Desired: amounts.amount0Desired,
     amount1Desired: amounts.amount1Desired,
+    amount0Min: minimums.amount0Min,
+    amount1Min: minimums.amount1Min,
   });
-  return { ok: true, value: { pool, slot0, quoteIsToken0, ticks, ...amounts, mintCalldata } };
+  return {
+    ok: true,
+    value: {
+      pool,
+      slot0,
+      quoteIsToken0,
+      ticks,
+      amount0Desired: amounts.amount0Desired,
+      amount1Desired: amounts.amount1Desired,
+      amount0Min: minimums.amount0Min,
+      amount1Min: minimums.amount1Min,
+      mintCalldata,
+    },
+  };
 }
 
 function encodeApproveSteps(
@@ -739,10 +721,10 @@ async function simulateStep(
   const request = { chainId, to, data, valueWei: 0n };
   const simulated = await port.ethCall(request);
   if (!simulated.ok) {
-    return { kind, ok: false, revertReason: simulated.revertReason, gasLimit: 0n };
+    return { kind, ok: false, deferred: false, revertReason: simulated.revertReason, gasLimit: 0n };
   }
   const gasLimit = await port.estimateGas(request);
-  return { kind, ok: true, revertReason: null, gasLimit };
+  return { kind, ok: true, deferred: false, revertReason: null, gasLimit };
 }
 
 async function simulateApprovals(
@@ -751,9 +733,18 @@ async function simulateApprovals(
   approval: ApprovalPlan,
 ): Promise<ReadonlyArray<PlanSimulationStep>> {
   const steps: PlanSimulationStep[] = [];
+  let resetPending = false;
   for (const [index, step] of approval.steps.entries()) {
     const data = approval.calldata[index];
     if (data === undefined) throw new Error("approval step calldata missing");
+    // A step after a USDT zero-reset can never be simulated against pre-state:
+    // the `eth_call` still sees the old non-zero allowance, so the exact
+    // approval would look like a revert even though the reset precedes it.
+    // Defer it and its gas instead of inventing a failure.
+    if (resetPending) {
+      steps.push({ kind: step.kind, ok: true, deferred: true, revertReason: null, gasLimit: 0n });
+      continue;
+    }
     steps.push(
       await simulateStep(
         input.port,
@@ -763,6 +754,7 @@ async function simulateApprovals(
         step.kind,
       ),
     );
+    if (step.kind === "reset-zero") resetPending = true;
   }
   return steps;
 }
@@ -771,39 +763,34 @@ function sumGasWei(steps: ReadonlyArray<PlanSimulationStep>): bigint {
   return steps.reduce((sum, step) => sum + step.gasLimit, 0n);
 }
 
-async function measurePlanGas(
+interface ApprovalGas {
+  readonly deferral: boolean;
+  readonly gasPriceWei: bigint;
+  readonly gasWei: bigint | null;
+}
+
+async function measureApprovalGas(
+  port: EvmClmmLivePort,
+  steps: ReadonlyArray<PlanSimulationStep>,
+): Promise<PlanStep<ApprovalGas>> {
+  const deferral = steps.some((step) => step.deferred);
+  const gasPriceWei = await readOnlyStep(() => port.getGasPriceWei(), "simulation");
+  if (!gasPriceWei.ok) return gasPriceWei;
+  return {
+    ok: true,
+    value: {
+      deferral,
+      gasPriceWei: gasPriceWei.value,
+      gasWei: deferral ? null : sumGasWei(steps) * gasPriceWei.value,
+    },
+  };
+}
+
+async function simulateMint(
   header: PlanHeader,
   input: OpenPlanInput,
   geometry: PlanGeometry,
-  funding: PlanFunding,
-): Promise<PlanStep<PlanGas>> {
-  const approvalSimulations = await readOnlyStep(
-    () => simulateApprovals(header, input, funding.approval),
-    "simulation",
-  );
-  if (!approvalSimulations.ok) return approvalSimulations;
-  const reverted = approvalSimulations.value.find((step) => !step.ok);
-  if (reverted !== undefined) {
-    return planFailure(
-      "simulation",
-      `approve simulation reverted: ${reverted.revertReason ?? "unknown reason"}`,
-    );
-  }
-  const gasPriceWei = await readOnlyStep(() => input.port.getGasPriceWei(), "simulation");
-  if (!gasPriceWei.ok) return gasPriceWei;
-  const approvalGasWei = sumGasWei(approvalSimulations.value) * gasPriceWei.value;
-  const allowanceCovers = funding.approval.allowanceAtomic >= header.quoteAmountAtomic;
-  if (!allowanceCovers) {
-    return {
-      ok: true,
-      value: {
-        approvalSimulations: approvalSimulations.value,
-        mintSimulation: null,
-        approvalGasWei,
-        mintGasWei: null,
-      },
-    };
-  }
+): Promise<PlanStep<PlanSimulationStep>> {
   const mint = await readOnlyStep(
     () =>
       simulateStep(
@@ -822,13 +809,54 @@ async function measurePlanGas(
       `mint simulation reverted: ${mint.value.revertReason ?? "unknown reason"}`,
     );
   }
+  return mint;
+}
+
+async function measurePlanGas(
+  header: PlanHeader,
+  input: OpenPlanInput,
+  geometry: PlanGeometry,
+  funding: PlanFunding,
+): Promise<PlanStep<PlanGas>> {
+  const approvalSimulations = await readOnlyStep(
+    () => simulateApprovals(header, input, funding.approval),
+    "simulation",
+  );
+  if (!approvalSimulations.ok) return approvalSimulations;
+  const reverted = approvalSimulations.value.find((step) => !step.deferred && !step.ok);
+  if (reverted !== undefined) {
+    return planFailure(
+      "simulation",
+      `approve simulation reverted: ${reverted.revertReason ?? "unknown reason"}`,
+    );
+  }
+  const approvalGas = await measureApprovalGas(input.port, approvalSimulations.value);
+  if (!approvalGas.ok) return approvalGas;
+  const approvalSimulationDeferred = approvalGas.value.deferral;
+  const approvalGasWei = approvalGas.value.gasWei;
+  if (funding.approval.allowanceAtomic < header.quoteAmountAtomic) {
+    return {
+      ok: true,
+      value: {
+        approvalSimulations: approvalSimulations.value,
+        approvalSimulationDeferred,
+        mintSimulation: null,
+        approvalGasWei,
+        mintGasWei: null,
+      },
+    };
+  }
+  const mint = await simulateMint(header, input, geometry);
+  if (!mint.ok) return mint;
   return {
     ok: true,
     value: {
       approvalSimulations: approvalSimulations.value,
+      approvalSimulationDeferred,
       mintSimulation: mint.value,
       approvalGasWei,
-      mintGasWei: mint.value.gasLimit * gasPriceWei.value,
+      mintGasWei:
+        approvalGasWei === null ? null : mint.value.gasLimit * approvalGas.value.gasPriceWei,
     },
   };
 }
@@ -861,10 +889,14 @@ async function buildOpenPlan(input: OpenPlanInput): Promise<PlanStep<OpenPlan>> 
       approveSteps: funding.value.approval.steps,
       approveCalldata: funding.value.approval.calldata,
       approvalSimulations: gas.value.approvalSimulations,
+      approvalSimulationDeferred: gas.value.approvalSimulationDeferred,
       mintSimulation: gas.value.mintSimulation,
       approvalGasWei: gas.value.approvalGasWei,
       mintGasWei: gas.value.mintGasWei,
-      approvalUsd: weiToUsd(gas.value.approvalGasWei, input.nativePriceUsd),
+      approvalUsd:
+        gas.value.approvalGasWei === null
+          ? null
+          : weiToUsd(gas.value.approvalGasWei, input.nativePriceUsd),
       mintUsd:
         gas.value.mintGasWei === null ? null : weiToUsd(gas.value.mintGasWei, input.nativePriceUsd),
     },
@@ -872,7 +904,7 @@ async function buildOpenPlan(input: OpenPlanInput): Promise<PlanStep<OpenPlan>> 
 }
 
 function planTotalWei(plan: OpenPlan): bigint | null {
-  if (plan.mintGasWei === null) return null;
+  if (plan.approvalGasWei === null || plan.mintGasWei === null) return null;
   return plan.approvalGasWei + plan.mintGasWei;
 }
 
@@ -936,7 +968,7 @@ function dryRunFromPlan(
     quoteAmountAtomic: plan.quoteAmountAtomic.toString(),
     quoteBalanceAtomic: plan.quoteBalanceAtomic.toString(),
     allowanceAtomic: plan.allowanceAtomic.toString(),
-    approve: {
+    approvalPlan: {
       requiredAtomic: plan.quoteAmountAtomic.toString(),
       zeroResetRequired: plan.approveSteps.some((step) => step.kind === "reset-zero"),
       steps: plan.approveSteps.map((step) => ({
@@ -951,6 +983,7 @@ function dryRunFromPlan(
       totalWei: totalWei === null ? null : totalWei.toString(),
       nativeBalanceWei: plan.nativeBalanceWei.toString(),
       mintSimulationDeferred: plan.mintSimulation === null,
+      approvalSimulationDeferred: plan.approvalSimulationDeferred,
     },
     gasCapEvaluated,
     guard: {
@@ -969,6 +1002,11 @@ function finalizeDryRun(
   nativePriceUsd: number | null,
 ): EvmMicroCanaryDryRunResult {
   const warnings: string[] = [];
+  if (plan.approvalSimulationDeferred) {
+    warnings.push(
+      "approve simulation deferred: the exact approval runs after the zero-reset and cannot be simulated against the pre-reset allowance",
+    );
+  }
   if (plan.mintSimulation === null) {
     warnings.push(
       "mint simulation deferred: the exact approval must land before the mint can be simulated",
@@ -994,7 +1032,7 @@ function finalizeDryRun(
     maxGasUsd: input.maxGasUsd ?? null,
   });
   if (!measured.ok) {
-    return { ok: false, stage: "guard", reason: `${measured.reason}: ${measured.detail}` };
+    return planFailure("guard", `${measured.reason}: ${measured.detail}`);
   }
   return dryRunFromPlan(input, plan, measured, true, warnings);
 }
@@ -1010,11 +1048,10 @@ export async function dryRunMicroCanaryOpen(
 ): Promise<EvmMicroCanaryDryRunResult> {
   const context = resolveSettlementContext(input.chain);
   if (context === null) {
-    return { ok: false, stage: "input", reason: `unsupported chain "${input.chain}"` };
+    return planFailure("input", `unsupported chain "${input.chain}"`);
   }
   const observedChainId = await readOnlyStep(() => input.port.getChainId(), "chain-read");
-  if (!observedChainId.ok)
-    return { ok: false, stage: "chain-read", reason: observedChainId.reason };
+  if (!observedChainId.ok) return observedChainId;
   const guard = validateEvmLiveEntryGuard({
     chain: input.chain,
     observedChainId: observedChainId.value,
@@ -1028,7 +1065,7 @@ export async function dryRunMicroCanaryOpen(
     configMaxOpenPositions: input.configMaxOpenPositions,
     maxGasUsd: input.maxGasUsd ?? null,
   });
-  if (!guard.ok) return { ok: false, stage: "guard", reason: `${guard.reason}: ${guard.detail}` };
+  if (!guard.ok) return planFailure("guard", `${guard.reason}: ${guard.detail}`);
   const nativePriceUsd = input.nativePriceUsd ?? null;
   const plan = await buildOpenPlan({
     chain: input.chain,
@@ -1041,7 +1078,7 @@ export async function dryRunMicroCanaryOpen(
     deadlineSeconds: input.deadlineSeconds,
     port: input.port,
   });
-  if (!plan.ok) return { ok: false, stage: plan.stage, reason: plan.reason };
+  if (!plan.ok) return plan;
   return finalizeDryRun(input, plan.value, guard, nativePriceUsd);
 }
 
@@ -1049,7 +1086,7 @@ export async function dryRunMicroCanaryOpen(
 // Live open
 // ---------------------------------------------------------------------------
 
-interface EvmMicroCanaryOpenInput {
+export interface EvmMicroCanaryOpenInput {
   readonly chain: string;
   readonly enabled: boolean;
   readonly poolAddress: string;
@@ -1061,12 +1098,26 @@ interface EvmMicroCanaryOpenInput {
   readonly nativePriceUsd: number;
   readonly configMaxSizeUsd: number;
   readonly configMaxOpenPositions: number;
+  /**
+   * Entry gas cap in USD for L2 execution gas (estimate + price before
+   * broadcast). The OP-stack L1 data fee is only measurable from the receipt,
+   * so `gasPaidUsd` can exceed this cap by that fee.
+   */
   readonly maxGasUsd?: number | null | undefined;
   readonly deadlineSeconds?: number | undefined;
   readonly port: EvmClmmLivePort;
   readonly nonceManager: EvmSequentialNonceManager;
   readonly paperShadow?: EvmTradeSnapshot | null | undefined;
   readonly shadowTolerance?: EvmShadowDriftTolerance | undefined;
+  /**
+   * Hash of a mint an earlier attempt of THIS open may have broadcast before
+   * the process crashed. When set, recovery runs first and the open never
+   * mints twice: a landed mint returns that position (tokenId, range and
+   * deposited quote amount reconstructed from the receipt + chain), a landed
+   * revert or an unreadable receipt fails closed with the hash and measured
+   * gas. Idempotent retry contract: pass the hash you already broadcast.
+   */
+  readonly previousMintTxHash?: string | undefined;
 }
 
 interface GuardedStepInput {
@@ -1094,6 +1145,24 @@ type GuardedStepOutcome =
       readonly gasPaidUsd: number | null;
     };
 
+type GuardedStepFailure = Extract<GuardedStepOutcome, { ok: false }>;
+
+/**
+ * Name the exact nonce a failed broadcast may have consumed. The nonce manager
+ * resyncs from the chain on the next call, but a caller that only sees a
+ * generic send failure can retry a mint that already landed — the attempted
+ * nonce is what makes that recovery explicit (pair it with
+ * `previousMintTxHash`).
+ */
+function describeGuardedFailure(
+  failure: Extract<Awaited<ReturnType<typeof executeGuardedEvmTransaction>>, { ok: false }>,
+): string {
+  const base = `${failure.stage}: ${failure.reason}`;
+  if (failure.submitted !== "unknown") return base;
+  const nonce = failure.nonce === null ? "unknown" : String(failure.nonce);
+  return `${base} (broadcast outcome unknown at nonce ${nonce}; resync the nonce and reconcile before retrying)`;
+}
+
 async function runGuardedStep(input: GuardedStepInput): Promise<GuardedStepOutcome> {
   const submitted = await executeGuardedEvmTransaction({
     expectedChainId: input.chainId,
@@ -1107,32 +1176,70 @@ async function runGuardedStep(input: GuardedStepInput): Promise<GuardedStepOutco
   if (!submitted.ok) {
     return {
       ok: false,
-      reason: `${submitted.stage}: ${submitted.reason}`,
+      reason: describeGuardedFailure(submitted),
       txHash: null,
       gasPaidUsd: null,
     };
   }
+  const signerAddress = input.port.signerAddress;
   let receipt: EvmTxReceipt;
   try {
-    receipt = await input.port.waitForReceipt(submitted.txHash);
+    receipt = await input.port.waitForReceipt(
+      submitted.txHash,
+      signerAddress === null
+        ? undefined
+        : {
+            from: signerAddress,
+            nonce: submitted.nonce,
+            to: input.to,
+            input: input.data,
+            valueWei: 0n,
+          },
+    );
   } catch (cause) {
     return {
       ok: false,
       reason: `receipt wait failed: ${describeFailure(cause)}`,
+      // The hash was broadcast; only its receipt is unreadable, so the gas is
+      // unknown (null) and must be recovered from the receipt later.
       txHash: submitted.txHash,
       gasPaidUsd: null,
     };
   }
-  const gasPaidUsd = receiptGasUsd(receipt, input.nativePriceUsd);
+  const effectiveHash = receipt.transactionHash;
+  const gasPaidUsd = receiptGasUsd(receipt, input.nativePriceUsd, input.chainId);
+  if (gasPaidUsd === null) {
+    return {
+      ok: false,
+      reason: `transaction ${effectiveHash} confirmed but its gas cost could not be priced (missing L1 data fee or overflowing value); recover it from the receipt`,
+      txHash: effectiveHash,
+      gasPaidUsd: null,
+    };
+  }
   if (receipt.status !== "success") {
     return {
       ok: false,
-      reason: `transaction ${submitted.txHash} reverted on chain`,
-      txHash: submitted.txHash,
+      reason: `transaction ${effectiveHash} reverted on chain`,
+      txHash: effectiveHash,
       gasPaidUsd,
     };
   }
-  return { ok: true, txHash: submitted.txHash, gasPaidUsd, receipt };
+  return { ok: true, txHash: effectiveHash, gasPaidUsd, receipt };
+}
+
+/**
+ * Gas for a step sequence that stopped at `outcome`: null when nothing landed
+ * or when a landed transaction's gas is unknown (never a partial sum that
+ * pretends the unknown step cost nothing), else the measured total.
+ */
+function aggregateFailureGas(
+  priorHashes: ReadonlyArray<string>,
+  priorGasPaidUsd: number,
+  outcome: GuardedStepFailure,
+): number | null {
+  if (outcome.txHash === null) return priorHashes.length === 0 ? null : priorGasPaidUsd;
+  if (outcome.gasPaidUsd === null) return null;
+  return priorGasPaidUsd + outcome.gasPaidUsd;
 }
 
 interface ApprovalExecution {
@@ -1169,7 +1276,7 @@ async function executeApprovals(
         stage: "approval",
         reason: outcome.reason,
         txHashes: outcome.txHash === null ? txHashes : [...txHashes, outcome.txHash],
-        gasPaidUsd: txHashes.length === 0 ? null : gasPaidUsd + (outcome.gasPaidUsd ?? 0),
+        gasPaidUsd: aggregateFailureGas(txHashes, gasPaidUsd, outcome),
       };
     }
     approvals.push({ kind: step.kind, txHash: outcome.txHash, gasPaidUsd: outcome.gasPaidUsd });
@@ -1177,37 +1284,6 @@ async function executeApprovals(
     gasPaidUsd += outcome.gasPaidUsd;
   }
   return { ok: true, value: { approvals, txHashes, gasPaidUsd } };
-}
-
-function isMintTransfer(log: EvmTxLog, npm: string, recipientTopic: string): boolean {
-  if (log.address.toLowerCase() !== npm) return false;
-  if (log.topics.length < 3) return false;
-  if (log.topics[0]?.toLowerCase() !== ERC721_TRANSFER_TOPIC) return false;
-  if (log.topics[1]?.toLowerCase() !== ZERO_TOPIC) return false;
-  return log.topics[2]?.toLowerCase() === recipientTopic;
-}
-
-function tokenIdFromLog(log: EvmTxLog): bigint | null {
-  // ERC-721 indexes tokenId, so it is topics[3]; tolerate a non-indexed
-  // encoder that appends it as the first data word instead.
-  const topic = log.topics[3];
-  if (topic !== undefined) return BigInt(topic);
-  if (log.data.length < 66) return null;
-  return BigInt(`0x${log.data.slice(2, 66)}`);
-}
-
-function mintedTokenId(
-  receipt: EvmTxReceipt,
-  npmAddress: Address,
-  recipient: Address,
-): bigint | null {
-  const npm = npmAddress.toLowerCase();
-  const recipientTopic = `0x${recipient.slice(2).toLowerCase().padStart(64, "0")}`;
-  for (const log of receipt.logs) {
-    if (!isMintTransfer(log, npm, recipientTopic)) continue;
-    return tokenIdFromLog(log);
-  }
-  return null;
 }
 
 function shadowFor(
@@ -1256,15 +1332,195 @@ function measureEntryGasGuard(
   return planFailure("guard", `${measured.reason}: ${measured.detail}`);
 }
 
-/**
- * Execute one guarded micro-canary ENTER: entry guard -> single-sided plan ->
- * exact finite approvals -> guarded mint -> receipt -> tokenId. The plan's gas
- * is re-checked against `maxGasUsd` before the first broadcast; every later
- * transaction is re-estimated and capped by the guardrails.
- */
-export async function openMicroCanaryPosition(
+interface RecoveredMint {
+  readonly tokenId: bigint;
+  readonly amount0: bigint;
+  readonly amount1: bigint;
+  readonly txHash: string;
+  readonly gasPaidUsd: number;
+}
+
+/** Read and validate the receipt of a previously broadcast mint. */
+async function readRecoveredMint(
   input: EvmMicroCanaryOpenInput,
-): Promise<EvmMicroCanaryOpenResult> {
+  context: SettlementContext,
+  previous: string,
+  owner: Address,
+): Promise<PlanStep<RecoveredMint>> {
+  const npm = context.contracts.nonfungiblePositionManager;
+  let receipt: EvmTxReceipt;
+  try {
+    receipt = await input.port.waitForReceipt(previous);
+  } catch (cause) {
+    // The hash may have landed: never mint a second position on an unknown
+    // outcome. The hash is reported so the caller can reconcile it.
+    return {
+      ok: false,
+      stage: "mint",
+      reason: `previous mint ${previous} could not be read (${describeFailure(cause)}); refusing to mint a second position`,
+      txHashes: [previous],
+      gasPaidUsd: null,
+    };
+  }
+  const txHash = receipt.transactionHash;
+  const gasPaidUsd = receiptGasUsd(receipt, input.nativePriceUsd, context.contracts.chainId);
+  if (receipt.status !== "success") {
+    return {
+      ok: false,
+      stage: "mint",
+      reason: `previous mint ${txHash} reverted on chain; no position exists — retry without previousMintTxHash`,
+      txHashes: [txHash],
+      gasPaidUsd,
+    };
+  }
+  if (gasPaidUsd === null) {
+    return {
+      ok: false,
+      stage: "mint",
+      reason: `previous mint ${txHash} confirmed but its gas cost could not be priced; recover it from the receipt`,
+      txHashes: [txHash],
+      gasPaidUsd: null,
+    };
+  }
+  const tokenId = mintedTokenId(receipt, npm, owner);
+  if (tokenId === null) {
+    return {
+      ok: false,
+      stage: "mint",
+      reason: `previous mint ${txHash} confirmed but no ERC-721 Transfer log named a tokenId`,
+      txHashes: [txHash],
+      gasPaidUsd,
+    };
+  }
+  const amounts = increaseLiquidityAmounts(receipt, npm, tokenId);
+  if (amounts === null) {
+    return {
+      ok: false,
+      stage: "mint",
+      reason: `previous mint ${txHash} confirmed but its IncreaseLiquidity log is missing; cannot reconstruct the deposit`,
+      txHashes: [txHash],
+      gasPaidUsd,
+    };
+  }
+  return {
+    ok: true,
+    value: {
+      tokenId,
+      amount0: amounts.amount0,
+      amount1: amounts.amount1,
+      txHash,
+      gasPaidUsd,
+    },
+  };
+}
+
+/** Rebuild the open success envelope from the recovered mint + current chain state. */
+async function recoveredOpenSuccess(
+  input: EvmMicroCanaryOpenInput,
+  context: SettlementContext,
+  mint: RecoveredMint,
+): Promise<PlanStep<EvmMicroCanaryOpenSuccess>> {
+  const npm = context.contracts.nonfungiblePositionManager;
+  const reads = await readOnlyStep(
+    () =>
+      Promise.all([
+        input.port.readPoolMeta(input.poolAddress),
+        input.port.readPoolSlot0(input.poolAddress),
+        input.port.readNpmPosition(npm, mint.tokenId),
+      ]),
+    "reads",
+  );
+  if (!reads.ok) return reads;
+  const [pool, slot0, position] = reads.value;
+  const quoteIsToken0 = resolveQuoteSide(pool, context.settlement);
+  if (quoteIsToken0 === null) {
+    return planFailure(
+      "range",
+      `${context.settlement.symbol} is not a pool token; the canary deposits settlement quote only`,
+    );
+  }
+  if (
+    position.token0.toLowerCase() !== pool.token0.toLowerCase() ||
+    position.token1.toLowerCase() !== pool.token1.toLowerCase() ||
+    position.fee !== pool.fee
+  ) {
+    return planFailure(
+      "reads",
+      `position ${mint.tokenId} does not belong to pool ${input.poolAddress}`,
+    );
+  }
+  const quoteAmountAtomic = quoteIsToken0 ? mint.amount0 : mint.amount1;
+  if (quoteAmountAtomic <= 0n) {
+    return planFailure(
+      "reads",
+      `position ${mint.tokenId} recorded no ${context.settlement.symbol} deposit in its mint receipt`,
+    );
+  }
+  if (position.tickLower >= position.tickUpper) {
+    return planFailure("reads", `position ${mint.tokenId} has a collapsed tick range`);
+  }
+  return {
+    ok: true,
+    value: {
+      ok: true,
+      chain: context.settlement.chain,
+      chainId: context.contracts.chainId,
+      poolAddress: input.poolAddress,
+      pool: {
+        token0: pool.token0,
+        token1: pool.token1,
+        fee: pool.fee,
+        tickSpacing: pool.tickSpacing,
+      },
+      settlementToken: {
+        symbol: context.settlement.symbol,
+        address: context.settlementAddress,
+        decimals: context.settlement.decimals,
+      },
+      quoteIsToken0,
+      ownerAddress: input.ownerAddress,
+      currentTick: slot0.tick,
+      ticks: { tickLower: position.tickLower, tickUpper: position.tickUpper },
+      quoteAmountAtomic: quoteAmountAtomic.toString(),
+      tokenId: mint.tokenId.toString(),
+      mintTxHash: mint.txHash,
+      approvalOutcomes: [],
+      gasPaidUsd: mint.gasPaidUsd,
+      shadow: shadowFor(mint.gasPaidUsd, input.paperShadow, input.shadowTolerance),
+    },
+  };
+}
+
+/**
+ * Idempotent mint recovery: read the mint an earlier attempt broadcast and
+ * rebuild its success envelope from the receipt + chain instead of minting a
+ * second position. Every other outcome fails closed, because a hash that is
+ * unreadable or reverted cannot prove a position does not exist — except a
+ * confirmed revert, which provably minted nothing and says so explicitly.
+ */
+async function recoverPreviousMint(
+  input: EvmMicroCanaryOpenInput,
+  context: SettlementContext,
+): Promise<PlanStep<EvmMicroCanaryOpenSuccess>> {
+  const previous = input.previousMintTxHash;
+  if (previous === undefined) return planFailure("input", "previousMintTxHash is required");
+  if (!TX_HASH_RE.test(previous)) {
+    return planFailure(
+      "input",
+      `previousMintTxHash "${previous}" is not a 32-byte 0x transaction hash`,
+    );
+  }
+  if (!isEvmAddress(input.ownerAddress)) {
+    return planFailure("input", "ownerAddress must be a valid EVM address");
+  }
+  const mint = await readRecoveredMint(input, context, previous, input.ownerAddress);
+  if (!mint.ok) return mint;
+  return recoveredOpenSuccess(input, context, mint.value);
+}
+
+function validateOpenRequest(
+  input: EvmMicroCanaryOpenInput,
+): { readonly ok: true; readonly context: SettlementContext } | EvmMicroCanaryFailure {
   if (!Number.isFinite(input.nativePriceUsd) || input.nativePriceUsd <= 0) {
     return planFailure("input", "nativePriceUsd must be finite and > 0");
   }
@@ -1274,8 +1530,46 @@ export async function openMicroCanaryPosition(
   }
   const signerError = ensureSigner(input.port, input.ownerAddress);
   if (signerError !== null) return planFailure("input", signerError);
+  return { ok: true, context };
+}
+
+/** Recovery runs before the entry guard: it must work on a disabled/full lane. */
+async function maybeRecoverPreviousMint(
+  input: EvmMicroCanaryOpenInput,
+  context: SettlementContext,
+  observedChainId: number,
+): Promise<EvmMicroCanaryOpenResult | null> {
+  if (input.previousMintTxHash === undefined) return null;
+  if (observedChainId !== context.contracts.chainId) {
+    return planFailure(
+      "guard",
+      `observed chain id ${observedChainId} does not match ${input.chain} (${context.contracts.chainId})`,
+    );
+  }
+  const recovered = await recoverPreviousMint(input, context);
+  return recovered.ok ? recovered.value : recovered;
+}
+
+/**
+ * Execute one guarded micro-canary ENTER: entry guard -> single-sided plan ->
+ * exact finite approvals -> guarded mint -> receipt -> tokenId. The plan's gas
+ * is re-checked against `maxGasUsd` before the first broadcast; every later
+ * transaction is re-estimated and capped by the guardrails.
+ *
+ * Pass `previousMintTxHash` to retry idempotently after a crash: a mint that
+ * already landed is recovered (never re-minted), and an unknown outcome fails
+ * closed rather than risking a second position.
+ */
+export async function openMicroCanaryPosition(
+  input: EvmMicroCanaryOpenInput,
+): Promise<EvmMicroCanaryOpenResult> {
+  const request = validateOpenRequest(input);
+  if (!request.ok) return request;
+  const context = request.context;
   const observedChainId = await readOnlyStep(() => input.port.getChainId(), "chain-read");
   if (!observedChainId.ok) return observedChainId;
+  const recovered = await maybeRecoverPreviousMint(input, context, observedChainId.value);
+  if (recovered !== null) return recovered;
   const structural = validateEvmLiveEntryGuard({
     chain: input.chain,
     observedChainId: observedChainId.value,
@@ -1333,7 +1627,7 @@ async function executeOpen(
         mint.txHash === null
           ? approvals.value.txHashes
           : [...approvals.value.txHashes, mint.txHash],
-      gasPaidUsd: approvals.value.gasPaidUsd + (mint.gasPaidUsd ?? 0),
+      gasPaidUsd: aggregateFailureGas(approvals.value.txHashes, approvals.value.gasPaidUsd, mint),
     };
   }
   const tokenId = mintedTokenId(
@@ -1375,7 +1669,7 @@ async function executeOpen(
     quoteAmountAtomic: plan.quoteAmountAtomic.toString(),
     tokenId: tokenId.toString(),
     mintTxHash: mint.txHash,
-    approvals: approvals.value.approvals,
+    approvalOutcomes: approvals.value.approvals,
     gasPaidUsd,
     shadow,
   };
@@ -1385,10 +1679,16 @@ async function executeOpen(
 // Live close (EXIT-sovereign)
 // ---------------------------------------------------------------------------
 
-interface EvmMicroCanaryCloseInput {
+export interface EvmMicroCanaryCloseInput {
   readonly chain: string;
   readonly tokenId: bigint;
   readonly recipientAddress: string;
+  /**
+   * Live native-asset USD price used to price every exit transaction's gas
+   * ceiling. Required: an EXIT is sovereign with respect to entry policy, but
+   * not price-free — an unknown price refuses the close instead of closing
+   * without a gas cap.
+   */
   readonly nativePriceUsd: number;
   readonly port: EvmClmmLivePort;
   readonly nonceManager: EvmSequentialNonceManager;
@@ -1442,11 +1742,23 @@ function closeStepCalldata(
  * Execute a guarded EXIT: decrease the full liquidity, collect everything to
  * the recipient and (when requested) burn the emptied NFT. The exit guard has
  * no enabled/size/slot/drift input by construction, so this path is always
- * available for an open position.
+ * available for an open position; it does require a native-asset price to
+ * price the per-transaction gas ceiling (see `EvmMicroCanaryCloseInput`).
+ *
+ * Existence and ownership are proven before any transaction: `ownerOf(tokenId)`
+ * reverts for a tokenId that was never minted (a `positions()` read alone
+ * returns zeros for one), and the NFT must belong to the configured signer —
+ * the only account this lane can send the decrease/collect/burn from.
  */
-export async function closeMicroCanaryPosition(
+interface CloseRequest {
+  readonly context: SettlementContext;
+  readonly recipient: Address;
+  readonly deadline: bigint;
+}
+
+function validateCloseRequest(
   input: EvmMicroCanaryCloseInput,
-): Promise<EvmMicroCanaryCloseResult> {
+): { readonly ok: true; readonly value: CloseRequest } | EvmMicroCanaryFailure {
   if (!Number.isFinite(input.nativePriceUsd) || input.nativePriceUsd <= 0) {
     return planFailure("input", "nativePriceUsd must be finite and > 0");
   }
@@ -1457,7 +1769,6 @@ export async function closeMicroCanaryPosition(
   if (!isEvmAddress(input.recipientAddress)) {
     return planFailure("input", "recipientAddress must be a valid EVM address");
   }
-  const recipient = input.recipientAddress;
   const deadlineSeconds = resolveDeadlineSeconds(input.deadlineSeconds);
   if (deadlineSeconds === null) {
     return planFailure(
@@ -1465,6 +1776,56 @@ export async function closeMicroCanaryPosition(
       `deadlineSeconds must be an integer in [${MIN_DEADLINE_SECONDS}, ${MAX_DEADLINE_SECONDS}]`,
     );
   }
+  return {
+    ok: true,
+    value: {
+      context,
+      recipient: input.recipientAddress,
+      deadline: deadlineEpochSeconds(deadlineSeconds),
+    },
+  };
+}
+
+/**
+ * Prove the position exists and belongs to the lane's signer before any
+ * transaction: `ownerOf` reverts for a never-minted tokenId, and only the
+ * owner can send the decrease/collect/burn.
+ */
+async function resolveCloseOwnership(
+  input: EvmMicroCanaryCloseInput,
+  context: SettlementContext,
+): Promise<PlanStep<EvmNpmPositionState>> {
+  const npm = context.contracts.nonfungiblePositionManager;
+  const position = await readOnlyStep(
+    () => input.port.readNpmPosition(npm, input.tokenId),
+    "reads",
+  );
+  if (!position.ok) return position;
+  const owner = await readOnlyStep(() => input.port.readNpmOwner(npm, input.tokenId), "reads");
+  if (!owner.ok) {
+    return planFailure(
+      "reads",
+      `position ${input.tokenId} does not exist on ${npm} (ownerOf reverted)`,
+    );
+  }
+  const signer = input.port.signerAddress;
+  if (signer === null) {
+    return planFailure("input", "no local EVM signer is configured for live submission");
+  }
+  if (!isEvmAddress(owner.value) || owner.value.toLowerCase() !== signer.toLowerCase()) {
+    return planFailure(
+      "guard",
+      `position ${input.tokenId} is owned by ${owner.value}, not the configured signer ${signer}; this lane cannot close it`,
+    );
+  }
+  return position;
+}
+
+export async function closeMicroCanaryPosition(
+  input: EvmMicroCanaryCloseInput,
+): Promise<EvmMicroCanaryCloseResult> {
+  const request = validateCloseRequest(input);
+  if (!request.ok) return request;
   const observedChainId = await readOnlyStep(() => input.port.getChainId(), "chain-read");
   if (!observedChainId.ok) return observedChainId;
   const guard = validateEvmLiveExitGuard({
@@ -1473,19 +1834,15 @@ export async function closeMicroCanaryPosition(
     targetAddress: input.recipientAddress,
   });
   if (!guard.ok) return planFailure("guard", `${guard.reason}: ${guard.detail}`);
-  const position = await readOnlyStep(
-    () => input.port.readNpmPosition(context.contracts.nonfungiblePositionManager, input.tokenId),
-    "reads",
-  );
+  const position = await resolveCloseOwnership(input, request.value.context);
   if (!position.ok) return position;
-  const deadline = deadlineEpochSeconds(deadlineSeconds);
   return executeClose(
     input,
-    context,
-    recipient,
+    request.value.context,
+    request.value.recipient,
     position.value,
     closeSteps(position.value, input.burnEmptyPosition === true),
-    deadline,
+    request.value.deadline,
   );
 }
 
@@ -1517,7 +1874,7 @@ async function executeClose(
         stage: kind,
         reason: outcome.reason,
         txHashes: outcome.txHash === null ? txHashes : [...txHashes, outcome.txHash],
-        gasPaidUsd: txHashes.length === 0 ? null : gasPaidUsd + (outcome.gasPaidUsd ?? 0),
+        gasPaidUsd: aggregateFailureGas(txHashes, gasPaidUsd, outcome),
       };
     }
     actions.push({ kind, txHash: outcome.txHash, gasPaidUsd: outcome.gasPaidUsd });

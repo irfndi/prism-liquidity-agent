@@ -29,6 +29,7 @@ import {
   parseAbi,
   type Address,
   type Hex,
+  type ReplacementReturnType,
 } from "viem";
 import { base, bsc } from "viem/chains";
 import type { PrivateKeyAccount } from "viem/accounts";
@@ -41,6 +42,7 @@ import type {
   EvmTransactionWithFees,
   EvmTxExecutionPort,
 } from "./evm-live-guardrails.js";
+import { replacementRejection } from "./evm-tx-replacement.js";
 
 export interface EvmClmmContracts {
   readonly chainId: number;
@@ -100,10 +102,30 @@ export interface EvmTxLog {
 
 export interface EvmTxReceipt {
   readonly status: "success" | "reverted";
+  /** The hash that actually mined; a replacement's hash when the tx was repriced. */
+  readonly transactionHash: string;
   readonly gasUsed: bigint;
   readonly effectiveGasPriceWei: bigint;
+  /**
+   * OP-stack L1 data fee in wei. `null` when the node/chain did not report one
+   * (BSC charges no L1 fee; Base receipts normally carry it and an absent value
+   * is treated as unmeasured by the executor, never as zero).
+   */
+  readonly l1FeeWei: bigint | null;
   readonly logs: ReadonlyArray<EvmTxLog>;
   readonly blockNumber: bigint;
+}
+
+/**
+ * Sender/nonce/calldata of the awaited transaction so the receipt waiter can
+ * still find a replacement that was mined before the wait started.
+ */
+export interface EvmReceiptReplacementHint {
+  readonly from: string;
+  readonly nonce: number;
+  readonly to: string;
+  readonly input: string;
+  readonly valueWei: bigint;
 }
 
 /** Read surface the executor plans with; all methods reject on failure. */
@@ -113,8 +135,17 @@ export interface EvmClmmReadPort {
   readNativeBalance(owner: string): Promise<bigint>;
   readPoolSlot0(poolAddress: string): Promise<EvmPoolSlot0>;
   readPoolMeta(poolAddress: string): Promise<EvmPoolMeta>;
+  /** Canonical pool for `(token0, token1, fee)` per the CLMM factory. */
+  readFactoryPool(
+    factoryAddress: string,
+    token0: string,
+    token1: string,
+    fee: number,
+  ): Promise<string>;
   readNpmPosition(npmAddress: string, tokenId: bigint): Promise<EvmNpmPositionState>;
-  waitForReceipt(txHash: string): Promise<EvmTxReceipt>;
+  /** ERC-721 owner; rejects for a tokenId that does not exist. */
+  readNpmOwner(npmAddress: string, tokenId: bigint): Promise<string>;
+  waitForReceipt(txHash: string, replacement?: EvmReceiptReplacementHint): Promise<EvmTxReceipt>;
 }
 
 export interface EvmViemExecutionPort
@@ -160,6 +191,12 @@ const POOL_SLOT0_ABI = parseAbi([
 
 const NPM_POSITIONS_ABI = parseAbi([
   "function positions(uint256 tokenId) view returns (uint96 nonce, address operator, address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint128 liquidity, uint256 feeGrowthInside0LastX128, uint256 feeGrowthInside1LastX128, uint128 tokensOwed0, uint128 tokensOwed1)",
+]);
+
+const NPM_OWNER_ABI = parseAbi(["function ownerOf(uint256 tokenId) view returns (address)"]);
+
+const FACTORY_ABI = parseAbi([
+  "function getPool(address tokenA, address tokenB, uint24 fee) view returns (address pool)",
 ]);
 
 function isEvmAddress(value: string): value is Address {
@@ -275,7 +312,7 @@ function resolvePortConfig(options: EvmViemPortOptions) {
  */
 export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViemExecutionPort {
   const config = resolvePortConfig(options);
-  const { contracts, signer, senderAddress, publicClient, walletClient } = config;
+  const { contracts, signer, senderAddress, chainDefinition, publicClient, walletClient } = config;
 
   return {
     chain: options.chain,
@@ -413,6 +450,22 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
       return { token0, token1, fee: Number(fee), tickSpacing: Number(tickSpacing) };
     },
 
+    async readFactoryPool(
+      factoryAddress: string,
+      token0: string,
+      token1: string,
+      fee: number,
+    ): Promise<string> {
+      return readOrThrow("factory pool read", () =>
+        publicClient.readContract({
+          address: requireAddress(factoryAddress),
+          abi: FACTORY_ABI,
+          functionName: "getPool",
+          args: [requireAddress(token0), requireAddress(token1), fee],
+        }),
+      );
+    },
+
     async readNpmPosition(npmAddress: string, tokenId: bigint): Promise<EvmNpmPositionState> {
       const position = await readOrThrow("position read", () =>
         publicClient.readContract({
@@ -434,19 +487,58 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
       };
     },
 
-    async waitForReceipt(txHash: string): Promise<EvmTxReceipt> {
-      const hash = requireHexBytes(txHash);
-      const receipt = await readOrThrow("receipt wait", () =>
-        publicClient.waitForTransactionReceipt({
-          hash,
-          confirmations: 1,
-          timeout: RECEIPT_TIMEOUT_MS,
+    async readNpmOwner(npmAddress: string, tokenId: bigint): Promise<string> {
+      return readOrThrow("position owner read", () =>
+        publicClient.readContract({
+          address: requireAddress(npmAddress),
+          abi: NPM_OWNER_ABI,
+          functionName: "ownerOf",
+          args: [tokenId],
         }),
       );
+    },
+
+    async waitForReceipt(txHash: string, hint?: EvmReceiptReplacementHint): Promise<EvmTxReceipt> {
+      const hash = requireHexBytes(txHash);
+      let replacement: ReplacementReturnType<typeof chainDefinition> | undefined;
+      const baseParameters = {
+        hash,
+        confirmations: 1 as const,
+        timeout: RECEIPT_TIMEOUT_MS,
+        onReplaced: (event: ReplacementReturnType<typeof chainDefinition>) => {
+          replacement = event;
+        },
+      };
+      const parameters =
+        hint === undefined
+          ? baseParameters
+          : {
+              ...baseParameters,
+              replacement: {
+                from: requireAddress(hint.from),
+                nonce: hint.nonce,
+                to: requireAddress(hint.to),
+                input: requireHexBytes(hint.input),
+                value: hint.valueWei,
+              },
+            };
+      const receipt = await readOrThrow("receipt wait", () =>
+        publicClient.waitForTransactionReceipt(parameters),
+      );
+      // A repriced/re-broadcast replacement carries the same calldata and its
+      // receipt IS this call's receipt; a cancel or a different call means the
+      // awaited transaction never executed, so never book it.
+      const rejected = replacementRejection(replacement);
+      if (rejected !== null) {
+        throw new Error(`evm receipt wait failed: transaction ${hash} ${rejected}`);
+      }
       return {
         status: receipt.status,
+        transactionHash: receipt.transactionHash,
         gasUsed: receipt.gasUsed,
         effectiveGasPriceWei: receipt.effectiveGasPrice,
+        // OP-stack receipts carry `l1Fee`; other chains' receipts have no field.
+        l1FeeWei: "l1Fee" in receipt ? (receipt.l1Fee ?? null) : null,
         blockNumber: receipt.blockNumber,
         logs: receipt.logs.map((log) => ({
           address: log.address,

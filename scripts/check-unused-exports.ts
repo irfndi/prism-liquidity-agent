@@ -178,6 +178,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "Base/BSC viem-signed CLMM micro-canary executor: the dry-run plan is wired into `prism evm dry-run`, while live open/close await lane config wiring (test/parity + CLI surface)",
   ],
   [
+    "engine/venues/evm-clmm-math.ts",
+    "pure BigInt TickMath / liquidity-amount surface behind the executor's exact single-sided minimums (consumed via evmSingleSidedQuoteMinimums; canonical constants pinned by tests)",
+  ],
+  [
     "engine/capital-policy-integer.ts",
     "pure integer micro-USD derived capital policy kernel — additive Lean/Blood parity oracle (`deriveCapitalPolicyInteger`) pinned by Lean parity tests",
   ],

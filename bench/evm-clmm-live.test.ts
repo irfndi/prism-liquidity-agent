@@ -42,13 +42,43 @@ import {
   computeBelowSpotSingleSidedTicks,
   dryRunMicroCanaryOpen,
   openMicroCanaryPosition,
+  type BelowSpotTicks,
+  type BelowSpotTicksInput,
   type EvmClmmLivePort,
+  type EvmMicroCanaryApprovalOutcome,
+  type EvmMicroCanaryApprovalPlanView,
+  type EvmMicroCanaryApproveStepView,
+  type EvmMicroCanaryCloseAction,
+  type EvmMicroCanaryCloseSuccess,
+  type EvmMicroCanaryDryRunSuccess,
+  type EvmMicroCanaryExecutionStage,
+  type EvmMicroCanaryFailure,
+  type EvmMicroCanaryGasView,
+  type EvmMicroCanaryOpenSuccess,
+  type EvmMicroCanaryPlanStage,
+  type EvmMicroCanaryPoolView,
+  type EvmMicroCanarySettlementView,
+  type EvmMicroCanaryStage,
 } from "../engine/venues/evm-clmm-live.js";
 import {
+  evmAmount0Delta,
+  evmAmount1Delta,
+  evmLiquidityForAmount0,
+  evmLiquidityForAmount1,
+  evmSingleSidedQuoteMinimums,
+  evmSqrtRatioAtTick,
+} from "../engine/venues/evm-clmm-math.js";
+import {
+  replacementRejection,
+  type EvmReplacementTransactionView,
+} from "../engine/venues/evm-tx-replacement.js";
+import {
   EVM_CLMM_CONTRACTS,
+  createViemEvmExecutionPort,
   type EvmNpmPositionState,
   type EvmPoolMeta,
   type EvmPoolSlot0,
+  type EvmReceiptReplacementHint,
   type EvmTxLog,
   type EvmTxReceipt,
 } from "../engine/venues/evm-viem-port.js";
@@ -69,6 +99,8 @@ const OTHER_OWNER: Address = "0x3333333333333333333333333333333333333333";
 const POOL: Address = "0x00000000000000000000000000000000000000aa";
 const TRANSFER_TOPIC: Hex = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const ZERO_TOPIC: Hex = "0x0000000000000000000000000000000000000000000000000000000000000000";
+const INCREASE_LIQUIDITY_TOPIC: Hex =
+  "0x3067048beee31b25b2f1681f88dac838c8bba36af25bfb2b7cf7473a5847e35f";
 const MINT_SELECTOR = "0x88316456";
 const DECREASE_SELECTOR = "0x0c49ccbe";
 const COLLECT_SELECTOR = "0xfc6f7865";
@@ -78,6 +110,13 @@ const TOKEN_ID = 4242n;
 const GAS_PER_TX = 60_000n;
 const GAS_PRICE_WEI = 1_000_000_000n;
 const NATIVE_PRICE_USD = 3_000;
+const PREVIOUS_MINT_HASH: Hex = `0x${"ab".repeat(32)}`;
+const UNKNOWN_MINT_HASH: Hex = `0x${"cd".repeat(32)}`;
+const ORIGINAL_TX_HASH: Hex = `0x${"11".repeat(32)}`;
+const REPLACEMENT_TX_HASH: Hex = `0x${"22".repeat(32)}`;
+const BLOCK_HASH: Hex = `0x${"33".repeat(32)}`;
+const CALLDATA: Hex = "0xdeadbeef";
+const EMPTY_BLOOM: Hex = `0x${"00".repeat(256)}`;
 
 const NPM_TEST_ABI = parseAbi([
   "function mint((address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint256 amount0Desired, uint256 amount1Desired, uint256 amount0Min, uint256 amount1Min, address recipient, uint256 deadline)) returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
@@ -133,13 +172,14 @@ function bigintTopic(value: bigint): Hex {
 
 describe("computeBelowSpotSingleSidedTicks", () => {
   it("aligns a below-spot band strictly below the active tick when quote is token1", () => {
-    const ticks = computeBelowSpotSingleSidedTicks({
+    const input: BelowSpotTicksInput = {
       currentTick: 80_073,
       tickSpacing: 10,
       lowerDropPct: 0.25,
       upperDropPct: 0.01,
       quoteIsToken0: false,
-    });
+    };
+    const ticks: BelowSpotTicks | null = computeBelowSpotSingleSidedTicks(input);
     expect(ticks).toEqual({ tickLower: 77_190, tickUpper: 79_970 });
     if (ticks === null) return;
     expect(ticks.tickUpper).toBeLessThan(80_073);
@@ -242,17 +282,26 @@ describe("computeBelowSpotSingleSidedTicks", () => {
 
 describe("loadEvmLocalAccount", () => {
   let dir: string;
+  let ambientEvmKey: string | undefined;
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "prism-evm-live-signer-"));
+    // Isolate the signer loader from an ambient EVM_PRIVATE_KEY: every test
+    // passes its own `env` instead of mutating global process state, so a
+    // developer's shell key (or another test's) can never leak into a case.
+    ambientEvmKey = process.env.EVM_PRIVATE_KEY;
+    delete process.env.EVM_PRIVATE_KEY;
     process.env.PRISM_CONFIG_DIR = dir;
   });
 
   afterEach(() => {
     delete process.env.PRISM_CONFIG_DIR;
-    delete process.env.EVM_PRIVATE_KEY;
+    if (ambientEvmKey === undefined) delete process.env.EVM_PRIVATE_KEY;
+    else process.env.EVM_PRIVATE_KEY = ambientEvmKey;
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  const EMPTY_ENV: Record<string, string> = {};
 
   function readStoredKey(): string {
     const parsed: JsonValue = JSON.parse(fs.readFileSync(getEvmWalletKeystorePath(), "utf8"));
@@ -265,7 +314,7 @@ describe("loadEvmLocalAccount", () => {
   it("returns the keystore account and never exposes the raw key", () => {
     const generated = generateEvmWalletFile();
     const storedKey = readStoredKey();
-    const loaded = loadEvmLocalAccount();
+    const loaded = loadEvmLocalAccount({ env: EMPTY_ENV });
     expect(loaded.ok).toBe(true);
     if (!loaded.ok) return;
     expect(loaded.source).toBe("keystore");
@@ -277,8 +326,7 @@ describe("loadEvmLocalAccount", () => {
     generateEvmWalletFile();
     const envKey = generatePrivateKey();
     const envAccount = privateKeyToAccount(envKey);
-    process.env.EVM_PRIVATE_KEY = envKey;
-    const loaded = loadEvmLocalAccount();
+    const loaded = loadEvmLocalAccount({ env: { EVM_PRIVATE_KEY: envKey } });
     expect(loaded.ok).toBe(true);
     if (!loaded.ok) return;
     expect(loaded.source).toBe("env");
@@ -287,8 +335,7 @@ describe("loadEvmLocalAccount", () => {
 
   it("fails closed on a malformed env key without echoing it or using the file", () => {
     generateEvmWalletFile();
-    process.env.EVM_PRIVATE_KEY = "0xnot-a-private-key";
-    const loaded = loadEvmLocalAccount();
+    const loaded = loadEvmLocalAccount({ env: { EVM_PRIVATE_KEY: "0xnot-a-private-key" } });
     expect(loaded.ok).toBe(false);
     if (loaded.ok) return;
     expect(loaded.error).toContain("EVM_PRIVATE_KEY");
@@ -298,14 +345,14 @@ describe("loadEvmLocalAccount", () => {
   it("refuses a loose keystore in live mode and loads it in paper mode", () => {
     generateEvmWalletFile();
     fs.chmodSync(getEvmWalletKeystorePath(), 0o644);
-    const live = loadEvmLocalAccount({ live: true });
+    const live = loadEvmLocalAccount({ env: EMPTY_ENV, live: true });
     expect(live.ok).toBe(false);
     if (!live.ok) expect(live.error).toContain("Live trading refuses");
-    expect(loadEvmLocalAccount().ok).toBe(true);
+    expect(loadEvmLocalAccount({ env: EMPTY_ENV }).ok).toBe(true);
   });
 
   it("reports a missing signer without inventing one", () => {
-    const loaded = loadEvmLocalAccount();
+    const loaded = loadEvmLocalAccount({ env: EMPTY_ENV });
     expect(loaded.ok).toBe(false);
     if (!loaded.ok) expect(loaded.error).toContain("no EVM signer configured");
   });
@@ -315,7 +362,7 @@ describe("loadEvmLocalAccount", () => {
     const storedKey = readStoredKey();
     const tampered = { address: OTHER_OWNER, privateKey: storedKey };
     fs.writeFileSync(getEvmWalletKeystorePath(), JSON.stringify(tampered), { mode: 0o600 });
-    const loaded = loadEvmLocalAccount();
+    const loaded = loadEvmLocalAccount({ env: EMPTY_ENV });
     expect(loaded.ok).toBe(false);
     if (!loaded.ok) expect(loaded.error).toContain("does not match");
   });
@@ -335,16 +382,27 @@ interface FakePortState {
   quoteBalanceAtomic: bigint;
   allowanceAtomic: bigint;
   position: EvmNpmPositionState;
+  positionOwner: Address;
+  ownerOfReverts: boolean;
+  factoryPool: Address;
   revertingSelectors: ReadonlyArray<string>;
   revertReason: string;
   gasPerTx: bigint;
   gasPriceWei: bigint;
+  /** Per-receipt OP-stack L1 data fee; null models a node omitting it. */
+  l1FeeWei: bigint | null;
   receiptStatus: "success" | "reverted";
+  /** Selectors whose receipt never becomes readable (receipt-wait failure). */
+  unreadableReceiptSelectors: ReadonlyArray<string>;
+  /** Selectors whose broadcast throws, modelling an unknown send outcome. */
+  sendFailureSelectors: Array<string>;
   includeMintLog: boolean;
   tokenId: bigint;
   sent: Array<{ readonly to: Address; readonly data: string }>;
   nonceReads: number;
   receipts: Map<string, EvmTxReceipt>;
+  /** Receipts that predate this attempt (mint recovery fixtures). */
+  extraReceipts: Map<string, EvmTxReceipt>;
 }
 
 interface FakePort {
@@ -365,7 +423,7 @@ const EMPTY_POSITION: EvmNpmPositionState = {
   tokensOwed1: 0n,
 };
 
-function buildReceipt(state: FakePortState, tx: EvmTransactionWithFees): EvmTxReceipt {
+function approvalLogs(state: FakePortState, tx: EvmTransactionWithFees): EvmTxLog[] {
   const logs: EvmTxLog[] = [];
   if (state.includeMintLog && selectorOf(tx.data) === MINT_SELECTOR) {
     const decoded = decodeFunctionData({ abi: NPM_TEST_ABI, data: requireHex(tx.data) });
@@ -376,12 +434,30 @@ function buildReceipt(state: FakePortState, tx: EvmTransactionWithFees): EvmTxRe
       topics: [TRANSFER_TOPIC, ZERO_TOPIC, addressTopic(recipient), bigintTopic(state.tokenId)],
       data: "0x",
     });
+    logs.push({
+      address: state.npm,
+      topics: [INCREASE_LIQUIDITY_TOPIC, bigintTopic(state.tokenId)],
+      data: encodeAbiParameters(
+        [{ type: "uint128" }, { type: "uint256" }, { type: "uint256" }],
+        [1n, decoded.args[0].amount0Desired, decoded.args[0].amount1Desired],
+      ),
+    });
   }
+  return logs;
+}
+
+function buildReceipt(
+  state: FakePortState,
+  tx: EvmTransactionWithFees,
+  txHash: string,
+): EvmTxReceipt {
   return {
     status: state.receiptStatus,
+    transactionHash: txHash,
     gasUsed: state.gasPerTx,
     effectiveGasPriceWei: state.gasPriceWei,
-    logs,
+    l1FeeWei: state.l1FeeWei,
+    logs: approvalLogs(state, tx),
     blockNumber: 1n,
   };
 }
@@ -397,16 +473,23 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
     quoteBalanceAtomic: 50_000_000n,
     allowanceAtomic: 0n,
     position: EMPTY_POSITION,
+    positionOwner: OWNER,
+    ownerOfReverts: false,
+    factoryPool: POOL,
     revertingSelectors: [],
     revertReason: "execution reverted: STF",
     gasPerTx: GAS_PER_TX,
     gasPriceWei: GAS_PRICE_WEI,
+    l1FeeWei: 0n,
     receiptStatus: "success",
+    unreadableReceiptSelectors: [],
+    sendFailureSelectors: [],
     includeMintLog: true,
     tokenId: TOKEN_ID,
     sent: [],
     nonceReads: 0,
     receipts: new Map(),
+    extraReceipts: new Map(),
     ...overrides,
   };
   let pendingNonce = 0;
@@ -421,9 +504,14 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
     getGasPriceWei: async () => state.gasPriceWei,
     sendTransaction: async (tx) => {
       const to = requireAddress(tx.to);
+      if (state.sendFailureSelectors.includes(selectorOf(tx.data))) {
+        throw new Error("node dropped the connection after accepting the payload");
+      }
       state.sent.push({ to, data: tx.data });
       const txHash = requireHex(`0x${state.sent.length.toString(16).padStart(64, "0")}`);
-      state.receipts.set(txHash, buildReceipt(state, tx));
+      if (!state.unreadableReceiptSelectors.includes(selectorOf(tx.data))) {
+        state.receipts.set(txHash, buildReceipt(state, tx, txHash));
+      }
       pendingNonce += 1;
       return { txHash };
     },
@@ -436,9 +524,14 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
     readNativeBalance: async () => state.nativeBalanceWei,
     readPoolSlot0: async () => state.slot0,
     readPoolMeta: async () => state.pool,
+    readFactoryPool: async () => state.factoryPool,
     readNpmPosition: async () => state.position,
+    readNpmOwner: async () => {
+      if (state.ownerOfReverts) throw new Error("execution reverted: nonexistent token");
+      return state.positionOwner;
+    },
     waitForReceipt: async (txHash) => {
-      const receipt = state.receipts.get(txHash);
+      const receipt = state.extraReceipts.get(txHash) ?? state.receipts.get(txHash);
       if (receipt === undefined) throw new Error("no receipt recorded");
       return receipt;
     },
@@ -448,6 +541,33 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
 
 function nonceManagerFor(port: EvmClmmLivePort, chainId = EVM_LIVE_SETTLEMENT_TOKENS.base.chainId) {
   return createSequentialNonceManager({ chainId, ownerAddress: OWNER, port });
+}
+
+/** A landed micro-canary mint receipt, as a crash-recovery attempt would find it. */
+function recoveredMintReceipt(): EvmTxReceipt {
+  return {
+    status: "success",
+    transactionHash: PREVIOUS_MINT_HASH,
+    gasUsed: GAS_PER_TX,
+    effectiveGasPriceWei: GAS_PRICE_WEI,
+    l1FeeWei: 0n,
+    logs: [
+      {
+        address: BASE_NPM,
+        topics: [TRANSFER_TOPIC, ZERO_TOPIC, addressTopic(OWNER), bigintTopic(TOKEN_ID)],
+        data: "0x",
+      },
+      {
+        address: BASE_NPM,
+        topics: [INCREASE_LIQUIDITY_TOPIC, bigintTopic(TOKEN_ID)],
+        data: encodeAbiParameters(
+          [{ type: "uint128" }, { type: "uint256" }, { type: "uint256" }],
+          [1n, 0n, 20_000_000n],
+        ),
+      },
+    ],
+    blockNumber: 1n,
+  };
 }
 
 const BASE_DRY_RUN = {
@@ -485,9 +605,11 @@ describe("dryRunMicroCanaryOpen", () => {
     if (!result.ok) return;
     expect(result.ticks.tickUpper).toBeLessThan(result.currentTick);
     expect(result.quoteAmountAtomic).toBe("20000000");
-    expect(result.approve.requiredAtomic).toBe("20000000");
-    expect(result.approve.steps).toEqual([{ kind: "exact-approve", amountAtomic: "20000000" }]);
-    expect(result.approve.zeroResetRequired).toBe(false);
+    expect(result.approvalPlan.requiredAtomic).toBe("20000000");
+    expect(result.approvalPlan.steps).toEqual([
+      { kind: "exact-approve", amountAtomic: "20000000" },
+    ]);
+    expect(result.approvalPlan.zeroResetRequired).toBe(false);
     expect(result.gas.mintSimulationDeferred).toBe(true);
     expect(result.gas.mintUsd).toBeNull();
     expect(result.gas.totalUsd).toBeNull();
@@ -502,7 +624,7 @@ describe("dryRunMicroCanaryOpen", () => {
     const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.approve.steps).toEqual([]);
+    expect(result.approvalPlan.steps).toEqual([]);
     expect(result.gas.mintSimulationDeferred).toBe(false);
     expect(result.gas.totalUsd).toBeCloseTo(0.18, 6);
     expect(result.gasCapEvaluated).toBe(true);
@@ -528,10 +650,30 @@ describe("dryRunMicroCanaryOpen", () => {
     if (!result.ok) return;
     expect(result.quoteIsToken0).toBe(true);
     expect(result.ticks.tickLower).toBeGreaterThan(result.currentTick);
-    expect(result.approve.zeroResetRequired).toBe(true);
-    expect(result.approve.steps.map((step) => step.kind)).toEqual(["reset-zero", "exact-approve"]);
-    expect(result.approve.steps[0]?.amountAtomic).toBe("0");
-    expect(result.approve.steps[1]?.amountAtomic).toBe((20n * 10n ** 18n).toString());
+    expect(result.approvalPlan.zeroResetRequired).toBe(true);
+    expect(result.approvalPlan.steps.map((step) => step.kind)).toEqual([
+      "reset-zero",
+      "exact-approve",
+    ]);
+    expect(result.approvalPlan.steps[0]?.amountAtomic).toBe("0");
+    expect(result.approvalPlan.steps[1]?.amountAtomic).toBe((20n * 10n ** 18n).toString());
+    // The exact approval runs after the reset, so it cannot be simulated
+    // against the pre-reset allowance; its gas is deferred, never invented.
+    expect(result.gas.approvalSimulationDeferred).toBe(true);
+    expect(result.gas.approvalUsd).toBeNull();
+    expect(result.gas.totalUsd).toBeNull();
+    expect(result.gasCapEvaluated).toBe(false);
+    expect(result.warnings.join(" ")).toContain("approve simulation deferred");
+  });
+
+  it("fails a dry-run with the shared failure envelope", async () => {
+    const { port } = createFakePort({ quoteBalanceAtomic: 1_000_000n });
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe("funding");
+    expect(result.txHashes).toEqual([]);
+    expect(result.gasPaidUsd).toBeNull();
   });
 
   it("rejects an oversized entry, a full slot and a disabled lane before reads", async () => {
@@ -571,6 +713,17 @@ describe("dryRunMicroCanaryOpen", () => {
     const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.stage).toBe("range");
+  });
+
+  it("rejects a lookalike pool the factory does not report for its token0/token1/fee", async () => {
+    const { port, state } = createFakePort({ factoryPool: OTHER_OWNER });
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.stage).toBe("range");
+      expect(result.reason).toContain("not the canonical");
+    }
+    expect(state.sent).toEqual([]);
   });
 
   it("reports a reverted approval simulation instead of broadcasting", async () => {
@@ -616,7 +769,7 @@ describe("openMicroCanaryPosition", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.tokenId).toBe(TOKEN_ID.toString());
-    expect(result.approvals).toEqual([
+    expect(result.approvalOutcomes).toEqual([
       {
         kind: "exact-approve",
         txHash: requireHex(`0x${(1).toString(16).padStart(64, "0")}`),
@@ -636,6 +789,8 @@ describe("openMicroCanaryPosition", () => {
     expect(params.amount0Desired).toBe(0n);
     expect(params.amount1Desired).toBe(20_000_000n);
     expect(params.amount0Min).toBe(0n);
+    // Exact TickMath minimum for this band + desired amount (not the desired
+    // amount by assumption; both happen to agree at this width).
     expect(params.amount1Min).toBe(20_000_000n);
     expect(params.tickUpper).toBeLessThan(80_073);
     expect(params.recipient).toBe(OWNER);
@@ -661,7 +816,7 @@ describe("openMicroCanaryPosition", () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.approvals.map((approval) => approval.kind)).toEqual([
+    expect(result.approvalOutcomes.map((approval) => approval.kind)).toEqual([
       "reset-zero",
       "exact-approve",
     ]);
@@ -761,6 +916,125 @@ describe("openMicroCanaryPosition", () => {
     expect(result.shadow?.driftAlert).toBe(true);
     expect(result.shadow?.incomplete).toBe(true);
     expect(result.shadow?.fillPriceDriftBps).toBeNull();
+  });
+
+  it("retains the first transaction's gas when that transaction reverts", async () => {
+    // Allowance is short, so the FIRST transaction is the approval; it lands
+    // and reverts. Its gas is real and must not be dropped with the failure.
+    const { port } = createFakePort({ receiptStatus: "reverted" });
+    const result = await openMicroCanaryPosition(baseOpenInput(port));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe("approval");
+    expect(result.txHashes).toHaveLength(1);
+    expect(result.gasPaidUsd).toBeCloseTo(0.18, 6);
+  });
+
+  it("reports unknown gas as null when a landed receipt cannot be read", async () => {
+    const { port } = createFakePort({ unreadableReceiptSelectors: [MINT_SELECTOR] });
+    const result = await openMicroCanaryPosition(baseOpenInput(port));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe("mint");
+    // The approval landed ($0.18) but the mint's gas is unknown: never book a
+    // partial sum that pretends the unknown step cost nothing.
+    expect(result.txHashes).toHaveLength(2);
+    expect(result.gasPaidUsd).toBeNull();
+    expect(result.reason).toContain("receipt wait failed");
+  });
+
+  it("names the attempted nonce when a broadcast outcome is unknown", async () => {
+    const { port, state } = createFakePort({
+      allowanceAtomic: 50_000_000n,
+      sendFailureSelectors: [MINT_SELECTOR],
+    });
+    const manager = nonceManagerFor(port);
+    const first = await openMicroCanaryPosition({ ...baseOpenInput(port), nonceManager: manager });
+    expect(first.ok).toBe(false);
+    if (!first.ok) {
+      expect(first.txHashes).toEqual([]);
+      expect(first.gasPaidUsd).toBeNull();
+      expect(first.reason).toContain("broadcast outcome unknown at nonce 0");
+    }
+    // The nonce manager invalidated itself: the retry resyncs from the chain
+    // instead of guessing, and the same nonce is not silently reused.
+    const readsAfterFailure = state.nonceReads;
+    state.sendFailureSelectors = [];
+    const retry = await openMicroCanaryPosition({ ...baseOpenInput(port), nonceManager: manager });
+    expect(state.nonceReads).toBeGreaterThan(readsAfterFailure);
+    expect(retry.ok).toBe(true);
+  });
+
+  it("prices the Base L1 data fee into the measured gas", async () => {
+    const { port } = createFakePort({
+      allowanceAtomic: 50_000_000n,
+      // 6e13 wei of L2 gas + 4e13 wei of L1 data fee = 1e14 wei = $0.30.
+      l1FeeWei: 40_000_000_000_000n,
+    });
+    const result = await openMicroCanaryPosition(baseOpenInput(port));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.gasPaidUsd).toBeCloseTo(0.3, 6);
+  });
+
+  it("recovers a previously broadcast mint instead of minting a second position", async () => {
+    const recovered = recoveredMintReceipt();
+    const { port, state } = createFakePort({
+      extraReceipts: new Map([[PREVIOUS_MINT_HASH, recovered]]),
+    });
+    const result = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      previousMintTxHash: PREVIOUS_MINT_HASH,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.tokenId).toBe(TOKEN_ID.toString());
+    expect(result.mintTxHash).toBe(PREVIOUS_MINT_HASH);
+    expect(result.approvalOutcomes).toEqual([]);
+    expect(result.quoteAmountAtomic).toBe("20000000");
+    expect(result.ticks).toEqual({ tickLower: 77_190, tickUpper: 79_970 });
+    expect(result.gasPaidUsd).toBeCloseTo(0.18, 6);
+    expect(state.sent).toEqual([]);
+  });
+
+  it("fails closed when a previous mint's outcome is unknown", async () => {
+    const { port, state } = createFakePort();
+    const result = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      previousMintTxHash: UNKNOWN_MINT_HASH,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe("mint");
+    expect(result.txHashes).toEqual([UNKNOWN_MINT_HASH]);
+    expect(result.gasPaidUsd).toBeNull();
+    expect(result.reason).toContain("refusing to mint a second position");
+    expect(state.sent).toEqual([]);
+  });
+
+  it("reports a reverted previous mint with its gas and never re-mints", async () => {
+    const receipt: EvmTxReceipt = {
+      status: "reverted",
+      transactionHash: PREVIOUS_MINT_HASH,
+      gasUsed: GAS_PER_TX,
+      effectiveGasPriceWei: GAS_PRICE_WEI,
+      l1FeeWei: 0n,
+      logs: [],
+      blockNumber: 1n,
+    };
+    const { port, state } = createFakePort({
+      extraReceipts: new Map([[PREVIOUS_MINT_HASH, receipt]]),
+    });
+    const result = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      previousMintTxHash: PREVIOUS_MINT_HASH,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.txHashes).toEqual([PREVIOUS_MINT_HASH]);
+    expect(result.gasPaidUsd).toBeCloseTo(0.18, 6);
+    expect(result.reason).toContain("retry without previousMintTxHash");
+    expect(state.sent).toEqual([]);
   });
 });
 
@@ -886,6 +1160,405 @@ describe("closeMicroCanaryPosition", () => {
     if (!guard.ok) expect(guard.stage).toBe("guard");
     expect(wrongChain.state.sent).toEqual([]);
   });
+
+  it("refuses a tokenId that does not exist instead of no-op'ing on zeroed state", async () => {
+    const { port, state } = createFakePort({ ownerOfReverts: true });
+    const result = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: OWNER,
+      nativePriceUsd: NATIVE_PRICE_USD,
+      port,
+      nonceManager: nonceManagerFor(port),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe("reads");
+    expect(result.reason).toContain("does not exist");
+    expect(state.sent).toEqual([]);
+  });
+
+  it("refuses to close a position the configured signer does not own", async () => {
+    const { port, state } = createFakePort({ positionOwner: OTHER_OWNER });
+    const result = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: OWNER,
+      nativePriceUsd: NATIVE_PRICE_USD,
+      port,
+      nonceManager: nonceManagerFor(port),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.stage).toBe("guard");
+    expect(result.reason).toContain("not the configured signer");
+    expect(state.sent).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Exported public surface
+// ---------------------------------------------------------------------------
+
+describe("exported surface types", () => {
+  it("names the dry-run plan, gas and failure surface", async () => {
+    const { port } = createFakePort();
+    const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
+    if (!result.ok) throw new Error("expected a successful dry-run");
+    const success: EvmMicroCanaryDryRunSuccess = result;
+    const plan: EvmMicroCanaryApprovalPlanView = success.approvalPlan;
+    const step: EvmMicroCanaryApproveStepView | undefined = plan.steps[0];
+    const gas: EvmMicroCanaryGasView = success.gas;
+    const pool: EvmMicroCanaryPoolView = success.pool;
+    const settlement: EvmMicroCanarySettlementView = success.settlementToken;
+    expect(step?.kind).toBe("exact-approve");
+    expect(gas.mintSimulationDeferred).toBe(true);
+    expect(pool.fee).toBe(500);
+    expect(settlement.symbol).toBe("USDC");
+
+    const failing = await dryRunMicroCanaryOpen({
+      ...BASE_DRY_RUN,
+      port: createFakePort({ quoteBalanceAtomic: 1n }).port,
+    });
+    if (failing.ok) throw new Error("expected a failed dry-run");
+    const failure: EvmMicroCanaryFailure = failing;
+    const stage: EvmMicroCanaryStage = failure.stage;
+    const planStage: EvmMicroCanaryPlanStage = "funding";
+    const executionStage: EvmMicroCanaryExecutionStage = "mint";
+    expect(stage).toBe(planStage);
+    expect(executionStage).toBe("mint");
+    expect(failure.txHashes).toEqual([]);
+  });
+
+  it("names the open and close success surface", async () => {
+    const { port } = createFakePort();
+    const opened = await openMicroCanaryPosition(baseOpenInput(port));
+    if (!opened.ok) throw new Error("expected a successful open");
+    const openSuccess: EvmMicroCanaryOpenSuccess = opened;
+    const outcome: EvmMicroCanaryApprovalOutcome | undefined = openSuccess.approvalOutcomes[0];
+    expect(outcome?.kind).toBe("exact-approve");
+
+    const { port: closePort } = createFakePort({
+      position: { ...EMPTY_POSITION, liquidity: 1_000n },
+    });
+    const closed = await closeMicroCanaryPosition({
+      chain: "base",
+      tokenId: TOKEN_ID,
+      recipientAddress: OWNER,
+      nativePriceUsd: NATIVE_PRICE_USD,
+      port: closePort,
+      nonceManager: nonceManagerFor(closePort),
+    });
+    if (!closed.ok) throw new Error("expected a successful close");
+    const closeSuccess: EvmMicroCanaryCloseSuccess = closed;
+    const action: EvmMicroCanaryCloseAction | undefined = closeSuccess.actions[0];
+    expect(action?.kind).toBe("decrease");
+  });
+
+  it("keeps the replacement views assignable", () => {
+    const call: EvmReplacementTransactionView = { input: CALLDATA };
+    expect(
+      replacementRejection({ reason: "repriced", replacedTransaction: call, transaction: call }),
+    ).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Exact TickMath amounts
+// ---------------------------------------------------------------------------
+
+describe("evm-clmm-math", () => {
+  it("matches the canonical sqrt ratio at the tick bounds and at zero", () => {
+    expect(evmSqrtRatioAtTick(0)?.toString()).toBe("79228162514264337593543950336");
+    expect(evmSqrtRatioAtTick(-887_272)?.toString()).toBe("4295128739");
+    expect(evmSqrtRatioAtTick(887_272)?.toString()).toBe(
+      "1461446703485210103287273052203988822378723970342",
+    );
+    expect(evmSqrtRatioAtTick(887_273)).toBeNull();
+    expect(evmSqrtRatioAtTick(0.5)).toBeNull();
+    const negative = evmSqrtRatioAtTick(-1);
+    const zero = evmSqrtRatioAtTick(0);
+    const positive = evmSqrtRatioAtTick(1);
+    if (negative === null || zero === null || positive === null) throw new Error("tick math");
+    expect(negative).toBeLessThan(zero);
+    expect(zero).toBeLessThan(positive);
+  });
+
+  it("uses the exact liquidity-derived minimum, not the desired amount", () => {
+    // At this narrow high-price band the desired 999 atomic token1 buys
+    // liquidity whose exact consumption is 998 — an `amountMin = 999` mint
+    // would revert on the one-wei rounding.
+    const minimums = evmSingleSidedQuoteMinimums({
+      tickLower: 200_001,
+      tickUpper: 200_003,
+      quoteIsToken0: false,
+      quoteAmountAtomic: 999n,
+    });
+    expect(minimums).toEqual({ amount0Min: 0n, amount1Min: 998n });
+  });
+
+  it("keeps the exact minimum within the desired amount for both quote sides", () => {
+    const bands: ReadonlyArray<readonly [number, number]> = [
+      [77_190, 79_970],
+      [200_101, 202_877],
+      [-10, 10],
+      [0, 3],
+    ];
+    for (const [tickLower, tickUpper] of bands) {
+      for (const quoteIsToken0 of [true, false]) {
+        const sqrtLower = evmSqrtRatioAtTick(tickLower);
+        const sqrtUpper = evmSqrtRatioAtTick(tickUpper);
+        if (sqrtLower === null || sqrtUpper === null) throw new Error("tick math");
+        const amount = 1_000_000n;
+        const minimums = evmSingleSidedQuoteMinimums({
+          tickLower,
+          tickUpper,
+          quoteIsToken0,
+          quoteAmountAtomic: amount,
+        });
+        if (minimums === null) continue;
+        if (quoteIsToken0) {
+          expect(minimums.amount1Min).toBe(0n);
+          expect(minimums.amount0Min).toBeGreaterThan(0n);
+          expect(minimums.amount0Min).toBeLessThanOrEqual(amount);
+          const liquidity = evmLiquidityForAmount0(amount, sqrtLower, sqrtUpper);
+          expect(evmAmount0Delta(sqrtLower, sqrtUpper, liquidity, true)).toBe(minimums.amount0Min);
+        } else {
+          expect(minimums.amount0Min).toBe(0n);
+          expect(minimums.amount1Min).toBeGreaterThan(0n);
+          expect(minimums.amount1Min).toBeLessThanOrEqual(amount);
+          const liquidity = evmLiquidityForAmount1(amount, sqrtLower, sqrtUpper);
+          expect(evmAmount1Delta(sqrtLower, sqrtUpper, liquidity, true)).toBe(minimums.amount1Min);
+        }
+      }
+    }
+  });
+
+  it("fails closed on an invalid band or a zero-liquidity amount", () => {
+    expect(
+      evmSingleSidedQuoteMinimums({
+        tickLower: 10,
+        tickUpper: 10,
+        quoteIsToken0: false,
+        quoteAmountAtomic: 1n,
+      }),
+    ).toBeNull();
+    expect(
+      evmSingleSidedQuoteMinimums({
+        tickLower: 1,
+        tickUpper: 2,
+        quoteIsToken0: false,
+        quoteAmountAtomic: 0n,
+      }),
+    ).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Transaction replacement policy
+// ---------------------------------------------------------------------------
+
+describe("replacementRejection", () => {
+  it("accepts a repriced re-send and refuses a cancel or a different call", () => {
+    const same = { input: "0xdeadbeef" };
+    expect(
+      replacementRejection({ reason: "repriced", replacedTransaction: same, transaction: same }),
+    ).toBeNull();
+    expect(
+      replacementRejection({
+        reason: "cancelled",
+        replacedTransaction: same,
+        transaction: { input: "0x" },
+      }),
+    ).toContain("cancellation");
+    expect(
+      replacementRejection({
+        reason: "replaced",
+        replacedTransaction: same,
+        transaction: { input: "0xfeedface" },
+      }),
+    ).toContain("different call");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// viem receipt waiter: replacement + OP-stack L1 fee (E2E over JSON-RPC)
+// ---------------------------------------------------------------------------
+
+interface ReplacementFixture {
+  /** Calldata the replacement was mined with. */
+  readonly replacementInput: Hex;
+  readonly replacementTo: Address;
+  readonly replacementValue: bigint;
+  readonly replacementGasPrice: bigint;
+}
+
+function rpcTransaction(
+  input: Hex,
+  hash: Hex,
+  mined: boolean,
+  to: Address,
+  value: bigint,
+  gasPrice: bigint,
+) {
+  return {
+    blockHash: mined ? BLOCK_HASH : null,
+    blockNumber: mined ? "0x1" : null,
+    from: OWNER,
+    gas: "0xea60",
+    gasPrice: `0x${gasPrice.toString(16)}`,
+    hash,
+    input,
+    nonce: "0x0",
+    to,
+    transactionIndex: mined ? "0x0" : null,
+    value: `0x${value.toString(16)}`,
+    type: "0x0",
+    v: "0x1b",
+    r: "0x1",
+    s: "0x1",
+  };
+}
+
+function createReplacementRpcServer(fixture: ReplacementFixture): FakeRpcServer {
+  const methods: string[] = [];
+  const replacementTx = rpcTransaction(
+    fixture.replacementInput,
+    REPLACEMENT_TX_HASH,
+    true,
+    fixture.replacementTo,
+    fixture.replacementValue,
+    fixture.replacementGasPrice,
+  );
+  const pendingOriginal = rpcTransaction(
+    CALLDATA,
+    ORIGINAL_TX_HASH,
+    false,
+    BASE_NPM,
+    0n,
+    GAS_PRICE_WEI,
+  );
+  const receipt = {
+    transactionHash: REPLACEMENT_TX_HASH,
+    transactionIndex: "0x0",
+    blockHash: BLOCK_HASH,
+    blockNumber: "0x1",
+    from: OWNER,
+    to: BASE_NPM,
+    cumulativeGasUsed: "0xea60",
+    gasUsed: "0xea60",
+    contractAddress: null,
+    logs: [],
+    logsBloom: EMPTY_BLOOM,
+    status: "0x1",
+    type: "0x0",
+    effectiveGasPrice: `0x${GAS_PRICE_WEI.toString(16)}`,
+    // OP-stack L1 data fee: 4e13 wei on top of 6e13 wei of L2 gas.
+    l1Fee: "0x" + 40_000_000_000_000n.toString(16),
+  };
+  const block = {
+    number: "0x1",
+    hash: BLOCK_HASH,
+    parentHash: `0x${"44".repeat(32)}`,
+    nonce: "0x0000000000000000",
+    sha3Uncles: `0x${"55".repeat(32)}`,
+    logsBloom: EMPTY_BLOOM,
+    transactionsRoot: `0x${"66".repeat(32)}`,
+    stateRoot: `0x${"77".repeat(32)}`,
+    receiptsRoot: `0x${"88".repeat(32)}`,
+    miner: OWNER,
+    difficulty: "0x0",
+    totalDifficulty: "0x0",
+    extraData: "0x",
+    size: "0x1000",
+    gasLimit: "0x1c9c380",
+    gasUsed: "0xea60",
+    timestamp: "0x1",
+    baseFeePerGas: `0x${GAS_PRICE_WEI.toString(16)}`,
+    transactions: [replacementTx],
+    uncles: [],
+  };
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (request) => {
+      const body = parseRpcBody(await request.text());
+      if (body === null) return new Response("bad request", { status: 400 });
+      methods.push(body.method);
+      let handled = true;
+      let result: JsonValue = null;
+      if (body.method === "eth_getTransactionReceipt") {
+        result = body.params[0] === REPLACEMENT_TX_HASH ? receipt : null;
+      } else if (body.method === "eth_getTransactionByHash") {
+        result = body.params[0] === ORIGINAL_TX_HASH ? pendingOriginal : null;
+      } else if (body.method === "eth_blockNumber") {
+        result = "0x1";
+      } else if (body.method === "eth_getBlockByNumber") {
+        result = block;
+      } else {
+        handled = false;
+      }
+      const payload = handled
+        ? { jsonrpc: "2.0", id: body.id, result }
+        : { jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "unsupported" } };
+      return new Response(JSON.stringify(payload), {
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}`, methods, stop: () => server.stop(true) };
+}
+
+describe("viem receipt waiter (E2E)", () => {
+  const hint: EvmReceiptReplacementHint = {
+    from: OWNER,
+    nonce: 0,
+    to: BASE_NPM,
+    input: CALLDATA,
+    valueWei: 0n,
+  };
+
+  it("books a repriced replacement (same call) and its Base L1 data fee", async () => {
+    const server = createReplacementRpcServer({
+      replacementInput: CALLDATA,
+      replacementTo: BASE_NPM,
+      replacementValue: 0n,
+      replacementGasPrice: 2n * GAS_PRICE_WEI,
+    });
+    try {
+      const port = createViemEvmExecutionPort({
+        chain: "base",
+        rpcUrl: server.url,
+        senderAddress: OWNER,
+      });
+      const receipt = await port.waitForReceipt(ORIGINAL_TX_HASH, hint);
+      // The hash that actually mined is reported, not the replaced one.
+      expect(receipt.transactionHash).toBe(REPLACEMENT_TX_HASH);
+      expect(receipt.status).toBe("success");
+      expect(receipt.l1FeeWei).toBe(40_000_000_000_000n);
+      expect(server.methods).toContain("eth_getBlockByNumber");
+    } finally {
+      server.stop();
+    }
+  }, 20_000);
+
+  it("refuses a cancellation that consumed the nonce without executing the call", async () => {
+    const server = createReplacementRpcServer({
+      replacementInput: "0x",
+      replacementTo: OWNER,
+      replacementValue: 0n,
+      replacementGasPrice: 2n * GAS_PRICE_WEI,
+    });
+    try {
+      const port = createViemEvmExecutionPort({
+        chain: "base",
+        rpcUrl: server.url,
+        senderAddress: OWNER,
+      });
+      await expect(port.waitForReceipt(ORIGINAL_TX_HASH, hint)).rejects.toThrow(/cancellation/);
+    } finally {
+      server.stop();
+    }
+  }, 20_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -945,6 +1618,9 @@ function addressResult(value: Address): string {
 
 function poolMetaResult(selector: string): string | null {
   switch (selector) {
+    case "0x1698ee82":
+      // CLMM factory getPool(token0, token1, fee)
+      return addressResult(POOL);
     case "0x0dfe1681":
       return addressResult(WETH);
     case "0xd21220a7":
@@ -1083,16 +1759,86 @@ describe("prism evm CLI (E2E)", () => {
 
   afterEach(() => {
     delete process.env.PRISM_CONFIG_DIR;
-    delete process.env.EVM_PRIVATE_KEY;
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("fails closed with an actionable message when no EVM wallet exists", async () => {
+  it("emits a JSON error envelope with a null key source when no EVM wallet exists", async () => {
     const result = await runCli(["evm", "status", "--json"], isolatedCliEnv(dir, {}));
     expect(result.exitCode).toBe(1);
+    expect(result.stdout).not.toContain("Error:");
     const payload: JsonValue = JSON.parse(result.stdout);
     if (!isJsonObject(payload)) throw new Error("bad json");
     expect(payload["ok"]).toBe(false);
+    const error = payload["error"];
+    const wallet = payload["wallet"];
+    if (error === undefined || !isJsonObject(error)) throw new Error("bad error");
+    if (wallet === undefined || !isJsonObject(wallet)) throw new Error("bad wallet");
+    expect(error["code"]).toBe("wallet_missing");
+    expect(isStringValue(error["message"])).toBe(true);
+    // Never invent a keystore source for a wallet that does not exist.
+    expect(wallet["source"]).toBeNull();
+    expect(wallet["signerReady"]).toBe(false);
+  });
+
+  it("emits JSON error envelopes for every dry-run pre-flight rejection", async () => {
+    generateEvmWalletFile();
+    const cases: ReadonlyArray<{
+      readonly args: ReadonlyArray<string>;
+      readonly code: string;
+    }> = [
+      { args: ["--chain", "nope", "--pool", POOL], code: "invalid_chain" },
+      { args: ["--chain", "base"], code: "invalid_pool" },
+      { args: ["--chain", "base", "--pool", POOL, "--size", "abc"], code: "invalid_option" },
+      {
+        args: ["--chain", "base", "--pool", POOL, "--max-gas-usd", "0.$5"],
+        code: "invalid_option",
+      },
+    ];
+    for (const testCase of cases) {
+      const result = await runCli(
+        ["evm", "dry-run", ...testCase.args, "--json"],
+        isolatedCliEnv(dir, {}),
+      );
+      expect(result.exitCode).toBe(1);
+      // The whole point: `--json` never falls back to a bare text error.
+      expect(result.stdout).not.toContain("Error:");
+      const payload: JsonValue = JSON.parse(result.stdout);
+      if (!isJsonObject(payload)) throw new Error("bad json");
+      expect(payload["ok"]).toBe(false);
+      const error = payload["error"];
+      if (error === undefined || !isJsonObject(error)) throw new Error("bad error");
+      expect(error["code"]).toBe(testCase.code);
+      expect(isStringValue(error["message"])).toBe(true);
+      expect(payload["sizeUsd"]).toBeUndefined();
+    }
+  }, 30_000);
+
+  it("names the malformed flag and raw value instead of applying the default", async () => {
+    generateEvmWalletFile();
+    const result = await runCli(
+      ["evm", "dry-run", "--chain", "base", "--pool", POOL, "--size", "abc", "--json"],
+      isolatedCliEnv(dir, {}),
+    );
+    expect(result.exitCode).toBe(1);
+    const payload: JsonValue = JSON.parse(result.stdout);
+    if (!isJsonObject(payload)) throw new Error("bad json");
+    const error = payload["error"];
+    if (error === undefined || !isJsonObject(error)) throw new Error("bad error");
+    const message = error["message"];
+    if (!isStringValue(message)) throw new Error("bad message");
+    expect(message).toContain("--size");
+    expect(message).toContain('"abc"');
+  });
+
+  it("keeps the human stderr message when --json is absent", async () => {
+    generateEvmWalletFile();
+    const result = await runCli(
+      ["evm", "dry-run", "--chain", "nope", "--pool", POOL],
+      isolatedCliEnv(dir, {}),
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Error:");
+    expect(result.stdout).toBe("");
   });
 
   it("reports wallet, caps and RPC funding readiness without leaking the URL", async () => {
@@ -1155,7 +1901,7 @@ describe("prism evm CLI (E2E)", () => {
       if (!isJsonObject(payload)) throw new Error("bad payload");
       expect(payload["ok"]).toBe(true);
       expect(payload["quoteIsToken0"]).toBe(false);
-      expect(payload["approve"]).toMatchObject({
+      expect(payload["approvalPlan"]).toMatchObject({
         zeroResetRequired: false,
         steps: [{ kind: "exact-approve", amountAtomic: "20000000" }],
       });
@@ -1195,7 +1941,7 @@ describe("prism evm CLI (E2E)", () => {
       expect(covered.exitCode).toBe(0);
       const payload: JsonValue = JSON.parse(covered.stdout);
       if (!isJsonObject(payload)) throw new Error("bad payload");
-      expect(payload["approve"]).toMatchObject({ steps: [] });
+      expect(payload["approvalPlan"]).toMatchObject({ steps: [] });
       expect(payload["gas"]).toMatchObject({ mintSimulationDeferred: false });
       expect(payload["gasCapEvaluated"]).toBe(true);
 

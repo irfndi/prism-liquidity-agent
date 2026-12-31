@@ -10,6 +10,8 @@ import {
 import {
   dryRunMicroCanaryOpen,
   type EvmMicroCanaryDryRunInput,
+  type EvmMicroCanaryDryRunResult,
+  type EvmMicroCanaryDryRunSuccess,
 } from "../engine/venues/evm-clmm-live.js";
 import { EVM_CLMM_CONTRACTS, createViemEvmExecutionPort } from "../engine/venues/evm-viem-port.js";
 
@@ -21,6 +23,11 @@ import { EVM_CLMM_CONTRACTS, createViemEvmExecutionPort } from "../engine/venues
  * `dry-run` runs the shared executor plan through `eth_call` /
  * `eth_estimateGas`. RPC URLs are env-only and are never printed (they can
  * embed provider API keys); only the env key name is shown.
+ *
+ * With `--json` every failure is machine-readable on stdout, never a bare
+ * `Error:` line: pre-flight rejections emit `{ ok: false, error: { code,
+ * message } }` and executor plan rejections emit the executor's own failure
+ * envelope. Exit code 1 in every failure case.
  */
 
 type EvmChainKey = "base" | "bsc";
@@ -37,6 +44,19 @@ interface EvmDryRunOptions extends EvmCommandOptions {
   readonly upperDrop?: string | undefined;
   readonly nativePriceUsd?: string | undefined;
   readonly maxGasUsd?: string | undefined;
+}
+
+type EvmErrorCode =
+  | "invalid_chain"
+  | "invalid_pool"
+  | "wallet_missing"
+  | "rpc_missing"
+  | "invalid_option"
+  | "evm_error";
+
+interface EvmErrorEnvelope {
+  readonly ok: false;
+  readonly error: { readonly code: EvmErrorCode; readonly message: string };
 }
 
 interface ChainStatus {
@@ -58,8 +78,9 @@ interface ChainStatus {
 }
 
 interface StatusWallet {
-  readonly address: `0x${string}`;
-  readonly source: "env" | "keystore";
+  readonly address: `0x${string}` | "";
+  /** Where the address came from; null when no wallet exists at all. */
+  readonly source: "env" | "keystore" | null;
   readonly signerReady: boolean;
   readonly signerSource: "env" | "keystore" | null;
   readonly signerError: string | null;
@@ -80,6 +101,16 @@ const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const MISSING_WALLET_MESSAGE =
   "No EVM wallet found. Run 'prism wallet generate --chain evm' first, or set EVM_PRIVATE_KEY.";
 
+/** The single JSON error shape both commands use; the text path stays on stderr. */
+function emitEvmError(json: boolean, code: EvmErrorCode, message: string): void {
+  if (json) {
+    const envelope: EvmErrorEnvelope = { ok: false, error: { code, message } };
+    console.log(JSON.stringify(envelope, null, 2));
+    return;
+  }
+  console.error(`Error: ${message}`);
+}
+
 function parseChain(raw: string | undefined): EvmChainKey | null {
   const value = (raw ?? "base").trim().toLowerCase();
   if (value === "base" || value === "bsc") return value;
@@ -91,10 +122,42 @@ function parseEvmAddress(raw: string | undefined): string | null {
   return EVM_ADDRESS_RE.test(value) ? value : null;
 }
 
-function parseNumericOption(raw: string | undefined): number | null {
-  if (raw === undefined) return null;
-  const value = Number(raw);
-  return Number.isFinite(value) ? value : null;
+interface NumericOption {
+  readonly ok: true;
+  readonly value: number;
+}
+
+type NumericOptionResult = NumericOption | { readonly ok: false; readonly message: string };
+
+/**
+ * Resolve a numeric option WITHOUT collapsing a malformed value into the
+ * default: `--size abc` must fail, not silently become $20.
+ */
+function numericOption(
+  raw: string | undefined,
+  flag: string,
+  fallback: number,
+): NumericOptionResult {
+  if (raw === undefined) return { ok: true, value: fallback };
+  return parseNumericValue(raw, flag);
+}
+
+/** Resolve an optional numeric option; an absent flag stays null. */
+function optionalNumericOption(
+  raw: string | undefined,
+  flag: string,
+): NumericOptionResult | { readonly ok: true; readonly value: null } {
+  if (raw === undefined) return { ok: true, value: null };
+  return parseNumericValue(raw, flag);
+}
+
+function parseNumericValue(raw: string, flag: string): NumericOptionResult {
+  const trimmed = raw.trim();
+  const value = Number(trimmed);
+  if (trimmed.length === 0 || !Number.isFinite(value)) {
+    return { ok: false, message: `${flag} must be a finite number (received "${raw}")` };
+  }
+  return { ok: true, value };
 }
 
 function formatUnits(value: bigint, decimals: number): string {
@@ -239,12 +302,15 @@ function printChainHuman(status: ChainStatus): void {
   }
 }
 
+function keySourceText(source: StatusWallet["source"]): string {
+  if (source === null) return "none";
+  return source === "env" ? "EVM_PRIVATE_KEY" : "evm-wallet.json keystore";
+}
+
 function printStatusHuman(payload: EvmStatusPayload): void {
   console.log("EVM wallet");
-  console.log(`  Address: ${payload.wallet.address}`);
-  console.log(
-    `  Key source: ${payload.wallet.source === "env" ? "EVM_PRIVATE_KEY" : "evm-wallet.json keystore"}`,
-  );
+  console.log(`  Address: ${payload.wallet.address === "" ? "none" : payload.wallet.address}`);
+  console.log(`  Key source: ${keySourceText(payload.wallet.source)}`);
   console.log(
     payload.wallet.signerReady
       ? `  Signer: ready (${payload.wallet.signerSource === "env" ? "EVM_PRIVATE_KEY" : "keystore"})`
@@ -262,13 +328,16 @@ function statusFailed(payload: EvmStatusPayload): boolean {
 
 function reportMissingWallet(options: EvmCommandOptions, message: string): void {
   if (options.json === true) {
+    // Both contracts on purpose: the error envelope names the failure code and
+    // the wallet block reports `source: null` (no invented keystore).
     console.log(
       JSON.stringify(
         {
           ok: false,
+          error: { code: "wallet_missing", message },
           wallet: {
             address: "",
-            source: "keystore",
+            source: null,
             signerReady: false,
             signerSource: null,
             signerError: message,
@@ -285,10 +354,38 @@ function reportMissingWallet(options: EvmCommandOptions, message: string): void 
   console.error(`Error: ${message}`);
 }
 
+/** `null` means the failure was already reported on the right channel. */
+async function readStatusesOrReport(
+  options: EvmCommandOptions,
+  chains: ReadonlyArray<EvmChainKey>,
+  ownerAddress: string,
+): Promise<ReadonlyArray<ChainStatus> | null> {
+  try {
+    return await readChainStatuses(chains, ownerAddress);
+  } catch (cause) {
+    emitEvmError(options.json === true, "evm_error", errorText(cause));
+    process.exitCode = 1;
+    return null;
+  }
+}
+
+function emitStatus(options: EvmCommandOptions, payload: EvmStatusPayload): void {
+  if (options.json === true) {
+    console.log(JSON.stringify({ ...payload, ok: !statusFailed(payload) }, null, 2));
+    return;
+  }
+  printStatusHuman(payload);
+  if (!payload.wallet.signerReady) console.error(`\nSigner: ${payload.wallet.signerError ?? ""}`);
+}
+
 async function evmStatus(options: EvmCommandOptions): Promise<void> {
   const requested = options.chain === undefined ? null : parseChain(options.chain);
   if (options.chain !== undefined && requested === null) {
-    console.error(`Error: Unknown chain '${options.chain}'. Use 'base' or 'bsc'.`);
+    emitEvmError(
+      options.json === true,
+      "invalid_chain",
+      `Unknown chain '${options.chain}'. Use 'base' or 'bsc'.`,
+    );
     process.exitCode = 1;
     return;
   }
@@ -299,19 +396,15 @@ async function evmStatus(options: EvmCommandOptions): Promise<void> {
     return;
   }
   const chains: ReadonlyArray<EvmChainKey> = requested === null ? ["base", "bsc"] : [requested];
-  const statuses = await readChainStatuses(chains, resolution.wallet.address);
+  const statuses = await readStatusesOrReport(options, chains, resolution.wallet.address);
+  if (statuses === null) return;
   const payload: EvmStatusPayload = {
     ok: true,
     wallet: resolution.wallet,
     caps: capsView(),
     chains: statuses,
   };
-  if (options.json === true) {
-    console.log(JSON.stringify({ ...payload, ok: !statusFailed(payload) }, null, 2));
-  } else {
-    printStatusHuman(payload);
-    if (!payload.wallet.signerReady) console.error(`\nSigner: ${payload.wallet.signerError ?? ""}`);
-  }
+  emitStatus(options, payload);
   if (statusFailed(payload)) process.exitCode = 1;
 }
 
@@ -333,57 +426,107 @@ interface ResolvedDryRun {
 
 type DryRunResolution =
   | { readonly ok: true; readonly value: ResolvedDryRun }
-  | { readonly ok: false; readonly message: string };
+  | { readonly ok: false; readonly code: EvmErrorCode; readonly message: string };
 
 interface DryRunTarget {
   readonly chain: EvmChainKey;
   readonly poolAddress: string;
+}
+
+interface DryRunAccount {
   readonly ownerAddress: `0x${string}`;
   readonly rpcUrl: string;
 }
 
 type DryRunTargetResolution =
   | { readonly ok: true; readonly value: DryRunTarget }
-  | { readonly ok: false; readonly message: string };
+  | { readonly ok: false; readonly code: EvmErrorCode; readonly message: string };
 
+type DryRunAccountResolution =
+  | { readonly ok: true; readonly value: DryRunAccount }
+  | { readonly ok: false; readonly code: EvmErrorCode; readonly message: string };
+
+/** Pure input validation: chain and pool shape, before touching the environment. */
 function resolveDryRunTarget(options: EvmDryRunOptions): DryRunTargetResolution {
-  const chain = parseChain(options.chain);
-  if (chain === null) return { ok: false, message: "--chain must be 'base' or 'bsc'." };
+  const chain = options.chain === undefined ? null : parseChain(options.chain);
+  if (chain === null) {
+    return {
+      ok: false,
+      code: "invalid_chain",
+      message: "--chain must be 'base' or 'bsc'.",
+    };
+  }
   const poolAddress = parseEvmAddress(options.pool);
   if (poolAddress === null) {
-    return { ok: false, message: "--pool must be a 0x-prefixed 20-byte EVM address." };
+    return {
+      ok: false,
+      code: "invalid_pool",
+      message: "--pool must be a 0x-prefixed 20-byte EVM address.",
+    };
   }
+  return { ok: true, value: { chain, poolAddress } };
+}
+
+function resolveDryRunAccount(chain: EvmChainKey): DryRunAccountResolution {
   const effective = resolveEffectiveEvmWallet();
   if (effective === null || effective.error !== undefined || effective.address === "") {
-    return { ok: false, message: effective?.error ?? MISSING_WALLET_MESSAGE };
+    return {
+      ok: false,
+      code: "wallet_missing",
+      message: effective?.error ?? MISSING_WALLET_MESSAGE,
+    };
   }
   const rpc = rpcUrlFor(chain);
   if (rpc.url === null) {
     return {
       ok: false,
+      code: "rpc_missing",
       message: `${rpc.envKey} is not configured; dry-run needs a read-only RPC endpoint.`,
     };
   }
+  return { ok: true, value: { ownerAddress: effective.address, rpcUrl: rpc.url } };
+}
+
+function resolveNumericDryRunOptions(options: EvmDryRunOptions):
+  | {
+      readonly ok: true;
+      readonly sizeUsd: number;
+      readonly lowerDropPct: number;
+      readonly upperDropPct: number;
+      readonly nativePriceUsd: number | null;
+      readonly maxGasUsd: number;
+    }
+  | { readonly ok: false; readonly code: EvmErrorCode; readonly message: string } {
+  const size = numericOption(options.size, "--size", EVM_LIVE_HARD_MAX_SIZE_USD);
+  if (!size.ok) return { ok: false, code: "invalid_option", message: size.message };
+  const lower = numericOption(options.lowerDrop, "--lower-drop", 0.25);
+  if (!lower.ok) return { ok: false, code: "invalid_option", message: lower.message };
+  const upper = numericOption(options.upperDrop, "--upper-drop", 0.01);
+  if (!upper.ok) return { ok: false, code: "invalid_option", message: upper.message };
+  const nativePrice = optionalNumericOption(options.nativePriceUsd, "--native-price-usd");
+  if (!nativePrice.ok) return { ok: false, code: "invalid_option", message: nativePrice.message };
+  const maxGas = numericOption(options.maxGasUsd, "--max-gas-usd", EVM_LIVE_DEFAULT_MAX_GAS_USD);
+  if (!maxGas.ok) return { ok: false, code: "invalid_option", message: maxGas.message };
   return {
     ok: true,
-    value: { chain, poolAddress, ownerAddress: effective.address, rpcUrl: rpc.url },
+    sizeUsd: size.value,
+    lowerDropPct: lower.value,
+    upperDropPct: upper.value,
+    nativePriceUsd: nativePrice.value,
+    maxGasUsd: maxGas.value,
   };
 }
 
 function resolveDryRun(options: EvmDryRunOptions): DryRunResolution {
   const target = resolveDryRunTarget(options);
   if (!target.ok) return target;
-  return {
-    ok: true,
-    value: {
-      ...target.value,
-      sizeUsd: parseNumericOption(options.size) ?? EVM_LIVE_HARD_MAX_SIZE_USD,
-      lowerDropPct: parseNumericOption(options.lowerDrop) ?? 0.25,
-      upperDropPct: parseNumericOption(options.upperDrop) ?? 0.01,
-      nativePriceUsd: parseNumericOption(options.nativePriceUsd),
-      maxGasUsd: parseNumericOption(options.maxGasUsd) ?? EVM_LIVE_DEFAULT_MAX_GAS_USD,
-    },
-  };
+  // Validate every supplied numeric option BEFORE reading the environment: a
+  // malformed flag must never be masked by (or mask) a missing RPC/wallet.
+  const numbers = resolveNumericDryRunOptions(options);
+  if (!numbers.ok) return numbers;
+  const account = resolveDryRunAccount(target.value.chain);
+  if (!account.ok) return account;
+  return { ok: true, value: { ...target.value, ...account.value, ...numbers } };
 }
 
 function dryRunInput(
@@ -409,9 +552,7 @@ function dryRunInput(
   };
 }
 
-function printDryRunHuman(
-  result: Extract<Awaited<ReturnType<typeof dryRunMicroCanaryOpen>>, { ok: true }>,
-): void {
+function printDryRunHuman(result: EvmMicroCanaryDryRunSuccess): void {
   console.log(`Dry run (no signature, no broadcast): ${result.chain} chain id ${result.chainId}`);
   console.log(
     `  Pool: ${result.poolAddress} (fee ${result.pool.fee}, tick spacing ${result.pool.tickSpacing})`,
@@ -432,10 +573,13 @@ function printDryRunHuman(
   );
   console.log(`  Current allowance: ${result.allowanceAtomic} atomic`);
   console.log(
-    result.approve.steps.length === 0
+    result.approvalPlan.steps.length === 0
       ? "  Approve plan: none (allowance already covers the deposit)"
-      : `  Approve plan: ${result.approve.steps.map((step) => `${step.kind}=${step.amountAtomic}`).join(", ")}${result.approve.zeroResetRequired ? " (USDT zero-reset first)" : ""}`,
+      : `  Approve plan: ${result.approvalPlan.steps.map((step) => `${step.kind}=${step.amountAtomic}`).join(", ")}${result.approvalPlan.zeroResetRequired ? " (USDT zero-reset first)" : ""}`,
   );
+  if (result.gas.approvalSimulationDeferred) {
+    console.log("  Approve simulation: deferred until the zero-reset lands");
+  }
   if (result.gas.mintSimulationDeferred) {
     console.log("  Mint simulation: deferred until the exact approval lands");
   }
@@ -450,13 +594,14 @@ function printDryRunHuman(
 }
 
 async function evmDryRun(options: EvmDryRunOptions): Promise<void> {
+  const json = options.json === true;
   const resolution = resolveDryRun(options);
   if (!resolution.ok) {
-    console.error(`Error: ${resolution.message}`);
+    emitEvmError(json, resolution.code, resolution.message);
     process.exitCode = 1;
     return;
   }
-  let port;
+  let port: ReturnType<typeof createViemEvmExecutionPort>;
   try {
     port = createViemEvmExecutionPort({
       chain: resolution.value.chain,
@@ -464,12 +609,19 @@ async function evmDryRun(options: EvmDryRunOptions): Promise<void> {
       senderAddress: resolution.value.ownerAddress,
     });
   } catch (cause) {
-    console.error(`Error: ${errorText(cause)}`);
+    emitEvmError(json, "evm_error", errorText(cause));
     process.exitCode = 1;
     return;
   }
-  const result = await dryRunMicroCanaryOpen(dryRunInput(resolution.value, port));
-  if (options.json === true) {
+  let result: EvmMicroCanaryDryRunResult;
+  try {
+    result = await dryRunMicroCanaryOpen(dryRunInput(resolution.value, port));
+  } catch (cause) {
+    emitEvmError(json, "evm_error", errorText(cause));
+    process.exitCode = 1;
+    return;
+  }
+  if (json) {
     console.log(JSON.stringify(result, null, 2));
   } else if (result.ok) {
     printDryRunHuman(result);
@@ -493,8 +645,10 @@ export const evmCommand = new Command("evm")
   .addCommand(
     new Command("dry-run")
       .description("Simulate a single-sided micro-canary entry (never signs or broadcasts)")
-      .requiredOption("--chain <chain>", "Chain: base or bsc")
-      .requiredOption("--pool <address>", "CLMM pool address (0x...)")
+      // Not `requiredOption`: a missing/invalid flag must produce the JSON
+      // error envelope, and commander's own parser write would bypass it.
+      .option("--chain <chain>", "Chain: base or bsc")
+      .option("--pool <address>", "CLMM pool address (0x...)")
       .option("--size <usd>", `Entry size in USD (default ${EVM_LIVE_HARD_MAX_SIZE_USD})`)
       .option("--lower-drop <pct>", "Far band edge as a drop from spot (default 0.25)")
       .option("--upper-drop <pct>", "Near band edge as a drop from spot (default 0.01)")
