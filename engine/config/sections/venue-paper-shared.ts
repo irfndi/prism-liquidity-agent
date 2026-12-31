@@ -41,6 +41,9 @@ export interface VenuePaperBookDefaults {
   readonly takeProfitPct: number;
   readonly stopLossPct: number;
   readonly maxHoldHours: number;
+  readonly lossCooldownMs: number;
+  readonly trailingTpActivationPct: number;
+  readonly trailingTpDropPct: number;
 }
 
 export interface VenuePaperBookValues {
@@ -69,9 +72,9 @@ export interface VenuePaperBookValues {
   readonly requireLaunchpad?: boolean;
   readonly requireFeeScheduler?: boolean;
   readonly schedulerMeasuredFeeBasis?: boolean;
-  readonly lossCooldownMs?: number;
-  readonly trailingTpActivationPct?: number;
-  readonly trailingTpDropPct?: number;
+  readonly lossCooldownMs: number;
+  readonly trailingTpActivationPct: number;
+  readonly trailingTpDropPct: number;
 }
 
 export interface RaydiumRadarValues {
@@ -179,6 +182,28 @@ const PAPER_NUMBER_FIELDS = {
     fallback: 12,
     max: 720,
   },
+  lossCooldownMs: {
+    envSuffix: "PAPER_LOSS_COOLDOWN_MS",
+    tomlLeaf: "paper_loss_cooldown_ms",
+    min: 0,
+    fallback: 0,
+    max: 604_800_000,
+    integer: true,
+  },
+  trailingTpActivationPct: {
+    envSuffix: "PAPER_TRAILING_TP_ACTIVATION_PCT",
+    tomlLeaf: "paper_trailing_tp_activation_pct",
+    min: 0,
+    fallback: 0,
+    max: 1,
+  },
+  trailingTpDropPct: {
+    envSuffix: "PAPER_TRAILING_TP_DROP_PCT",
+    tomlLeaf: "paper_trailing_tp_drop_pct",
+    min: 0,
+    fallback: 0,
+    max: 1,
+  },
 } as const satisfies Record<string, VenueNumberFieldTemplate>;
 
 const DLMM_PRO_EXTRA_NUMBER_FIELDS = {
@@ -223,28 +248,6 @@ const DLMM_PRO_EXTRA_NUMBER_FIELDS = {
     min: 0,
     fallback: 0,
     max: 99,
-  },
-  lossCooldownMs: {
-    envSuffix: "PAPER_LOSS_COOLDOWN_MS",
-    tomlLeaf: "paper_loss_cooldown_ms",
-    min: 0,
-    fallback: 0,
-    max: 604_800_000,
-    integer: true,
-  },
-  trailingTpActivationPct: {
-    envSuffix: "PAPER_TRAILING_TP_ACTIVATION_PCT",
-    tomlLeaf: "paper_trailing_tp_activation_pct",
-    min: 0,
-    fallback: 0,
-    max: 1,
-  },
-  trailingTpDropPct: {
-    envSuffix: "PAPER_TRAILING_TP_DROP_PCT",
-    tomlLeaf: "paper_trailing_tp_drop_pct",
-    min: 0,
-    fallback: 0,
-    max: 1,
   },
 } as const satisfies Record<string, VenueNumberFieldTemplate>;
 
@@ -295,6 +298,9 @@ const VENUE_PAPER_DEFAULTS: VenuePaperBookDefaults = {
   takeProfitPct: PAPER_NUMBER_FIELDS.takeProfitPct.fallback,
   stopLossPct: PAPER_NUMBER_FIELDS.stopLossPct.fallback,
   maxHoldHours: PAPER_NUMBER_FIELDS.maxHoldHours.fallback,
+  lossCooldownMs: PAPER_NUMBER_FIELDS.lossCooldownMs.fallback,
+  trailingTpActivationPct: PAPER_NUMBER_FIELDS.trailingTpActivationPct.fallback,
+  trailingTpDropPct: PAPER_NUMBER_FIELDS.trailingTpDropPct.fallback,
 };
 
 function numberFieldSpec(venue: VenueId, template: VenueNumberFieldTemplate): VenueConfigFieldSpec {
@@ -438,6 +444,9 @@ export function parseVenuePaperBookConfig(
       takeProfitPct: yield* readNumber("takeProfitPct"),
       stopLossPct: yield* readNumber("stopLossPct"),
       maxHoldHours: yield* readNumber("maxHoldHours"),
+      lossCooldownMs: yield* readNumber("lossCooldownMs"),
+      trailingTpActivationPct: yield* readNumber("trailingTpActivationPct"),
+      trailingTpDropPct: yield* readNumber("trailingTpDropPct"),
     };
     if (prefix === "ORCA") {
       const pools = yield* readVenuePools(helpers, envKey("PAPER_POOLS"));
@@ -460,13 +469,6 @@ export function parseVenuePaperBookConfig(
       const minFeeTvl30mPct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minFeeTvl30mPct);
       const minFeeTvl1hPct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minFeeTvl1hPct);
       const minBaseFeePct = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.minBaseFeePct);
-      const lossCooldownMs = yield* readExtraNumber(DLMM_PRO_EXTRA_NUMBER_FIELDS.lossCooldownMs);
-      const trailingTpActivationPct = yield* readExtraNumber(
-        DLMM_PRO_EXTRA_NUMBER_FIELDS.trailingTpActivationPct,
-      );
-      const trailingTpDropPct = yield* readExtraNumber(
-        DLMM_PRO_EXTRA_NUMBER_FIELDS.trailingTpDropPct,
-      );
       const solQuoteOnly = yield* helpers.validatedBoolean(
         envKey(DLMM_PRO_EXTRA_BOOLEAN_FIELDS.solQuoteOnly.envSuffix),
         false,
@@ -493,9 +495,6 @@ export function parseVenuePaperBookConfig(
         minFeeTvl30mPct,
         minFeeTvl1hPct,
         minBaseFeePct,
-        lossCooldownMs,
-        trailingTpActivationPct,
-        trailingTpDropPct,
         requireLaunchpad,
         requireFeeScheduler,
         schedulerMeasuredFeeBasis,
@@ -549,8 +548,8 @@ export function dlmmProPaperExtraConfigFields(values: VenuePaperBookValues) {
     dlmmProPaperRequireLaunchpad: booleanOrFalse(values.requireLaunchpad),
     dlmmProPaperRequireFeeScheduler: booleanOrFalse(values.requireFeeScheduler),
     dlmmProPaperSchedulerMeasuredFeeBasis: booleanOrFalse(values.schedulerMeasuredFeeBasis),
-    dlmmProPaperLossCooldownMs: numberOrZero(values.lossCooldownMs),
-    dlmmProPaperTrailingTpActivationPct: numberOrZero(values.trailingTpActivationPct),
-    dlmmProPaperTrailingTpDropPct: numberOrZero(values.trailingTpDropPct),
+    dlmmProPaperLossCooldownMs: values.lossCooldownMs,
+    dlmmProPaperTrailingTpActivationPct: values.trailingTpActivationPct,
+    dlmmProPaperTrailingTpDropPct: values.trailingTpDropPct,
   };
 }

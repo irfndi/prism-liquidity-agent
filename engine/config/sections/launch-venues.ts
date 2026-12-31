@@ -20,10 +20,6 @@ function isTrailingTpFraction(value: number): boolean {
   return value > 0 && value < 1;
 }
 
-function numberOrZero(value: number | undefined): number {
-  return value ?? 0;
-}
-
 type VenuePaperEnvPrefix = "DLMM_PRO_PAPER" | "RAYDIUM_PAPER" | "ORCA_PAPER";
 
 /**
@@ -38,8 +34,8 @@ function normalizeVenueTrailingTpConfig(
   strictReload: boolean,
   warnOrRejectConfigValue: ConfigLoadHelpers["warnOrRejectConfigValue"],
 ): VenuePaperBookValues {
-  const activationPct = paper.trailingTpActivationPct ?? 0;
-  const dropPct = paper.trailingTpDropPct ?? 0;
+  const activationPct = paper.trailingTpActivationPct;
+  const dropPct = paper.trailingTpDropPct;
   if (activationPct === 0 && dropPct === 0) return paper;
   if (
     isTrailingTpFraction(activationPct) &&
@@ -55,34 +51,6 @@ function normalizeVenueTrailingTpConfig(
   warnConfiguredKey("TRAILING_TP_ACTIVATION_PCT", activationPct);
   warnConfiguredKey("TRAILING_TP_DROP_PCT", dropPct);
   return { ...paper, trailingTpActivationPct: 0, trailingTpDropPct: 0 };
-}
-
-type VenuePaperCooldownTrailingKnobs = Pick<
-  VenuePaperBookValues,
-  "lossCooldownMs" | "trailingTpActivationPct" | "trailingTpDropPct"
->;
-
-/** Load the opt-in loss-cooldown + trailing take-profit keys (default 0 = off). */
-function readVenuePaperCooldownTrailingKnobs(
-  helpers: ConfigLoadHelpers,
-  prefix: "RAYDIUM_PAPER" | "ORCA_PAPER",
-): Effect.Effect<VenuePaperCooldownTrailingKnobs, never, never> {
-  return Effect.gen(function* () {
-    const key = (suffix: string): string => `${prefix}_${suffix}`;
-    const cooldownKey = key("LOSS_COOLDOWN_MS");
-    const cooldownRaw = yield* Config.String(cooldownKey).pipe(Effect.orElseSucceed(() => ""));
-    yield* helpers.dieIfNonFiniteNumberEnv(cooldownKey, cooldownRaw);
-    yield* helpers.dieIfNotIntegerEnv(cooldownKey, cooldownRaw);
-    const lossCooldownMs = yield* helpers.validatedNumber(cooldownKey, 0, 0, 604_800_000);
-    const trailingTpActivationPct = yield* helpers.validatedNumber(
-      key("TRAILING_TP_ACTIVATION_PCT"),
-      0,
-      0,
-      1,
-    );
-    const trailingTpDropPct = yield* helpers.validatedNumber(key("TRAILING_TP_DROP_PCT"), 0, 0, 1);
-    return { lossCooldownMs, trailingTpActivationPct, trailingTpDropPct };
-  });
 }
 
 export function loadLaunchVenuesSection(
@@ -169,19 +137,15 @@ export function loadLaunchVenuesSection(
     const launchScanMinBinStep = yield* validatedNumber("LAUNCH_SCAN_MIN_BIN_STEP", 0, 50);
     const launchScanMaxBinStep = yield* validatedNumber("LAUNCH_SCAN_MAX_BIN_STEP", 1, 200);
     const raydiumRadar = yield* parseRaydiumRadarConfig(helpers);
-    const raydiumPaperBase = yield* parseVenuePaperBookConfig(helpers, "RAYDIUM");
-    const raydiumPaperKnobs = yield* readVenuePaperCooldownTrailingKnobs(helpers, "RAYDIUM_PAPER");
     const raydiumPaper = normalizeVenueTrailingTpConfig(
       "RAYDIUM_PAPER",
-      { ...raydiumPaperBase, ...raydiumPaperKnobs },
+      yield* parseVenuePaperBookConfig(helpers, "RAYDIUM"),
       strictReload,
       warnOrRejectConfigValue,
     );
-    const orcaPaperBase = yield* parseVenuePaperBookConfig(helpers, "ORCA");
-    const orcaPaperKnobs = yield* readVenuePaperCooldownTrailingKnobs(helpers, "ORCA_PAPER");
     const orcaPaper = normalizeVenueTrailingTpConfig(
       "ORCA_PAPER",
-      { ...orcaPaperBase, ...orcaPaperKnobs },
+      yield* parseVenuePaperBookConfig(helpers, "ORCA"),
       strictReload,
       warnOrRejectConfigValue,
     );
@@ -491,9 +455,9 @@ export function loadLaunchVenuesSection(
         raydiumPaperTakeProfitPct: raydiumPaper.takeProfitPct,
         raydiumPaperStopLossPct: raydiumPaper.stopLossPct,
         raydiumPaperMaxHoldHours: raydiumPaper.maxHoldHours,
-        raydiumPaperLossCooldownMs: numberOrZero(raydiumPaper.lossCooldownMs),
-        raydiumPaperTrailingTpActivationPct: numberOrZero(raydiumPaper.trailingTpActivationPct),
-        raydiumPaperTrailingTpDropPct: numberOrZero(raydiumPaper.trailingTpDropPct),
+        raydiumPaperLossCooldownMs: raydiumPaper.lossCooldownMs,
+        raydiumPaperTrailingTpActivationPct: raydiumPaper.trailingTpActivationPct,
+        raydiumPaperTrailingTpDropPct: raydiumPaper.trailingTpDropPct,
         orcaPaperEnabled: orcaPaper.enabled,
         orcaPaperPortfolioUsd: orcaPaper.portfolioUsd,
         orcaPaperEntrySizeUsd: orcaPaper.entrySizeUsd,
@@ -507,9 +471,9 @@ export function loadLaunchVenuesSection(
         orcaPaperTakeProfitPct: orcaPaper.takeProfitPct,
         orcaPaperStopLossPct: orcaPaper.stopLossPct,
         orcaPaperMaxHoldHours: orcaPaper.maxHoldHours,
-        orcaPaperLossCooldownMs: numberOrZero(orcaPaper.lossCooldownMs),
-        orcaPaperTrailingTpActivationPct: numberOrZero(orcaPaper.trailingTpActivationPct),
-        orcaPaperTrailingTpDropPct: numberOrZero(orcaPaper.trailingTpDropPct),
+        orcaPaperLossCooldownMs: orcaPaper.lossCooldownMs,
+        orcaPaperTrailingTpActivationPct: orcaPaper.trailingTpActivationPct,
+        orcaPaperTrailingTpDropPct: orcaPaper.trailingTpDropPct,
         dlmmProApiUrl,
         dlmmProLiveEnabled,
         dlmmProLiveMaxSizeUsd,

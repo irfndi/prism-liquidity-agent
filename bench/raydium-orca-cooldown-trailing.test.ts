@@ -15,6 +15,7 @@ import {
 } from "../engine/config-service.js";
 import { TIER2_RESEARCH_ENV_KEYS } from "../engine/config/tiers.js";
 import { RESEARCH_FLAG_REGISTRY } from "../engine/config/research-registry.js";
+import { isVenueConfigEnvKey, parseTier0TomlText } from "../engine/config/tier0.js";
 import { createDatabase } from "../engine/db.js";
 import { createPaperStore } from "../engine/db/paper.js";
 import { logger } from "../engine/cycle/cycle-support.js";
@@ -356,6 +357,68 @@ describe("Raydium/Orca paper cooldown/trailing config keys", () => {
       expect(configWarnings.some((w) => w.name === activationKey)).toBe(false);
       expect(configWarnings.some((w) => w.name === dropKey)).toBe(true);
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("supports the new leaves in prism.toml [venues.raydium] and [venues.orca] with shared env mapping", () => {
+    const raydium = parseTier0TomlText(
+      `schema_version = 1
+[venues.raydium]
+paper_loss_cooldown_ms = 60000
+paper_trailing_tp_activation_pct = 0.05
+paper_trailing_tp_drop_pct = 0.02
+`,
+    );
+    expect(raydium.ok).toBe(true);
+    if (!raydium.ok) return;
+    expect(raydium.explicit.get("RAYDIUM_PAPER_LOSS_COOLDOWN_MS")).toBe("60000");
+    expect(raydium.explicit.get("RAYDIUM_PAPER_TRAILING_TP_ACTIVATION_PCT")).toBe("0.05");
+    expect(raydium.explicit.get("RAYDIUM_PAPER_TRAILING_TP_DROP_PCT")).toBe("0.02");
+    expect(raydium.tomlKeys.get("RAYDIUM_PAPER_LOSS_COOLDOWN_MS")).toBe(
+      "venues.raydium.paper_loss_cooldown_ms",
+    );
+
+    const orca = parseTier0TomlText(
+      `schema_version = 1
+[venues.orca]
+paper_loss_cooldown_ms = 120000
+paper_trailing_tp_activation_pct = 0.04
+paper_trailing_tp_drop_pct = 0.015
+`,
+    );
+    expect(orca.ok).toBe(true);
+    if (!orca.ok) return;
+    expect(orca.explicit.get("ORCA_PAPER_LOSS_COOLDOWN_MS")).toBe("120000");
+    expect(orca.explicit.get("ORCA_PAPER_TRAILING_TP_ACTIVATION_PCT")).toBe("0.04");
+    expect(orca.explicit.get("ORCA_PAPER_TRAILING_TP_DROP_PCT")).toBe("0.015");
+    expect(orca.tomlKeys.get("ORCA_PAPER_TRAILING_TP_DROP_PCT")).toBe(
+      "venues.orca.paper_trailing_tp_drop_pct",
+    );
+
+    for (const envKey of [
+      "RAYDIUM_PAPER_LOSS_COOLDOWN_MS",
+      "RAYDIUM_PAPER_TRAILING_TP_ACTIVATION_PCT",
+      "RAYDIUM_PAPER_TRAILING_TP_DROP_PCT",
+      "ORCA_PAPER_LOSS_COOLDOWN_MS",
+      "ORCA_PAPER_TRAILING_TP_ACTIVATION_PCT",
+      "ORCA_PAPER_TRAILING_TP_DROP_PCT",
+    ]) {
+      expect(isVenueConfigEnvKey(envKey), envKey).toBe(true);
+    }
+  });
+
+  it("rejects NaN and Infinity for all six Raydium/Orca cooldown and trailing TP keys", async () => {
+    for (const envKey of [
+      "RAYDIUM_PAPER_LOSS_COOLDOWN_MS",
+      "RAYDIUM_PAPER_TRAILING_TP_ACTIVATION_PCT",
+      "RAYDIUM_PAPER_TRAILING_TP_DROP_PCT",
+      "ORCA_PAPER_LOSS_COOLDOWN_MS",
+      "ORCA_PAPER_TRAILING_TP_ACTIVATION_PCT",
+      "ORCA_PAPER_TRAILING_TP_DROP_PCT",
+    ]) {
+      for (const raw of ["NaN", "Infinity", "-Infinity"]) {
+        await expect(loadStrictConfig({ [envKey]: raw })).rejects.toThrow(envKey);
+      }
     }
   });
 
