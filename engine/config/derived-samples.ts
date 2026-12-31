@@ -223,6 +223,10 @@ export function readSettledSwapShortfallSamplesSync(
  * Measured SOL cost samples (lamports) for the T1-16 reserve derivation: entry
  * overheads from `positions` and per-transaction prep fees from ENTER event
  * receipts, each priced at the SOL price recorded when it was measured.
+ *
+ * Entry overheads are LIVE-only (`position_pubkey IS NOT NULL`): paper rows
+ * carry a MODELED non-refundable fee/slippage estimate with no rent, which is
+ * not a measured native-cost sample.
  */
 export function readSolCostSamplesSync(
   dbPath: string,
@@ -236,6 +240,7 @@ export function readSolCostSamplesSync(
         `SELECT entry_overhead_usd AS overhead, entry_sol_price_usd AS sol_price
            FROM positions
           WHERE entry_overhead_usd IS NOT NULL AND entry_overhead_usd > 0
+            AND position_pubkey IS NOT NULL
           ORDER BY timestamp DESC
           LIMIT ?`,
       )

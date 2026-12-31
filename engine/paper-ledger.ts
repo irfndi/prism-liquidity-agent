@@ -625,6 +625,23 @@ export function resolvePaperEntryReality(
   });
 }
 
+/**
+ * Stamp the non-refundable entry overhead onto the paper row (a real paper
+ * cost debited from paper cash; `depositedUsd` stays the deposit alone).
+ * Unmeasurable values stay undefined/unknown rather than becoming 0.
+ *
+ * A reused LIVE identity (`positionPubKey !== null`, paper-exited then
+ * re-entered) keeps its CONFIRMED on-chain `entry_overhead_usd` (which
+ * includes rent): the modeled paper estimate must never overwrite it. The
+ * modeled components remain on the paper ENTER event for close accounting.
+ */
+export function stampPaperEntryOverhead(pos: PositionRecord, overhead: EntryOverhead): void {
+  if (pos.positionPubKey !== null) return;
+  pos.entryOverheadUsd = finiteNonNegativeNumber(overhead.nonRefundableUsd)
+    ? overhead.nonRefundableUsd
+    : undefined;
+}
+
 /** ENTER-event audit fields for the execution-reality components. */
 export function paperEntryRealityMetadata(overhead: EntryOverhead) {
   return {
@@ -672,14 +689,20 @@ export function savePaperLadderLeg(
       cumulativeFlowsSolTracked: solPriceOrNull(deps.cycleSolPriceUsd) !== null,
       entryMcapUsd: deps.entryMcapUsd,
     });
-    deps.trackedPositions.set(pos.positionId, pos);
-    yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
-    emitPositionOpenedEvent(pos, "paper");
     const entryReality = resolvePaperEntryReality(
       deps,
       halfSize,
       deps.entrySingleSidedSide !== undefined,
     );
+    // The non-refundable entry overhead is a real paper cost (debited from
+    // paper cash below), so it belongs on the row — the OOR-above net floor
+    // (`SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD`) reads `pos.entryOverheadUsd` and
+    // cannot price a paper position whose overhead lives only in event JSON.
+    // (Ladder legs are always fresh paper rows, never a reused live identity.)
+    stampPaperEntryOverhead(pos, entryReality);
+    deps.trackedPositions.set(pos.positionId, pos);
+    yield* persist(`savePosition ${pos.positionId}`, deps.db.savePosition(pos));
+    emitPositionOpenedEvent(pos, "paper");
     deps.debitPaperCash?.(halfSize + entryReality.totalCashOutUsd);
     deps.lockPaperRent?.(entryReality.rentLockUsd);
     if (pos.positionMode !== "launch") {

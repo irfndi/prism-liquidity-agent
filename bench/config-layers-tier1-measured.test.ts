@@ -332,6 +332,7 @@ describe("T1-16 derived SOL reserves in config show", () => {
     db.exec(`
       CREATE TABLE positions (
         position_id TEXT PRIMARY KEY,
+        position_pubkey TEXT,
         entry_overhead_usd REAL,
         entry_sol_price_usd REAL,
         timestamp INTEGER
@@ -344,8 +345,9 @@ describe("T1-16 derived SOL reserves in config show", () => {
       );
     `);
     // $20 at $100/SOL = 0.2 SOL = 200,000,000 lamports (above the static floor).
+    // Live-only sample: requires a non-null `position_pubkey`.
     db.query(
-      "INSERT INTO positions (position_id, entry_overhead_usd, entry_sol_price_usd, timestamp) VALUES ('p1', 20, 100, 1)",
+      "INSERT INTO positions (position_id, position_pubkey, entry_overhead_usd, entry_sol_price_usd, timestamp) VALUES ('p1', 'LivePk1111111111111111111111111111111111111', 20, 100, 1)",
     ).run();
     db.close();
     const rows = await buildShowRows(

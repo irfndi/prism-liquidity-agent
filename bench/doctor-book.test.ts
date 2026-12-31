@@ -37,6 +37,7 @@ function createDoctorDb(input: {
   readonly walletBalanceUsd: number | null;
   readonly openPositionValueUsd?: number;
   readonly overheadsUsd?: ReadonlyArray<number>;
+  readonly paperOverheadsUsd?: ReadonlyArray<number>;
 }): string {
   const dir = mkdtemp("prism-doctor-book-");
   const dbPath = path.join(dir, "prism.db");
@@ -46,6 +47,7 @@ function createDoctorDb(input: {
       CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE positions (
         position_id TEXT PRIMARY KEY,
+        position_pubkey TEXT,
         deposited_usd REAL,
         current_value_usd REAL,
         timestamp INTEGER,
@@ -70,13 +72,37 @@ function createDoctorDb(input: {
     }
     if (input.openPositionValueUsd !== undefined) {
       db.query(
-        "INSERT INTO positions (position_id, deposited_usd, current_value_usd, timestamp, closed_at, entry_overhead_usd) VALUES (?, ?, ?, ?, NULL, NULL)",
-      ).run("open-1", input.openPositionValueUsd, input.openPositionValueUsd, Date.now());
+        "INSERT INTO positions (position_id, position_pubkey, deposited_usd, current_value_usd, timestamp, closed_at, entry_overhead_usd) VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+      ).run("open-1", "open-1", input.openPositionValueUsd, input.openPositionValueUsd, Date.now());
     }
     for (const [index, overhead] of (input.overheadsUsd ?? []).entries()) {
       db.query(
-        "INSERT INTO positions (position_id, deposited_usd, current_value_usd, timestamp, closed_at, entry_overhead_usd) VALUES (?, ?, ?, ?, ?, ?)",
-      ).run(`closed-${index}`, 25, 25, Date.now() - 3_600_000, Date.now() - 1_800_000, overhead);
+        "INSERT INTO positions (position_id, position_pubkey, deposited_usd, current_value_usd, timestamp, closed_at, entry_overhead_usd) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        `closed-${index}`,
+        `live-${index}`,
+        25,
+        25,
+        Date.now() - 3_600_000,
+        Date.now() - 1_800_000,
+        overhead,
+      );
+    }
+    // Paper closes set BOTH closed_at and paper_exited_at (the paper executor
+    // calls closePosition then markPaperExited), so a paper row with a modeled
+    // entry overhead is exactly the row this average must ignore.
+    for (const [index, overhead] of (input.paperOverheadsUsd ?? []).entries()) {
+      db.query(
+        "INSERT INTO positions (position_id, position_pubkey, deposited_usd, current_value_usd, timestamp, closed_at, paper_exited_at, entry_overhead_usd) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        `paper-${index}`,
+        100,
+        100,
+        Date.now() - 3_600_000,
+        Date.now() - 1_800_000,
+        Date.now() - 1_800_000,
+        overhead,
+      );
     }
   } finally {
     db.close();
@@ -176,6 +202,35 @@ describe("min-viable-book doctor check", () => {
     const unknown = checkMinViableBookForConfig(LIVE_CONFIG, { dbPath: missingDb });
     expect(unknown.status).toBe("pass");
     expect(unknown.message).toContain("equity unknown");
+  });
+
+  it("averages measured overhead over LIVE rows only (modeled paper rows never dilute the floor)", () => {
+    // Mixed ledger: live 7d overheads $1.20 + $1.40 average $1.30 (floor
+    // $1.30 / 5% / 40% = $65); the two $0.003 paper stamps must not pull the
+    // average down ($0.6515 would floor at $32.58).
+    const mixed = createDoctorDb({
+      walletBalanceUsd: 127,
+      openPositionValueUsd: 0,
+      overheadsUsd: [1.2, 1.4],
+      paperOverheadsUsd: [0.003, 0.003],
+    });
+    const mixedResult = checkMinViableBookForConfig(LIVE_CONFIG, { dbPath: mixed });
+    expect(mixedResult.status).toBe("pass");
+    expect(mixedResult.message).toContain("fixed entry overhead $1.30");
+    expect(mixedResult.message).toContain("clears the conservative min viable floor $65.00");
+
+    // No live sample at all: the reader returns null and the check keeps its
+    // conservative $1.27 default (floor $63.50), never the paper estimate
+    // ($0.003 would floor at $25.00).
+    const paperOnly = createDoctorDb({
+      walletBalanceUsd: 127,
+      openPositionValueUsd: 0,
+      paperOverheadsUsd: [0.003, 0.003],
+    });
+    const paperOnlyResult = checkMinViableBookForConfig(LIVE_CONFIG, { dbPath: paperOnly });
+    expect(paperOnlyResult.status).toBe("pass");
+    expect(paperOnlyResult.message).toContain("fixed entry overhead $1.27");
+    expect(paperOnlyResult.message).toContain("clears the conservative min viable floor $63.50");
   });
 
   it("is registered in prism doctor --json (warn, never fail)", () => {

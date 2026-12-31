@@ -690,10 +690,13 @@ export function createPositionStore(db: Database): PositionStore {
 
     // Two reads over the settlement evidence the engine already keeps: measured
     // entry overheads (positions.entry_overhead_usd, written from the confirmed
-    // entry transaction) and per-transaction prep fees (ENTER event metadata
-    // prepReceipts[].feeUsd). Both are samples, never expectations — a missing
-    // or unparseable row simply shrinks the sample and the derivation falls
-    // back to its static floor.
+    // LIVE entry transaction) and per-transaction prep fees (ENTER event
+    // metadata prepReceipts[].feeUsd). Both are samples, never expectations — a
+    // missing or unparseable row simply shrinks the sample and the derivation
+    // falls back to its static floor. Paper rows now carry a MODELED
+    // entry_overhead_usd (non-refundable fee/slippage estimate, no rent), so
+    // the live-only predicate is explicit: paper rows are never a measured
+    // native-cost sample.
     getMeasuredSolCostSamples: (limit) =>
       tryDb(() => {
         // Lamports, not USD: each sample is normalised at the SOL price that
@@ -708,6 +711,7 @@ export function createPositionStore(db: Database): PositionStore {
                FROM positions
                WHERE entry_overhead_usd IS NOT NULL
                  AND entry_overhead_usd > 0
+                 AND position_pubkey IS NOT NULL
                ORDER BY timestamp DESC
                LIMIT ?`,
           limit,

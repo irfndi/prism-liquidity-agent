@@ -474,6 +474,16 @@ export interface AppConfigCore {
    */
   readonly singleSidedOorAboveExitEnabled?: boolean;
   /**
+   * Opt-in fee-included net-PnL floor for the discretionary
+   * `[oor-above-profit-lock]` exit (`SINGLE_SIDED_OOR_ABOVE_MIN_NET_USD`,
+   * default 0 = off, bounded 0..1000). When > 0 the profit lock is suppressed
+   * until `currentValueUsd + claimed fees + claimed rewards + unclaimed fees
+   * (counted at most once) - depositedUsd - entryOverheadUsd` clears this USD
+   * floor. Unknown valuation/overhead fails SAFE (allows the exit); sovereign
+   * exits are never gated by it. Strictly paper-only (live enforces 0).
+   */
+  readonly singleSidedOorAboveMinNetUsd?: number;
+  /**
    * Consecutive fast-watchdog observations a loss-cap breach must persist
    * before the `[position-loss-cap]` EXIT fires
    * (`POSITION_LOSS_CAP_CONFIRM_POLLS`, default 1 = immediate, the shipped

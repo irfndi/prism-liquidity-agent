@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
+import { readSolCostSamplesSync } from "../engine/config/derived-samples.js";
 import { makePosition } from "./helpers.js";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -118,6 +119,59 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
     expect(samples.unpricedPrepFees).toBe(1);
   });
 
+  it("counts LIVE rows only: a modeled paper entry overhead is not a measured native-cost sample", async () => {
+    const dbPath = join(dir, "paper-excluded.db");
+    const layer = DbLive(dbPath);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        // Live: confirmed on-chain overhead including rent. $1.35 at
+        // $150/SOL = 9,000,000 lamports.
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "PoolLiveOverhead",
+            positionId: "live-overhead",
+            positionPubKey: "live-overhead",
+            entryOverheadUsd: 1.35,
+            entrySolPriceUsd: 150,
+            timestamp: 2_000,
+          }),
+        );
+        // Paper: MODELED non-refundable fee/slippage estimate (no rent), now
+        // stamped on the row by the paper executor. $0.003 would read as
+        // 20,000 lamports if it leaked into a live-cost sample.
+        yield* db.savePosition(
+          makePosition({
+            poolAddress: "PoolPaperOverhead",
+            positionId: "paper-overhead",
+            positionPubKey: null,
+            entryOverheadUsd: 0.003,
+            entrySolPriceUsd: 150,
+            timestamp: 3_000,
+          }),
+        );
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    );
+
+    // The runtime Effect read and the synchronous config-load read share the
+    // same predicate: only the live row's overhead is a sample.
+    const runtime = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* DbService;
+        const read = db.getMeasuredSolCostSamples;
+        if (read === undefined) throw new Error("reader missing");
+        return yield* read.call(db, 25);
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    );
+    // Lamports are integral; the USD→lamport conversion is float, so round.
+    const lamports = (values: readonly number[]): number[] =>
+      values.map((value) => Math.round(value));
+    expect(lamports(runtime.entryOverheadsLamports)).toEqual([9_000_000]);
+    expect(lamports(readSolCostSamplesSync(dbPath, 25).entryOverheadsLamports)).toEqual([
+      9_000_000,
+    ]);
+  });
+
   it("does not let recent receipt-less ENTER rows starve an older measured prep fee", async () => {
     const layer = DbLive(join(dir, "not-starved.db"));
     const samples = await Effect.runPromise(
@@ -195,6 +249,7 @@ describe("getMeasuredSolCostSamples — the reserve derivation has a live source
             `EXPLAIN QUERY PLAN SELECT entry_overhead_usd AS overhead, entry_sol_price_usd AS sol_price
                FROM positions
                WHERE entry_overhead_usd IS NOT NULL AND entry_overhead_usd > 0
+                 AND position_pubkey IS NOT NULL
                ORDER BY timestamp DESC
                LIMIT ?`,
           )

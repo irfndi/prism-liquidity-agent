@@ -378,6 +378,9 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     // Pinned false (production default false): the opt-in OOR-above
     // single-sided-Y profit lock never fires in existing program suites.
     singleSidedOorAboveExitEnabled: false,
+    // Pinned 0 (production default 0): fee-included net-PnL floor for the
+    // discretionary [oor-above-profit-lock] exit stays inert by default.
+    singleSidedOorAboveMinNetUsd: 0,
     // Pinned 1 (production default 1) = exit on the first breach poll, so
     // existing watchdog suites stay byte-identical; confirmation tests opt in.
     positionLossCapConfirmPolls: 1,
