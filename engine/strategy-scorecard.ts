@@ -209,7 +209,8 @@ const HOUR_MS = 3_600_000;
 function holdDurationBucketKey(row: StrategyScorecardPosition): string {
   const openedAt = finiteOrNull(row.openedAt);
   const closedAt = finiteOrNull(row.closedAt);
-  if (openedAt === null || closedAt === null || closedAt < openedAt) return "unknown";
+  if (openedAt === null || closedAt === null || openedAt < 0 || closedAt < 0) return "unknown";
+  if (closedAt < openedAt) return "unknown";
   const durationMs = closedAt - openedAt;
   if (durationMs < 15 * MINUTE_MS) return "under-15m";
   if (durationMs < HOUR_MS) return "15m-1h";

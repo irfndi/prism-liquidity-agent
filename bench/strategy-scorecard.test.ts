@@ -235,23 +235,26 @@ describe("strategy scorecard pure cohorts", () => {
       position({ openedAt: 1_000, closedAt: 0, tokenYSymbol: "  " }),
       position({ openedAt: null, closedAt: 1_000, tokenYSymbol: null }),
       position({ openedAt: 0, closedAt: null }),
+      position({ openedAt: -1_000, closedAt: 0, tokenYSymbol: "SOL" }),
+      position({ openedAt: 0, closedAt: -1 }),
+      position({ openedAt: 0, closedAt: 0, tokenYSymbol: "SOL" }),
     ]);
 
     const hold = new Map(report.holdDurationBuckets.map((row) => [row.key, row.closes]));
-    expect(hold.get("under-15m")).toBe(2);
+    expect(hold.get("under-15m")).toBe(3);
     expect(hold.get("15m-1h")).toBe(1);
     expect(hold.get("1h-4h")).toBe(1);
     expect(hold.get("4h-12h")).toBe(1);
     expect(hold.get("12h-plus")).toBe(2);
     // negative, missing-open and missing-close timestamps land in unknown (never 0 duration)
-    expect(hold.get("unknown")).toBe(3);
+    expect(hold.get("unknown")).toBe(5);
 
     const quote = new Map(report.quoteTokenBuckets.map((row) => [row.key, row.closes]));
-    expect(quote.get("sol")).toBe(2);
+    expect(quote.get("sol")).toBe(4);
     expect(quote.get("usdc")).toBe(1);
     expect(quote.get("stable-other")).toBe(3);
     expect(quote.get("exotic")).toBe(1);
-    expect(quote.get("unknown")).toBe(3);
+    expect(quote.get("unknown")).toBe(4);
   });
 });
 
