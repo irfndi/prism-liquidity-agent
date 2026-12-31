@@ -154,7 +154,7 @@ SubmitApprove(target) ==
      \/ (target = "unlimited" /\ allowance = "none")
   /\ allowance' = target
   /\ preflightPassed' = FALSE
-  /\ lastTxHadPreflight' = TRUE
+  /\ lastTxHadPreflight' = preflightPassed
   /\ lastSubmittedNonce' = nextNonce
   /\ nextNonce' = nextNonce + 1
   /\ nonceGapObserved' = (nonceGapObserved \/ (nextNonce /= ExpectedNextNonce))
