@@ -738,40 +738,48 @@ function failed(
   };
 }
 
-interface TransactionRejection {
-  readonly stage: "chain-id-mismatch" | "invalid-transaction";
-  readonly reason: string;
-}
+type TransactionValidation =
+  | { readonly ok: true; readonly tx: EvmTransactionRequest }
+  | {
+      readonly ok: false;
+      readonly stage: "chain-id-mismatch" | "invalid-transaction";
+      readonly reason: string;
+    };
 
 function validateTransactionRequest(
   tx: EvmTransactionRequest,
   expectedChainId: number,
-): TransactionRejection | null {
+): TransactionValidation {
   if (tx.chainId !== expectedChainId) {
     return {
+      ok: false,
       stage: "chain-id-mismatch",
       reason: `transaction chainId ${tx.chainId} does not match expected ${expectedChainId}`,
     };
   }
-  if (normalizeAddress(tx.to) === null) {
+  const normalizedTo = normalizeAddress(tx.to);
+  if (normalizedTo === null) {
     return {
+      ok: false,
       stage: "invalid-transaction",
       reason: "transaction target must be a valid non-zero EVM address",
     };
   }
   if (!HEX_BYTES_RE.test(tx.data)) {
     return {
+      ok: false,
       stage: "invalid-transaction",
       reason: "transaction data must be 0x-prefixed hex bytes",
     };
   }
   if (tx.valueWei < 0n || tx.valueWei > EVM_MAX_UINT256) {
     return {
+      ok: false,
       stage: "invalid-transaction",
       reason: "transaction valueWei must fit an unsigned 256-bit integer",
     };
   }
-  return null;
+  return { ok: true, tx: { ...tx, to: normalizedTo } };
 }
 
 type ChainIdRead =
@@ -945,8 +953,9 @@ export async function executeGuardedEvmTransaction(
       `chain id ${input.expectedChainId} is not Base (8453) or BSC (56)`,
     );
   }
-  const rejection = validateTransactionRequest(input.tx, input.expectedChainId);
-  if (rejection !== null) return failed(rejection.stage, rejection.reason);
+  const validation = validateTransactionRequest(input.tx, input.expectedChainId);
+  if (!validation.ok) return failed(validation.stage, validation.reason);
+  const normalizedTx = validation.tx;
   if (input.nonceManager.chainId !== input.expectedChainId) {
     return failed(
       "chain-id-mismatch",
@@ -961,9 +970,9 @@ export async function executeGuardedEvmTransaction(
       `observed chain id ${observed.chainId} does not match expected ${input.expectedChainId}`,
     );
   }
-  const preflight = await runPreflight(input.port, input.tx);
+  const preflight = await runPreflight(input.port, normalizedTx);
   if (!preflight.ok) return failed("preflight-revert", preflight.reason);
-  const gas = await measureGasUsd(input.port, input.tx, input.nativePriceUsd);
+  const gas = await measureGasUsd(input.port, normalizedTx, input.nativePriceUsd);
   if (!gas.ok) return failed("gas-unknown", gas.reason);
   const cap = resolveGasCap(input);
   if (!cap.ok) return failed("gas-unknown", cap.reason);
@@ -977,7 +986,7 @@ export async function executeGuardedEvmTransaction(
   return submitGuardedTransaction({
     port: input.port,
     nonceManager: input.nonceManager,
-    tx: input.tx,
+    tx: normalizedTx,
     chainId: input.expectedChainId,
     gasLimit: gas.gasLimit,
     gasPriceWei: gas.gasPriceWei,

@@ -968,6 +968,45 @@ describe("executeGuardedEvmTransaction — pre-flight, gas cap, nonce", () => {
     expect(port.calls).toEqual([]);
   });
 
+  it("normalizes tx.to (trims whitespace and lowercases) before ethCall, estimateGas, and sendTransaction", async () => {
+    let seenCallTo: string | null = null;
+    let seenEstimateTo: string | null = null;
+    let seenSendTo: string | null = null;
+    const basePort = createPortFixture();
+    const port: EvmTxExecutionPort = {
+      getChainId: () => basePort.port.getChainId(),
+      getGasPriceWei: () => basePort.port.getGasPriceWei(),
+      ethCall: async (tx) => {
+        seenCallTo = tx.to;
+        return basePort.port.ethCall(tx);
+      },
+      estimateGas: async (tx) => {
+        seenEstimateTo = tx.to;
+        return basePort.port.estimateGas(tx);
+      },
+      sendTransaction: async (tx) => {
+        seenSendTo = tx.to;
+        return basePort.port.sendTransaction(tx);
+      },
+    };
+    const nonce = createNonceFixture(7);
+    const manager = createManager(nonce);
+    const result = await executeGuardedEvmTransaction(
+      guardedInput(port, manager, {
+        tx: {
+          chainId: BASE.chainId,
+          to: `  ${TARGET.toUpperCase().replace("0X", "0x")}  `,
+          data: "0x",
+          valueWei: 0n,
+        },
+      }),
+    );
+    expect(result.ok).toBe(true);
+    expect(seenCallTo).toBe(TARGET.toLowerCase());
+    expect(seenEstimateTo).toBe(TARGET.toLowerCase());
+    expect(seenSendTo).toBe(TARGET.toLowerCase());
+  });
+
   it("fails closed on missing, zero or non-finite native price before gas reads", async () => {
     for (const nativePriceUsd of [null, undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       const port = createPortFixture();
