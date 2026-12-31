@@ -92,6 +92,7 @@ import { loadStrategySection } from "./config/sections/strategy.js";
 import { loadMarketScanSection } from "./config/sections/market-scan.js";
 import { loadLaunchVenuesSection } from "./config/sections/launch-venues.js";
 import { loadStorageAndLanesSection } from "./config/sections/storage-and-lanes.js";
+import { loadEvmLiveSection } from "./config/sections/evm-live.js";
 import {
   deriveLadderSlots,
   deriveMinEntrySizePct,
@@ -1038,6 +1039,7 @@ const loadConfig = Effect.gen(function* () {
     strictReload,
     marketScan.bandInputs,
   );
+  const evmLive = yield* loadEvmLiveSection(configLoadHelpers);
   // Unified paper-only config gate for all venue paper lanes: enabling a
   // paper-only lane outside PAPER_TRADING is refused at config load (same
   // contract as SOL_BID_RESEARCH_ENABLED / SUPPORT_RANGE_ENABLED /
@@ -1067,6 +1069,7 @@ const loadConfig = Effect.gen(function* () {
     ...strategy.fields,
     ...marketScan.fields,
     ...launchVenues.fields,
+    ...evmLive.fields,
     ...storageAndLanes.fields,
   };
 

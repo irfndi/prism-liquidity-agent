@@ -879,4 +879,29 @@ export interface AppConfigCore {
   readonly dlmmProLiveOverheadPaybackMult?: number;
   /** Above-range idle EXIT grace in ms (0..86,400,000); 0 = off. */
   readonly dlmmProLiveAboveRangeGraceMs?: number;
+  // ─── EVM micro-canary live lane (Base / BSC, isolated from Solana) ────────
+  /**
+   * Opt-in EVM micro-canary live lane (default false). Independent of Solana
+   * `PAPER_TRADING`: the Solana live/paper mode never arms or disarms it.
+   */
+  readonly evmLiveEnabled?: boolean;
+  /** Settlement chain for the EVM micro-canary: Base/USDC or BSC/USDT. */
+  readonly evmLiveChain?: "base" | "bsc";
+  /**
+   * Hard micro-canary ticket cap in USD (default 20; 1..20). Clamped to
+   * `EVM_LIVE_HARD_MAX_SIZE_USD` at config load AND DB config set.
+   */
+  readonly evmLiveMaxSizeUsd?: number;
+  /**
+   * Hard micro-canary open-position cap (default 1; 1..1). Clamped to
+   * `EVM_LIVE_HARD_MAX_OPEN_POSITIONS` at config load AND DB config set.
+   */
+  readonly evmLiveMaxOpenPositions?: number;
+  /** Hard per-transaction gas cap in USD (default 0.5; 0.01..5). */
+  readonly evmLiveMaxGasUsd?: number;
+  /**
+   * Run a parallel paper shadow beside the live micro-canary (default true) so
+   * live-vs-paper drift is measurable from day one.
+   */
+  readonly evmShadowPaperEnabled?: boolean;
 }

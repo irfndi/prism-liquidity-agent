@@ -169,3 +169,45 @@ export const paperPositionsPeakEquityMigration = {
     }
   },
 } as const;
+
+/**
+ * Isolated EVM micro-canary trade ledger (Base / BSC). Deliberately a SEPARATE
+ * table from the Solana `positions` ledger: no `audit-pnl`, `pnl-reconcile`,
+ * `derived-samples`, report, or forensics read of the Solana ledger can ever
+ * see these rows. Monetary columns stay nullable where the value is
+ * unmeasured — a missing fill/gas/fee/PnL is NULL, never a fabricated 0.
+ */
+export const evmCanaryTradesMigration = {
+  version: 67,
+  name: "evm_canary_trades",
+  up: (db: Database) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS evm_canary_trades (
+        trade_id TEXT PRIMARY KEY,
+        chain TEXT NOT NULL,
+        chain_id INTEGER NOT NULL,
+        protocol TEXT NOT NULL,
+        pool_address TEXT NOT NULL,
+        token_id TEXT,
+        settlement_symbol TEXT NOT NULL,
+        status TEXT NOT NULL,
+        opened_at INTEGER NOT NULL,
+        closed_at INTEGER,
+        deposited_usd REAL NOT NULL,
+        live_fill_price_usd REAL,
+        live_gas_usd REAL,
+        live_fees_usd REAL,
+        live_net_pnl_usd REAL,
+        paper_fill_price_usd REAL,
+        paper_gas_usd REAL,
+        paper_fees_usd REAL,
+        paper_net_pnl_usd REAL,
+        open_tx_hash TEXT,
+        close_tx_hash TEXT,
+        notes TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_evm_canary_trades_chain_status
+        ON evm_canary_trades (chain, status, opened_at DESC);
+    `);
+  },
+} as const;

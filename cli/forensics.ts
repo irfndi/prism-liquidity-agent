@@ -67,6 +67,10 @@ import {
 } from "../engine/blood-epoch-attribution-ledger-kernel.js";
 import { readVenueScorecardReport, type VenueScorecardReport } from "../engine/venue-scorecard.js";
 import { buildRwaReadinessReport, renderRwaReadinessReport } from "../engine/rwa-readiness.js";
+import {
+  buildEvmShadowReportFromDb,
+  formatEvmShadowReportText,
+} from "../engine/evm-shadow-ledger.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -852,6 +856,9 @@ interface ForensicsCommandOptions {
   readonly epochAttribution?: boolean;
   readonly rwaReadiness?: boolean;
   readonly rwaMints?: string;
+  readonly evmShadow?: boolean;
+  /** `--chain <base|bsc>` filter for `--evm-shadow`. */
+  readonly chain?: string;
 }
 
 export function resolveReconcileWallet(explicit: string | undefined): string {
@@ -1014,6 +1021,8 @@ const EPOCH_ATTRIBUTION_UNSUPPORTED_FLAGS: ReadonlyArray<{
   },
   { flag: "--rwa-mints", isPresent: (opts) => opts.rwaMints !== undefined },
   { flag: "--rwa-readiness", isPresent: (opts) => opts.rwaReadiness === true },
+  { flag: "--evm-shadow", isPresent: (opts) => opts.evmShadow === true },
+  { flag: "--chain", isPresent: (opts) => opts.chain !== undefined },
 ];
 
 function unsupportedEpochAttributionFlags(
@@ -1182,6 +1191,8 @@ function venueScorecardConflictFlags(opts: ForensicsCommandOptions): string[] {
     { flag: "--epoch-attribution", present: opts.epochAttribution === true },
     { flag: "--rwa-readiness", present: opts.rwaReadiness === true },
     { flag: "--rwa-mints", present: opts.rwaMints !== undefined },
+    { flag: "--evm-shadow", present: opts.evmShadow === true },
+    { flag: "--chain", present: opts.chain !== undefined },
   ];
   return flagged.filter((entry) => entry.present).map((entry) => entry.flag);
 }
@@ -1217,6 +1228,12 @@ function runStrategyScorecardCommand(
   if (opts.rwaMints !== undefined) {
     throw new Error("--strategy-scorecard cannot be combined with --rwa-mints");
   }
+  if (opts.evmShadow === true) {
+    throw new Error("--strategy-scorecard cannot be combined with --evm-shadow");
+  }
+  if (opts.chain !== undefined) {
+    throw new Error("--strategy-scorecard cannot be combined with --chain");
+  }
   const { liveDbPath, paperDbPath } = resolveScorecardPaths(opts, dbPath);
   const report = readStrategyScorecardReport(liveDbPath, {
     all: opts.all === true,
@@ -1248,6 +1265,8 @@ function rwaReadinessConflictFlags(opts: ForensicsCommandOptions, command: Comma
     { flag: "--out", present: opts.out !== undefined },
     { flag: "--wallet", present: opts.wallet !== undefined },
     { flag: "--top", present: command.getOptionValueSource("top") === "cli" },
+    { flag: "--evm-shadow", present: opts.evmShadow === true },
+    { flag: "--chain", present: opts.chain !== undefined },
   ];
   return conflicts.filter((entry) => entry.present).map((entry) => entry.flag);
 }
@@ -1268,6 +1287,50 @@ function runRwaReadinessCommand(
   });
   console.log(
     opts.json === true ? JSON.stringify(report, null, 2) : renderRwaReadinessReport(report),
+  );
+}
+
+function parseEvmShadowChain(raw: string | undefined): "base" | "bsc" | undefined {
+  if (raw === undefined) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "base" || normalized === "bsc") return normalized;
+  throw new Error(`--chain must be base or bsc (got "${raw}")`);
+}
+
+function evmShadowConflictFlags(opts: ForensicsCommandOptions, command: Command): string[] {
+  const conflicts: ReadonlyArray<RwaReadinessConflict> = [
+    { flag: "--reconcile", present: opts.reconcile === true },
+    { flag: "--strategy-scorecard", present: opts.strategyScorecard !== undefined },
+    { flag: "--venue-scorecard", present: opts.venueScorecard === true },
+    { flag: "--damm-db", present: opts.dammDb !== undefined },
+    { flag: "--paper-drift", present: opts.paperDrift !== undefined },
+    { flag: "--paper-db", present: opts.paperDb !== undefined },
+    { flag: "--live-db", present: opts.liveDb !== undefined },
+    { flag: "--epoch-attribution", present: opts.epochAttribution === true },
+    { flag: "--rwa-readiness", present: opts.rwaReadiness === true },
+    { flag: "--rwa-mints", present: opts.rwaMints !== undefined },
+    { flag: "--window", present: opts.window !== undefined },
+    { flag: "--all", present: opts.all === true },
+    { flag: "--out", present: opts.out !== undefined },
+    { flag: "--wallet", present: opts.wallet !== undefined },
+    { flag: "--top", present: command.getOptionValueSource("top") === "cli" },
+  ];
+  return conflicts.filter((entry) => entry.present).map((entry) => entry.flag);
+}
+
+function runEvmShadowCommand(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+  command: Command,
+): void {
+  const conflicts = evmShadowConflictFlags(opts, command);
+  if (conflicts.length > 0) {
+    throw new Error(`--evm-shadow cannot be combined with ${conflicts.join(", ")}`);
+  }
+  const chain = parseEvmShadowChain(opts.chain);
+  const report = buildEvmShadowReportFromDb(dbPath, chain === undefined ? {} : { chain });
+  console.log(
+    opts.json === true ? JSON.stringify(report, null, 2) : formatEvmShadowReportText(report),
   );
 }
 
@@ -1336,6 +1399,11 @@ export const forensicsCommand = new Command("forensics")
     "--rwa-mints <csv>",
     "Comma-separated verified RWA mint allowlist for --rwa-readiness (defaults to configured RWA_MINTS)",
   )
+  .option(
+    "--evm-shadow",
+    "Read-only EVM micro-canary live-vs-paper shadow drift report from evm_canary_trades",
+  )
+  .option("--chain <chain>", "Settlement chain filter for --evm-shadow (base | bsc)")
   // oxlint-disable-next-line complexity -- subcommand dispatch across six output modes.
   .action(async (opts: ForensicsCommandOptions, command: Command) => {
     const dbPath = opts.db ?? process.env.SQLITE_DB_PATH ?? getPrismDbPath();
@@ -1348,6 +1416,13 @@ export const forensicsCommand = new Command("forensics")
       }
       if (opts.rwaReadiness === true) {
         runRwaReadinessCommand(opts, dbPath, command);
+        return;
+      }
+      if (opts.chain !== undefined && opts.evmShadow !== true) {
+        throw new Error("--chain requires --evm-shadow");
+      }
+      if (opts.evmShadow === true) {
+        runEvmShadowCommand(opts, dbPath, command);
         return;
       }
       if (opts.epochAttribution === true) {
@@ -1402,7 +1477,9 @@ export const forensicsCommand = new Command("forensics")
         opts.reconcile === true &&
         opts.epochAttribution !== true &&
         opts.rwaReadiness !== true &&
-        opts.rwaMints === undefined;
+        opts.rwaMints === undefined &&
+        opts.evmShadow !== true &&
+        opts.chain === undefined;
       process.exitCode = reconcileMode ? 2 : 1;
     }
   });

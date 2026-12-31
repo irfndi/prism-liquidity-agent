@@ -9,6 +9,10 @@ import {
   defaultSystemOneModelForProvider,
   normalizeSystemOneProvider,
 } from "./config/advisory-settings.js";
+import {
+  EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
+  EVM_LIVE_HARD_MAX_SIZE_USD,
+} from "./venues/evm-live-guardrails.js";
 
 /**
  * DB-backed config sidecar (env > DB > defaults).
@@ -777,6 +781,36 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 0.5,
     default: 0,
   },
+  // EVM micro-canary live lane. The ticket and slot caps import the guardrail
+  // module's hard ceilings so a DB row can never smuggle a larger canary.
+  { envKey: "EVM_LIVE_ENABLED", kind: "boolean", field: "evmLiveEnabled" },
+  { envKey: "EVM_LIVE_CHAIN", kind: "enum", field: "evmLiveChain", values: ["base", "bsc"] },
+  {
+    envKey: "EVM_LIVE_MAX_SIZE_USD",
+    kind: "number",
+    field: "evmLiveMaxSizeUsd",
+    min: 1,
+    max: EVM_LIVE_HARD_MAX_SIZE_USD,
+    default: EVM_LIVE_HARD_MAX_SIZE_USD,
+  },
+  {
+    envKey: "EVM_LIVE_MAX_OPEN_POSITIONS",
+    kind: "number",
+    field: "evmLiveMaxOpenPositions",
+    min: 1,
+    max: EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
+    default: EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
+    integer: true,
+  },
+  {
+    envKey: "EVM_LIVE_MAX_GAS_USD",
+    kind: "number",
+    field: "evmLiveMaxGasUsd",
+    min: 0.01,
+    max: 5,
+    default: 0.5,
+  },
+  { envKey: "EVM_SHADOW_PAPER_ENABLED", kind: "boolean", field: "evmShadowPaperEnabled" },
   { envKey: "HOT_WINDOW_ENABLED", kind: "boolean", field: "hotWindowEnabled" },
   {
     envKey: "HOT_WINDOW_REENTRY_BLOCK_MS",
