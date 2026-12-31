@@ -40,8 +40,12 @@
 # ENTER chains to open, EXIT sovereign), CapitalPolicy (refused never enters,
 # ticket floor/ceiling, deployed cap, EXIT sovereign under refusal), and
 # WinAwareChurnCap (loss/unpriced fail closed to baseCap, entries never exceed
-# effective cap, EXIT never blocked by churn cap), each with the negative
-# control that proves the model still detects the defect it was written for.
+# effective cap, EXIT never blocked by churn cap), and PostEntrySecurity
+# (blacklist never exempted, hard-risk beats verified, provider outage defers
+# freeze-only liquidation, stablecoin/verified freeze exempt, security-tagged
+# EXIT arms the long loss-cap cooldown at MinReentryCooldown = 0 including on a
+# pre-existing hot-window EXIT), each with the negative control that proves
+# the model still detects the defect it was written for.
 # (Also called by scripts/verify.sh and CI.)
 #
 # everystate is a lockfile-pinned devDependency; the launcher ships a native
@@ -475,6 +479,23 @@ run_must_fail WinAwareChurnCap.tla WinAwareChurnCapLossBonusBuggy.cfg "buggy chu
 run_must_fail WinAwareChurnCap.tla WinAwareChurnCapUnpricedBonusBuggy.cfg "buggy churn cap applies win bonus on unpriced/none" UnpricedNeverGetsWinBonus
 run_must_fail WinAwareChurnCap.tla WinAwareChurnCapExceedBuggy.cfg "buggy churn cap allows ENTER beyond effective cap" EntriesNeverExceedEffectiveCap
 run_must_fail WinAwareChurnCap.tla WinAwareChurnCapExitBlockedBuggy.cfg "buggy churn cap blocks due EXIT" ExitNeverBlockedByChurnCap
+
+# PostEntrySecurity: the continuous post-entry security re-check for held
+# positions (Issue #554 Track 1, PR #1335), 1:1 with
+# engine/post-entry-security-recheck.ts, engine/cycle/post-entry-security-gate.ts,
+# engine/cycle/live-exit-evaluation.ts pushPostEntrySecurityExit and
+# engine/cycle/program-policy.ts classifyExitCooldownTrigger. A blacklist hit
+# is never exempted, Jupiter isSus / GoPlus hard risk beat a verified Data API
+# flag, a provider outage ("unknown") defers freeze-only liquidation, a
+# stablecoin or verified freeze leg is exempt, a [post-entry-security] EXIT
+# keeps its tag on a pre-existing hot-window EXIT and arms the long loss-cap
+# cooldown at MIN_REENTRY_COOLDOWN_MS = 0, blocking immediate re-entry.
+run_must_pass PostEntrySecurity.tla PostEntrySecurityFixed.cfg "PostEntrySecurityFixed (blacklist never exempted, hard risk beats verified, outage defers freeze, stablecoin/verified exempt, security tag arms loss-cap cooldown at zero min)"
+run_must_fail PostEntrySecurity.tla PostEntrySecurityBlacklistExemptBuggy.cfg "buggy post-entry security exempts blacklist on stablecoin/verified leg" BlacklistAlwaysExits
+run_must_fail PostEntrySecurity.tla PostEntrySecurityHardRiskExemptBuggy.cfg "buggy post-entry security exempts hard risk when datapi verified" HardRiskBeatsVerified
+run_must_fail PostEntrySecurity.tla PostEntrySecurityOutageLiquidateBuggy.cfg "buggy post-entry security liquidates freeze on provider outage" ProviderOutageDefersFreezeExit
+run_must_fail PostEntrySecurity.tla PostEntrySecurityFreezeExemptBuggy.cfg "buggy post-entry security ignores freeze exemption" StablecoinOrVerifiedFreezeExempt
+run_must_fail PostEntrySecurity.tla PostEntrySecurityCooldownLostBuggy.cfg "buggy post-entry security drops tag on pre-existing exit (cooldown lost)" SecurityExitArmsCooldownAtZeroMin
 
 TLA_JOBS="${TLA_JOBS:-}"
 if [ -z "$TLA_JOBS" ]; then
