@@ -108,15 +108,30 @@ function makerUnwindLossBps(facts: MakerUnwindWiringFacts): number {
 }
 
 function makerUnwindPnlBps(facts: MakerUnwindWiringFacts): number {
-  if (!(facts.depositedUsd > 0)) return Number.NaN;
+  // Same fee-included PnL basis as the loss cap (current + claimed fees +
+  // claimed rewards − deposited); unclaimed fees live outside currentValueUsd
+  // and are never double-counted. Unknown/malformed basis stays NaN (the
+  // kernel then fails safe as invalid-input) instead of leaking Infinity.
+  if (!Number.isFinite(facts.depositedUsd) || !(facts.depositedUsd > 0)) return Number.NaN;
+  if (
+    !Number.isFinite(facts.currentValueUsd) ||
+    !Number.isFinite(facts.cumulativeFeesClaimedUsd) ||
+    !Number.isFinite(facts.cumulativeRewardsClaimedUsd) ||
+    facts.cumulativeFeesClaimedUsd < 0 ||
+    facts.cumulativeRewardsClaimedUsd < 0
+  ) {
+    return Number.NaN;
+  }
   const pnlUsd =
     facts.currentValueUsd +
     facts.cumulativeFeesClaimedUsd +
     facts.cumulativeRewardsClaimedUsd -
     facts.depositedUsd;
   if (!Number.isFinite(pnlUsd)) return Number.NaN;
+  const rawBps = (pnlUsd / facts.depositedUsd) * 10_000;
+  if (!Number.isFinite(rawBps)) return Number.NaN;
   // Floor keeps a marginal loss on the conservative side of the stop.
-  return Math.floor((pnlUsd / facts.depositedUsd) * 10_000);
+  return Math.floor(rawBps);
 }
 
 function makerUnwindDriftBps(facts: MakerUnwindWiringFacts): number {
@@ -361,7 +376,9 @@ export async function evaluateMakerUnwindWiring(
 
 function makerUnwindBaseFeeRateBps(frame: LivePoolFrame): number {
   const baseFeePct = frame.pool.baseFeePct;
-  if (baseFeePct != null && Number.isFinite(baseFeePct) && baseFeePct > 0) {
+  // Same validity domain as resolveModeledBaseFeeRate: a base fee >= 100% is
+  // malformed data and must not fabricate maker edge.
+  if (baseFeePct != null && Number.isFinite(baseFeePct) && baseFeePct > 0 && baseFeePct < 100) {
     return Math.round(baseFeePct * 100);
   }
   return 25 + frame.pool.binStep;
@@ -375,8 +392,14 @@ function makerUnwindTakerImpactBps(config: LiveProgramRuntime["config"]): number
 
 function makerUnwindRelistGasFacts(rt: LiveProgramRuntime, solPriceUsd: number) {
   const gasSol = rt.config.rebalanceGasCostSol;
-  const gasCostSol = Number.isFinite(gasSol) && gasSol >= 0 ? gasSol : 0;
-  return { relistGasCostUsd: gasCostSol * solPriceUsd, relistGasCostKnown: solPriceUsd > 0 };
+  const gasKnown = Number.isFinite(gasSol) && gasSol >= 0;
+  const priceKnown = Number.isFinite(solPriceUsd) && solPriceUsd > 0;
+  const gasCostUsd = gasKnown && priceKnown ? gasSol * solPriceUsd : 0;
+  return {
+    relistGasCostUsd: Number.isFinite(gasCostUsd) ? gasCostUsd : 0,
+    // A non-finite gas knob is UNKNOWN, not free relist gas.
+    relistGasCostKnown: gasKnown && priceKnown && Number.isFinite(gasCostUsd),
+  };
 }
 
 /**
