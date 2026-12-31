@@ -6,6 +6,7 @@
 import { resolveEntrySizeActiveBinDepthFraction } from "../entry-sizing.js";
 import { activeDepthCapUsdKernel } from "../blood-policy-gates.js";
 import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
+import { isStableOrSol } from "../market-gate.js";
 import { resolveActiveBandDepthUsd } from "./active-band-depth.js";
 import { belowEnterMinTicketEffect } from "./entry-min-ticket.js";
 import { failOpenPromise } from "../promise-seam.js";
@@ -31,9 +32,14 @@ import { capitalPolicyFor } from "./runtime-capital.js";
  */
 export function consultTokenRisksFailOpen(
   pool: { readonly address: string; readonly tokenX: string; readonly tokenY: string },
-  config: TokenRiskConfigLike,
+  config: TokenRiskConfigLike & { readonly stablecoinMints?: ReadonlySet<string> | undefined },
 ): Effect.Effect<ReadonlyMap<string, TokenRiskSignal>, never> {
-  return Effect.tryPromise(() => consultTokenRisks([pool.tokenX, pool.tokenY], config)).pipe(
+  const stablecoins = config.stablecoinMints ?? new Set<string>();
+  const queryMints = [pool.tokenX, pool.tokenY].filter((mint) => !isStableOrSol(mint, stablecoins));
+  if (queryMints.length === 0) {
+    return Effect.succeed(new Map<string, TokenRiskSignal>());
+  }
+  return Effect.tryPromise(() => consultTokenRisks(queryMints, config)).pipe(
     Effect.catch((err) => {
       logger.warn("Token-risk consult failed — ENTER gate fails open", {
         pool: pool.address,

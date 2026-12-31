@@ -7,6 +7,7 @@
 
 import { type BonusStageVerdict } from "../bonus-stage.js";
 import { diagnoseMinTicketCap } from "../config-conflicts.js";
+import { POST_ENTRY_SECURITY_TAG } from "../post-entry-security-recheck.js";
 import { type AppConfig } from "../config-service.js";
 import { PositionRecord } from "../db-service.js";
 import { type DepegLiquiditySignals } from "../depeg-liquidity-detector.js";
@@ -475,17 +476,24 @@ export function resolveMintAuthority(
   return auth?.mintAuthority ?? undefined;
 }
 
+/** Loss-class exits share the long loss-cap cooldown arm. */
+function isLossClassCooldownExit(exitReasoning: string): boolean {
+  return (
+    exitReasoning.includes("[position-loss-cap]") || exitReasoning.includes(POST_ENTRY_SECURITY_TAG)
+  );
+}
+
 /** EXIT cooldown trigger class (null = churn-throttle path). */
 export function classifyExitCooldownTrigger(
   exitReasoning: string,
   position: PositionRecord | undefined,
   oorGracePeriodCycles: number,
 ): ExitCooldownTrigger | null {
-  // A loss-cap exit is a failed pool thesis: block re-entry for the (long)
-  // loss-cap duration rather than the generic churn throttle. Checked FIRST
-  // because the reason text also carries the mark PnL, which must not be
-  // misread as another trigger class.
-  if (exitReasoning.includes("[position-loss-cap]")) return "loss-cap";
+  // A loss-cap or post-entry security exit is a failed pool thesis: block
+  // re-entry for the (long) loss-cap duration rather than the generic churn
+  // throttle (or a short OOR arm). Checked FIRST because the reason text also
+  // carries the mark PnL, which must not be misread as another trigger class.
+  if (isLossClassCooldownExit(exitReasoning)) return "loss-cap";
   if (
     exitReasoning.includes("volatility") ||
     // IL-dominance fires only while out of range and is a capital-protection

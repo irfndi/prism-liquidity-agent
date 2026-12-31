@@ -477,8 +477,8 @@ async function resolveJupiterSignals(
   config: TokenRiskConfigLike,
   options: { readonly fetchImpl?: FetchLike },
   result: Map<string, TokenRiskSignal>,
-): Promise<void> {
-  if (config.jupiterTokenRiskEnabled === false) return;
+): Promise<boolean> {
+  if (config.jupiterTokenRiskEnabled === false) return true;
   const ttlMs = (config.jupiterTokenRiskCacheTtlMin ?? DEFAULT_CACHE_TTL_MIN) * 60_000;
   const now = Date.now();
   const toFetch = collectCachedSignals(uniqueMints, ttlMs, now, result);
@@ -502,12 +502,24 @@ async function resolveJupiterSignals(
     }
     // A failed refresh must not prune expired cached signals: they are the
     // fail-closed stale fallback served by the next failing consult too.
-    if (!refreshesSucceeded) return;
+    if (!refreshesSucceeded) return false;
   }
   // Expired real entries stay cached as the stale-on-failure fallback (the
   // 1000-entry insertion-order cap bounds memory). Pruning them here would
   // drop hard-risk signals after the first failed refresh so subsequent
   // outage consults silently fail open.
+  return true;
+}
+
+/** Consult result carrying Jupiter lookup-success separately from the
+ *  verification/hard-risk values, so callers can distinguish a failed
+ *  request (unknown) from a successful response that omitted a mint
+ *  (unverified). */
+export interface TokenRiskConsultResult {
+  readonly risks: Map<string, TokenRiskSignal>;
+  /** True when every Jupiter verification lookup for the requested mints
+   *  succeeded (or Jupiter screening is disabled). False on fetch failure. */
+  readonly jupiterLookupOk: boolean;
 }
 
 /**
@@ -523,9 +535,23 @@ export async function consultTokenRisks(
   config: TokenRiskConfigLike,
   options: { readonly fetchImpl?: FetchLike; readonly goPlusFetchImpl?: FetchLike } = {},
 ): Promise<Map<string, TokenRiskSignal>> {
+  return (await consultTokenRisksWithStatus(mints, config, options)).risks;
+}
+
+/**
+ * Like {@link consultTokenRisks} but also reports whether the Jupiter lookup
+ * succeeded. Preserves the never-throw fail-open contract; `jupiterLookupOk`
+ * is false only when a refresh failed (stale/absent values are then unknown,
+ * not confirmed negatives).
+ */
+export async function consultTokenRisksWithStatus(
+  mints: ReadonlyArray<string>,
+  config: TokenRiskConfigLike,
+  options: { readonly fetchImpl?: FetchLike; readonly goPlusFetchImpl?: FetchLike } = {},
+): Promise<TokenRiskConsultResult> {
   const result = new Map<string, TokenRiskSignal>();
   const uniqueMints = [...new Set(mints)];
-  await resolveJupiterSignals(uniqueMints, config, options, result);
+  const jupiterLookupOk = await resolveJupiterSignals(uniqueMints, config, options, result);
 
   await mergeGoPlusHardRisk(
     uniqueMints,
@@ -534,7 +560,7 @@ export async function consultTokenRisks(
     result,
   );
 
-  return result;
+  return { risks: result, jupiterLookupOk };
 }
 
 /** Hard bound on mints one prefetch may warm: the active scan set's leg union

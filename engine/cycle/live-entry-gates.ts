@@ -93,7 +93,13 @@ import { solBidWidthOkKernel } from "../blood-entry-subkernels.js";
 import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
 import { logger, poolCooldownKernelFailures, poolCooldownWriteFailures } from "./cycle-support.js";
 import { evaluateLvrFeeHurdleGate } from "./entry-economic-gates.js";
-import { resolveFallenAngelLadder, resolveNormalEntryConfidence } from "./program-policy.js";
+import { consultTokenRisksFailOpen } from "./live-entry-lane-context.js";
+import {
+  resolveFallenAngelLadder,
+  resolveLegRiskReason,
+  resolveNormalEntryConfidence,
+  tokenRiskScreeningEnabled,
+} from "./program-policy.js";
 import * as Effect from "effect/Effect";
 import type { ChurnEntry } from "../churn-guard.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
@@ -1035,6 +1041,39 @@ export function createEntryGateHelpers(
         return true;
       }
       if (faLadder === null) return false;
+      // [token-risk] fallen-angel ENTER gate — the same advisory overlay as
+      // normal/launch/hot-window: blocks when either leg carries a hard-risk
+      // signal; unknown/disabled/failed signals never block.
+      function checkFallenAngelTokenRisk(): Effect.Effect<boolean, never> {
+        return Effect.gen(function* () {
+          if (!tokenRiskScreeningEnabled(rt.config)) return false;
+          const faRisk = yield* consultTokenRisksFailOpen(frame.pool, rt.config);
+          const faRiskReasons = [
+            resolveLegRiskReason(faRisk, frame.pool.tokenX, frame.pool.tokenXSymbol),
+            resolveLegRiskReason(faRisk, frame.pool.tokenY, frame.pool.tokenYSymbol),
+          ].filter((reason): reason is string => reason !== null);
+          if (faRiskReasons.length === 0) return false;
+          yield* rt.audit
+            .recordDecision({
+              timestamp: Date.now(),
+              cycleId: frame.cycleId,
+              poolAddress: frame.poolAddress,
+              action: "ENTER",
+              confidence: 0,
+              reasoning: `[token-risk] ${faRiskReasons.join("; ")} — fallen-angel ENTER blocked`,
+              metrics: frame.metrics,
+              riskResult: {
+                approved: false,
+                reason: `[token-risk] ${faRiskReasons.join("; ")}`,
+              },
+              executed: false,
+              paperTrading: rt.config.paperTrading,
+            })
+            .pipe(Effect.catch(() => Effect.void));
+          return true;
+        });
+      }
+      if (yield* checkFallenAngelTokenRisk()) return true;
       frame.rawDecisions.push({
         action: "ENTER",
         poolAddress: frame.poolAddress,
