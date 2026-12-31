@@ -1,10 +1,11 @@
 /**
  * Strategy scorecard (pure, read-only evidence) for closed live and paper
- * cohorts. Breaks the closed ledger down by the three research dimensions:
+ * cohorts. Breaks the closed ledger down by the research dimensions:
  *
  * - entry `marketStage` stamped on the ENTER event metadata (#574),
  * - ticket-size and entry-overhead burden buckets (#590),
- * - observed fee-realization arm derived from `position_events` (#594).
+ * - observed fee-realization arm derived from `position_events` (#594),
+ * - hold duration (closed - opened) and the quote-leg token symbol.
  *
  * Diagnostic evidence only: nothing here feeds a live strategy knob, config
  * default or sizing decision. Quarantined non-economic closes are excluded
@@ -49,6 +50,9 @@ export interface StrategyScorecardPosition {
   readonly emptyReap?: boolean | null | undefined;
   readonly entryFillVerified?: boolean | null | undefined;
   readonly repaired?: boolean | null | undefined;
+  readonly openedAt?: number | null | undefined;
+  readonly closedAt?: number | null | undefined;
+  readonly tokenYSymbol?: string | null | undefined;
 }
 
 interface StrategyScorecardRow {
@@ -80,6 +84,8 @@ export interface StrategyScorecardCohortReport {
   readonly byTicketBucket: ReadonlyArray<StrategyScorecardRow>;
   readonly byOverheadBucket: ReadonlyArray<StrategyScorecardRow>;
   readonly byFeeRealizationArm: ReadonlyArray<StrategyScorecardRow>;
+  readonly holdDurationBuckets: ReadonlyArray<StrategyScorecardRow>;
+  readonly quoteTokenBuckets: ReadonlyArray<StrategyScorecardRow>;
 }
 
 export interface StrategyScorecardReport {
@@ -131,8 +137,25 @@ const FEE_ARM_BUCKETS: ReadonlyArray<BucketDefinition> = [
   { key: "unobserved", label: "unobserved" },
 ];
 
+const HOLD_DURATION_BUCKETS: ReadonlyArray<BucketDefinition> = [
+  { key: "under-15m", label: "<15m" },
+  { key: "15m-1h", label: "15m-1h" },
+  { key: "1h-4h", label: "1h-4h" },
+  { key: "4h-12h", label: "4h-12h" },
+  { key: "12h-plus", label: ">=12h" },
+  { key: "unknown", label: "unknown" },
+];
+
+const QUOTE_TOKEN_BUCKETS: ReadonlyArray<BucketDefinition> = [
+  { key: "sol", label: "SOL" },
+  { key: "usdc", label: "USDC" },
+  { key: "stable-other", label: "stable-other" },
+  { key: "exotic", label: "exotic" },
+  { key: "unknown", label: "unknown" },
+];
+
 export const STRATEGY_SCORECARD_NOTE =
-  "diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket) and the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order)";
+  "diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket), the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order), hold duration (closed - opened; missing or negative timestamps land in unknown) and the quote-leg tokenY symbol (SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC, exotic, unknown)";
 
 function normalizeStage(value: string | null | undefined): MarketStage {
   const normalized = value?.trim().toLowerCase();
@@ -178,6 +201,30 @@ function overheadBucketKey(row: StrategyScorecardPosition): string {
   if (rate <= 5) return "2-5pct";
   if (rate <= 10) return "5-10pct";
   return "over-10pct";
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+
+function holdDurationBucketKey(row: StrategyScorecardPosition): string {
+  const openedAt = finiteOrNull(row.openedAt);
+  const closedAt = finiteOrNull(row.closedAt);
+  if (openedAt === null || closedAt === null || closedAt < openedAt) return "unknown";
+  const durationMs = closedAt - openedAt;
+  if (durationMs < 15 * MINUTE_MS) return "under-15m";
+  if (durationMs < HOUR_MS) return "15m-1h";
+  if (durationMs < 4 * HOUR_MS) return "1h-4h";
+  if (durationMs < 12 * HOUR_MS) return "4h-12h";
+  return "12h-plus";
+}
+
+function quoteTokenBucketKey(row: StrategyScorecardPosition): string {
+  const symbol = (row.tokenYSymbol ?? "").trim().toUpperCase();
+  if (symbol.length === 0) return "unknown";
+  if (symbol === "SOL" || symbol === "WSOL") return "sol";
+  if (symbol === "USDC") return "usdc";
+  if (symbol === "USDT" || symbol === "PYUSD" || symbol === "EURC") return "stable-other";
+  return "exotic";
 }
 
 /** Classify the observed fee-realization disposition for one closed position. */
@@ -350,5 +397,7 @@ export function buildStrategyScorecardCohort(
     byFeeRealizationArm: summarizeBuckets(FEE_ARM_BUCKETS, rows, (row) =>
       classifyFeeRealizationArm(row.feeEvents),
     ),
+    holdDurationBuckets: summarizeBuckets(HOLD_DURATION_BUCKETS, rows, holdDurationBucketKey),
+    quoteTokenBuckets: summarizeBuckets(QUOTE_TOKEN_BUCKETS, rows, quoteTokenBucketKey),
   };
 }

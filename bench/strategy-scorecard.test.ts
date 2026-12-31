@@ -48,6 +48,13 @@ function position(overrides: Partial<StrategyScorecardPosition> = {}): StrategyS
   };
 }
 
+function bucketCloses(
+  rows: ReadonlyArray<{ readonly key: string; readonly closes: number }>,
+  key: string,
+): number {
+  return rows.find((row) => row.key === key)?.closes ?? -1;
+}
+
 function makeFixtureDb(dir: string, name: string): string {
   const path = join(dir, name);
   const db = new Database(path);
@@ -213,6 +220,39 @@ describe("strategy scorecard pure cohorts", () => {
     expect(arm.get("accumulate_sol")).toBe(1);
     expect(arm.get("claim_to_wallet")).toBe(1);
   });
+
+  it("slices closed cohorts by hold duration and quote token", () => {
+    const minute = 60_000;
+    const hour = 60 * minute;
+    const report = buildStrategyScorecardCohort("live", [
+      position({ openedAt: 0, closedAt: 14 * minute, tokenYSymbol: "SOL" }),
+      position({ openedAt: 0, closedAt: 15 * minute, tokenYSymbol: "WSOL" }),
+      position({ openedAt: 0, closedAt: hour, tokenYSymbol: "USDC" }),
+      position({ openedAt: 0, closedAt: 4 * hour, tokenYSymbol: "USDT" }),
+      position({ openedAt: 0, closedAt: 12 * hour, tokenYSymbol: "PYUSD" }),
+      position({ openedAt: 0, closedAt: 12 * hour + 1, tokenYSymbol: "EURC" }),
+      position({ openedAt: 0, closedAt: 1_000, tokenYSymbol: "HYPE" }),
+      position({ openedAt: 1_000, closedAt: 0, tokenYSymbol: "  " }),
+      position({ openedAt: null, closedAt: 1_000, tokenYSymbol: null }),
+      position({ openedAt: 0, closedAt: null }),
+    ]);
+
+    const hold = new Map(report.holdDurationBuckets.map((row) => [row.key, row.closes]));
+    expect(hold.get("under-15m")).toBe(2);
+    expect(hold.get("15m-1h")).toBe(1);
+    expect(hold.get("1h-4h")).toBe(1);
+    expect(hold.get("4h-12h")).toBe(1);
+    expect(hold.get("12h-plus")).toBe(2);
+    // negative, missing-open and missing-close timestamps land in unknown (never 0 duration)
+    expect(hold.get("unknown")).toBe(3);
+
+    const quote = new Map(report.quoteTokenBuckets.map((row) => [row.key, row.closes]));
+    expect(quote.get("sol")).toBe(2);
+    expect(quote.get("usdc")).toBe(1);
+    expect(quote.get("stable-other")).toBe(3);
+    expect(quote.get("exotic")).toBe(1);
+    expect(quote.get("unknown")).toBe(3);
+  });
 });
 
 describe("strategy scorecard ledger read", () => {
@@ -286,6 +326,11 @@ describe("strategy scorecard ledger read", () => {
       ).toBe(1);
       expect(report.live.byMarketStage.find((row) => row.key === "growth")?.closes).toBe(1);
       expect(report.paper?.byMarketStage.find((row) => row.key === "unknown")?.closes).toBe(1);
+      expect(bucketCloses(report.live.holdDurationBuckets, "under-15m")).toBe(2);
+      expect(bucketCloses(report.live.quoteTokenBuckets, "usdc")).toBe(2);
+      const paperCohort = report.paper!;
+      expect(bucketCloses(paperCohort.holdDurationBuckets, "under-15m")).toBe(2);
+      expect(bucketCloses(paperCohort.quoteTokenBuckets, "usdc")).toBe(2);
 
       if (bloodBinary !== null) {
         const kernelled = readStrategyScorecardReport(
