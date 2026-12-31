@@ -126,6 +126,7 @@ Init ==
 PreflightApprove(result) ==
   /\ steps < MaxSteps
   /\ result \in {TRUE, FALSE}
+  /\ chainOk
   /\ allowance /= "exact"
   /\ preflightPassed' = result
   /\ steps' = steps + 1
@@ -167,8 +168,10 @@ SubmitApprove(target) ==
 PreflightEnter(result) ==
   /\ steps < MaxSteps
   /\ result \in {TRUE, FALSE}
+  /\ chainOk
   /\ allowance = "exact"
   /\ openPositions < 2
+  /\ (BugSlotCap \/ openPositions < MaxOpenPositions)
   /\ preflightPassed' = result
   /\ nextNonce' = IF (~result /\ BugNonceGap) THEN nextNonce + 1 ELSE nextNonce
   /\ steps' = steps + 1
@@ -213,8 +216,9 @@ ToggleConfig(which) ==
   /\ liveEnabled' = IF which = "live" THEN ~liveEnabled ELSE liveEnabled
   /\ gasHigh' = IF which = "gas" THEN ~gasHigh ELSE gasHigh
   /\ chainOk' = IF which = "chain" THEN ~chainOk ELSE chainOk
+  /\ preflightPassed' = IF which = "chain" THEN FALSE ELSE preflightPassed
   /\ steps' = steps + 1
-  /\ UNCHANGED <<openPositions, allowance, preflightPassed,
+  /\ UNCHANGED <<openPositions, allowance,
                  lastSubmittedNonce, nextNonce, lastEnteredSizeUsd,
                  lastTxHadPreflight, nonceGapObserved, exitBlockedObserved>>
 
@@ -234,12 +238,13 @@ SubmitExit ==
      /\ openPositions' = IF blocked THEN openPositions ELSE openPositions - 1
      /\ exitBlockedObserved' = (exitBlockedObserved \/ blocked)
      /\ lastTxHadPreflight' = IF blocked THEN lastTxHadPreflight ELSE TRUE
+     /\ preflightPassed' = IF blocked THEN preflightPassed ELSE FALSE
      /\ lastSubmittedNonce' = IF blocked THEN lastSubmittedNonce ELSE nextNonce
      /\ nextNonce' = IF blocked THEN nextNonce ELSE nextNonce + 1
      /\ nonceGapObserved' =
           (nonceGapObserved \/ (~blocked /\ (nextNonce /= ExpectedNextNonce)))
      /\ steps' = steps + 1
-     /\ UNCHANGED <<liveEnabled, gasHigh, chainOk, allowance, preflightPassed,
+     /\ UNCHANGED <<liveEnabled, gasHigh, chainOk, allowance,
                     lastEnteredSizeUsd>>
 
 Stutter == UNCHANGED vars
@@ -287,7 +292,11 @@ PreflightBeforeSubmit == lastTxHadPreflight
 \* is ever observed (a failed preflight must not consume one).
 NonceStrictlySequential == ~nonceGapObserved
 
-\* A close is never refused by the live switch, a gas spike, or the slot book.
-ExitNeverBlocked == ~exitBlockedObserved
+\* A close is never refused by the live switch, a gas spike, or the slot book,
+\* and remains enabled whenever a position is open on a verified chain with step
+\* budget remaining.
+ExitNeverBlocked ==
+  /\ ~exitBlockedObserved
+  /\ ((openPositions > 0 /\ chainOk /\ steps < MaxSteps) => ENABLED SubmitExit)
 
 ====
