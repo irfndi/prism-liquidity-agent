@@ -14,17 +14,28 @@
 \*   engine/cycle/live-maker-unwind-wiring.ts evaluateMakerUnwindWiring
 \*   engine/maker-unwind.ts (Blood `maker-unwind` kernel contract)
 \*
+\* Abstraction boundary (modeled preconditions):
+\*   Assumes `NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED = TRUE`,
+\*   `MAKER_UNWIND_ENABLED = TRUE`, `SINGLE_SIDED_OOR_ABOVE_EXIT_ENABLED = TRUE`
+\*   with the 5-minute OOR grace matured, and maker-unwind placement guards
+\*   satisfied (`relistGasCostKnown`, non-tremor, positive net edge). The five
+\*   defect flags toggle the exact policy guarantees enforced across the
+\*   lifecycle and wiring modules; the underlying numeric/edge predicates are
+\*   verified in the TS/Blood test suites.
+\*
 \* Lifecycle:
 \*   flat
 \*     -> unfilled_bid (above band, 100% SOL quote)
 \*          -> runaway_or_timebox_exit   (opt-in unfilled lifecycle exits)
 \*          | fill_in_range              (bid fills; fill evidence booked)
 \*               -> oor_above_sol_lock   (filled bid recovers above the band:
-\*                                        [oor-above-profit-lock] locks the win)
+\*                                        [oor-above-profit-lock] locks the win
+\*                                        when enabled and grace has matured)
 \*               | oor_below_filled      (100% Token X)
 \*                    -> maker_unwind_ask_active (single-sided Ask BidAsk band
 \*                                                strictly above the active bin)
-\*                         -> maker_fill_clear          (bounce fills the Ask)
+\*                         -> maker_fill_clear -> fill_in_range (bounce clears
+\*                                                tracker & returns to lane eval)
 \*                         | timeout_force_exit         (taker fallback)
 \*                         | loss_cap_or_security_exit  (sovereign phase-1 EXIT)
 \*
@@ -172,6 +183,17 @@ AskBounceFill ==
   /\ UNCHANGED
       <<everFilled, unfilledMisstep, zone, askOffset, askAge, sovereignDue>>
 
+\* After recovery clears the maker-unwind tracker, the position returns to
+\* normal lane evaluation (in-band with askAge reset), allowing a subsequent
+\* OOR-below Ask placement or OOR-above lock in a later episode.
+AskBounceReturn ==
+  /\ phase = "maker_fill_clear"
+  /\ phase' = "fill_in_range"
+  /\ zone' = "in"
+  /\ askOffset' = 0
+  /\ askAge' = 0
+  /\ UNCHANGED <<everFilled, unfilledMisstep, sovereignDue>>
+
 \* Each cycle the Ask stays resting. Once the timeout window elapses the
 \* policy forces the taker EXIT (timeout_force_exit). DEFECT
 \* DropMakerAskTimeoutFallback keeps the window active forever.
@@ -204,7 +226,8 @@ Stutter == UNCHANGED vars
 Next ==
   EnterBid \/ UnfilledFill \/ UnfilledLifecycleExit \/ UnfilledChaseOrLock
   \/ PriceInBand \/ PriceAboveBand \/ PriceBelowBand \/ PlaceMakerAsk
-  \/ AskBounceFill \/ AskTimeoutStep \/ SovereignBreach \/ Stutter
+  \/ AskBounceFill \/ AskBounceReturn \/ AskTimeoutStep \/ SovereignBreach
+  \/ Stutter
 
 Spec == Init /\ [][Next]_vars
 
