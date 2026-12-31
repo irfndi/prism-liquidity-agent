@@ -3767,8 +3767,11 @@ def derive_capital_policy
 
 /-! ## Wave-riding exit state machine (Issue #554, `engine/wave-riding-exit.ts` / `engine/wave-riding-exit-integer.ts`)
 
-Integer bps/ms twin of `stepWaveRidingExit` plus post-entry security breach
-and a four-stage TP ladder (stages 0..3). Safety sovereignty is explicit:
+Integer bps/ms ladder/hard-stop/security-sovereignty/stagnant-time-stop
+kernel twin of the wave-riding exit state machine (`engine/wave-riding-exit.ts`
+/ `engine/wave-riding-exit-integer.ts`) with a four-stage TP ladder (stages
+0..3). It intentionally omits the float flow/volume `EXIT:wave-exhaustion`
+branch and uses `hold` on invalid config. Safety sovereignty is explicit:
 a security breach exits unconditionally (even if the rest of the config is
 degenerate), then invalid config holds with `invalid-config` and the prior
 state unchanged, then a valid config checks the hard stop first, the
@@ -3865,6 +3868,11 @@ Integer micro-USD / basis-point twin of `scoreNetEvEntry`. Fail-closed:
 unknown inputs yield `unknown-ev` (never `allow`), invalid negative ratio
 config rejects without allowing, then the net-EV floor is checked first and
 the fee/cost ratio second.
+
+Two explicit contract differences versus float `scoreNetEvEntry`:
+  - `min_fee_to_cost_ratio_bps < 0` rejects as `invalid-config`;
+  - `fees`/`il`/`cost` are arbitrary `Int` here, whereas `scoreNetEvEntry`
+    constrains the float inputs `>= 0`.
 
 Codes:
   status: 0 = allow, 1 = reject, 2 = unknown-ev

@@ -8,10 +8,12 @@
  * zero fees with zero cost fail closed when the ratio floor is positive).
  *
  * Zero IO and deterministic. Inputs are integer micro-USD / bps (safe JS
- * integers); the ratio cross-multiplication uses BigInt internally so it is
- * exact for every safe integer input.
+ * integers); the net-EV subtraction and the ratio cross-multiplication both
+ * use BigInt so there is zero IEEE-754 intermediate rounding for every safe
+ * integer input. A net-EV outside the safe-integer range fails closed as
+ * `invalid-config` with `netEvMicro: null`.
  *
- * Additive Lean/Blood parity oracle — `scoreNetEvEntry` in
+ * Additive Lean parity oracle — `scoreNetEvEntry` in
  * `engine/net-ev-entry.ts` stays the float source of truth for callers.
  */
 
@@ -46,6 +48,9 @@ export interface NetEvIntegerResult {
   readonly reasonCode: 0 | 1 | 2 | 3 | 4;
   readonly netEvMicro: number | null;
 }
+
+const MIN_SAFE_BIG = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 
 const STATUS_CODES: Record<NetEvIntegerStatus, 0 | 1 | 2> = {
   allow: 0,
@@ -110,11 +115,16 @@ export function evaluateNetEvInteger(input: NetEvIntegerInput): NetEvIntegerResu
   if (!inputsUsable(input)) {
     return result("unknown-ev", "unknown-inputs", null);
   }
-  const netEvMicro = input.expectedFeesMicro - input.expectedIlMicro - input.roundTripCostMicro;
-  if (!isValidConfig(input) || !Number.isSafeInteger(netEvMicro)) {
-    return result("reject", "invalid-config", Number.isSafeInteger(netEvMicro) ? netEvMicro : null);
+  const netEvBig =
+    BigInt(input.expectedFeesMicro) -
+    BigInt(input.expectedIlMicro) -
+    BigInt(input.roundTripCostMicro);
+  const netEvInSafeRange = netEvBig >= MIN_SAFE_BIG && netEvBig <= MAX_SAFE_BIG;
+  if (!isValidConfig(input) || !netEvInSafeRange) {
+    return result("reject", "invalid-config", netEvInSafeRange ? Number(netEvBig) : null);
   }
-  if (netEvMicro < input.minNetMicro) {
+  const netEvMicro = Number(netEvBig);
+  if (netEvBig < BigInt(input.minNetMicro)) {
     return result("reject", "net-ev-below-floor", netEvMicro);
   }
   if (!ratioOk(input.expectedFeesMicro, input.roundTripCostMicro, input.minFeeToCostRatioBps)) {

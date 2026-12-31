@@ -1,15 +1,25 @@
 /** @file Pure integer bps/ms projection of the wave-riding exit state machine.
  *
- * Mirrors `wave_riding_step` in `native/lean/PrismFormal/Kernels.lean` 1:1:
- * a four-stage TP ladder (0..3) with a ratcheting trailing floor, a hard stop
- * cap, a stagnant time stop, and a safety-sovereign post-entry security breach
- * that exits unconditionally (even on an invalid config).
+ * Mirrors the integer kernel `wave_riding_step` in
+ * `native/lean/PrismFormal/Kernels.lean` 1:1: a four-stage TP ladder (0..3)
+ * with a ratcheting trailing floor, a hard stop cap, a stagnant time stop, and
+ * a safety-sovereign post-entry security breach that exits unconditionally
+ * (even on an invalid config). It models the integer ladder / hard-stop /
+ * security-sovereignty / stagnant-time-stop kernel and deliberately omits the
+ * float flow/volume `EXIT:wave-exhaustion` branch, using `hold` on invalid
+ * config.
  *
  * Zero IO and deterministic: every input is an explicit integer (safe integer
  * in JS) and config/state validity is checked fail-closed (invalid config holds
- * with `invalid-config` and the prior state unchanged).
+ * with `invalid-config` and the prior state unchanged). On the preserved
+ * (security-breach / invalid-config) paths, Lean `Main.lean`'s `parseNat`
+ * rejects negative `prevStage` because `prevStage : Nat`, so TS normalizes a
+ * negative or non-integer `prevStage` to `0` and a non-safe-integer
+ * `prevPeakBps`/`prevFloorBps` to `0` rather than leaking `NaN`; a valid
+ * non-negative integer stage (including out-of-range `4`, which fails closed
+ * as invalid state) is preserved verbatim.
  *
- * Additive Lean/Blood parity oracle — `stepWaveRidingExit` in
+ * Additive Lean parity oracle — `stepWaveRidingExit` in
  * `engine/wave-riding-exit.ts` stays the float source of truth for callers.
  */
 
@@ -25,8 +35,8 @@ export type WaveRidingIntegerReason =
   | "stagnant-time-stop"
   | "invalid-config";
 
-/** TP ladder stage: 0 unarmed, 1 TP1, 2 TP2, 3 TP3. */
-export type WaveRidingIntegerStage = 0 | 1 | 2 | 3;
+/** TP ladder stage returned by the promotion ladder: 0 unarmed, 1 TP1, 2 TP2, 3 TP3. */
+type WaveRidingIntegerStage = 0 | 1 | 2 | 3;
 
 export interface WaveRidingIntegerInput {
   readonly securityBreach: boolean;
@@ -56,7 +66,8 @@ export interface WaveRidingIntegerResult {
   readonly reason: WaveRidingIntegerReason;
   readonly reasonCode: 0 | 1 | 2 | 3 | 4 | 5;
   readonly nextPeakBps: number;
-  readonly nextStage: WaveRidingIntegerStage;
+  /** Next ladder stage (matches Lean `Nat`; preserved verbatim on hold branches). */
+  readonly nextStage: number;
   readonly nextFloorBps: number;
   readonly nextArmed: boolean;
 }
@@ -77,7 +88,7 @@ const REASON_CODES: Record<WaveRidingIntegerReason, 0 | 1 | 2 | 3 | 4 | 5> = {
 
 interface WaveRidingAdvance {
   readonly peakBps: number;
-  readonly stage: WaveRidingIntegerStage;
+  readonly stage: number;
   readonly floorBps: number;
   readonly armed: boolean;
 }
@@ -94,7 +105,7 @@ function result(
   action: WaveRidingIntegerAction,
   reason: WaveRidingIntegerReason,
   nextPeakBps: number,
-  nextStage: WaveRidingIntegerStage,
+  nextStage: number,
   nextFloorBps: number,
   nextArmed: boolean,
 ): WaveRidingIntegerResult {
@@ -177,7 +188,7 @@ function reachedStage(
   return 0;
 }
 
-function maxStage(a: WaveRidingIntegerStage, b: WaveRidingIntegerStage): WaveRidingIntegerStage {
+function maxStage(a: number, b: number): number {
   return a >= b ? a : b;
 }
 
@@ -185,8 +196,7 @@ function advanceState(input: WaveRidingIntegerInput): WaveRidingAdvance {
   const reached = reachedStage(input.pnlBps, input.tp1Bps, input.tp2Bps, input.tp3Bps);
   const prevStage =
     isNonNegativeSafeInteger(input.prevStage) && input.prevStage <= 3 ? input.prevStage : 0;
-  // SAFETY: the guard above narrows the persisted integer to the 0..3 ladder stage.
-  const stage = maxStage(prevStage as WaveRidingIntegerStage, reached);
+  const stage = maxStage(prevStage, reached);
   const peakBps = Math.max(input.prevPeakBps, input.pnlBps);
   const armed = input.prevArmed || stage >= 1;
   const shouldRatchet = armed || peakBps > 0;
@@ -210,10 +220,14 @@ function exitReasonFor(
   return "none";
 }
 
-function preservedStage(input: WaveRidingIntegerInput): WaveRidingIntegerStage {
-  // SAFETY: callers type prevStage as the persisted Stage union; the
-  // security/invalid branches preserve it verbatim to match `wave_riding_step`.
-  return input.prevStage as WaveRidingIntegerStage;
+/** Preserve an integer on hold branches; normalize non-integer/non-finite to 0. */
+function preservedInt(value: number): number {
+  return Number.isSafeInteger(value) ? value : 0;
+}
+
+/** Preserve a persisted stage (Lean `Nat`); negative/non-integer normalizes to 0. */
+function preservedStage(input: WaveRidingIntegerInput): number {
+  return isNonNegativeSafeInteger(input.prevStage) ? input.prevStage : 0;
 }
 
 /**
@@ -228,20 +242,20 @@ export function stepWaveRidingExitInteger(input: WaveRidingIntegerInput): WaveRi
     return result(
       "exit",
       "security-breach",
-      input.prevPeakBps,
+      preservedInt(input.prevPeakBps),
       preservedStage(input),
-      input.prevFloorBps,
-      input.prevArmed,
+      preservedInt(input.prevFloorBps),
+      input.prevArmed === true,
     );
   }
   if (!isValidConfig(input) || !isValidState(input)) {
     return result(
       "hold",
       "invalid-config",
-      input.prevPeakBps,
+      preservedInt(input.prevPeakBps),
       preservedStage(input),
-      input.prevFloorBps,
-      input.prevArmed,
+      preservedInt(input.prevFloorBps),
+      input.prevArmed === true,
     );
   }
   const state = advanceState(input);

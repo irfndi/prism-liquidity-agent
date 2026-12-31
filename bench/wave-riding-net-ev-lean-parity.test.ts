@@ -17,7 +17,6 @@ import {
   type WaveRidingIntegerAction,
   type WaveRidingIntegerInput,
   type WaveRidingIntegerReason,
-  type WaveRidingIntegerStage,
 } from "../engine/wave-riding-exit-integer.js";
 import { isLeanAvailable, runLeanText } from "./lean-parity-harness.js";
 
@@ -134,7 +133,13 @@ function parseLeanWave(text: string): LeanWaveResult {
   const nextStage = Number(parts[3]);
   const nextFloorBps = Number(parts[4]);
   const nextArmed = parts[5];
-  if (nextStage < 0 || (nextArmed !== "true" && nextArmed !== "false")) {
+  if (
+    !Number.isSafeInteger(nextPeakBps) ||
+    !Number.isSafeInteger(nextStage) ||
+    !Number.isSafeInteger(nextFloorBps) ||
+    nextStage < 0 ||
+    (nextArmed !== "true" && nextArmed !== "false")
+  ) {
     throw new Error(`unexpected wave_riding_step output ${text}`);
   }
   return {
@@ -188,10 +193,18 @@ function parseLeanNet(text: string): LeanNetResult {
   const statusCode = netStatusCodeOf(Number(parts[0]), text);
   const reasonCode = netReasonCodeOf(Number(parts[1]), text);
   const netText = parts[2] ?? "";
+  let netEvMicro: number | null = null;
+  if (netText !== "none") {
+    const parsed = Number(netText);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new Error(`unexpected net_ev_verdict output ${text}`);
+    }
+    netEvMicro = parsed;
+  }
   return {
     statusCode,
     reasonCode,
-    netEvMicro: netText === "none" ? null : Number(netText),
+    netEvMicro,
   };
 }
 
@@ -279,6 +292,7 @@ describe("stepWaveRidingExitInteger — edge semantics", () => {
       prevStage: 4,
     });
     expect(badStage.reason).toBe("invalid-config");
+    expect(badStage.nextStage).toBe(4);
 
     const badFloor = stepWaveRidingExitInteger({
       ...WAVE_BASE,
@@ -316,7 +330,7 @@ describe("stepWaveRidingExitInteger — edge semantics", () => {
   });
 
   it("promotes through the full 0..3 ladder stage union", () => {
-    const seen: WaveRidingIntegerStage[] = [];
+    const seen: number[] = [];
     for (const pnlBps of [500, 1600, 3100, 5000]) {
       const step = stepWaveRidingExitInteger({ ...WAVE_BASE, pnlBps });
       seen.push(step.nextStage);
@@ -810,6 +824,30 @@ const NET_VECTORS: ReadonlyArray<readonly [string, NetEvIntegerInput]> = [
       expectedIlMicro: 70_000,
       roundTripCostMicro: 0,
       minNetMicro: 200_000,
+    },
+  ],
+  [
+    "MAX_SAFE_INTEGER intermediate subtraction allows at exact floor",
+    {
+      feesKnown: true,
+      ilKnown: true,
+      costKnown: true,
+      expectedFeesMicro: 9007199254740991,
+      expectedIlMicro: -2,
+      roundTripCostMicro: 3,
+      minNetMicro: 9007199254740990,
+      minFeeToCostRatioBps: 0,
+    },
+  ],
+  [
+    "negative round-trip cost subcase allows",
+    {
+      ...NET_BASE,
+      expectedFeesMicro: 1000,
+      expectedIlMicro: 200,
+      roundTripCostMicro: -300,
+      minNetMicro: 1100,
+      minFeeToCostRatioBps: 0,
     },
   ],
 ];

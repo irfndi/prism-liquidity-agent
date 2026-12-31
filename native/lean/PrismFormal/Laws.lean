@@ -7990,41 +7990,60 @@ theorem wave_riding_stage_monotonic
 
 theorem wave_riding_floor_monotonic
     (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
-    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
-    (hvalid : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight = true)
-    (harm : prevArmed = true) :
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int) :
     prevFloor ≤
       (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
         tp1 tp2 tp3 soft tight stagnant stagMin).nextFloorBps := by
   cases securityBreach
-  · simp only [wave_riding_step, hvalid, Bool.not_true, Bool.false_eq_true, ite_false,
-      ite_true, harm, Bool.true_or]
-    split <;> try split <;> try split <;> try split <;> try split <;>
-      simp_all
-    all_goals dsimp; omega
+  · by_cases hvc : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight
+    · simp only [wave_riding_step, hvc, Bool.not_true, Bool.false_eq_true, ite_false]
+      split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+        simp_all
+      all_goals dsimp; omega
+    · simp [wave_riding_step, hvc]
   · simp [wave_riding_step]
+
+theorem wave_riding_floor_le_peak
+    (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
+    (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
+    (hle : prevFloor ≤ prevPeak) :
+    (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+      tp1 tp2 tp3 soft tight stagnant stagMin).nextFloorBps ≤
+      (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
+        tp1 tp2 tp3 soft tight stagnant stagMin).nextPeakBps := by
+  cases securityBreach
+  · by_cases hvc : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight
+    · simp only [wave_riding_step, hvc, Bool.not_true, Bool.false_eq_true, ite_false]
+      split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+        simp_all
+      all_goals dsimp; omega
+    · simp [wave_riding_step, hvc, hle]
+  · simp [wave_riding_step, hle]
 
 theorem wave_riding_armed_sticky
     (securityBreach : Bool) (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int)
     (prevArmed : Bool) (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
-    (hvalid : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight = true)
     (harm : prevArmed = true) :
     (wave_riding_step securityBreach pnl prevPeak prevStage prevFloor prevArmed holdMs hs
       tp1 tp2 tp3 soft tight stagnant stagMin).nextArmed = true := by
   cases securityBreach
-  · simp only [wave_riding_step, hvalid, Bool.not_true, Bool.false_eq_true, ite_false,
-      ite_true, harm, Bool.true_or]
-    split <;> try split <;> try split <;> try split <;> try split <;>
-      simp_all
-    all_goals dsimp
+  · subst harm
+    by_cases hvc : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight
+    · simp only [wave_riding_step, hvc, Bool.not_true, Bool.false_eq_true, ite_false,
+        Bool.true_or]
+      split <;> try split <;> try split <;> try split <;> try split <;> try split <;>
+        simp_all
+      all_goals simp
+    · simp [wave_riding_step, hvc]
   · simp [wave_riding_step, harm]
 
 theorem wave_riding_security_beats_invalid_config
     (pnl prevPeak : Int) (prevStage : Nat) (prevFloor : Int) (prevArmed : Bool)
-    (holdMs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int) :
-    (wave_riding_step true pnl prevPeak prevStage prevFloor prevArmed holdMs 0
+    (holdMs hs tp1 tp2 tp3 soft tight stagnant : Nat) (stagMin : Int)
+    (_hbad : wave_riding_valid_inputs prevPeak prevFloor prevStage hs tp1 tp2 tp3 soft tight = false) :
+    (wave_riding_step true pnl prevPeak prevStage prevFloor prevArmed holdMs hs
       tp1 tp2 tp3 soft tight stagnant stagMin).reason = 1 ∧
-    (wave_riding_step true pnl prevPeak prevStage prevFloor prevArmed holdMs 0
+    (wave_riding_step true pnl prevPeak prevStage prevFloor prevArmed holdMs hs
       tp1 tp2 tp3 soft tight stagnant stagMin).action = 1 := by
   simp [wave_riding_step]
 
@@ -8352,7 +8371,7 @@ theorem net_ev_ratio_ok_when_floor_disabled
 
 /-- Zero cost with positive fees passes the strict ratio leg (infinite ratio). -/
 theorem net_ev_ratio_ok_zero_cost_positive_fees
-    (fees r : Int) (_hr : 0 < r) (hfees : 0 < fees) :
+    (fees r : Int) (hfees : 0 < fees) :
     net_ev_ratio_ok fees 0 r = true := by
   rw [net_ev_ratio_ok_true_iff]
   exact Or.inr ⟨hfees, Or.inl (by omega)⟩
