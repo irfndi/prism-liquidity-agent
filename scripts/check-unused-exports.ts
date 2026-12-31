@@ -174,6 +174,10 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "pure read-only BSC/Base EVM CLMM 3-rung ladder paper evaluator awaiting engine wiring (test/parity surface)",
   ],
   [
+    "engine/venues/evm-live-guardrails.ts",
+    "pure EVM live micro-canary execution guardrails (entry/exit caps, exact approve planner, sequential nonce manager, pre-flight eth_call gate, shadow drift) wrapping the Wave 9B viem Base/BSC executor (test/parity surface)",
+  ],
+  [
     "engine/capital-policy-integer.ts",
     "pure integer micro-USD derived capital policy kernel — additive Lean/Blood parity oracle (`deriveCapitalPolicyInteger`) pinned by Lean parity tests",
   ],
