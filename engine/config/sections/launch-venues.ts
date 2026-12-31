@@ -332,6 +332,10 @@ export function loadLaunchVenuesSection(
       "LAUNCH_WASH_FORENSICS_ENABLED",
       false,
     );
+    // Early-token 8-gate discovery filter (Issue #554 Track 1 M0): opt-in
+    // paper-only ENTER-only gate on the launch/runner lane; default false
+    // keeps launch/runner behavior byte-identical.
+    const earlyToken8GateEnabled = yield* validatedBoolean("EARLY_TOKEN_8GATE_ENABLED", false);
 
     // ─── Profitability analytics + execution-quality gates (v0.8) ─────────────
     // Every gate is OFF by default: existing paper/live behavior is identical
@@ -527,6 +531,7 @@ export function loadLaunchVenuesSection(
         runnerChaseUpEveryBins,
         runnerRelistAboveEnabled,
         launchWashForensicsEnabled,
+        earlyToken8GateEnabled,
         binCrowdingEnabled,
         binCrowdingMinWeightedShare,
         binCrowdingMinWorstBinShare,

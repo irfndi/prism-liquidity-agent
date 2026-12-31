@@ -329,6 +329,7 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     churnMaxEntriesPerPoolPerDay: 0,
     churnWinMaxEntriesPerPoolPerDay: 0,
     marketStagePostureEnabled: false,
+    earlyToken8GateEnabled: false,
     waveRidingExitEnabled: false,
     feeCaptureHarvestCostUsd: 0.01,
     feeCaptureConversionCostPct: 0.05,
