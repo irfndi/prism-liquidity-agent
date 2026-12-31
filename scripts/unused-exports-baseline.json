@@ -249,7 +249,6 @@
     "engine/venues/raydium-readonly.ts::parseRaydiumPool",
     "engine/wallet-account-layout.ts::SPL_TOKEN_ACCOUNT_HEADER_SIZE",
     "engine/wallet-account-layout.ts::decodeMintAuthorities",
-    "engine/wallet-keystore.ts::checkKeystorePermissions",
     "engine/wash-forensics.ts::WASH_MAX_TPS_FOR_BURST",
     "engine/wash-forensics.ts::WASH_MAX_UNIQUE_PAYER_RATE",
     "engine/wash-forensics.ts::WASH_MIN_TRADES",
