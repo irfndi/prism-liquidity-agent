@@ -126,7 +126,13 @@ function fetchEarlyTokenDexTelemetryFailOpen(
   rt: LiveProgramRuntime,
   frame: LivePoolFrame,
 ): Effect.Effect<DexscreenerPoolStats | null, never> {
-  const client = rt.dexScreener;
+  if (rt.config.dexscreenerEnabled === false) return Effect.succeed(null);
+  if (earlyTokenNonMajorMints(rt, frame).length === 0) return Effect.succeed(null);
+  const client =
+    rt.dexScreener ??
+    (rt.dexscreenerOption && rt.dexscreenerOption._tag === "Some"
+      ? rt.dexscreenerOption.value
+      : undefined);
   if (client === undefined) return Effect.succeed(null);
   return client
     .getPoolStats(frame.poolAddress, earlyTokenBaseFeeRate(frame))

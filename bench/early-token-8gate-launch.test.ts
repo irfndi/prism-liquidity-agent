@@ -1736,6 +1736,7 @@ describe("launch-lane integration (paper)", () => {
     readonly earlyToken8GateEnabled: boolean;
     readonly auditRows: AgentDecision[];
     readonly dexScreener?: LiveProgramRuntime["dexScreener"];
+    readonly dexscreenerEnabled?: boolean;
     readonly db?: Partial<LiveProgramRuntime["db"]>;
     readonly getMintAuthorities?: LiveProgramRuntime["adapter"]["getMintAuthorities"];
     readonly jupiterTokenRiskEnabled?: boolean;
@@ -1752,6 +1753,7 @@ describe("launch-lane integration (paper)", () => {
       maxEntrySizePct: 0,
       maxPerPoolAllocationPct: 0.4,
       earlyToken8GateEnabled: options.earlyToken8GateEnabled,
+      dexscreenerEnabled: options.dexscreenerEnabled ?? true,
       marketScanRunnerEnabled: false,
       jupiterTokenRiskEnabled: options.jupiterTokenRiskEnabled ?? true,
       goPlusTokenRiskEnabled: false,
@@ -1897,12 +1899,16 @@ describe("launch-lane integration (paper)", () => {
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => Response.json({}, { status: 404 }));
     const dexGetPoolStats = vi.fn(() => Effect.succeed(null));
+    const dbGetAnchors = vi.fn(() => Effect.succeed([]));
     const getMintAuthorities = vi.fn(() => Effect.succeed(passingAuthority()));
     const rt = directEarlyTokenRuntime({
       earlyToken8GateEnabled: false,
       auditRows,
       dexScreener: asOwner<LiveProgramRuntime["dexScreener"]>({
         getPoolStats: dexGetPoolStats,
+      }),
+      db: asOwner<Partial<LiveProgramRuntime["db"]>>({
+        getSnapshotPriceAnchors: dbGetAnchors,
       }),
       getMintAuthorities,
       jupiterTokenRiskEnabled: false,
@@ -1914,8 +1920,35 @@ describe("launch-lane integration (paper)", () => {
     expect(stageResult).toBe(true);
     expect(rawDecisions).toHaveLength(1);
     expect(dexGetPoolStats).not.toHaveBeenCalled();
+    expect(dbGetAnchors).not.toHaveBeenCalled();
     expect(getMintAuthorities).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("skips DexScreener telemetry when DEXSCREENER_ENABLED is false", async () => {
+    clearRugCheckReportCache();
+    clearTokenRiskCache();
+    mockEarlyTokenProviders();
+    const auditRows: AgentDecision[] = [];
+    const dexGetPoolStats = vi.fn(() => Effect.succeed(null));
+    const rt = directEarlyTokenRuntime({
+      earlyToken8GateEnabled: true,
+      dexscreenerEnabled: false,
+      auditRows,
+      dexScreener: asOwner<LiveProgramRuntime["dexScreener"]>({
+        getPoolStats: dexGetPoolStats,
+      }),
+      jupiterTokenRiskEnabled: true,
+    });
+    const { frame, rawDecisions } = directEarlyTokenFrame(Date.now());
+    const stageResult = await Effect.runPromise(
+      runLaunchLaneStage(rt, frame, directLaneContext(), false),
+    );
+    expect(stageResult).toBe(true);
+    expect(rawDecisions).toHaveLength(0);
+    expect(dexGetPoolStats).not.toHaveBeenCalled();
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]?.reasoning).toContain("unknown:order-flow");
   });
 
   it("passes all 8 gates in the launch lane from real DexScreener, RugCheck, token-risk and discovered feeds", async () => {
