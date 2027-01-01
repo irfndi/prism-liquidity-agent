@@ -230,6 +230,15 @@ describe.skipIf(bloodBinary === null)("report ledger read (Blood primary)", () =
     const dir = mkdtempSync(join(tmpdir(), "blood-report-ledger-view-"));
     try {
       const dbPath = seededLedgerCopy(dir);
+      // Count kernel invocations so a duplicate full ledger read cannot hide
+      // behind the identical fixture rows.
+      const callLog = join(dir, "kernel-calls.log");
+      const countingKernel = join(dir, "counting-kernel");
+      writeFileSync(
+        countingKernel,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${callLog}"\nexec "${bloodBinary}" "$@"\n`,
+      );
+      chmodSync(countingKernel, 0o755);
       const view = await Effect.runPromise(
         Effect.provide(
           Effect.gen(function* () {
@@ -240,7 +249,7 @@ describe.skipIf(bloodBinary === null)("report ledger read (Blood primary)", () =
               walletAddress: WALLET,
               agentInstanceId: AGENT,
               nowMs: NOW,
-              ledgerKernelDeps: { binary: bloodBinary },
+              ledgerKernelDeps: { binary: countingKernel },
             });
           }),
           DbLive(dbPath),
@@ -252,6 +261,12 @@ describe.skipIf(bloodBinary === null)("report ledger read (Blood primary)", () =
       expect(JSON.stringify(view.report)).toBe(
         await reportJson(dbPath, { kernelPath: bloodBinary }),
       );
+      // One base `report-ledger` read (the `snapshots`/`latest` lookups share
+      // the binary but are not full ledger reads).
+      const baseReads = readFileSync(callLog, "utf8")
+        .split("\n")
+        .filter((line) => line.startsWith(`report-ledger `) && line.split(" ")[3] === WALLET);
+      expect(baseReads).toHaveLength(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
