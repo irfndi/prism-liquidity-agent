@@ -1081,11 +1081,23 @@ function monthToDateSnapshotFixture(nowMs: number) {
 
 describe("prism report LP score calibration CLI integration", () => {
   // oxlint-disable-next-line complexity -- assertion-heavy CLI snapshot and scope integration test.
-  it("compares a manual snapshot and exposes closed-only vs open-inclusive scope", async () => {
+  it("compares a manual snapshot and exposes closed-only vs open-inclusive scope", async (ctx) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-lp-cal-cli-"));
     const dbPath = path.join(home, "prism.db");
     const snapshotPath = path.join(home, "fabriq-snapshot.json");
     const nowMs = Date.now();
+    const monthStartMs = Date.UTC(
+      new Date(nowMs).getUTCFullYear(),
+      new Date(nowMs).getUTCMonth(),
+      1,
+    );
+    // The report CLI derives month-to-date from its own clock; within the first
+    // minutes of a month a rollover between capture and CLI run makes the seeded
+    // closes fall outside the window. Skip that tiny race instead of asserting.
+    if (nowMs - monthStartMs < 5 * 60_000) {
+      ctx.skip();
+      return;
+    }
     try {
       fs.writeFileSync(snapshotPath, JSON.stringify(monthToDateSnapshotFixture(nowMs), null, 2));
       await seedCliLedger(dbPath, nowMs);
