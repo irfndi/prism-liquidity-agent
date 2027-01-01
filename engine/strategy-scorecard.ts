@@ -246,7 +246,6 @@ function normalizeExitReason(raw: string | null | undefined): string {
   return tagged.length > 0 ? tagged : "unknown";
 }
 
-
 /** Classify the observed fee-realization disposition for one closed position. */
 function classifyFeeRealizationArm(
   counts: ScorecardFeeEventCounts | null | undefined,
