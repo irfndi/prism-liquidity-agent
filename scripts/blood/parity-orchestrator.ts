@@ -49,6 +49,10 @@ import {
   FIXTURE_PATH as ENTER_SKIP_FIXTURE_PATH,
   buildEnterSkipFixture,
 } from "./gen-enter-skip-fixtures.js";
+import {
+  FIXTURE_PATH as REBALANCE_LANE_FIXTURE_PATH,
+  buildRebalanceLaneFixture,
+} from "./gen-rebalance-lane-fixtures.js";
 import { readOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-ledger.js";
 import type { BloodOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-protocol.js";
 
@@ -1185,6 +1189,113 @@ async function enterSkipDiffs(bin: string): Promise<Diff[]> {
   return diffs;
 }
 
+// S4f: the stateless rebalance-lane decision assembly round-trip. Every case
+// in the generated rebalance-lane fixture is sent as one
+// `rebalance_lane_inputs` item and the assembled decision must match the TS
+// oracle exactly.
+// oxlint-disable-next-line complexity -- one parity driver covers the fixture, round-trip and fail-closed legs.
+async function rebalanceLaneDiffs(bin: string): Promise<Diff[]> {
+  const diffs: Diff[] = [];
+  const committed = JSON.parse(readFileSync(REBALANCE_LANE_FIXTURE_PATH, "utf8")) as ReturnType<
+    typeof buildRebalanceLaneFixture
+  >;
+  const regenerated = buildRebalanceLaneFixture();
+  if (canonical(committed) !== canonical(regenerated)) {
+    diffs.push(
+      "rebalance-lane fixture is stale — run bun run scripts/blood/gen-rebalance-lane-fixtures.ts",
+    );
+  }
+  const fixture = committed;
+  const child = new OrchestratorChild(bin);
+  try {
+    const readyResponse = await child.nextMessage();
+    if (readyResponse === null) {
+      diffs.push(`rebalance-lane orchestrator did not emit ready (stderr: ${child.stderrTail})`);
+      return diffs;
+    }
+    if (!readyResponse.ok || readyResponse.message.type !== "orchestrator_ready") {
+      diffs.push(`rebalance-lane orchestrator ready invalid: ${canonical(readyResponse)}`);
+      return diffs;
+    }
+    child.send({
+      type: "scheduler_config",
+      v: 1,
+      scanIntervalMs: 60_000,
+      firstTickAtMs: 1000,
+      resumeSeq: 0,
+      riskSubTickMs: 0,
+    });
+    child.send({
+      type: "rebalance_lane_inputs",
+      v: 1,
+      seq: 1,
+      laneItems: fixture.cases.map((c) => ({ key: c.name, input: c.input })),
+    });
+    const verdictsResponse = await child.nextMessage(10_000);
+    if (verdictsResponse === null) {
+      diffs.push("rebalance_lane_inputs got no response");
+    } else if (!verdictsResponse.ok) {
+      diffs.push(`rebalance_lane_inputs reply failed v1 validation: ${verdictsResponse.detail}`);
+    } else if (verdictsResponse.message.type !== "rebalance_lane_verdicts") {
+      diffs.push(
+        `rebalance_lane_inputs expected rebalance_lane_verdicts, got ${canonical(verdictsResponse.message)}`,
+      );
+    } else {
+      const message = verdictsResponse.message;
+      if (message.seq !== 1) diffs.push(`rebalance_lane_inputs seq echo ${String(message.seq)}`);
+      const results = message.results;
+      if (results.length !== fixture.cases.length) {
+        diffs.push(
+          `rebalance_lane_inputs returned ${results.length} verdicts for ${fixture.cases.length} cases`,
+        );
+      } else {
+        for (let index = 0; index < fixture.cases.length; index += 1) {
+          const c = fixture.cases[index];
+          const result = results[index];
+          if (c === undefined || result === undefined) continue;
+          if (result.key !== c.name) {
+            diffs.push(`rebalance_lane_inputs row ${index} key ${result.key} !== ${c.name}`);
+            continue;
+          }
+          if (
+            result.winner !== c.expected.winner ||
+            result.action !== c.expected.action ||
+            canonical(result.fired) !== canonical(c.expected.fired)
+          ) {
+            diffs.push(
+              `rebalance_lane_inputs ${c.name}: blood ${canonical(result)} !== expected ${canonical(c.expected)}`,
+            );
+          }
+        }
+      }
+    }
+
+    child.send({ type: "rebalance_lane_inputs", v: 1, seq: 2 });
+    const malformedResponse = await child.nextMessage();
+    if (malformedResponse === null) {
+      diffs.push("malformed rebalance_lane_inputs got no response");
+    } else if (!malformedResponse.ok) {
+      diffs.push(
+        `malformed rebalance_lane_inputs reply failed v1 validation: ${malformedResponse.detail}`,
+      );
+    } else if (
+      malformedResponse.message.type !== "tick_aborted" ||
+      malformedResponse.message.reason !== "invalid_input"
+    ) {
+      diffs.push(
+        `malformed rebalance_lane_inputs did not fail closed: ${canonical(malformedResponse.message)}`,
+      );
+    }
+
+    child.send({ type: "shutdown", v: 1, reason: "parity", drainDeadlineMs: 100 });
+    const exitCode = await child.exited(3_000);
+    if (exitCode !== 0) diffs.push(`rebalance-lane shutdown exit code ${String(exitCode)}`);
+  } finally {
+    child.kill();
+  }
+  return diffs;
+}
+
 export interface OrchestratorParityRun {
   readonly label: string;
   readonly diffs: readonly Diff[];
@@ -1199,6 +1310,7 @@ export async function orchestratorParityRuns(bin: string): Promise<OrchestratorP
   const exitOrdering = await exitOrderingDiffs(bin);
   const enterQuality = await enterQualityDiffs(bin);
   const enterSkip = await enterSkipDiffs(bin);
+  const rebalanceLane = await rebalanceLaneDiffs(bin);
   return [
     { label: "orchestrator blood parity", diffs: protocol },
     { label: "orchestrator unknown-family fail-closed", diffs: unknownFamily },
@@ -1208,5 +1320,6 @@ export async function orchestratorParityRuns(bin: string): Promise<OrchestratorP
     { label: "orchestrator exit-ordering decision assembly", diffs: exitOrdering },
     { label: "orchestrator enter-quality decision assembly", diffs: enterQuality },
     { label: "orchestrator enter-skip decision assembly", diffs: enterSkip },
+    { label: "orchestrator rebalance-lane decision assembly", diffs: rebalanceLane },
   ];
 }

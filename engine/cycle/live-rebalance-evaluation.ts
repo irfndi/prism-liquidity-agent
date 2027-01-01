@@ -120,6 +120,13 @@ import type { LivePoolFrame } from "./live-pool-types.js";
 import type { RunnerNetBleed } from "./live-program-model.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import { resolvePositionRealizedTimeInRangePct, thresholdsFor } from "./runtime-lane-helpers.js";
+import {
+  emptyRebalanceLaneBranches,
+  evaluateRebalanceLaneOracle,
+  makerUnwindLaneBranch,
+  type RebalanceLaneBranch,
+} from "../blood-rebalance-lane.js";
+import { observeBloodOrchestratorRebalanceLane } from "./blood-orchestrator-shadow.js";
 
 function resolveRebalanceForwardDailyFeesUsd(frame: LivePoolFrame): number {
   if (!feesMeasuredOf(frame.metrics)) return 0;
@@ -1312,8 +1319,22 @@ export function createRebalanceEvaluationHelpers(
 
     const bonusStage = bonusStageForPosition(frame, pos.positionId);
     return Effect.gen(function* () {
+      // The per-branch firing verdicts are handed to the Blood rebalance-lane
+      // assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the live
+      // branch order and short-circuit are unchanged.
+      const firedLaneBranches = emptyRebalanceLaneBranches();
+      function laneDecided(branch: RebalanceLaneBranch): void {
+        firedLaneBranches[branch] = true;
+        observeBloodOrchestratorRebalanceLane({
+          input: firedLaneBranches,
+          tsVerdict: evaluateRebalanceLaneOracle(firedLaneBranches),
+        });
+      }
       const bonusHold = bonusStageHoldDecision(frame, pos, bonusStage);
-      if (bonusHold !== null) return bonusHold;
+      if (bonusHold !== null) {
+        laneDecided("bonus-stage-hold");
+        return bonusHold;
+      }
       // Net-bleed sizes off the mark — suppressed on a blind mark; the
       // volatility exit below prices pool drift only and still fires.
       const bleed = yield* runnerBleedUnlessStale();
@@ -1329,12 +1350,18 @@ export function createRebalanceEvaluationHelpers(
             bleed.bleed,
             bleed.reason,
           );
-      if (exitDecision) return exitDecision;
+      if (exitDecision) {
+        laneDecided("exit");
+        return exitDecision;
+      }
       // Runner chase-up / relist-above then bid-ask flip-up (flag-gated):
       // reposition lanes run AFTER every exit gate above and are blocked
       // while the mark is stale (capacity-style re-qualifies on recovery).
       const reposition = yield* frame.maybeRunnerRepositionOrFlip(pos, isRunnerPosition);
-      if (reposition) return reposition;
+      if (reposition) {
+        laneDecided("runner-reposition");
+        return reposition;
+      }
       // Redistribution (in-range) before range-moving rebalance:
       // while price is still inside the range, fixing the distribution
       // is strictly less invasive than moving the bounds.
@@ -1343,11 +1370,19 @@ export function createRebalanceEvaluationHelpers(
         isRunnerPosition,
         timeSinceRebal,
       );
-      if (redistributionDecision) return redistributionDecision;
+      if (redistributionDecision) {
+        laneDecided("redistribution");
+        return redistributionDecision;
+      }
       // Maker-unwind (opt-in, normal lane): relist the filled-out-below X leg
       // as a maker Ask above the active bin; hold an active window as-is.
       const makerUnwind = yield* maybeMakerUnwindPosition(pos);
-      if (makerUnwind) return makerUnwind;
+      if (makerUnwind) {
+        if (makerUnwind.action !== "ENTER") {
+          laneDecided(makerUnwindLaneBranch(makerUnwind.action));
+        }
+        return makerUnwind;
+      }
       const rebalanced = yield* frame.maybePhase2GenericRebalance(
         pos,
         isRunnerPosition,
@@ -1356,8 +1391,20 @@ export function createRebalanceEvaluationHelpers(
         driftPct,
         positionCenter,
       );
-      if (rebalanced) return rebalanced;
-      return frame.decidePhase2Hold(pos, null);
+      if (rebalanced) {
+        laneDecided("rebalance");
+        return rebalanced;
+      }
+      const hold = frame.decidePhase2Hold(pos, null);
+      if (hold) {
+        laneDecided("hold");
+        return hold;
+      }
+      observeBloodOrchestratorRebalanceLane({
+        input: firedLaneBranches,
+        tsVerdict: evaluateRebalanceLaneOracle(firedLaneBranches),
+      });
+      return null;
     });
   }
   // Phase 2: runner net-bleed/vol evaluation per undecided position.

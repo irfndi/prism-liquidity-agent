@@ -457,6 +457,87 @@ const enterSkipInputSchema = z.object({
   bin_crowding: z.boolean(),
 });
 
+/** Rebalance-lane branch tags in live precedence order (`decidePhase2Position`
+ *  in `engine/cycle/live-rebalance-evaluation.ts`): the first firing branch
+ *  returns its decision and ends the lane. The vocabulary is owned by the wire
+ *  contract so the oracle, the Blood frame and the live chain cannot drift. */
+export const REBALANCE_LANE_BRANCH_TAGS = [
+  "bonus-stage-hold",
+  "exit",
+  "runner-reposition",
+  "redistribution",
+  "maker-unwind-place",
+  "maker-unwind-hold",
+  "maker-unwind-force-exit",
+  "rebalance",
+  "hold",
+] as const;
+
+/** Action each rebalance-lane branch decision carries — the one tag → action
+ *  table the wire verdict check, the TS oracle and Blood mirror. */
+export const REBALANCE_LANE_ACTIONS: Readonly<
+  Record<(typeof REBALANCE_LANE_BRANCH_TAGS)[number], "EXIT" | "REBALANCE" | "HOLD">
+> = {
+  "bonus-stage-hold": "HOLD",
+  exit: "EXIT",
+  "runner-reposition": "REBALANCE",
+  redistribution: "REBALANCE",
+  "maker-unwind-place": "REBALANCE",
+  "maker-unwind-hold": "HOLD",
+  "maker-unwind-force-exit": "EXIT",
+  rebalance: "REBALANCE",
+  hold: "HOLD",
+};
+
+const rebalanceLaneBranchSchema = z.enum(REBALANCE_LANE_BRANCH_TAGS);
+
+// Same untrusted-child contract as the enter-skip verdict: a NONE lane carries
+// no winner/fired branches, a winning branch carries its own action from the
+// shared tag table and appears first in the firing list.
+const rebalanceLaneVerdictSchema = z
+  .object({
+    key: z.string(),
+    winner: rebalanceLaneBranchSchema.nullable(),
+    action: z.enum(["EXIT", "REBALANCE", "HOLD", "NONE"]),
+    fired: z.array(rebalanceLaneBranchSchema),
+  })
+  .refine(
+    (verdict) =>
+      verdict.winner === null
+        ? verdict.action === "NONE" && verdict.fired.length === 0
+        : verdict.action === REBALANCE_LANE_ACTIONS[verdict.winner] &&
+          verdict.fired[0] === verdict.winner,
+    { message: "rebalance-lane verdict is internally inconsistent" },
+  )
+  // The firing list must be a strictly ascending precedence subset: a branch
+  // that outranks the winner earlier in the lane is unreachable.
+  .refine(
+    (verdict) => {
+      const ranks = verdict.fired.map((branch) => REBALANCE_LANE_BRANCH_TAGS.indexOf(branch));
+      return ranks.every((rank, index) => index === 0 || (ranks[index - 1] ?? -1) < rank);
+    },
+    { message: "rebalance-lane firing list is out of precedence order" },
+  );
+
+const rebalanceLaneVerdictsSchema = z.object({
+  type: z.literal("rebalance_lane_verdicts"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  results: z.array(rebalanceLaneVerdictSchema),
+});
+
+const rebalanceLaneInputSchema = z.object({
+  bonus_stage_hold: z.boolean(),
+  exit: z.boolean(),
+  runner_reposition: z.boolean(),
+  redistribution: z.boolean(),
+  maker_unwind_place: z.boolean(),
+  maker_unwind_hold: z.boolean(),
+  maker_unwind_force_exit: z.boolean(),
+  rebalance: z.boolean(),
+  hold: z.boolean(),
+});
+
 const tickAbortedSchema = z.object({
   type: z.literal("tick_aborted"),
   v: versionSchema,
@@ -472,6 +553,7 @@ const bloodOrchestratorMessageSchema = z.discriminatedUnion("type", [
   exitOrderingVerdictsSchema,
   enterQualityVerdictsSchema,
   enterSkipVerdictsSchema,
+  rebalanceLaneVerdictsSchema,
   tickAbortedSchema,
 ]);
 
@@ -492,6 +574,8 @@ export type BloodOrchestratorEnterQualityInput = z.infer<typeof enterQualityInpu
 export type BloodOrchestratorEnterQualityVerdicts = z.infer<typeof enterQualityVerdictsSchema>;
 export type BloodOrchestratorEnterSkipInput = z.infer<typeof enterSkipInputSchema>;
 export type BloodOrchestratorEnterSkipVerdicts = z.infer<typeof enterSkipVerdictsSchema>;
+export type BloodOrchestratorRebalanceLaneInput = z.infer<typeof rebalanceLaneInputSchema>;
+export type BloodOrchestratorRebalanceLaneVerdicts = z.infer<typeof rebalanceLaneVerdictsSchema>;
 
 export interface BloodOrchestratorCandidateGateItem {
   readonly key: string;
@@ -512,6 +596,10 @@ export interface BloodOrchestratorEnterQualityItem {
 export interface BloodOrchestratorEnterSkipItem {
   readonly key: string;
   readonly input: BloodOrchestratorEnterSkipInput;
+}
+export interface BloodOrchestratorRebalanceLaneItem {
+  readonly key: string;
+  readonly input: BloodOrchestratorRebalanceLaneInput;
 }
 export type BloodOrchestratorLedgerInputs = z.infer<typeof orchestratorLedgerInputsSchema>;
 
@@ -571,6 +659,12 @@ export type BloodOrchestratorWireMessage =
       v: 1;
       seq: number;
       skipItems: readonly BloodOrchestratorEnterSkipItem[];
+    }
+  | {
+      type: "rebalance_lane_inputs";
+      v: 1;
+      seq: number;
+      laneItems: readonly BloodOrchestratorRebalanceLaneItem[];
     }
   | { type: "shutdown"; v: 1; reason: string; drainDeadlineMs: number };
 
