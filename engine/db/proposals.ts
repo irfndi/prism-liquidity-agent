@@ -7,7 +7,7 @@ import {
   PROPOSAL_PREVIEW_METADATA_PREFIX,
   proposalPreviewMetadataKey,
 } from "../proposal-preview-anchor.js";
-import { orNull, queryAll, queryOne, runOne, tryDb } from "./context.js";
+import { metadataPrefixRange, orNull, queryAll, queryOne, runOne, tryDb } from "./context.js";
 
 interface ProposalRow {
   proposal_id: string;
@@ -42,10 +42,12 @@ function deleteProposalMetadata(db: Database, proposalId: string): void {
 
 /** Drop metadata rows under `prefix` whose proposal row no longer exists. */
 function cleanupOrphanProposalMetadata(db: Database, prefix: string): void {
+  const { lower, upper } = metadataPrefixRange(prefix);
   runOne(
     db,
-    "DELETE FROM metadata WHERE key LIKE ? AND substr(key, ?) NOT IN (SELECT proposal_id FROM proposals)",
-    `${prefix}%`,
+    "DELETE FROM metadata WHERE key >= ? AND key < ? AND substr(key, ?) NOT IN (SELECT proposal_id FROM proposals)",
+    lower,
+    upper,
     prefix.length + 1,
   );
 }
@@ -87,18 +89,21 @@ function cleanupOrphanProposalMetadataRows(db: Database): void {
  */
 function retireConsumedProposals(db: Database): void {
   const idOffset = PROPOSAL_CONSUMED_METADATA_PREFIX.length + 1;
+  const { lower, upper } = metadataPrefixRange(PROPOSAL_CONSUMED_METADATA_PREFIX);
   runOne(
     db,
-    "UPDATE proposals SET status = 'rejected', approved_at = NULL WHERE status IN ('approved', 'executing') AND proposal_id IN (SELECT substr(key, ?) FROM metadata WHERE key LIKE ?)",
+    "UPDATE proposals SET status = 'rejected', approved_at = NULL WHERE status IN ('approved', 'executing') AND proposal_id IN (SELECT substr(key, ?) FROM metadata WHERE key >= ? AND key < ?)",
     idOffset,
-    `${PROPOSAL_CONSUMED_METADATA_PREFIX}%`,
+    lower,
+    upper,
   );
   // A marker whose row is gone for another reason is pure metadata weight: it
   // guards nothing it could still replay.
   runOne(
     db,
-    "DELETE FROM metadata WHERE key LIKE ? AND substr(key, ?) NOT IN (SELECT proposal_id FROM proposals)",
-    `${PROPOSAL_CONSUMED_METADATA_PREFIX}%`,
+    "DELETE FROM metadata WHERE key >= ? AND key < ? AND substr(key, ?) NOT IN (SELECT proposal_id FROM proposals)",
+    lower,
+    upper,
     idOffset,
   );
 }

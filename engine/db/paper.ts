@@ -71,7 +71,7 @@ function savePaperPositionIfResetGeneration<T>(
     }
     upsert(db, position);
     saved = true;
-  })();
+  }).immediate();
   return saved;
 }
 

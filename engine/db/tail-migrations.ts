@@ -282,3 +282,56 @@ export const evmCanaryGasComponentsMigration = {
     }
   },
 } as const;
+
+/**
+ * Index-only migration for the ledger read paths that were scanning
+ * (docs/db-deslop-audit.md findings 1, 3 and 4). Additive: no column, table,
+ * or existing index changes, so an old binary reading this schema is
+ * unaffected.
+ *
+ * - `idx_systemone_verdicts_request` serves the `request_id` correlation in
+ *   `getSystemOneDailyStats` (previously a full verdict scan per reservation)
+ *   and the request-id lookups behind the budget/verdict join.
+ * - `idx_systemone_verdicts_effective_ts` matches the query's exact
+ *   `COALESCE(budget_reserved_at_ms, timestamp) >= ?` predicate; the plain
+ *   `timestamp` index cannot serve a wrapped column.
+ * - `idx_fee_claims_unreported` is partial on the unreported arm only.
+ * - `idx_settlement_jobs_ledger_list` orders the wallet ledger by `created_at`
+ *   without a temp B-tree.
+ */
+export const ledgerReadIndexesMigration = {
+  version: 71,
+  name: "ledger_read_indexes",
+  up: (db: Database) => {
+    if (
+      hasTable(db, "systemone_verdicts") &&
+      hasColumn(db, "systemone_verdicts", "request_id") &&
+      hasColumn(db, "systemone_verdicts", "budget_reserved_at_ms")
+    ) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_request
+          ON systemone_verdicts(request_id);
+        CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_effective_ts
+          ON systemone_verdicts(COALESCE(budget_reserved_at_ms, timestamp));
+      `);
+    }
+    if (hasTable(db, "fee_claims") && hasColumn(db, "fee_claims", "reported_to_api")) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_fee_claims_unreported
+          ON fee_claims(created_at)
+          WHERE reported_to_api = 0;
+      `);
+    }
+    if (
+      hasTable(db, "settlement_jobs") &&
+      hasColumn(db, "settlement_jobs", "wallet_address") &&
+      hasColumn(db, "settlement_jobs", "agent_instance_id") &&
+      hasColumn(db, "settlement_jobs", "created_at")
+    ) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_settlement_jobs_ledger_list
+          ON settlement_jobs(wallet_address, agent_instance_id, created_at, id);
+      `);
+    }
+  },
+} as const;

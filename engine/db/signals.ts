@@ -92,12 +92,14 @@ export function clearPersistedThresholdMetadata(
   try {
     db.exec("PRAGMA busy_timeout = 5000;");
     if (!metadataTableExists(db)) return [];
-    return db.transaction(() => {
-      const rows = readThresholdMetadataRows(db);
-      if (rows.length === 0) return [];
-      runOne(db, THRESHOLD_METADATA_DELETE, ...thresholdMetadataParams());
-      return rows;
-    })();
+    return db
+      .transaction(() => {
+        const rows = readThresholdMetadataRows(db);
+        if (rows.length === 0) return [];
+        runOne(db, THRESHOLD_METADATA_DELETE, ...thresholdMetadataParams());
+        return rows;
+      })
+      .immediate();
   } finally {
     db.close();
   }
