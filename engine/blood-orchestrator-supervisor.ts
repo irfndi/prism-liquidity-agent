@@ -28,6 +28,8 @@ import {
   type BloodOrchestratorCandidateGateVerdicts,
   type BloodOrchestratorExitLadderItem,
   type BloodOrchestratorExitLadderVerdicts,
+  type BloodOrchestratorEnterQualityItem,
+  type BloodOrchestratorEnterQualityVerdicts,
   type BloodOrchestratorExitOrderingItem,
   type BloodOrchestratorExitOrderingVerdicts,
   type BloodOrchestratorMode,
@@ -275,13 +277,14 @@ export interface BloodOrchestratorSupervisorOptions {
   readonly nowMs?: (() => number) | undefined;
 }
 
-type PendingKind = "ready" | "tick" | "decision" | "ladder" | "ordering" | "shutdown";
+type PendingKind = "ready" | "tick" | "decision" | "ladder" | "ordering" | "quality" | "shutdown";
 type PendingMessage =
   | { readonly kind: "ready"; readonly ready: BloodOrchestratorReady }
   | { readonly kind: "tick"; readonly decisions: BloodOrchestratorTickDecisions }
   | { readonly kind: "decision"; readonly verdicts: BloodOrchestratorCandidateGateVerdicts }
   | { readonly kind: "ladder"; readonly verdicts: BloodOrchestratorExitLadderVerdicts }
   | { readonly kind: "ordering"; readonly verdicts: BloodOrchestratorExitOrderingVerdicts }
+  | { readonly kind: "quality"; readonly verdicts: BloodOrchestratorEnterQualityVerdicts }
   | { readonly kind: "shutdown"; readonly done: true };
 
 interface PendingRequest {
@@ -866,6 +869,15 @@ export class BloodOrchestratorSupervisor {
       }
       return;
     }
+    if (message.type === "enter_quality_verdicts") {
+      const pending = this.pending;
+      if (pending?.kind === "quality") {
+        this.pending = null;
+        clearTimeout(pending.timer);
+        pending.resolve({ kind: "quality", verdicts: message });
+      }
+      return;
+    }
     if (message.type === "tick_aborted") {
       this.abortCount += 1;
       const code = message.reason === "kernel_error" ? "kernel_error" : "invalid_input";
@@ -892,7 +904,7 @@ export class BloodOrchestratorSupervisor {
   }
 
   private waitFor(
-    kind: "tick" | "decision" | "ladder" | "ordering",
+    kind: "tick" | "decision" | "ladder" | "ordering" | "quality",
     seq: number,
   ): Promise<PendingMessage> {
     return new Promise((resolve, reject) => {
@@ -1192,6 +1204,63 @@ export class BloodOrchestratorSupervisor {
       this.failDecision(
         "protocol_error",
         `orchestrator returned ${verdicts.results.length} exit-ordering verdicts for ${items.length} items`,
+        seq,
+        "protocol_error",
+      );
+    }
+    return verdicts;
+  }
+
+  /**
+   * Run one stateless enter-quality decision assembly round-trip: send
+   * `enter_quality_inputs`, await `enter_quality_verdicts`, validate the seq
+   * echo and the result count. Throws `BloodOrchestratorError` on abort,
+   * timeout, crash, or protocol violation (fail closed; the TS path is
+   * untouched).
+   */
+  async runEnterQuality(
+    items: readonly BloodOrchestratorEnterQualityItem[],
+  ): Promise<BloodOrchestratorEnterQualityVerdicts> {
+    if (items.length === 0) {
+      throw new BloodOrchestratorError(
+        "invalid_input",
+        "enter-quality request must carry at least one item",
+      );
+    }
+    if (!this.ready) await this.start();
+    this.decisionSeq += 1;
+    const seq = this.decisionSeq;
+    const pendingResponse = this.waitFor("quality", seq);
+    try {
+      this.sendLine({
+        type: "enter_quality_inputs",
+        v: BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
+        seq,
+        qualityItems: [...items],
+      });
+    } catch (error) {
+      this.failPending(
+        new BloodOrchestratorError("worker_crashed", "failed to send enter_quality_inputs", seq),
+      );
+      throw error;
+    }
+    const message = await pendingResponse;
+    if (message.kind !== "quality") {
+      throw new BloodOrchestratorError("protocol_error", "unexpected orchestrator response");
+    }
+    const verdicts = message.verdicts;
+    if (verdicts.seq !== seq) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator answered enter-quality seq ${verdicts.seq} for seq ${seq}`,
+        seq,
+        "protocol_error",
+      );
+    }
+    if (verdicts.results.length !== items.length) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator returned ${verdicts.results.length} enter-quality verdicts for ${items.length} items`,
         seq,
         "protocol_error",
       );

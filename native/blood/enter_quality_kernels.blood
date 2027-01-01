@@ -1,0 +1,236 @@
+// Enter-quality decision assembly kernels (orchestrator-v1 slice S4d).
+//
+// Two oracles must agree:
+// - TS oracle: `engine/blood-enter-quality.ts` (`evaluateEnterQualityOracle`),
+//   the integer mirror of the shared ENTER quality gate ladder
+//   (`checkEnterQualityGates` in `engine/cycle/live-entry-gates.ts`)
+// - this file
+//
+// The assembly takes the per-gate firing verdicts the live entry chain already
+// computed (each gate is its own Blood kernel plus the TypeScript host float
+// projection and audit row) and decides the ladder: the first firing gate
+// rejects the ENTER, the ordered firing-gate list feeds the audit trail.
+//
+//   runner-drift-gate     runner drift floor / known falling knife
+//   regime-gate           cross-pool herding (systemic stress)
+//   ta-gate               bear-lane TA damper (extended top / broken support)
+//   drift-gate            negative net-drift ENTER rejection
+//   falling-knife-gate    cold-ring 24h snapshot drop (hysteresis)
+//   overextension-gate    opt-in 1h vertical-pump guard
+//   fee-il-gate           hard ENTER fee/IL floor
+//   fee-volatility-gate   fee yield vs one-sigma IL (ships disabled)
+//   lvr-gate              continuous-liquidity LVR hurdle
+//
+// No floats, no clock, no state: pure integer decision assembly.
+namespace enter_quality_kernels
+
+@derive(std.Json)
+pub struct EnterQualityInput {
+    pub runner_drift: bool,
+    pub regime: bool,
+    pub ta: bool,
+    pub drift: bool,
+    pub falling_knife: bool,
+    pub overextension: bool,
+    pub fee_il: bool,
+    pub fee_volatility: bool,
+    pub lvr: bool,
+}
+
+@derive(std.Json)
+pub struct EnterQualityExpected {
+    pub winner: Option<str>,
+    pub action: str,
+    pub fired: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct EnterQualityCase {
+    pub name: str,
+    pub input: EnterQualityInput,
+    pub expected: EnterQualityExpected,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<EnterQualityCase>,
+}
+
+/// Ordered enter-quality gate code: first firing gate rejects, 0 = PASS.
+pub fn winner_code(input: EnterQualityInput) -> u64 {
+    if input.runner_drift {
+        1
+    } else if input.regime {
+        2
+    } else if input.ta {
+        3
+    } else if input.drift {
+        4
+    } else if input.falling_knife {
+        5
+    } else if input.overextension {
+        6
+    } else if input.fee_il {
+        7
+    } else if input.fee_volatility {
+        8
+    } else if input.lvr {
+        9
+    } else {
+        0
+    }
+}
+
+/// Audit tag for the winning gate code (empty for 0).
+fn tag_str(code: u64) -> str {
+    if code == 1 {
+        return "runner-drift-gate"
+    }
+    if code == 2 {
+        return "regime-gate"
+    }
+    if code == 3 {
+        return "ta-gate"
+    }
+    if code == 4 {
+        return "drift-gate"
+    }
+    if code == 5 {
+        return "falling-knife-gate"
+    }
+    if code == 6 {
+        return "overextension-gate"
+    }
+    if code == 7 {
+        return "fee-il-gate"
+    }
+    if code == 8 {
+        return "fee-volatility-gate"
+    }
+    if code == 9 {
+        return "lvr-gate"
+    }
+    ""
+}
+
+fn push_tag(mut out: std.bytes.Bytes, tag: str) {
+    out.push_str("\"")
+    out.push_str(tag)
+    out.push_str("\"")
+}
+
+/// Verdict fields (no enclosing braces): the winning gate tag (or null), the
+/// REJECT/PASS action and the ordered firing-gate list.
+pub fn verdict_fields(input: EnterQualityInput) -> str {
+    let code = winner_code(input)
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"winner\":")
+    if code == 0 {
+        out.push_str("null")
+    } else {
+        push_tag(mut out, tag_str(code))
+    }
+    out.push_str(",\"action\":")
+    if code == 0 {
+        out.push_str("\"PASS\"")
+    } else {
+        out.push_str("\"REJECT\"")
+    }
+    out.push_str(",\"fired\":[")
+    let count: i64 = 0
+    if input.runner_drift {
+        push_tag(mut out, "runner-drift-gate")
+        count = count + 1
+    }
+    if input.regime {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "regime-gate")
+        count = count + 1
+    }
+    if input.ta {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "ta-gate")
+        count = count + 1
+    }
+    if input.drift {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "drift-gate")
+        count = count + 1
+    }
+    if input.falling_knife {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "falling-knife-gate")
+        count = count + 1
+    }
+    if input.overextension {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "overextension-gate")
+        count = count + 1
+    }
+    if input.fee_il {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-il-gate")
+        count = count + 1
+    }
+    if input.fee_volatility {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-volatility-gate")
+        count = count + 1
+    }
+    if input.lvr {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "lvr-gate")
+        count = count + 1
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let c = file.cases[i]
+        let fields = verdict_fields(c.input)
+        if fields.len() == 0 {
+            return .None
+        }
+        out.push_str("{\"name\":")
+        out.push_str(std.json.encode(c.name))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

@@ -56,6 +56,11 @@ import {
   type ExitOrderingInput,
   type ExitOrderingVerdict,
 } from "../blood-exit-ordering.js";
+import {
+  enterQualityWireInput,
+  type EnterQualityGates,
+  type EnterQualityVerdict,
+} from "../blood-enter-quality.js";
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
@@ -162,6 +167,7 @@ interface ObservedAction {
 const CANDIDATE_GATE_KEY = "candidate-gate";
 const EXIT_LADDER_KEY = "exit-ladder";
 const EXIT_ORDERING_KEY = "exit-ordering";
+const ENTER_QUALITY_KEY = "enter-quality";
 
 /** One live candidate-gate verdict observed for shadow comparison. */
 export interface BloodOrchestratorCandidateGateObservation {
@@ -182,6 +188,12 @@ export interface BloodOrchestratorExitLadderObservation {
 export interface BloodOrchestratorExitOrderingObservation {
   readonly input: ExitOrderingInput;
   readonly tsVerdict: ExitOrderingVerdict;
+}
+
+/** One live enter-quality verdict observed for shadow comparison. */
+export interface BloodOrchestratorEnterQualityObservation {
+  readonly input: EnterQualityGates;
+  readonly tsVerdict: EnterQualityVerdict;
 }
 
 interface CapturedTick {
@@ -340,6 +352,19 @@ class BloodOrchestratorShadow {
   observeExitOrdering(observation: BloodOrchestratorExitOrderingObservation): Promise<void> {
     if (this.closing) return Promise.resolve();
     const run = this.chain.then(() => this.dispatchExitOrdering(observation));
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Queue one enter-quality verdict for shadow comparison: the Blood assembly
+   * answers from the same per-gate firing verdicts the live ENTER quality gate
+   * ladder used and the assembled verdict is diffed against the observed TS
+   * verdict (never applied).
+   */
+  observeEnterQuality(observation: BloodOrchestratorEnterQualityObservation): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    const run = this.chain.then(() => this.dispatchEnterQuality(observation));
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -628,6 +653,38 @@ class BloodOrchestratorShadow {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one stateless round-trip plus the enter-quality diff.
+  private async dispatchEnterQuality(
+    observation: BloodOrchestratorEnterQualityObservation,
+  ): Promise<void> {
+    if (this.closing) return;
+    try {
+      const verdicts = await this.supervisor.runEnterQuality([
+        { key: ENTER_QUALITY_KEY, input: enterQualityWireInput(observation.input) },
+      ]);
+      const result = verdicts.results[0];
+      if (result === undefined || result.key !== ENTER_QUALITY_KEY) {
+        this.recordMismatch("Blood enter-quality verdict missing or key mismatch");
+        return;
+      }
+      const ts = observation.tsVerdict;
+      if (
+        result.winner !== ts.winner ||
+        result.action !== ts.action ||
+        canonicalJson(result.fired) !== canonicalJson([...ts.fired])
+      ) {
+        this.recordMismatch(
+          `Blood enter-quality verdict differs from the TS verdict (winner ${String(result.winner)} vs ${String(ts.winner)}, action ${result.action} vs ${ts.action}, fired [${result.fired.join(",")}] vs [${ts.fired.join(",")}])`,
+        );
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logger.warn("Blood orchestrator shadow enter-quality eval failed (TS path authoritative)", {
+        error: detail,
+      });
+    }
+  }
+
   // oxlint-disable-next-line complexity -- configured-path, oracle-read and field parity for one ledger read.
   private compareLedgerInputs(blood: BloodOrchestratorLedgerInputs | undefined): void {
     if (this.ledgerPath === null) {
@@ -751,6 +808,12 @@ export function observeBloodOrchestratorExitOrdering(
   observation: BloodOrchestratorExitOrderingObservation,
 ): void {
   void activeShadow?.observeExitOrdering(observation);
+}
+
+export function observeBloodOrchestratorEnterQuality(
+  observation: BloodOrchestratorEnterQualityObservation,
+): void {
+  void activeShadow?.observeEnterQuality(observation);
 }
 
 export function observeBloodOrchestratorHeartbeat(input: {

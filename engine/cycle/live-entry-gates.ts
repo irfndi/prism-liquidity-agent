@@ -71,8 +71,16 @@ import {
   SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
 } from "../sol-bid-research.js";
 import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
-import { observeBloodOrchestratorCandidateGate } from "./blood-orchestrator-shadow.js";
+import {
+  observeBloodOrchestratorCandidateGate,
+  observeBloodOrchestratorEnterQuality,
+} from "./blood-orchestrator-shadow.js";
 import { candidateGateInputFromContext } from "../blood-candidate-gates.js";
+import {
+  emptyEnterQualityGates,
+  evaluateEnterQualityOracle,
+  type EnterQualityGates,
+} from "../blood-enter-quality.js";
 import {
   evaluateFeeIlCandidateLegKernel,
   evaluateFeeIlEnterBlockedKernel,
@@ -1096,6 +1104,18 @@ export function createEntryGateHelpers(
   function checkEnterQualityGates(enterGateRejected: boolean): Effect.Effect<boolean, never> {
     if (enterGateRejected) return Effect.succeed(true);
     return Effect.gen(function* () {
+      // The per-gate firing verdicts are handed to the Blood enter-quality
+      // assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the live
+      // order and short-circuit are unchanged.
+      const firedGates = emptyEnterQualityGates();
+      const rejectOn = (gate: keyof EnterQualityGates): boolean => {
+        firedGates[gate] = true;
+        observeBloodOrchestratorEnterQuality({
+          input: firedGates,
+          tsVerdict: evaluateEnterQualityOracle(firedGates),
+        });
+        return true;
+      };
       // [runner-drift-gate] a drift-exempt market-runner candidate that is
       // itself a sustained decliner is rejected with an explicit audit row.
       // The runner lane's dip-ladder premise is buying the shakeout WITHIN
@@ -1152,9 +1172,9 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkRunnerDriftGate()) return true;
+      if (yield* checkRunnerDriftGate()) return rejectOn("runner-drift-gate");
 
-      if (yield* checkRegimeEnterGate()) return true;
+      if (yield* checkRegimeEnterGate()) return rejectOn("regime-gate");
 
       // [ta-gate] bear-lane ENTER damper (ta-signals.ts): a known
       // extended top (Bollinger %B>=1 + Supertrend down) or broken Fib
@@ -1250,7 +1270,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkTaEnterGate()) return true;
+      if (yield* checkTaEnterGate()) return rejectOn("ta-gate");
 
       // [drift-gate] negative-drift ENTER rejection — a pool trending DOWN
       // hard (net active-bin drift below MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS
@@ -1297,7 +1317,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkDriftEnterGate()) return true;
+      if (yield* checkDriftEnterGate()) return rejectOn("drift-gate");
 
       // [falling-knife-gate] NORMAL-lane cold-ring guard. The drift gate above
       // needs the recent-bin ring; on a cold ring it fails OPEN, so a pool
@@ -1373,7 +1393,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkNormalFallingKnifeGate()) return true;
+      if (yield* checkNormalFallingKnifeGate()) return rejectOn("falling-knife-gate");
 
       // [overextension-gate] opt-in 1h vertical-pump ENTER guard
       // (`ENTRY_MAX_1H_PUMP_PCT`, default 0 = inert). The DB snapshot series
@@ -1433,7 +1453,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkEntryOverextensionGate()) return true;
+      if (yield* checkEntryOverextensionGate()) return rejectOn("overextension-gate");
 
       // [fee-il-gate] hard ENTER floor — expected fees must beat IL. Active
       // only when IL protection is enabled. feeIlRatio is never null
@@ -1490,7 +1510,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkFeeIlEnterGate()) return true;
+      if (yield* checkFeeIlEnterGate()) return rejectOn("fee-il-gate");
 
       // [fee-volatility-gate] fee yield vs the IL of a one-sigma adverse move
       // at the pool's OBSERVED per-cycle volatility, priced over the expected
@@ -1560,7 +1580,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkFeeVolatilityGate()) return true;
+      if (yield* checkFeeVolatilityGate()) return rejectOn("fee-volatility-gate");
 
       // [lvr-gate] continuous concentrated-liquidity LVR hurdle: a tight band's
       // curvature makes continuous arbitrage bleed σ²/8 × the concentration
@@ -1568,7 +1588,13 @@ export function createEntryGateHelpers(
       // (datapi) fee yield cannot cover that LVR at MIN_FEE_TO_LVR_RATIO.
       // Shipped default 0 returns before measuring; modeled fees / unknown
       // volatility / unusable model inputs fail open.
-      if ((yield* evaluateLvrFeeHurdleGate(rt, frame)).blocked) return true;
+      if ((yield* evaluateLvrFeeHurdleGate(rt, frame)).blocked) {
+        return rejectOn("lvr-gate");
+      }
+      observeBloodOrchestratorEnterQuality({
+        input: firedGates,
+        tsVerdict: evaluateEnterQualityOracle(firedGates),
+      });
       return false;
     });
   }

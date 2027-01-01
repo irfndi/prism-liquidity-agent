@@ -7283,3 +7283,48 @@ test "exit-ordering honors bonus, maker-unwind and scale-in precedence" {
     let scale_in = exit_ordering_mask(false, false, false, true, true, 0, 0)
     assert exit_ordering_kernels.verdict_fields(scale_in) == "\"winner\":\"scale-in\",\"action\":\"REBALANCE\",\"confidence_ppm\":1000000,\"deterministic_fired\":[],\"economic_fired\":[]"
 }
+
+// Enter-quality decision assembly (orchestrator-v1 slice S4d).
+
+priv fn enter_quality_mask(mask: u64) -> enter_quality_kernels.EnterQualityInput {
+    enter_quality_kernels.EnterQualityInput {
+        runner_drift: (mask & 1) != 0,
+        regime: (mask & 2) != 0,
+        ta: (mask & 4) != 0,
+        drift: (mask & 8) != 0,
+        falling_knife: (mask & 16) != 0,
+        overextension: (mask & 32) != 0,
+        fee_il: (mask & 64) != 0,
+        fee_volatility: (mask & 128) != 0,
+        lvr: (mask & 256) != 0,
+    }
+}
+
+test "enter-quality assembly passes when no gate fires" {
+    let input = enter_quality_mask(0)
+    assert enter_quality_kernels.winner_code(input) == 0
+    assert enter_quality_kernels.verdict_fields(input) == "\"winner\":null,\"action\":\"PASS\",\"fired\":[]"
+}
+
+test "enter-quality keeps the live gate precedence" {
+    let contested = enter_quality_mask(1 | 4 | 64)
+    assert enter_quality_kernels.winner_code(contested) == 1
+    assert enter_quality_kernels.verdict_fields(contested) == "\"winner\":\"runner-drift-gate\",\"action\":\"REJECT\",\"fired\":[\"runner-drift-gate\",\"ta-gate\",\"fee-il-gate\"]"
+    let regime = enter_quality_mask(2 | 8 | 256)
+    assert enter_quality_kernels.winner_code(regime) == 2
+    assert enter_quality_kernels.verdict_fields(regime) == "\"winner\":\"regime-gate\",\"action\":\"REJECT\",\"fired\":[\"regime-gate\",\"drift-gate\",\"lvr-gate\"]"
+}
+
+test "enter-quality reports the ordered firing list" {
+    let input = enter_quality_mask(16 | 32 | 128)
+    assert enter_quality_kernels.verdict_fields(input) == "\"winner\":\"falling-knife-gate\",\"action\":\"REJECT\",\"fired\":[\"falling-knife-gate\",\"overextension-gate\",\"fee-volatility-gate\"]"
+}
+
+test "enter-quality resolves the tail gates" {
+    let overextension = enter_quality_mask(32 | 64)
+    assert enter_quality_kernels.winner_code(overextension) == 6
+    assert enter_quality_kernels.verdict_fields(overextension) == "\"winner\":\"overextension-gate\",\"action\":\"REJECT\",\"fired\":[\"overextension-gate\",\"fee-il-gate\"]"
+    let lvr = enter_quality_mask(256)
+    assert enter_quality_kernels.winner_code(lvr) == 9
+    assert enter_quality_kernels.verdict_fields(lvr) == "\"winner\":\"lvr-gate\",\"action\":\"REJECT\",\"fired\":[\"lvr-gate\"]"
+}
