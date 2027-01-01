@@ -91,6 +91,7 @@ import { netEv } from "./parity-net-ev.js";
 import { quoteAllowlist } from "./parity-quote-allowlist.js";
 import { candidateGate } from "./parity-candidate-gate.js";
 import { exitLadder } from "./parity-exit-ladder.js";
+import { exitOrdering } from "./parity-exit-ordering.js";
 import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
 import { orchestratorParityRuns } from "./parity-orchestrator.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
@@ -1782,6 +1783,7 @@ const FAMILIES = [
   quoteAllowlist,
   candidateGate,
   exitLadder,
+  exitOrdering,
 ];
 
 function hasBlood(): boolean {

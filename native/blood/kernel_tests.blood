@@ -7210,3 +7210,76 @@ test "exit-ladder confidence matches the live exit decision" {
     assert exit_ladder_kernels.confidence_ppm(1) == 1_000_000
     assert exit_ladder_kernels.verdict_fields(all_fire) == "\"winner\":\"wave-riding\",\"action\":\"EXIT\",\"confidence_ppm\":1000000,\"fired\":[\"wave-riding\",\"volume-authenticity\",\"fee-decay\",\"fee-death\",\"fee-il\",\"yield-regression\",\"trailing-tp\",\"trailing-stop\"]"
 }
+
+// Exit-ordering decision assembly (orchestrator-v1 slice S4c).
+
+fn exit_ordering_mask(
+    bonus_forced: bool,
+    bonus_active: bool,
+    maker_unwind_active: bool,
+    pool_state_fresh: bool,
+    scale_in: bool,
+    det_mask: u64,
+    econ_mask: u64,
+) -> exit_ordering_kernels.ExitOrderingInput {
+    exit_ordering_kernels.ExitOrderingInput {
+        bonus_forced: bonus_forced,
+        bonus_active: bonus_active,
+        maker_unwind_active: maker_unwind_active,
+        pool_state_fresh: pool_state_fresh,
+        scale_in: scale_in,
+        lifecycle: (det_mask & 1) != 0,
+        ta_exhaustion: (det_mask & 2) != 0,
+        ta_profit_lock: (det_mask & 4) != 0,
+        w15: (det_mask & 8) != 0,
+        il_dominance: (det_mask & 16) != 0,
+        loss_cap: (det_mask & 32) != 0,
+        tremor: (det_mask & 64) != 0,
+        thesis_break: (det_mask & 128) != 0,
+        dust: (det_mask & 256) != 0,
+        tvl_drop: (det_mask & 512) != 0,
+        age: (det_mask & 1024) != 0,
+        wave_riding: (econ_mask & 1) != 0,
+        volume_auth: (econ_mask & 2) != 0,
+        fee_decay: (econ_mask & 4) != 0,
+        fee_death: (econ_mask & 8) != 0,
+        fee_il: (econ_mask & 16) != 0,
+        yield_regression: (econ_mask & 32) != 0,
+        trailing_tp: (econ_mask & 64) != 0,
+        trailing_stop: (econ_mask & 128) != 0,
+    }
+}
+
+test "exit-ordering assembly holds when nothing fires" {
+    let input = exit_ordering_mask(false, false, false, true, false, 0, 0)
+    assert exit_ordering_kernels.deterministic_winner_code(input) == 0
+    assert exit_ordering_kernels.economic_winner_code(input) == 0
+    assert exit_ordering_kernels.verdict_fields(input) == "\"winner\":null,\"action\":\"HOLD\",\"confidence_ppm\":0,\"deterministic_fired\":[],\"economic_fired\":[]"
+}
+
+test "exit-ordering keeps the deterministic capital-protection precedence" {
+    let contested = exit_ordering_mask(false, false, false, true, true, 8 | 32 | 512, 1)
+    assert exit_ordering_kernels.deterministic_winner_code(contested) == 4
+    assert exit_ordering_kernels.verdict_fields(contested) == "\"winner\":\"w15\",\"action\":\"EXIT\",\"confidence_ppm\":1000000,\"deterministic_fired\":[\"w15\",\"loss-cap\",\"tvl-drop\"],\"economic_fired\":[\"wave-riding\"]"
+    let tvl_drop = exit_ordering_mask(false, false, false, true, false, 512, 0)
+    assert exit_ordering_kernels.deterministic_confidence_ppm(10) == 850_000
+    assert exit_ordering_kernels.verdict_fields(tvl_drop) == "\"winner\":\"tvl-drop\",\"action\":\"EXIT\",\"confidence_ppm\":850000,\"deterministic_fired\":[\"tvl-drop\"],\"economic_fired\":[]"
+}
+
+test "exit-ordering restricts a cached pool state to the trailing tail" {
+    let fresh = exit_ordering_mask(false, false, false, true, false, 0, 1 | 16)
+    assert exit_ordering_kernels.verdict_fields(fresh) == "\"winner\":\"wave-riding\",\"action\":\"EXIT\",\"confidence_ppm\":1000000,\"deterministic_fired\":[],\"economic_fired\":[\"wave-riding\",\"fee-il\"]"
+    let cached = exit_ordering_mask(false, false, false, false, false, 0, 1 | 16 | 128)
+    assert exit_ordering_kernels.verdict_fields(cached) == "\"winner\":\"trailing-stop\",\"action\":\"EXIT\",\"confidence_ppm\":800000,\"deterministic_fired\":[],\"economic_fired\":[\"wave-riding\",\"fee-il\",\"trailing-stop\"]"
+}
+
+test "exit-ordering honors bonus, maker-unwind and scale-in precedence" {
+    let bonus_forced = exit_ordering_mask(true, false, false, true, true, 32, 1)
+    assert exit_ordering_kernels.verdict_fields(bonus_forced) == "\"winner\":\"bonus-stage\",\"action\":\"EXIT\",\"confidence_ppm\":1000000,\"deterministic_fired\":[\"loss-cap\"],\"economic_fired\":[\"wave-riding\"]"
+    let bonus_active = exit_ordering_mask(false, true, false, true, true, 0, 1)
+    assert exit_ordering_kernels.verdict_fields(bonus_active) == "\"winner\":null,\"action\":\"HOLD\",\"confidence_ppm\":0,\"deterministic_fired\":[],\"economic_fired\":[\"wave-riding\"]"
+    let maker_unwind = exit_ordering_mask(false, false, true, true, true, 0, 0)
+    assert exit_ordering_kernels.verdict_fields(maker_unwind) == "\"winner\":null,\"action\":\"HOLD\",\"confidence_ppm\":0,\"deterministic_fired\":[],\"economic_fired\":[]"
+    let scale_in = exit_ordering_mask(false, false, false, true, true, 0, 0)
+    assert exit_ordering_kernels.verdict_fields(scale_in) == "\"winner\":\"scale-in\",\"action\":\"REBALANCE\",\"confidence_ppm\":1000000,\"deterministic_fired\":[],\"economic_fired\":[]"
+}

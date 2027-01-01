@@ -37,6 +37,10 @@ import {
   FIXTURE_PATH as EXIT_LADDER_FIXTURE_PATH,
   buildExitLadderFixture,
 } from "./gen-exit-ladder-fixtures.js";
+import {
+  FIXTURE_PATH as EXIT_ORDERING_FIXTURE_PATH,
+  buildExitOrderingFixture,
+} from "./gen-exit-ordering-fixtures.js";
 import { readOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-ledger.js";
 import type { BloodOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-protocol.js";
 
@@ -852,6 +856,114 @@ async function exitLadderDiffs(bin: string): Promise<Diff[]> {
   return diffs;
 }
 
+// S4c: the stateless exit-ordering decision assembly round-trip. Every case in
+// the generated exit-ordering fixture is sent as one `exit_ordering_inputs`
+// item and the assembled decision must match the TS oracle exactly.
+// oxlint-disable-next-line complexity -- one parity driver covers the fixture, round-trip and fail-closed legs.
+async function exitOrderingDiffs(bin: string): Promise<Diff[]> {
+  const diffs: Diff[] = [];
+  const committed = JSON.parse(readFileSync(EXIT_ORDERING_FIXTURE_PATH, "utf8")) as ReturnType<
+    typeof buildExitOrderingFixture
+  >;
+  const regenerated = buildExitOrderingFixture();
+  if (canonical(committed) !== canonical(regenerated)) {
+    diffs.push(
+      "exit-ordering fixture is stale — run bun run scripts/blood/gen-exit-ordering-fixtures.ts",
+    );
+  }
+  const fixture = committed;
+  const child = new OrchestratorChild(bin);
+  try {
+    const readyResponse = await child.nextMessage();
+    if (readyResponse === null) {
+      diffs.push(`exit-ordering orchestrator did not emit ready (stderr: ${child.stderrTail})`);
+      return diffs;
+    }
+    if (!readyResponse.ok || readyResponse.message.type !== "orchestrator_ready") {
+      diffs.push(`exit-ordering orchestrator ready invalid: ${canonical(readyResponse)}`);
+      return diffs;
+    }
+    child.send({
+      type: "scheduler_config",
+      v: 1,
+      scanIntervalMs: 60_000,
+      firstTickAtMs: 1000,
+      resumeSeq: 0,
+      riskSubTickMs: 0,
+    });
+    child.send({
+      type: "exit_ordering_inputs",
+      v: 1,
+      seq: 1,
+      orderingItems: fixture.cases.map((c) => ({ key: c.name, input: c.input })),
+    });
+    const verdictsResponse = await child.nextMessage(10_000);
+    if (verdictsResponse === null) {
+      diffs.push("exit_ordering_inputs got no response");
+    } else if (!verdictsResponse.ok) {
+      diffs.push(`exit_ordering_inputs reply failed v1 validation: ${verdictsResponse.detail}`);
+    } else if (verdictsResponse.message.type !== "exit_ordering_verdicts") {
+      diffs.push(
+        `exit_ordering_inputs expected exit_ordering_verdicts, got ${canonical(verdictsResponse.message)}`,
+      );
+    } else {
+      const message = verdictsResponse.message;
+      if (message.seq !== 1) diffs.push(`exit_ordering_inputs seq echo ${String(message.seq)}`);
+      const results = message.results;
+      if (results.length !== fixture.cases.length) {
+        diffs.push(
+          `exit_ordering_inputs returned ${results.length} verdicts for ${fixture.cases.length} cases`,
+        );
+      } else {
+        for (let index = 0; index < fixture.cases.length; index += 1) {
+          const c = fixture.cases[index];
+          const result = results[index];
+          if (c === undefined || result === undefined) continue;
+          if (result.key !== c.name) {
+            diffs.push(`exit_ordering_inputs row ${index} key ${result.key} !== ${c.name}`);
+            continue;
+          }
+          if (
+            result.winner !== c.expected.winner ||
+            result.action !== c.expected.action ||
+            result.confidence_ppm !== c.expected.confidence_ppm ||
+            canonical(result.deterministic_fired) !== canonical(c.expected.deterministic_fired) ||
+            canonical(result.economic_fired) !== canonical(c.expected.economic_fired)
+          ) {
+            diffs.push(
+              `exit_ordering_inputs ${c.name}: blood ${canonical(result)} !== expected ${canonical(c.expected)}`,
+            );
+          }
+        }
+      }
+    }
+
+    child.send({ type: "exit_ordering_inputs", v: 1, seq: 2 });
+    const malformedResponse = await child.nextMessage();
+    if (malformedResponse === null) {
+      diffs.push("malformed exit_ordering_inputs got no response");
+    } else if (!malformedResponse.ok) {
+      diffs.push(
+        `malformed exit_ordering_inputs reply failed v1 validation: ${malformedResponse.detail}`,
+      );
+    } else if (
+      malformedResponse.message.type !== "tick_aborted" ||
+      malformedResponse.message.reason !== "invalid_input"
+    ) {
+      diffs.push(
+        `malformed exit_ordering_inputs did not fail closed: ${canonical(malformedResponse.message)}`,
+      );
+    }
+
+    child.send({ type: "shutdown", v: 1, reason: "parity", drainDeadlineMs: 100 });
+    const exitCode = await child.exited(3_000);
+    if (exitCode !== 0) diffs.push(`exit-ordering shutdown exit code ${String(exitCode)}`);
+  } finally {
+    child.kill();
+  }
+  return diffs;
+}
+
 export interface OrchestratorParityRun {
   readonly label: string;
   readonly diffs: readonly Diff[];
@@ -863,11 +975,13 @@ export async function orchestratorParityRuns(bin: string): Promise<OrchestratorP
   const ledger = await orchestratorLedgerDiffs(bin);
   const candidateGate = await candidateGateDiffs(bin);
   const exitLadder = await exitLadderDiffs(bin);
+  const exitOrdering = await exitOrderingDiffs(bin);
   return [
     { label: "orchestrator blood parity", diffs: protocol },
     { label: "orchestrator unknown-family fail-closed", diffs: unknownFamily },
     { label: "orchestrator ledger read-only inputs", diffs: ledger },
     { label: "orchestrator candidate-gate decision assembly", diffs: candidateGate },
     { label: "orchestrator exit-ladder decision assembly", diffs: exitLadder },
+    { label: "orchestrator exit-ordering decision assembly", diffs: exitOrdering },
   ];
 }

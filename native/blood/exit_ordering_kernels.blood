@@ -1,0 +1,438 @@
+// Exit-ordering decision assembly kernels (orchestrator-v1 slice S4c).
+//
+// Two oracles must agree:
+// - TS oracle: `engine/blood-exit-ordering.ts` (`evaluateExitOrderingOracle`),
+//   the integer mirror of the deterministic capital-protection ladder
+//   (`checkDeterministicExits`) and `decidePositionExit`'s ordering in
+//   `engine/cycle/live-exit-evaluation.ts`
+// - this file
+//
+// The assembly takes the per-gate firing verdicts the live chain already
+// computed (each gate is its own Blood kernel plus the TypeScript host float
+// projection) and decides the ordering:
+//
+//   bonus-stage (forced)        conf 1.0
+//   deterministic ladder        lifecycle -> ta-exhaustion -> ta-profit-lock ->
+//                               w15 -> il-dominance -> loss-cap -> tremor ->
+//                               thesis-break -> dust -> tvl-drop (conf 0.85) ->
+//                               age
+//   bonus active / maker unwind HOLD (the economic ladder is suppressed)
+//   economic ladder             wave-riding -> volume-authenticity -> fee-decay
+//                               -> fee-death -> fee-il -> yield-regression ->
+//                               trailing-tp -> trailing-stop (a cached pool
+//                               state evaluates the trailing-tp/trailing-stop
+//                               tail only)
+//   scale-in                    REBALANCE conf 1.0
+//   nothing fires               HOLD
+//
+// No floats, no clock, no state: pure integer decision assembly.
+namespace exit_ordering_kernels
+
+@derive(std.Json)
+pub struct ExitOrderingInput {
+    pub bonus_forced: bool,
+    pub bonus_active: bool,
+    pub maker_unwind_active: bool,
+    pub pool_state_fresh: bool,
+    pub scale_in: bool,
+    pub lifecycle: bool,
+    pub ta_exhaustion: bool,
+    pub ta_profit_lock: bool,
+    pub w15: bool,
+    pub il_dominance: bool,
+    pub loss_cap: bool,
+    pub tremor: bool,
+    pub thesis_break: bool,
+    pub dust: bool,
+    pub tvl_drop: bool,
+    pub age: bool,
+    pub wave_riding: bool,
+    pub volume_auth: bool,
+    pub fee_decay: bool,
+    pub fee_death: bool,
+    pub fee_il: bool,
+    pub yield_regression: bool,
+    pub trailing_tp: bool,
+    pub trailing_stop: bool,
+}
+
+@derive(std.Json)
+pub struct ExitOrderingExpected {
+    pub winner: Option<str>,
+    pub action: str,
+    pub confidence_ppm: i64,
+    pub deterministic_fired: Vec<str>,
+    pub economic_fired: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct ExitOrderingCase {
+    pub name: str,
+    pub input: ExitOrderingInput,
+    pub expected: ExitOrderingExpected,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<ExitOrderingCase>,
+}
+
+/// Deterministic capital-protection ladder code: first firing gate wins,
+/// 0 = none. Order mirrors `checkDeterministicExits`.
+pub fn deterministic_winner_code(input: ExitOrderingInput) -> u64 {
+    if input.lifecycle {
+        1
+    } else if input.ta_exhaustion {
+        2
+    } else if input.ta_profit_lock {
+        3
+    } else if input.w15 {
+        4
+    } else if input.il_dominance {
+        5
+    } else if input.loss_cap {
+        6
+    } else if input.tremor {
+        7
+    } else if input.thesis_break {
+        8
+    } else if input.dust {
+        9
+    } else if input.tvl_drop {
+        10
+    } else if input.age {
+        11
+    } else {
+        0
+    }
+}
+
+fn deterministic_tag(code: u64) -> str {
+    if code == 1 {
+        return "lifecycle"
+    }
+    if code == 2 {
+        return "ta-exhaustion"
+    }
+    if code == 3 {
+        return "ta-profit-lock"
+    }
+    if code == 4 {
+        return "w15"
+    }
+    if code == 5 {
+        return "il-dominance"
+    }
+    if code == 6 {
+        return "loss-cap"
+    }
+    if code == 7 {
+        return "tremor"
+    }
+    if code == 8 {
+        return "thesis-break"
+    }
+    if code == 9 {
+        return "dust"
+    }
+    if code == 10 {
+        return "tvl-drop"
+    }
+    if code == 11 {
+        return "age"
+    }
+    ""
+}
+
+/// Confidence the live deterministic EXIT carries for the winning gate, in
+/// ppm: the TVL velocity exit is confidence 0.85, every other gate 1.0.
+pub fn deterministic_confidence_ppm(code: u64) -> i64 {
+    if code == 0 {
+        0
+    } else if code == 10 {
+        850_000
+    } else {
+        1_000_000
+    }
+}
+
+fn economic_ladder_input(input: ExitOrderingInput) -> exit_ladder_kernels.ExitLadderInput {
+    exit_ladder_kernels.ExitLadderInput {
+        wave_riding: input.wave_riding,
+        volume_auth: input.volume_auth,
+        fee_decay: input.fee_decay,
+        fee_death: input.fee_death,
+        fee_il: input.fee_il,
+        yield_regression: input.yield_regression,
+        trailing_tp: input.trailing_tp,
+        trailing_stop: input.trailing_stop,
+    }
+}
+
+/// Economic ladder code: on a fresh pool state the full eight-gate ladder runs;
+/// on a cached pool state only the trailing-tp/trailing-stop tail evaluates.
+pub fn economic_winner_code(input: ExitOrderingInput) -> u64 {
+    if input.pool_state_fresh {
+        exit_ladder_kernels.winner_code(economic_ladder_input(input))
+    } else if input.trailing_tp {
+        7
+    } else if input.trailing_stop {
+        8
+    } else {
+        0
+    }
+}
+
+fn economic_tag(code: u64) -> str {
+    if code == 1 {
+        return "wave-riding"
+    }
+    if code == 2 {
+        return "volume-authenticity"
+    }
+    if code == 3 {
+        return "fee-decay"
+    }
+    if code == 4 {
+        return "fee-death"
+    }
+    if code == 5 {
+        return "fee-il"
+    }
+    if code == 6 {
+        return "yield-regression"
+    }
+    if code == 7 {
+        return "trailing-tp"
+    }
+    if code == 8 {
+        return "trailing-stop"
+    }
+    ""
+}
+
+fn push_tag(mut out: std.bytes.Bytes, tag: str) {
+    out.push_str("\"")
+    out.push_str(tag)
+    out.push_str("\"")
+}
+
+fn push_deterministic_list(mut out: std.bytes.Bytes, input: ExitOrderingInput) {
+    out.push_str("[")
+    let count: i64 = 0
+    if input.lifecycle {
+        push_tag(mut out, "lifecycle")
+        count = count + 1
+    }
+    if input.ta_exhaustion {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "ta-exhaustion")
+        count = count + 1
+    }
+    if input.ta_profit_lock {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "ta-profit-lock")
+        count = count + 1
+    }
+    if input.w15 {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "w15")
+        count = count + 1
+    }
+    if input.il_dominance {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "il-dominance")
+        count = count + 1
+    }
+    if input.loss_cap {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "loss-cap")
+        count = count + 1
+    }
+    if input.tremor {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "tremor")
+        count = count + 1
+    }
+    if input.thesis_break {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "thesis-break")
+        count = count + 1
+    }
+    if input.dust {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "dust")
+        count = count + 1
+    }
+    if input.tvl_drop {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "tvl-drop")
+        count = count + 1
+    }
+    if input.age {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "age")
+    }
+    out.push_str("]")
+}
+
+fn push_economic_list(mut out: std.bytes.Bytes, input: ExitOrderingInput) {
+    out.push_str("[")
+    let count: i64 = 0
+    if input.wave_riding {
+        push_tag(mut out, "wave-riding")
+        count = count + 1
+    }
+    if input.volume_auth {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "volume-authenticity")
+        count = count + 1
+    }
+    if input.fee_decay {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-decay")
+        count = count + 1
+    }
+    if input.fee_death {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-death")
+        count = count + 1
+    }
+    if input.fee_il {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-il")
+        count = count + 1
+    }
+    if input.yield_regression {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "yield-regression")
+        count = count + 1
+    }
+    if input.trailing_tp {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "trailing-tp")
+        count = count + 1
+    }
+    if input.trailing_stop {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "trailing-stop")
+    }
+    out.push_str("]")
+}
+
+/// Verdict fields (no enclosing braces): the winning outcome tag (or null),
+/// the EXIT/REBALANCE/HOLD action, the winner's confidence in ppm and the
+/// ordered firing-gate lists of both ladders.
+pub fn verdict_fields(input: ExitOrderingInput) -> str {
+    let det_code = deterministic_winner_code(input)
+    let econ_code = economic_winner_code(input)
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"winner\":")
+    if input.bonus_forced {
+        push_tag(mut out, "bonus-stage")
+    } else if det_code != 0 {
+        push_tag(mut out, deterministic_tag(det_code))
+    } else if input.bonus_active || input.maker_unwind_active {
+        out.push_str("null")
+    } else if econ_code != 0 {
+        push_tag(mut out, economic_tag(econ_code))
+    } else if input.scale_in {
+        push_tag(mut out, "scale-in")
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"action\":")
+    if input.bonus_forced || det_code != 0 || (!input.bonus_active && !input.maker_unwind_active && econ_code != 0) {
+        out.push_str("\"EXIT\"")
+    } else if !input.bonus_active && !input.maker_unwind_active && input.scale_in {
+        out.push_str("\"REBALANCE\"")
+    } else {
+        out.push_str("\"HOLD\"")
+    }
+    out.push_str(",\"confidence_ppm\":")
+    if input.bonus_forced {
+        out.push_i64(1_000_000)
+    } else if det_code != 0 {
+        out.push_i64(deterministic_confidence_ppm(det_code))
+    } else if input.bonus_active || input.maker_unwind_active {
+        out.push_i64(0)
+    } else if econ_code != 0 {
+        out.push_i64(exit_ladder_kernels.confidence_ppm(econ_code))
+    } else if input.scale_in {
+        out.push_i64(1_000_000)
+    } else {
+        out.push_i64(0)
+    }
+    out.push_str(",\"deterministic_fired\":")
+    push_deterministic_list(mut out, input)
+    out.push_str(",\"economic_fired\":")
+    push_economic_list(mut out, input)
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let c = file.cases[i]
+        let fields = verdict_fields(c.input)
+        if fields.len() == 0 {
+            return .None
+        }
+        out.push_str("{\"name\":")
+        out.push_str(std.json.encode(c.name))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

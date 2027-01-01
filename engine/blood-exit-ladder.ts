@@ -42,8 +42,10 @@ const EXIT_LADDER_CONFIDENCE_PPM: Readonly<Record<ExitLadderGate, number>> = {
  * winner is `true` and every gate after it stays `false` whether or not it
  * would have fired. Precedence across gates is proven by the fixture table.
  */
+export type ExitLadderGates = Record<ExitLadderGate, boolean>;
+
 export interface ExitLadderInput {
-  readonly gates: Readonly<Record<ExitLadderGate, boolean>>;
+  readonly gates: Readonly<ExitLadderGates>;
 }
 
 export interface ExitLadderVerdict {
@@ -54,7 +56,7 @@ export interface ExitLadderVerdict {
 }
 
 /** Gate map with every gate unfired (the ladder's HOLD baseline). */
-export function emptyExitLadderGates(): Record<ExitLadderGate, boolean> {
+export function emptyExitLadderGates(): ExitLadderGates {
   return {
     "wave-riding": false,
     "volume-authenticity": false,
