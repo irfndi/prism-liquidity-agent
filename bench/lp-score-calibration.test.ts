@@ -1002,6 +1002,12 @@ async function runReport(
 }
 
 async function seedCliLedger(dbPath: string, nowMs: number): Promise<void> {
+  // Month-to-date resets on the 1st; "now - Nh" can fall in the previous month
+  // for the first hours of a month, so clamp the closes into the current month.
+  const nowDate = new Date(nowMs);
+  const monthStartMs = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), 1);
+  const closedAtA = Math.max(monthStartMs, nowMs - 3_600_000);
+  const closedAtB = Math.max(monthStartMs, nowMs - 2 * 3_600_000);
   const layer = DbLive(dbPath);
   const seed = Effect.gen(function* () {
     const db = yield* DbService;
@@ -1015,7 +1021,7 @@ async function seedCliLedger(dbPath: string, nowMs: number): Promise<void> {
         entryPriceUsd: 150,
         entrySolPriceUsd: 100,
         timestamp: nowMs - 5 * 86_400_000,
-        closedAt: nowMs - 3_600_000,
+        closedAt: closedAtA,
         realizedPnlUsd: 20,
         realizedPnlSol: 0.2,
         cumulativeFeesClaimedUsd: 4,
@@ -1035,7 +1041,7 @@ async function seedCliLedger(dbPath: string, nowMs: number): Promise<void> {
         entryPriceUsd: 150,
         entrySolPriceUsd: 100,
         timestamp: nowMs - 3 * 86_400_000,
-        closedAt: nowMs - 2 * 3_600_000,
+        closedAt: closedAtB,
         realizedPnlUsd: null,
         realizedPnlSol: null,
       }),
