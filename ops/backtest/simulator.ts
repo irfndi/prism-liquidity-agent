@@ -1529,7 +1529,7 @@ export async function runBacktestFromTicks(
       skipTick(tick);
       continue;
     }
-    portfolioValue = applyReplayDecision(replay, replayPosition, tick, i, portfolioValue);
+    portfolioValue = await applyReplayDecision(replay, replayPosition, tick, i, portfolioValue);
 
     portfolioValue = applyPostDecisionDrift(tick, i, feesThisTick, portfolioValue);
 
@@ -1543,13 +1543,13 @@ export async function runBacktestFromTicks(
   // capped — mirroring the live engine, where closing an out-of-range
   // position converts its IL into a realized loss), HOLD books nothing (the
   // peak ratchet already happened pre-kernel).
-  function applyReplayDecision(
+  async function applyReplayDecision(
     replay: Awaited<ReturnType<typeof runReplayKernel>>,
     replayPosition: ReturnType<typeof buildReplayPosition>,
     tick: HistoryTick,
     tickIndex: number,
     portfolioValueUsd: number,
-  ): number {
+  ): Promise<number> {
     if (replay.decision.action === "ENTER") {
       if (researchActive) {
         // Live research isolation: only the SOL deep-bid launch lane may open
@@ -1583,16 +1583,18 @@ export async function runBacktestFromTicks(
   }
 
   /** Normal-lane ENTER settlement: funding geometry, costs, TP ladder, state. */
-  function enterReplayPosition(
+  async function enterReplayPosition(
     replay: Awaited<ReturnType<typeof runReplayKernel>>,
     tick: HistoryTick,
     portfolioValueUsd: number,
-  ): number {
+  ): Promise<number> {
     // Below-spot one-sided BidAsk entry (opt-in): a resting SOL bid wholly
     // below the active bin, stamped `normal-bidask` + `bidask` distribution.
     // Null (lane off, major pair, non-SOL quote, unusable geometry) keeps the
     // standard centered entry.
-    const belowSpot = replayNormalBidAskPlan(tick, cfg, effectiveHalfWidth);
+    const belowSpot = await kernelSession.run((resolver) =>
+      replayNormalBidAskPlan(tick, cfg, effectiveHalfWidth, resolver),
+    );
     hasPosition = true;
     positionMode = belowSpot !== null ? "normal-bidask" : "normal";
     // TP re-arm: inside the window after a winning `[tp-target]` close the

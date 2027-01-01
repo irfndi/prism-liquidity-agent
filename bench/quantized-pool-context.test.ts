@@ -41,6 +41,10 @@ async function evaluateTrailingStopBlood(context: QuantizedPoolContext) {
 async function evaluateFeeIlBlood(context: QuantizedPoolContext) {
   return withKernels((kernels) => evaluateFeeIlExit(context, kernels));
 }
+
+async function evaluateVolumeAuthBlood(context: QuantizedPoolContext) {
+  return withKernels((kernels) => evaluateVolumeAuthExit(context, kernels));
+}
 import { nextTrailingBreachCountFrozen as nextTrailingBreachCount } from "../scripts/blood/oracle-decide-guards.js";
 import { bloodReplayKernels, type ReplayKernels } from "../ops/backtest/replay/replay-kernels.js";
 import { ReplayKernelSession } from "../ops/backtest/replay/kernel-batch.js";
@@ -494,7 +498,7 @@ describe("QuantizedPoolContext quantization contract", () => {
           );
           const context = buildQuantizedPoolContext({ pool: poolFacts, position, account, policy });
           await decidePoolBlood(context);
-          expect(() => evaluateVolumeAuthExit(context)).not.toThrow();
+          await evaluateVolumeAuthBlood(context);
           await evaluateFeeIlBlood(context);
         },
       ),
@@ -731,7 +735,7 @@ describe("unified decidePool core", () => {
         closeCosts: { swapCostPct: 0.005, harvestCostUsd: 0.01, txCostUsd: 0.001 },
       }),
     });
-    expect(evaluateVolumeAuthExit(both).fires).toBe(true);
+    expect((await evaluateVolumeAuthBlood(both)).fires).toBe(true);
     // Both predicates hold in isolation; the ordered chain picks volume-auth.
     expect((await evaluateFeeIlBlood(both)).fires).toBe(true);
     const result = await decidePoolBlood(both);
@@ -813,10 +817,10 @@ describe("unified decidePool core", () => {
       position: positionFacts({}),
       policy: buildQuantizedDecisionPolicy({ holdBiasEnabled: true }),
     });
-    const suppressed = evaluateVolumeAuthExit(lowAuth);
+    const suppressed = await evaluateVolumeAuthBlood(lowAuth);
     expect(suppressed.fires).toBe(false);
     expect(suppressed.suppressedByHoldBias).toBe(true);
-    const oor = evaluateVolumeAuthExit(
+    const oor = await evaluateVolumeAuthBlood(
       baseContext({
         pool: lowAuth.pool,
         position: positionFacts({ outOfRange: true }),
