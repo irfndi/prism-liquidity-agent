@@ -140,6 +140,17 @@ const GROUPS: readonly CommandGroup[] = [
     load: exported(async () => [(await import("./wallet.js")).walletCommand]),
   },
   {
+    tokens: ["evm"],
+    stubs: [
+      {
+        name: "evm",
+        options: true,
+        description: "Inspect and dry-run the Base/BSC EVM CLMM micro-canary executor",
+      },
+    ],
+    load: exported(async () => [(await import("./evm.js")).evmCommand]),
+  },
+  {
     tokens: ["link-telegram"],
     stubs: [
       {
@@ -826,17 +837,16 @@ try {
   if ((err as { exitCode?: unknown }).exitCode === 0) process.exit(0);
   // Proposal-queue commands promise one JSON envelope on stdout even for
   // usage errors (missing args, unknown flags); other commands keep the
-  // default commander stderr + exit-1 behavior (already printed).
+  // default commander stderr + exit-1 behavior (already printed). The EVM
+  // commands promise the same envelope, but only when --json was requested.
   const proposalCommands = ["propose", "proposals", "approve", "reject"];
   const invoked = process.argv[2];
-  if (invoked !== undefined && proposalCommands.includes(invoked)) {
-    console.log(
-      JSON.stringify({
-        ok: false,
-        code: "usage",
-        message: err instanceof Error ? err.message : String(err),
-      }),
-    );
+  const message = (err instanceof Error ? err.message : String(err)).replace(/^error:\s*/u, "");
+  const jsonRequested = cliArgs.includes("--json") || cliArgs.includes("-j");
+  if (invoked === "evm" && jsonRequested) {
+    console.log(JSON.stringify({ ok: false, error: { code: "usage_error", message } }));
+  } else if (invoked !== undefined && proposalCommands.includes(invoked)) {
+    console.log(JSON.stringify({ ok: false, code: "usage", message }));
   } else if (!(err instanceof Error)) {
     console.error(String(err));
   } else if (err.name !== "CommanderError" && err.message.length > 0) {

@@ -174,8 +174,12 @@ export const SURFACE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
     "pure read-only BSC/Base EVM CLMM 3-rung ladder paper evaluator awaiting engine wiring (test/parity surface)",
   ],
   [
-    "engine/venues/evm-live-guardrails.ts",
-    "pure EVM live micro-canary execution guardrails (entry/exit caps, exact approve planner, sequential nonce manager, pre-flight eth_call gate, shadow drift) wrapping the Wave 9B viem Base/BSC executor (test/parity surface)",
+    "engine/venues/evm-clmm-live.ts",
+    "Base/BSC viem-signed CLMM micro-canary executor: the dry-run plan is wired into `prism evm dry-run`, while live open/close await lane config wiring (test/parity + CLI surface)",
+  ],
+  [
+    "engine/venues/evm-clmm-math.ts",
+    "pure BigInt TickMath / liquidity-amount surface behind the executor's exact single-sided minimums (consumed via evmSingleSidedQuoteMinimums; canonical constants pinned by tests)",
   ],
   [
     "engine/capital-policy-integer.ts",
