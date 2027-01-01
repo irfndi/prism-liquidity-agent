@@ -149,8 +149,8 @@ exits (fee-decay, loss cap, volatility exit) shorten that exposure.
   gate fires **0.5–3.0 moves per position** (58–482 moves across 113
   closes) and loses money in the state model.
 - A **minimum expected benefit of $0.25–$0.50** suppresses almost
-  everything: with the $0.50 floor (the engine's
-  `MIN_REBALANCE_NET_BENEFIT` floor for small tickets) only **0–0.2
+  everything: with the $0.50 floor (the `MIN_REBALANCE_NET_BENEFIT_USD`
+  floor for small tickets) only **0–0.2
   moves per position** fire, and those few moves still lose.
 - The live profile's existing dwell (1 h) plus the $0.50 floor means a
   continuous recentre lever would be dormant anyway. The existing phase-2
