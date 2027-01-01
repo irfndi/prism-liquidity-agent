@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Keypair, PublicKey } from "@solana/web3.js";
-import { ChunkedAccountConnection } from "../engine/adapter/live/chunked-connection.js";
+import { createAdapterConnection } from "../engine/adapter/live/chunked-connection.js";
 
 interface RpcRequestBody {
   readonly id: number;
@@ -95,11 +95,11 @@ function keyedPubkeys(count: number): PublicKey[] {
   );
 }
 
-describe("ChunkedAccountConnection multiple-account reads", () => {
+describe("createAdapterConnection multiple-account reads", () => {
   it("never asks for more than 10 accounts and preserves exact order and nulls", async () => {
     const pubkeys = keyedPubkeys(23);
     const rpc = stubRpc(pubkeys);
-    const conn = new ChunkedAccountConnection("https://rpc.example.com", {
+    const conn = createAdapterConnection("https://rpc.example.com", {
       fetch: rpc.fetch,
       disableRetryOnRateLimit: true,
     });
@@ -116,7 +116,7 @@ describe("ChunkedAccountConnection multiple-account reads", () => {
   it("propagates the failing chunk error and stops issuing further chunks", async () => {
     const pubkeys = keyedPubkeys(27);
     const rpc = failOnChunkRpc(1);
-    const conn = new ChunkedAccountConnection("https://rpc.example.com", {
+    const conn = createAdapterConnection("https://rpc.example.com", {
       fetch: rpc.fetch,
       disableRetryOnRateLimit: true,
     });
@@ -128,7 +128,7 @@ describe("ChunkedAccountConnection multiple-account reads", () => {
   it("merges the with-context result in order and keeps the oldest slot", async () => {
     const pubkeys = keyedPubkeys(12);
     const rpc = stubRpc(pubkeys, { slots: [120, 119] });
-    const conn = new ChunkedAccountConnection("https://rpc.example.com", {
+    const conn = createAdapterConnection("https://rpc.example.com", {
       fetch: rpc.fetch,
       disableRetryOnRateLimit: true,
     });

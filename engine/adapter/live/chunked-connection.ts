@@ -2,6 +2,7 @@ import {
   Connection,
   type AccountInfo,
   type Commitment,
+  type ConnectionConfig,
   type Context,
   type GetMultipleAccountsConfig,
   type PublicKey,
@@ -29,7 +30,7 @@ function splitMultipleAccountsRequests<T>(
   return chunks;
 }
 
-export class ChunkedAccountConnection extends Connection {
+class ChunkedAccountConnection extends Connection {
   override async getMultipleAccountsInfo(
     publicKeys: PublicKey[],
     commitmentOrConfig?: Commitment | GetMultipleAccountsConfig,
@@ -64,4 +65,8 @@ export class ChunkedAccountConnection extends Connection {
     // SAFETY: the loop runs at least once because this branch has > chunk size keys.
     return { context: oldestContext!, value };
   }
+}
+
+export function createAdapterConnection(url: string, options?: ConnectionConfig): Connection {
+  return new ChunkedAccountConnection(url, options);
 }

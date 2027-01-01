@@ -18,6 +18,7 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { parseRpcPoolUrls, type AppConfig } from "../config-service.js";
+import { createAdapterConnection } from "../adapter/live/chunked-connection.js";
 import { SOL_MINT } from "../constants.js";
 import type { AdapterApi } from "../contracts/adapter.js";
 import type { DbApi } from "../contracts/db.js";
@@ -412,7 +413,6 @@ export function runDlmmProLiveCycleHook(
         ? injectedPort
         : yield* Effect.tryPromise({
             try: async () => {
-              const { Connection } = await import("@solana/web3.js");
               const rpcPoolUrls = parseRpcPoolUrls(
                 config.solanaRpcUrl,
                 config.solanaRpcFallbackUrl,
@@ -440,7 +440,7 @@ export function runDlmmProLiveCycleHook(
                 },
               });
               return dlmmProLive.createSdkPort({
-                connection: new Connection(primaryUrl, {
+                connection: createAdapterConnection(primaryUrl, {
                   commitment: "confirmed",
                   // web3.js must never retry on its own: it would ignore the
                   // paced fetch's budget, retry five times with raw stderr
