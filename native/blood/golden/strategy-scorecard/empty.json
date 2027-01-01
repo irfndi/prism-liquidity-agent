@@ -617,10 +617,11 @@
         "overheadRatePct": null,
         "netAfterCostPnlPct": null
       }
-    ]
+    ],
+    "holdDurationByExitReason": []
   },
   "paper": null,
   "liveDbPath": "/home/op/.prism/prism.db",
   "paperDbPath": null,
-  "note": "diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket) and the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order)"
+  "note": "diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket), the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order), hold duration (closed - opened; missing or negative timestamps land in unknown) and the quote-leg tokenY symbol (SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC, exotic, unknown); the hold-duration x EXIT-reason cross-tab pairs each hold bucket with the bracket tag on the EXIT event's recorded exitReason (unrecorded reasons land in unknown); mark-to-market snapshots 15m/60m/4h after entry are not reported because the ledger records no position valuation history"
 }
