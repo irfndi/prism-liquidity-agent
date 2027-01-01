@@ -384,7 +384,17 @@ entry-overhead buckets (#590), the fee-realization arm observed in
 periodic claim / exit-sweep), hold duration (closed - opened: `<15m`, `15m-1h`,
 `1h-4h`, `4h-12h`, `>=12h`; missing or negative timestamps land in `unknown`)
 and the quote-leg token symbol (SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC,
-exotic, unknown). It is evidence only: no strategy knob or config
+exotic, unknown). The `holdDurationByExitReason` cross-tab pairs each hold
+bucket with the EXIT reason tag recorded on the EXIT event's `exitReason`
+(legacy `reasoning`/`reason`, first `[bracket]` tag; unrecorded closes land in
+`unknown`) so a future hold-duration exit policy can be evaluated against the
+existing closes. Mark-to-market snapshots 15m / 60m / 4h after entry are not
+reported: the ledger keeps no position-valuation history (positions carry only
+the latest `current_value_usd`/`highest_value_usd`, and `position_events` has
+no MARK rows), so a future policy cannot be scored on marks until a marks table
+records one row per open position per cadence (`position_id`, `marked_at`,
+`elapsed_ms` since entry, `mark_value_usd`, `mark_source`). It is evidence
+only: no strategy knob or config
 default changes. The live ledger is `--db` (or `--live-db`); the paper ledger
 is the optional `--strategy-scorecard <path>` value or the `--paper-db` alias.
 A bare `--strategy-scorecard` reads the live ledger only, and it cannot be

@@ -514,6 +514,7 @@ interface ScorecardRawRow {
   readonly quote_conversion_events: number | null;
   readonly periodic_claim_events: number | null;
   readonly exit_sweep_events: number | null;
+  readonly exit_reason: string | null;
 }
 
 function scorecardColumnExpr(
@@ -618,6 +619,16 @@ function buildScorecardPositionsSql(db: Database): string {
             AND json_extract(e.metadata, '$.kind') = 'exit_sweep')`,
     "0",
   );
+  const exitReasonExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT COALESCE(
+              NULLIF(json_extract(e.metadata, '$.exitReason'), ''),
+              NULLIF(json_extract(e.metadata, '$.reasoning'), ''),
+              NULLIF(json_extract(e.metadata, '$.reason'), ''))
+          FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+          ORDER BY e.created_at, e.rowid LIMIT 1)`,
+  );
   return `SELECT
         p.position_id AS position_id,
         p.pool_address AS pool_address,
@@ -639,7 +650,8 @@ function buildScorecardPositionsSql(db: Database): string {
         ${solConvExpr} AS sol_conversion_events,
         ${quoteConvExpr} AS quote_conversion_events,
         ${periodicClaimExpr} AS periodic_claim_events,
-        ${exitSweepExpr} AS exit_sweep_events
+        ${exitSweepExpr} AS exit_sweep_events,
+        ${exitReasonExpr} AS exit_reason
       FROM positions p
       WHERE ${closedWhere}
       ORDER BY p.rowid ASC`;
@@ -671,6 +683,7 @@ function loadScorecardPositionRows(db: Database): StrategyScorecardPositionDbRow
     quote_conversion_events: row.quote_conversion_events ?? 0,
     periodic_claim_events: row.periodic_claim_events ?? 0,
     exit_sweep_events: row.exit_sweep_events ?? 0,
+    exit_reason: row.exit_reason,
   }));
 }
 
@@ -713,6 +726,7 @@ function toScorecardPosition(row: StrategyScorecardPositionDbRow): StrategyScore
     openedAt: row.timestamp,
     closedAt: row.closed_at,
     tokenYSymbol: row.token_y_symbol,
+    exitReason: row.exit_reason,
   };
 }
 
