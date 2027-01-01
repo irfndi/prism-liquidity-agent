@@ -319,7 +319,7 @@ net deletion 0; runtime cost one extra ~4 MiB RSS Blood child.
 | **S3** | read-only DB inputs via `bsqlite` reader — **first slice shipped**: orchestrator ledger inputs (active/pending-close/closed counts, closed realized USD micro-total, schema version, `cycle_health` heartbeat); the wider 42-callsite cycle read surface stays TS (gap in §6.2) | orchestrator ledger read path only | ~250 / 0 (TS, not removed) | reader-only parity; no write handle |
 | **S4** | entry/exit/rebalance decision assembly | ~20–25k cycle decision code | ~20–25k / ~25k | integer/float parity + Effect-semantics equivalence (cancel, ensuring, retry) |
 | **S5** — **shipped (canary paper, flag-gated)**: `PRISM_BLOOD_ORCHESTRATOR=primary` applies the S4a–S4h assemblies + scheduler plan (paper-only scope guard, TS oracle cross-check + per-decision fallback, one-flag rollback); the rest of the loop and TS module retirement remain S6 | decision assemblies + scheduler plan (`engine/cycle/blood-orchestrator-shadow.ts`); remaining loop 49.8k + glue collapse 16.3k stay TS | — (S5 pilot scope) | paper soak → small live soak per soak policy; rollback flag (`shadow`/unset) |
-| **S6** (policy-gated) | retire TS cycle modules + old NDJSON kernel-glue paths (TS oracle/tests retained) | — | — / ~16k glue | same approval + soak + no mismatches |
+| **S6** (policy-gated) | retire TS cycle modules + old NDJSON kernel-glue paths (TS oracle/tests retained); the concrete retirement list, gates and rollback are in `docs/blood-s6-cutover.md` (RFC, no code change) | — | — / ~16k glue | same approval + 24 h soak + no mismatches + bsqlite single-writer proof |
 
 Aggregate: the target is ~45–55k net moved (66k gross today minus ~16k glue
 collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
@@ -388,7 +388,9 @@ collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
    `PRISM_BLOOD_ORCHESTRATOR=primary` applies the orchestrated decision
    assemblies + scheduler plan behind the paper-only scope guard and the
    TS-oracle fallback; S6 (retiring TS cycle modules) still needs its own
-   approval and the rest of the policy is unchanged.
+   approval and the rest of the policy is unchanged. The S5 soak evidence and
+   the S6 retirement plan (gates, per-module deletion list, rollback) are in
+   `docs/blood-s6-cutover.md`.
 9. **Underspec'd in this spike**: exact Blood reconstruction of Effect's
    `catchCause`/`ensuring`/interrupt semantics inside the decision pipelines is
    the largest unknown and is deferred to S4 behind the S1–S3 gates.
