@@ -113,13 +113,20 @@ pin a near-default value would start following the derivation.
 - A key removed from the surface moves to `RETIRED_CONFIG_KEYS`; it is never
   simply deleted. Old `.env`/`config.toml`/shipped profiles carrying it still
   load and get the retired-key diagnostic instead of a typo suggestion.
+  The diagnostic's "safe to delete" wording does not apply to the retired
+  `PYTH_API_KEY` / `PYTH_BASE_URL` environment variables: `cli/forensics.ts`
+  and `cli/ledger-repair.ts` still read them directly for price repair, so
+  keep them if those commands are in use.
 - A genuinely unknown key keeps the existing warning-with-suggestion path
   (`findUnknownConfigTomlKeys`, `prism doctor`), and signed config packs keep
   tolerating retired keys that pass the pack's forbidden-name, secret, and URL
   checks (`forbiddenProfileKeyReason` applies those rules before
   `isRetiredConfigKey`, so a retired secret-shaped key such as `PYTH_API_KEY`
   or `PYTH_BASE_URL` is still rejected in a pack — it could never have been a
-  pack entry while valid either).
+  pack entry while valid either). V2 pack overrides have a further gate:
+  `validateV2Overrides` accepts only keys in the Tier 1 allowlist
+  (`engine/config/tiers.ts`), so a Tier 1 retirement must keep its allowlist
+  entry while signed packs carrying that key still need to verify.
 - All five shipped profiles (`profiles/*.toml`) contain only known keys, so
   any retirement must leave them loading unchanged — asserted by
   `bench/config-surface-diet.test.ts`.

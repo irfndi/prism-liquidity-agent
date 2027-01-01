@@ -52,6 +52,7 @@ describe("config surface diet compatibility contract", () => {
     for (const name of profiles) {
       const layer = parseConfigTomlText(readFileSync(join(PROFILE_DIR, name), "utf8"));
       expect(layer.parseError).toBeNull();
+      expect(layer.warnings, `${name} parser warnings`).toEqual([]);
       const unknown = findUnknownConfigTomlKeys(layer.values);
       expect(unknown, `${name} has unknown keys`).toEqual([]);
       const retired = findRetiredConfigTomlKeys(layer.values);
