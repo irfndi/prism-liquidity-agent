@@ -45,7 +45,11 @@ interface PaperEntryQualityGateInput {
 
 type PaperEntryQualityGateVerdict =
   | { readonly blocked: false }
-  | { readonly blocked: true; readonly gate: "fee-il-floor" | "confidence-floor"; readonly reason: string };
+  | {
+      readonly blocked: true;
+      readonly gate: "fee-il-floor" | "confidence-floor";
+      readonly reason: string;
+    };
 
 function parseBooleanEnv(raw: string | undefined): boolean {
   if (raw === undefined) return false;
@@ -83,11 +87,7 @@ export function evaluatePaperEntryQualityGate(
   const config = resolvePaperEntryQualityGateConfig(input.env ?? process.env);
   if (config.feeIlFloorEnabled) {
     const ratio = input.metrics.feeIlRatio;
-    if (
-      feesMeasuredOf(input.metrics) &&
-      Number.isFinite(ratio) &&
-      ratio < config.feeIlFloorMin
-    ) {
+    if (feesMeasuredOf(input.metrics) && Number.isFinite(ratio) && ratio < config.feeIlFloorMin) {
       return {
         blocked: true,
         gate: "fee-il-floor",
