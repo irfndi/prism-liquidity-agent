@@ -1848,7 +1848,24 @@ describe("blood orchestrator weighted-score ordering decision assembly (S4h)", (
     ).toThrow(/failed the v1 schema/);
   });
 
-  it("rejects a verdict whose gate is out of the firing list order", () => {
+  it("rejects a both-gates-fired verdict the ordering can never produce", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "weighted_score_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "candidate-gate",
+              action: "REJECT",
+              fired: ["candidate-gate", "weighted-score"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
     expect(() =>
       parseBloodOrchestratorLine(
         JSON.stringify({

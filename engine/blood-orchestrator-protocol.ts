@@ -639,10 +639,12 @@ export const WEIGHTED_SCORE_GATE_ACTIONS: Readonly<
 
 const weightedScoreGateSchema = z.enum(WEIGHTED_SCORE_GATES);
 
-// Same untrusted-child contract as the launch-lane verdict: a PASS ordering
-// carries no winner/fired gates, a rejected ordering carries its own REJECT
-// action from the shared tag table and the deciding gate appears first in the
-// firing list.
+// Same untrusted-child contract as the launch-lane verdict, tightened to the
+// two-gate ordering: a PASS ordering carries no winner/fired gates, and a
+// rejected ordering carries its own REJECT action from the shared tag table
+// with the deciding gate as its ONLY firing gate — the live ordering is an
+// `else if` (candidate-gate preempts the score leg), so a both-gates-fired
+// list is unreachable.
 const weightedScoreVerdictSchema = z
   .object({
     key: z.string(),
@@ -655,17 +657,9 @@ const weightedScoreVerdictSchema = z
       verdict.winner === null
         ? verdict.action === "PASS" && verdict.fired.length === 0
         : verdict.action === WEIGHTED_SCORE_GATE_ACTIONS[verdict.winner] &&
+          verdict.fired.length === 1 &&
           verdict.fired[0] === verdict.winner,
     { message: "weighted-score verdict is internally inconsistent" },
-  )
-  // The firing list must be a strictly ascending precedence subset: a gate
-  // that outranks the winner earlier in the ordering is unreachable.
-  .refine(
-    (verdict) => {
-      const ranks = verdict.fired.map((gate) => WEIGHTED_SCORE_GATES.indexOf(gate));
-      return ranks.every((rank, index) => index === 0 || (ranks[index - 1] ?? -1) < rank);
-    },
-    { message: "weighted-score firing list is out of precedence order" },
   );
 
 const weightedScoreVerdictsSchema = z.object({
