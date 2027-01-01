@@ -33,12 +33,16 @@ import {
   DEFAULT_EXIT_BAND_THRESHOLDS,
   DEFAULT_SAVED_LOSER_ADVERSE_FRACTION,
   buildExitBandSensitivity,
+  replayExitBandPositions,
   simulateExitBandReplay,
   type ExitBandAxis,
   type ExitBandObservation,
   type ExitBandPosition,
+  type ExitBandReplayResult,
   type ExitBandSensitivityRow,
   type ExitBandSummary,
+  type ExitBandThresholds,
+  type ExitBandTrigger,
 } from "../engine/exit-band-policy.js";
 
 const HOUR_MS = 3_600_000;
@@ -146,17 +150,38 @@ function readExitReason(db: Database, positionId: string): string {
   }
 }
 
-function readClaims(db: Database, positionPubkey: string | null): ClaimRow[] {
-  if (!positionPubkey) return [];
+interface PositionClaimRow extends ClaimRow {
+  readonly position_pubkey: string | null;
+}
+
+/** One materialized pass over fee_claims instead of a per-position scan. */
+function readClaimsByPubkey(db: Database): Map<string, ClaimRow[]> {
+  const grouped = new Map<string, ClaimRow[]>();
   try {
-    return db
-      .query<ClaimRow, [string]>(
-        "SELECT created_at, net_fees_usd FROM fee_claims WHERE position_pubkey = ? ORDER BY created_at",
+    const rows = db
+      .query<PositionClaimRow, []>(
+        "SELECT position_pubkey, created_at, net_fees_usd FROM fee_claims ORDER BY created_at",
       )
-      .all(positionPubkey);
+      .all();
+    for (const row of rows) {
+      if (!row.position_pubkey) continue;
+      const bucket = grouped.get(row.position_pubkey);
+      const claim: ClaimRow = { created_at: row.created_at, net_fees_usd: row.net_fees_usd };
+      if (bucket) bucket.push(claim);
+      else grouped.set(row.position_pubkey, [claim]);
+    }
   } catch {
-    return [];
+    return new Map();
   }
+  return grouped;
+}
+
+function readClaims(
+  claimsByPubkey: ReadonlyMap<string, ClaimRow[]>,
+  positionPubkey: string | null,
+): ClaimRow[] {
+  if (!positionPubkey) return [];
+  return claimsByPubkey.get(positionPubkey) ?? [];
 }
 
 function readSnapshots(
@@ -238,6 +263,7 @@ function snapshotFee1hUsd(snapshot: SnapshotRow): number | null {
 function buildObservationPath(
   db: Database,
   row: PositionRow,
+  claimsByPubkey: ReadonlyMap<string, ClaimRow[]>,
   openedAtMs: number,
   closedAtMs: number,
   postCloseHours: number,
@@ -246,10 +272,10 @@ function buildObservationPath(
   const snapshots = readSnapshots(
     db,
     row.pool_address,
-    openedAtMs - 60_000,
+    openedAtMs,
     closedAtMs + postCloseHours * HOUR_MS,
   );
-  const claims = readClaims(db, row.position_pubkey);
+  const claims = readClaims(claimsByPubkey, row.position_pubkey);
   const totalClaimedUsd =
     (row.cumulative_fees_claimed_usd ?? 0) + (row.cumulative_rewards_claimed_usd ?? 0);
   const legs: EntryLegs = {
@@ -301,11 +327,20 @@ function readPositions(db: Database, postCloseHours: number): LedgerPosition[] {
         ORDER BY closed_at`,
     )
     .all();
+  const claimsByPubkey = readClaimsByPubkey(db);
   const positions: LedgerPosition[] = [];
   for (const row of rows) {
     const openedAtMs = row.timestamp ?? 0;
     const closedAtMs = row.closed_at ?? 0;
-    const observations = buildObservationPath(db, row, openedAtMs, closedAtMs, postCloseHours);
+    if (closedAtMs < openedAtMs) continue;
+    const observations = buildObservationPath(
+      db,
+      row,
+      claimsByPubkey,
+      openedAtMs,
+      closedAtMs,
+      postCloseHours,
+    );
     if (observations.length === 0) continue;
     positions.push({
       observationCount: observations.length,
@@ -325,10 +360,12 @@ function readPositions(db: Database, postCloseHours: number): LedgerPosition[] {
   return positions;
 }
 
-interface AxisGrid {
-  readonly axis: ExitBandAxis;
-  readonly values: readonly (number | null)[];
-}
+type AxisGrid = {
+  readonly [K in ExitBandAxis]: {
+    readonly axis: K;
+    readonly values: readonly ExitBandThresholds[K][];
+  };
+}[ExitBandAxis];
 
 const SENSITIVITY_GRID: readonly AxisGrid[] = [
   { axis: "positionLossCapPct", values: [0.2, 0.25, 0.3, 0.35, 0.4, 0.5, null] },
@@ -346,6 +383,7 @@ interface Report {
   readonly replayable: number;
   readonly medianObservations: number;
   readonly baseline: ExitBandSummary;
+  readonly baselinePositions: readonly ExitBandReplayResult[];
   readonly sensitivity: readonly ExitBandSensitivityRow[];
 }
 
@@ -370,6 +408,11 @@ function buildReport(args: Args): Report {
         .get()?.count ?? 0;
     const ledger = readPositions(db, args.postCloseHours);
     const positions = ledger.map((entry) => entry.position);
+    const baselinePositions = replayExitBandPositions({
+      positions,
+      thresholds: DEFAULT_EXIT_BAND_THRESHOLDS,
+      adverseBandFraction: args.adverseBandFraction,
+    });
     const baseline = simulateExitBandReplay({
       positions,
       thresholds: DEFAULT_EXIT_BAND_THRESHOLDS,
@@ -392,6 +435,7 @@ function buildReport(args: Args): Report {
       replayable: positions.length,
       medianObservations: median(ledger.map((entry) => entry.observationCount)),
       baseline,
+      baselinePositions,
       sensitivity,
     };
   } finally {
@@ -411,10 +455,52 @@ function formatAxis(axis: ExitBandAxis): string {
   return axis;
 }
 
+const TRIGGER_ORDER: readonly ExitBandTrigger[] = [
+  "position-loss-cap",
+  "trailing-stop",
+  "fee-decay",
+  "net-bleed",
+  "path-end",
+];
+
+function exitMix(summary: ExitBandSummary): string {
+  return TRIGGER_ORDER.map((trigger) => trigger + " " + String(summary.exitCounts[trigger])).join(
+    ", ",
+  );
+}
+
+function tableRow(label: string, value: string, summary: ExitBandSummary): string {
+  const saved =
+    String(summary.savedLosers) +
+    " (" +
+    String(summary.savedLoserWinners) +
+    " / " +
+    String(summary.savedLoserAdverse) +
+    " / " +
+    String(summary.savedLoserNeither) +
+    ")";
+  return [
+    "| " + label,
+    value,
+    String(summary.positions),
+    pct(summary.winRate),
+    usd(summary.expectancyUsd),
+    usd(summary.totalPnlUsd),
+    usd(summary.maxDrawdownUsd),
+    saved,
+    exitMix(summary) + " |",
+  ].join(" | ");
+}
+
 function printReport(report: Report): void {
-  console.log(`ledger: ${report.dbPath}`);
+  console.log("ledger: " + report.dbPath);
   console.log(
-    `priced live closes: ${report.pricedLiveCloses} | replayable (mark path reconstructable): ${report.replayable} | median observations per position: ${report.medianObservations.toFixed(0)}`,
+    "priced live closes: " +
+      String(report.pricedLiveCloses) +
+      " | replayable (mark path reconstructable): " +
+      String(report.replayable) +
+      " | median observations per position: " +
+      report.medianObservations.toFixed(0),
   );
   if (report.replayable === 0) {
     console.log(
@@ -423,23 +509,21 @@ function printReport(report: Report): void {
     return;
   }
   console.log(
-    `post-close continuation: ${report.postCloseHours}h | saved-loser adverse band: ${(report.adverseBandFraction * 100).toFixed(1)}% of deposit`,
+    "post-close continuation: " +
+      String(report.postCloseHours) +
+      "h | saved-loser adverse band: " +
+      (report.adverseBandFraction * 100).toFixed(1) +
+      "% of deposit",
   );
   console.log("");
   console.log(
     "| axis | value | closes | win rate | expectancy | total PnL | max drawdown | saved losers (winner / adverse / neither) | exits |",
   );
   console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-  const base = report.baseline;
-  console.log(
-    `| live defaults | — | ${base.positions} | ${pct(base.winRate)} | ${usd(base.expectancyUsd)} | ${usd(base.totalPnlUsd)} | ${usd(base.maxDrawdownUsd)} | ${base.savedLosers} (${base.savedLoserWinners} / ${base.savedLoserAdverse} / ${base.savedLoserNeither}) | loss-cap ${base.exitCounts["position-loss-cap"]}, trail ${base.exitCounts["trailing-stop"]}, fee-decay ${base.exitCounts["fee-decay"]}, path-end ${base.exitCounts["path-end"]} |`,
-  );
+  console.log(tableRow("live defaults", "—", report.baseline));
   for (const row of report.sensitivity) {
-    const s = row.summary;
     const value = row.value === null ? "off" : String(row.value);
-    console.log(
-      `| ${formatAxis(row.axis)} | ${value} | ${s.positions} | ${pct(s.winRate)} | ${usd(s.expectancyUsd)} | ${usd(s.totalPnlUsd)} | ${usd(s.maxDrawdownUsd)} | ${s.savedLosers} (${s.savedLoserWinners} / ${s.savedLoserAdverse} / ${s.savedLoserNeither}) | loss-cap ${s.exitCounts["position-loss-cap"]}, trail ${s.exitCounts["trailing-stop"]}, fee-decay ${s.exitCounts["fee-decay"]}, path-end ${s.exitCounts["path-end"]} |`,
-    );
+    console.log(tableRow(formatAxis(row.axis), value, row.summary));
   }
 }
 

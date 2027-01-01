@@ -19,7 +19,7 @@
  *     observation clears the streak.
  */
 
-type ExitBandTrigger =
+export type ExitBandTrigger =
   | "position-loss-cap"
   | "trailing-stop"
   | "fee-decay"
@@ -29,7 +29,7 @@ type ExitBandTrigger =
 type SavedLoserVerdict = "winner-first" | "adverse-first" | "neither";
 
 export interface ExitBandThresholds {
-  /** Loss cap as a fraction of deposited USD; null disables the cap. */
+  /** Loss cap as a fraction of deposited USD; null (or <= 0) disables the cap. */
   readonly positionLossCapPct: number | null;
   /** Breach polls required before the cap fires; live default 1 (immediate). */
   readonly lossCapConfirmPolls: number;
@@ -37,11 +37,11 @@ export interface ExitBandThresholds {
   readonly lossCapConfirmIntervalMs: number;
   /** Drawdown over the cap that bypasses confirmation; live 1.5x. */
   readonly severeLossCapMultiplier: number;
-  /** Trailing-stop drawdown off the equity peak; null disables the stop. */
+  /** Trailing-stop drawdown off the equity peak; null (or <= 0) disables the stop. */
   readonly trailingStopPct: number | null;
   /** Consecutive breach observations required before the trailing stop fires. */
   readonly trailingStopConfirmCycles: number;
-  /** Fee-decay 1h fee-rate floor as a fraction; null disables fee decay. */
+  /** Fee-decay fraction of the 1h-fee peak; null (or <= 0) disables fee decay. */
   readonly feeDecayExitPct: number | null;
   readonly feeDecayExitMinAgeMs: number;
   /** Net-bleed signed net %/day floor; null disables the net-bleed trigger. */
@@ -79,7 +79,7 @@ export interface ExitBandPosition {
   readonly observations: readonly ExitBandObservation[];
 }
 
-interface ExitBandReplayResult {
+export interface ExitBandReplayResult {
   readonly positionId: string;
   readonly poolAddress: string | null;
   readonly trigger: ExitBandTrigger;
@@ -408,37 +408,81 @@ function summarizeReplay(results: readonly ExitBandReplayResult[]): ExitBandSumm
  * Replay one threshold band over a closed book and aggregate the outcome.
  * The baseline each position is scored against is its observed realised PnL.
  */
+function assertFiniteThresholds(thresholds: ExitBandThresholds): void {
+  const numeric: readonly (number | null)[] = [
+    thresholds.positionLossCapPct,
+    thresholds.lossCapConfirmPolls,
+    thresholds.lossCapConfirmIntervalMs,
+    thresholds.severeLossCapMultiplier,
+    thresholds.trailingStopPct,
+    thresholds.trailingStopConfirmCycles,
+    thresholds.feeDecayExitPct,
+    thresholds.feeDecayExitMinAgeMs,
+    thresholds.netBleedFloorPctPerDay,
+    thresholds.netBleedMinAgeMs,
+  ];
+  if (numeric.some((value) => value !== null && !Number.isFinite(value))) {
+    throw new Error("exit-band thresholds must be finite numbers or null");
+  }
+}
+
+/**
+ * Replay one threshold band per position, in book order. Nullable thresholds
+ * use null as their one documented "off" value; a fraction of 0 or less is
+ * treated as off as well.
+ */
+export function replayExitBandPositions(input: {
+  readonly positions: readonly ExitBandPosition[];
+  readonly thresholds: ExitBandThresholds;
+  readonly adverseBandFraction?: number;
+}): ExitBandReplayResult[] {
+  assertFiniteThresholds(input.thresholds);
+  const adverseBandFraction = input.adverseBandFraction ?? DEFAULT_SAVED_LOSER_ADVERSE_FRACTION;
+  return input.positions.map((position) =>
+    simulateExitBand(position, input.thresholds, adverseBandFraction),
+  );
+}
+
+/** Aggregate one threshold band over a closed book. */
 export function simulateExitBandReplay(input: {
   readonly positions: readonly ExitBandPosition[];
   readonly thresholds: ExitBandThresholds;
   readonly adverseBandFraction?: number;
 }): ExitBandSummary {
-  const adverseBandFraction = input.adverseBandFraction ?? DEFAULT_SAVED_LOSER_ADVERSE_FRACTION;
-  const results = input.positions.map((position) =>
-    simulateExitBand(position, input.thresholds, adverseBandFraction),
-  );
-  return summarizeReplay(results);
+  return summarizeReplay(replayExitBandPositions(input));
+}
+
+function thresholdsForAxis<K extends ExitBandAxis>(
+  base: ExitBandThresholds,
+  axis: K,
+  value: ExitBandThresholds[K],
+): ExitBandThresholds {
+  // SAFETY: the computed key writes exactly the field named by the axis, and
+  // the value was constrained to that field's declared type by the caller.
+  return { ...base, [axis]: value } as ExitBandThresholds;
 }
 
 /**
  * Sensitivity curve over one threshold axis: every listed value is replayed
  * over the same book so the result is a curve, never a single point.
  */
-export function buildExitBandSensitivity(input: {
+export function buildExitBandSensitivity<K extends ExitBandAxis>(input: {
   readonly positions: readonly ExitBandPosition[];
   readonly base: ExitBandThresholds;
-  readonly axis: ExitBandAxis;
-  readonly values: readonly (number | null)[];
+  readonly axis: K;
+  readonly values: readonly ExitBandThresholds[K][];
   readonly adverseBandFraction?: number;
 }): ExitBandSensitivityRow[] {
   const adverseBandFraction = input.adverseBandFraction ?? DEFAULT_SAVED_LOSER_ADVERSE_FRACTION;
-  return input.values.map((value) => ({
-    axis: input.axis,
-    value,
-    summary: simulateExitBandReplay({
+  const rows: ExitBandSensitivityRow[] = [];
+  for (const value of input.values) {
+    const summary = simulateExitBandReplay({
       positions: input.positions,
-      thresholds: { ...input.base, [input.axis]: value },
+      thresholds: thresholdsForAxis(input.base, input.axis, value),
       adverseBandFraction,
-    }),
-  }));
+    });
+    const numericValue = value === null ? null : Number(value);
+    rows.push({ axis: input.axis, value: numericValue, summary });
+  }
+  return rows;
 }
