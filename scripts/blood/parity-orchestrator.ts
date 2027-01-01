@@ -254,6 +254,7 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
         tickStartedAtMs: tick.tickStartedAtMs,
         configDigest: "orchestrator-fixture",
         state: { fixture: true },
+        scheduler: tick.scheduler,
         ...(tick.batch === undefined ? {} : { batch: tick.batch }),
       });
       const decisionResponse = await child.nextMessage();
@@ -286,6 +287,19 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
         decisions.kernelBatch !== tick.expectBatch
       ) {
         diffs.push(`tick ${tick.seq}: decisions mismatch ${canonical(decision.decisions)}`);
+      }
+      if (canonical(decisions.schedule) !== canonical(tick.expectedSchedule)) {
+        diffs.push(
+          `tick ${tick.seq}: schedule plan ${canonical(decisions.schedule)} !== ${canonical(tick.expectedSchedule)}`,
+        );
+      }
+      if (
+        tick.reason !== "risk_subtick" &&
+        decision.nextStartAtMs - tick.tickStartedAtMs !== fixture.scanIntervalMs
+      ) {
+        diffs.push(
+          `tick ${tick.seq}: start-to-start cadence ${decision.nextStartAtMs - tick.tickStartedAtMs} !== ${fixture.scanIntervalMs}`,
+        );
       }
       if (tick.expectBatch) {
         const results = decision.batch?.results ?? [];
@@ -340,6 +354,31 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
     ) {
       diffs.push(
         `malformed tick_inputs did not fail closed: ${canonical(malformedResponse.message)}`,
+      );
+    }
+
+    child.send({
+      type: "tick_inputs",
+      v: 1,
+      seq: 8,
+      reason: "risk_subtick",
+      tickStartedAtMs: fixture.firstTickAtMs + fixture.riskSubTickMs,
+      configDigest: "orchestrator-fixture",
+      state: { fixture: true },
+    });
+    const missingSchedulerResponse = await child.nextMessage();
+    if (missingSchedulerResponse === null) {
+      diffs.push("risk_subtick without scheduler got no response");
+    } else if (!missingSchedulerResponse.ok) {
+      diffs.push(
+        `risk_subtick without scheduler reply failed v1 validation: ${missingSchedulerResponse.detail}`,
+      );
+    } else if (
+      missingSchedulerResponse.message.type !== "tick_aborted" ||
+      missingSchedulerResponse.message.reason !== "invalid_input"
+    ) {
+      diffs.push(
+        `risk_subtick without scheduler did not fail closed: ${canonical(missingSchedulerResponse.message)}`,
       );
     }
 

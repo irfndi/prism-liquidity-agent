@@ -251,6 +251,8 @@ Rules:
 
 ## 4. First safe slice — S1: Blood-hosted shadow scheduler, one kernel batch per refresh tick
 
+Status: S1 shipped (#1367); S2 shipped as an additive shadowed scheduler state machine — Blood answers a `schedule` plan (pacing wake kind, risk sub-tick slice/guard, heartbeat staleness, overrun, integer cycles/day) for every tick that carries a `scheduler` state snapshot, still default-off behind `PRISM_BLOOD_ORCHESTRATOR=shadow` and TS-authoritative (no loop ownership moved).
+
 Goal: prove the process model, protocol, and in-process kernel batch on one tick,
 with zero behavioural change and TS authoritative throughout.
 

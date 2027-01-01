@@ -15,6 +15,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMarketGateKernelBatch, type MarketGateConfig } from "../../engine/market-gate.js";
 import type { DiscoveredPool } from "../../engine/contracts/adapter-types.js";
+import {
+  planOrchestratorSchedule,
+  type OrchestratorSchedulePlan,
+} from "../../engine/blood-orchestrator-scheduler.js";
 
 const FIXTURE_PATH = join(
   fileURLToPath(new URL(".", import.meta.url)),
@@ -105,22 +109,24 @@ export interface OrchestratorBatchItemFixture {
   readonly args: string;
 }
 
+export interface OrchestratorSchedulerFixture {
+  readonly nextStartAtMs: number;
+  readonly cycleInFlight: boolean;
+  readonly trackedPositions: number;
+  readonly lastHeartbeatAtMs: number | null;
+  readonly cycleElapsedMs: number | null;
+  readonly shuttingDown: boolean;
+}
+
 export interface OrchestratorTickFixture {
   readonly seq: number;
   readonly reason: "startup" | "interval" | "risk_subtick";
   readonly tickStartedAtMs: number;
   readonly expectBatch: boolean;
   readonly expectedNextStartAtMs: number;
+  readonly scheduler: OrchestratorSchedulerFixture;
+  readonly expectedSchedule: OrchestratorSchedulePlan;
   readonly batch?: { readonly items: readonly OrchestratorBatchItemFixture[] };
-}
-
-interface MutableOrchestratorTickFixture {
-  seq: number;
-  reason: OrchestratorTickFixture["reason"];
-  tickStartedAtMs: number;
-  expectBatch: boolean;
-  expectedNextStartAtMs: number;
-  batch?: { readonly items: readonly OrchestratorBatchItemFixture[] };
 }
 
 export interface OrchestratorFixture {
@@ -147,37 +153,147 @@ export function buildOrchestratorMarketGateBatch() {
 
 export function buildOrchestratorFixture(): OrchestratorFixture {
   const scanIntervalMs = 600_000;
+  const riskSubTickMs = 30_000;
   const firstTickAtMs = 1_700_000_000_000;
   const items = marketGateBatchItems();
   const batch = { items };
-  const tick = (
-    seq: number,
-    reason: OrchestratorTickFixture["reason"],
-    offset: number,
-    withBatch: boolean,
-  ): OrchestratorTickFixture => {
-    const tickStartedAtMs = firstTickAtMs + offset * scanIntervalMs;
-    const fixtureTick: MutableOrchestratorTickFixture = {
-      seq,
-      reason,
-      tickStartedAtMs,
+  const tick = (input: {
+    readonly seq: number;
+    readonly reason: OrchestratorTickFixture["reason"];
+    readonly tickStartedAtMs: number;
+    readonly scheduler: OrchestratorSchedulerFixture;
+    readonly withBatch?: boolean;
+  }): OrchestratorTickFixture => {
+    const scheduler = input.scheduler;
+    const withBatch = input.withBatch === true;
+    const plan = planOrchestratorSchedule({
+      nowMs: input.tickStartedAtMs,
+      scanIntervalMs,
+      riskSubTickMs,
+      nextStartAtMs: scheduler.nextStartAtMs,
+      cycleInFlight: scheduler.cycleInFlight,
+      trackedPositions: scheduler.trackedPositions,
+      lastHeartbeatAtMs: scheduler.lastHeartbeatAtMs,
+      cycleElapsedMs: scheduler.cycleElapsedMs,
+      shuttingDown: scheduler.shuttingDown,
+    });
+    const fixtureTick: OrchestratorTickFixture = {
+      seq: input.seq,
+      reason: input.reason,
+      tickStartedAtMs: input.tickStartedAtMs,
       expectBatch: withBatch,
-      expectedNextStartAtMs: tickStartedAtMs + scanIntervalMs,
+      expectedNextStartAtMs:
+        input.reason === "risk_subtick"
+          ? scheduler.nextStartAtMs
+          : input.tickStartedAtMs + scanIntervalMs,
+      scheduler,
+      expectedSchedule: plan,
     };
-    if (withBatch) fixtureTick.batch = batch;
-    return fixtureTick;
+    return withBatch ? { ...fixtureTick, batch } : fixtureTick;
   };
+  const anchorAfter = (tickStartedAtMs: number) => tickStartedAtMs + scanIntervalMs;
+  const t0 = firstTickAtMs;
+  const intervalAnchor = t0 + scanIntervalMs;
+  const secondAnchor = t0 + 2 * scanIntervalMs;
   return {
     v: 1,
     scanIntervalMs,
     firstTickAtMs,
     resumeSeq: 0,
-    riskSubTickMs: 0,
+    riskSubTickMs,
     ticks: [
-      tick(1, "startup", 0, false),
-      tick(2, "interval", 1, true),
-      tick(3, "interval", 2, false),
-      tick(4, "interval", 3, true),
+      tick({
+        seq: 1,
+        reason: "startup",
+        tickStartedAtMs: t0,
+        scheduler: {
+          nextStartAtMs: anchorAfter(t0),
+          cycleInFlight: false,
+          trackedPositions: 0,
+          lastHeartbeatAtMs: t0,
+          cycleElapsedMs: null,
+          shuttingDown: false,
+        },
+      }),
+      tick({
+        seq: 2,
+        reason: "risk_subtick",
+        tickStartedAtMs: t0 + riskSubTickMs,
+        scheduler: {
+          nextStartAtMs: intervalAnchor,
+          cycleInFlight: false,
+          trackedPositions: 2,
+          lastHeartbeatAtMs: null,
+          cycleElapsedMs: null,
+          shuttingDown: false,
+        },
+      }),
+      tick({
+        seq: 3,
+        reason: "risk_subtick",
+        tickStartedAtMs: t0 + 3 * riskSubTickMs,
+        scheduler: {
+          nextStartAtMs: intervalAnchor,
+          cycleInFlight: true,
+          trackedPositions: 2,
+          lastHeartbeatAtMs: null,
+          cycleElapsedMs: null,
+          shuttingDown: false,
+        },
+      }),
+      tick({
+        seq: 4,
+        reason: "risk_subtick",
+        tickStartedAtMs: intervalAnchor - 20_000,
+        scheduler: {
+          nextStartAtMs: intervalAnchor,
+          cycleInFlight: false,
+          trackedPositions: 2,
+          lastHeartbeatAtMs: null,
+          cycleElapsedMs: null,
+          shuttingDown: false,
+        },
+      }),
+      tick({
+        seq: 5,
+        reason: "interval",
+        tickStartedAtMs: intervalAnchor,
+        withBatch: true,
+        scheduler: {
+          nextStartAtMs: secondAnchor,
+          cycleInFlight: false,
+          trackedPositions: 2,
+          lastHeartbeatAtMs: intervalAnchor,
+          cycleElapsedMs: scanIntervalMs + 60_000,
+          shuttingDown: false,
+        },
+      }),
+      tick({
+        seq: 6,
+        reason: "risk_subtick",
+        tickStartedAtMs: intervalAnchor + riskSubTickMs,
+        scheduler: {
+          nextStartAtMs: secondAnchor,
+          cycleInFlight: false,
+          trackedPositions: 1,
+          lastHeartbeatAtMs: t0 - 2_000_000,
+          cycleElapsedMs: null,
+          shuttingDown: false,
+        },
+      }),
+      tick({
+        seq: 7,
+        reason: "interval",
+        tickStartedAtMs: secondAnchor,
+        scheduler: {
+          nextStartAtMs: anchorAfter(secondAnchor),
+          cycleInFlight: false,
+          trackedPositions: 0,
+          lastHeartbeatAtMs: secondAnchor,
+          cycleElapsedMs: 1_000,
+          shuttingDown: true,
+        },
+      }),
     ],
   };
 }

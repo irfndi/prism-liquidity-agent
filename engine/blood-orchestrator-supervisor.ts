@@ -26,6 +26,7 @@ import {
   type BloodOrchestratorBatchItem,
   type BloodOrchestratorMode,
   type BloodOrchestratorReady,
+  type BloodOrchestratorSchedulerState,
   type BloodOrchestratorTickDecisions,
   type BloodOrchestratorTickReason,
 } from "./blood-orchestrator-protocol.js";
@@ -899,6 +900,8 @@ export class BloodOrchestratorSupervisor {
     readonly tickStartedAtMs: number;
     readonly configDigest: string;
     readonly state: Readonly<Record<string, JsonValue>>;
+    readonly scheduler?: BloodOrchestratorSchedulerState | undefined;
+    readonly expectedNextStartAtMs?: number | undefined;
     readonly batch?: { readonly items: readonly BloodOrchestratorBatchItem[] } | undefined;
   }): Promise<BloodOrchestratorTickDecisions> {
     if (!this.ready) await this.start();
@@ -924,6 +927,7 @@ export class BloodOrchestratorSupervisor {
         tickStartedAtMs: input.tickStartedAtMs,
         configDigest: input.configDigest,
         state: input.state,
+        scheduler: input.scheduler,
         batch,
       });
     } catch (error) {
@@ -945,7 +949,8 @@ export class BloodOrchestratorSupervisor {
         "protocol_error",
       );
     }
-    const expectedNext = input.tickStartedAtMs + this.config.scanIntervalMs;
+    const expectedNext =
+      input.expectedNextStartAtMs ?? input.tickStartedAtMs + this.config.scanIntervalMs;
     if (decisions.nextStartAtMs !== expectedNext) {
       this.failDecision(
         "cadence_mismatch",

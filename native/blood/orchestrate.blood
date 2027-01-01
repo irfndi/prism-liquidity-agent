@@ -6,10 +6,17 @@
 // no clock reads, no timers, no DB, no RPC, no config-file reads and no
 // secrets. Every wake-up is a `tick_inputs` line from the supervisor, and the
 // next start is always derived start-to-start (`tickStartedAtMs +
-// scanIntervalMs`). On a tick that carries a batch, the market-scan admission
+// scanIntervalMs` for interval ticks, the supervisor-provided anchor for
+// risk sub-ticks). On a tick that carries a batch, the market-scan admission
 // kernel requests run in-process through `prism_kernels.run_family` (the same
 // family table `serve` uses); non-refresh ticks complete the scheduling
 // round-trip with no kernel batch.
+//
+// Slice S2 adds the scheduler state machine itself: when a tick carries a
+// `scheduler` state snapshot it answers with a `schedule` plan (pacing wake
+// kind, risk sub-tick slicing and guard, heartbeat staleness, overrun and
+// integer cycles/day). Still pure integer state: no clock beyond the injected
+// `tickStartedAtMs`, no writes, no config reads.
 namespace orchestrator
 
 const PROTOCOL_VERSION: i64 = 1
@@ -28,6 +35,16 @@ pub struct TickBatch {
 }
 
 @derive(std.Json)
+pub struct SchedulerInput {
+    pub nextStartAtMs: Option<i64>,
+    pub cycleInFlight: Option<bool>,
+    pub trackedPositions: Option<i64>,
+    pub lastHeartbeatAtMs: Option<i64>,
+    pub cycleElapsedMs: Option<i64>,
+    pub shuttingDown: Option<bool>,
+}
+
+@derive(std.Json)
 pub struct Envelope {
     pub type: Option<str>,
     pub v: Option<i64>,
@@ -39,6 +56,7 @@ pub struct Envelope {
     pub reason: Option<str>,
     pub tickStartedAtMs: Option<i64>,
     pub configDigest: Option<str>,
+    pub scheduler: Option<SchedulerInput>,
     pub batch: Option<TickBatch>,
     pub applied: Option<bool>,
     pub drainDeadlineMs: Option<i64>,
@@ -53,10 +71,22 @@ pub struct SchedulerState {
     pub last_committed_seq: i64,
     pub pending_seq: Option<i64>,
     pub pending_line: Option<str>,
-    pub last_tick_started_at_ms: Option<i64>,
+    pub last_interval_started_at_ms: Option<i64>,
     pub last_next_start_at_ms: Option<i64>,
     pub ticks: i64,
+    pub cycles: i64,
     pub shutdown: bool,
+}
+
+pub struct SchedulePlan {
+    pub kind: str,
+    pub wake_at_ms: i64,
+    pub next_start_at_ms: i64,
+    pub run_risk_sub_tick: bool,
+    pub heartbeat_stale: bool,
+    pub heartbeat_age_ms: i64,
+    pub overrun: bool,
+    pub cycles_per_day_micro: i64,
 }
 
 pub fn new_state() -> SchedulerState {
@@ -69,9 +99,10 @@ pub fn new_state() -> SchedulerState {
         last_committed_seq: 0,
         pending_seq: .None,
         pending_line: .None,
-        last_tick_started_at_ms: .None,
+        last_interval_started_at_ms: .None,
         last_next_start_at_ms: .None,
         ticks: 0,
+        cycles: 0,
         shutdown: false,
     }
 }
@@ -134,6 +165,8 @@ fn tick_decisions_line(
     batch_json: str,
     last_committed_seq: i64,
     ticks: i64,
+    cycles: i64,
+    schedule: Option<SchedulePlan>,
 ) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"type\":\"tick_decisions\",\"v\":")
@@ -146,6 +179,28 @@ fn tick_decisions_line(
     push_i64(mut out, tick_started_at_ms)
     out.push_str(",\"kernelBatch\":")
     push_bool(mut out, has_batch)
+    match schedule {
+        .Some(plan) => {
+            out.push_str(",\"schedule\":{\"kind\":")
+            out.push_str(std.json.encode(plan.kind))
+            out.push_str(",\"wakeAtMs\":")
+            push_i64(mut out, plan.wake_at_ms)
+            out.push_str(",\"nextStartAtMs\":")
+            push_i64(mut out, plan.next_start_at_ms)
+            out.push_str(",\"runRiskSubTick\":")
+            push_bool(mut out, plan.run_risk_sub_tick)
+            out.push_str(",\"heartbeatStale\":")
+            push_bool(mut out, plan.heartbeat_stale)
+            out.push_str(",\"heartbeatAgeMs\":")
+            push_i64(mut out, plan.heartbeat_age_ms)
+            out.push_str(",\"overrun\":")
+            push_bool(mut out, plan.overrun)
+            out.push_str(",\"cyclesPerDayMicro\":")
+            push_i64(mut out, plan.cycles_per_day_micro)
+            out.push_str("}")
+        },
+        .None => {},
+    }
     out.push_str("}")
     if has_batch {
         out.push_str(",\"batch\":{\"results\":")
@@ -160,6 +215,8 @@ fn tick_decisions_line(
     push_i64(mut out, last_committed_seq)
     out.push_str(",\"ticks\":")
     push_i64(mut out, ticks)
+    out.push_str(",\"cycles\":")
+    push_i64(mut out, cycles)
     out.push_str("},\"nextStartAtMs\":")
     push_i64(mut out, next_start_at_ms)
     out.push_str("}\n")
@@ -208,6 +265,106 @@ fn reason_valid(reason: str) -> bool {
     reason == "startup" || reason == "interval" || reason == "risk_subtick"
 }
 
+// Pure next-wake plan for one scheduler state snapshot; mirrors the TS oracle
+// in `engine/blood-orchestrator-scheduler.ts` exactly (integer math only).
+fn plan_schedule(
+    scheduler: SchedulerInput,
+    now_ms: i64,
+    scan_interval_ms: i64,
+    risk_sub_tick_ms: i64,
+    anchor_ms: i64,
+) -> SchedulePlan {
+    let cycle_in_flight = match scheduler.cycleInFlight {
+        .Some(value) => value,
+        .None => false,
+    }
+    let tracked_positions = match scheduler.trackedPositions {
+        .Some(value) => value,
+        .None => 0,
+    }
+    let shutting_down = match scheduler.shuttingDown {
+        .Some(value) => value,
+        .None => false,
+    }
+    let heartbeat_stale = false
+    let heartbeat_age_ms = 0
+    match scheduler.lastHeartbeatAtMs {
+        .Some(last) => {
+            let age = now_ms - last
+            heartbeat_age_ms = age
+            if scan_interval_ms > 0 && age > scan_interval_ms * 3 {
+                heartbeat_stale = true
+            }
+        },
+        .None => {},
+    }
+    let overrun = false
+    match scheduler.cycleElapsedMs {
+        .Some(elapsed) => {
+            if elapsed > scan_interval_ms {
+                overrun = true
+            }
+        },
+        .None => {},
+    }
+    let cycles_per_day_micro = if scan_interval_ms > 0 {
+        86_400_000_000_000 / scan_interval_ms
+    } else {
+        0
+    }
+    if shutting_down {
+        return SchedulePlan {
+            kind: "stop",
+            wake_at_ms: now_ms,
+            next_start_at_ms: anchor_ms,
+            run_risk_sub_tick: false,
+            heartbeat_stale: heartbeat_stale,
+            heartbeat_age_ms: heartbeat_age_ms,
+            overrun: overrun,
+            cycles_per_day_micro: cycles_per_day_micro,
+        }
+    }
+    let remaining = anchor_ms - now_ms
+    if remaining <= 0 {
+        return SchedulePlan {
+            kind: "run_interval",
+            wake_at_ms: now_ms,
+            next_start_at_ms: anchor_ms,
+            run_risk_sub_tick: false,
+            heartbeat_stale: heartbeat_stale,
+            heartbeat_age_ms: heartbeat_age_ms,
+            overrun: overrun,
+            cycles_per_day_micro: cycles_per_day_micro,
+        }
+    }
+    if risk_sub_tick_ms <= 0 || remaining <= risk_sub_tick_ms {
+        return SchedulePlan {
+            kind: "sleep_to_interval",
+            wake_at_ms: anchor_ms,
+            next_start_at_ms: anchor_ms,
+            run_risk_sub_tick: false,
+            heartbeat_stale: heartbeat_stale,
+            heartbeat_age_ms: heartbeat_age_ms,
+            overrun: overrun,
+            cycles_per_day_micro: cycles_per_day_micro,
+        }
+    }
+    let wake_at_ms = now_ms + risk_sub_tick_ms
+    let run_risk_sub_tick = !cycle_in_flight
+        && tracked_positions > 0
+        && (anchor_ms - wake_at_ms) > 1000
+    SchedulePlan {
+        kind: "risk_subtick",
+        wake_at_ms: wake_at_ms,
+        next_start_at_ms: anchor_ms,
+        run_risk_sub_tick: run_risk_sub_tick,
+        heartbeat_stale: heartbeat_stale,
+        heartbeat_age_ms: heartbeat_age_ms,
+        overrun: overrun,
+        cycles_per_day_micro: cycles_per_day_micro,
+    }
+}
+
 fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
     let seq = match env.seq {
         .Some(value) => value,
@@ -244,14 +401,59 @@ fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
     if started < 0 || state.scan_interval_ms <= 0 {
         return aborted_line(seq, "invalid_input")
     }
-    if state.last_tick_started_at_ms is .Some(previous) && started < previous {
+    let is_risk = reason == "risk_subtick"
+    let max_int: i64 = 9_223_372_036_854_775_807
+    let anchor = 0
+    let schedule: Option<SchedulePlan> = .None
+    match env.scheduler {
+        .Some(scheduler) => {
+            let resolved = if is_risk {
+                match scheduler.nextStartAtMs {
+                    .Some(value) => value,
+                    .None => return aborted_line(seq, "invalid_input"),
+                }
+            } else {
+                if started > max_int - state.scan_interval_ms {
+                    return aborted_line(seq, "invalid_input")
+                }
+                started + state.scan_interval_ms
+            }
+            if resolved <= 0 || (!is_risk && resolved < started) {
+                return aborted_line(seq, "invalid_input")
+            }
+            anchor = resolved
+            schedule = .Some(plan_schedule(
+                scheduler,
+                started,
+                state.scan_interval_ms,
+                state.risk_sub_tick_ms,
+                anchor,
+            ))
+        },
+        .None => {
+            if is_risk {
+                return aborted_line(seq, "invalid_input")
+            }
+            if started > max_int - state.scan_interval_ms {
+                return aborted_line(seq, "invalid_input")
+            }
+            anchor = started + state.scan_interval_ms
+        },
+    }
+    if is_risk && started >= anchor {
         return aborted_line(seq, "invalid_input")
     }
-    let next_start = started + state.scan_interval_ms
-    if next_start < started {
-        return aborted_line(seq, "invalid_input")
+    match state.last_interval_started_at_ms {
+        .Some(previous) => {
+            if started < previous {
+                return aborted_line(seq, "invalid_input")
+            }
+        },
+        .None => {},
     }
+    let next_start = anchor
     let next_ticks = state.ticks + 1
+    let next_cycles = if is_risk { state.cycles } else { state.cycles + 1 }
     let line = match env.batch {
         .Some(batch) => {
             let batch_json = match run_batch(batch) {
@@ -267,6 +469,8 @@ fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
                 batch_json,
                 state.last_committed_seq,
                 next_ticks,
+                next_cycles,
+                schedule,
             )
         },
         .None => tick_decisions_line(
@@ -278,13 +482,18 @@ fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
             "",
             state.last_committed_seq,
             next_ticks,
+            next_cycles,
+            schedule,
         ),
     }
     if line.len() == 0 {
         return aborted_line(seq, "kernel_error")
     }
     state.ticks = next_ticks
-    state.last_tick_started_at_ms = .Some(started)
+    state.cycles = next_cycles
+    if !is_risk {
+        state.last_interval_started_at_ms = .Some(started)
+    }
     state.last_next_start_at_ms = .Some(next_start)
     state.pending_seq = .Some(seq)
     state.pending_line = .Some(line.clone())

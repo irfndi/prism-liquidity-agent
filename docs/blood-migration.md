@@ -4435,3 +4435,55 @@ with the flag unset no child spawns and the TS loop is byte-identical.
 Rollback: remove `PRISM_BLOOD_ORCHESTRATOR` from the engine's launch environment
 and restart the engine (no protocol, binary or config change is required; no
 live behaviour changes).
+
+
+## Blood-hosted scheduler state machine (`orchestrate`, default-off S2)
+
+Slice S2 moves the scheduler state machine itself into the same Blood child
+(`native/blood/orchestrate.blood`, still default-off behind
+`PRISM_BLOOD_ORCHESTRATOR=shadow`): for every `tick_inputs` carrying a
+`scheduler` state snapshot (`nextStartAtMs`, `cycleInFlight`,
+`trackedPositions`, `lastHeartbeatAtMs`, `cycleElapsedMs`, `shuttingDown`),
+Blood answers with a `schedule` plan in `tick_decisions`:
+
+- `kind`: `stop` (shutdown), `run_interval` (wait elapsed — start now),
+  `sleep_to_interval` (`riskSubTickMs` disabled or the remaining wait is one
+  slice or shorter) or `risk_subtick` (sleep one slice, then optionally run the
+  held-position risk watchdog).
+- `wakeAtMs` and `runRiskSubTick` — the exact guard the TS wait loop uses
+  (`!cycleInFlight && trackedPositions > 0 && nextStartAtMs - wakeAtMs > 1000`).
+- `heartbeatStale` / `heartbeatAgeMs` — the 3× scan-interval heartbeat
+  threshold (`isHeartbeatStale`, shared with `engine/cycle/heartbeat-watch.ts`).
+- `overrun` — `cycleElapsedMs > scanIntervalMs`.
+- `cyclesPerDayMicro` — integer `86_400_000_000_000 / scanIntervalMs`
+  (cycles/day cadence parity without floats).
+
+Start-to-start pacing is unchanged for interval ticks (`nextStartAtMs =
+tickStartedAtMs + scanIntervalMs`); `risk_subtick` ticks take the supervisor's
+anchor (`scheduler.nextStartAtMs`), require `tickStartedAtMs < anchor`, and
+never advance the interval anchor. `nextState` now also carries `cycles`
+(interval/startup ticks only). Time is still the injected `tickStartedAtMs`
+only — no clock reads, timers, DB, RPC, secrets or config-file reads in Blood,
+and `tls.Disabled` stays mandatory.
+
+- TS oracle: `engine/blood-orchestrator-scheduler.ts`
+  (`planOrchestratorSchedule`, `isHeartbeatStale`, `heartbeatStaleAfterMs`);
+  `heartbeat-watch.ts` now shares the threshold helper (behaviour identical).
+- Shadow glue (`engine/cycle/blood-orchestrator-shadow.ts`): every scheduled
+  cycle sends the post-cycle state snapshot; each TS wait-loop step
+  (`sleep_to_interval` / `risk_subtick` with the predicted guard) and each
+  heartbeat check (`observeBloodOrchestratorHeartbeat`) is dispatched as a
+  `risk_subtick` observation and compared with both the TS oracle plan and the
+  observed TS decision. Any divergence is logged and discarded; the TS loop
+  remains authoritative and the flag-off path is unchanged.
+- Supervisor: accepts the scheduler snapshot and a caller-supplied
+  `expectedNextStartAtMs` (the anchor for risk sub-ticks) and keeps validating
+  every cadence reply.
+- Parity fixture: `native/blood/fixtures/orchestrator-ticks.json` regenerated
+  by `scripts/blood/gen-orchestrator-fixtures.ts` (7 ticks: startup, three
+  risk sub-ticks covering the guard, in-flight and last-slice cases, a refresh
+  interval tick with the market-gate batch and overrun, a stale-heartbeat
+  sub-tick and a shutdown interval tick), expectations computed by the TS
+  oracle; `scripts/blood/parity-orchestrator.ts` diffs every `schedule` field,
+  the start-to-start cadence and the fail-closed missing-scheduler risk tick.
+  Cadence parity check: 600 000 ms → 144 000 000 micro cycles/day.

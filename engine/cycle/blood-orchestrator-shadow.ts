@@ -2,21 +2,33 @@
  * Shadow glue for the Blood-hosted tick scheduler
  * (`PRISM_BLOOD_ORCHESTRATOR=shadow`, default off).
  *
- * Called from the TypeScript scheduler loop and from the market-gate batch
- * dispatch: anchors `tickStartedAtMs` before input preparation, feeds the same
- * market-scan admission batch the TS path dispatches on refresh ticks, and
- * compares the Blood decisions with the TS decisions. Any Blood error,
- * timeout, abort or mismatch is logged and discarded — the TypeScript loop is
- * authoritative and its behaviour never changes. With the flag unset no
- * supervisor is created, no child is spawned and every hook is a no-op.
+ * Called from the TypeScript scheduler loop, the market-gate batch dispatch
+ * and the heartbeat watch: anchors `tickStartedAtMs` before input preparation,
+ * feeds the same market-scan admission batch the TS path dispatches on
+ * refresh ticks, and attaches the scheduler state snapshot (pacing anchor,
+ * cycle in-flight, tracked positions, heartbeat, overrun, shutdown) so the
+ * Blood scheduler state machine answers with its next-wake plan. Every Blood
+ * decision is compared with the TypeScript oracle
+ * (`engine/blood-orchestrator-scheduler.ts`) and any observed TS wait-loop
+ * decision. Any Blood error, timeout, abort or mismatch is logged and
+ * discarded — the TypeScript loop is authoritative and its behaviour never
+ * changes. With the flag unset no supervisor is created, no child is spawned
+ * and every hook is a no-op.
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { JsonValue } from "../types.js";
 import {
+  planOrchestratorSchedule,
+  type OrchestratorScheduleKind,
+  type OrchestratorSchedulePlan,
+} from "../blood-orchestrator-scheduler.js";
+import {
   bloodOrchestratorModeFromEnv,
   type BloodOrchestratorBatchItem,
   type BloodOrchestratorMode,
+  type BloodOrchestratorSchedule,
+  type BloodOrchestratorSchedulerState,
   type BloodOrchestratorTickReason,
 } from "../blood-orchestrator-protocol.js";
 import {
@@ -98,10 +110,39 @@ function configDigestOf(input: {
     .slice(0, 16);
 }
 
+/** Scheduler state snapshot captured from the TS loop for one shadow tick. */
+interface BloodOrchestratorShadowScheduler {
+  readonly cycleInFlight: boolean;
+  readonly trackedPositions: number;
+  readonly lastHeartbeatAtMs: number | null;
+  readonly shuttingDown: boolean;
+  readonly cycleElapsedMs?: number | null | undefined;
+}
+
+/** Observed TS wait-loop decision compared against the Blood plan. */
+export interface BloodOrchestratorWaitStepObservation {
+  readonly nowMs: number;
+  readonly nextStartAtMs: number;
+  readonly cycleInFlight: boolean;
+  readonly trackedPositions: number;
+  readonly shuttingDown: boolean;
+  readonly action: OrchestratorScheduleKind;
+  readonly wakeAtMs: number;
+  readonly runRiskSubTick: boolean;
+}
+
+interface ObservedAction {
+  readonly kind: OrchestratorScheduleKind;
+  readonly wakeAtMs: number;
+  readonly runRiskSubTick: boolean;
+}
+
 interface CapturedTick {
   readonly tickStartedAtMs: number;
   readonly reason: BloodOrchestratorTickReason;
   batch: BloodOrchestratorShadowBatch | null;
+  readonly scheduler: BloodOrchestratorSchedulerState | null;
+  readonly observed: ObservedAction | null;
 }
 
 interface BloodOrchestratorShadowOptions {
@@ -121,7 +162,11 @@ class BloodOrchestratorShadow {
   private scanIntervalMs: number;
   private riskSubTickMs: number;
   private seq: number;
-  private current: CapturedTick | null = null;
+  private current: {
+    tickStartedAtMs: number;
+    reason: BloodOrchestratorTickReason;
+    batch: BloodOrchestratorShadowBatch | null;
+  } | null = null;
   private chain: Promise<void> = Promise.resolve();
   private pendingTicks = 0;
   private mismatchCount = 0;
@@ -181,13 +226,81 @@ class BloodOrchestratorShadow {
 
   /**
    * Complete one schedule round-trip: send `tick_inputs` (with the captured
-   * batch when TS dispatched one), validate cadence, compare decisions, and
-   * acknowledge. Never throws; failures are logged and discarded.
+   * batch when TS dispatched one and the scheduler state when provided),
+   * validate cadence, compare decisions, and acknowledge. Never throws;
+   * failures are logged and discarded.
    */
-  finishTick(): Promise<void> {
+  finishTick(input?: {
+    readonly scheduler?: BloodOrchestratorShadowScheduler | undefined;
+  }): Promise<void> {
     const tick = this.current;
     this.current = null;
     if (tick === null) return Promise.resolve();
+    const scheduler =
+      input?.scheduler === undefined
+        ? null
+        : {
+            nextStartAtMs: tick.tickStartedAtMs + this.scanIntervalMs,
+            cycleInFlight: input.scheduler.cycleInFlight,
+            trackedPositions: input.scheduler.trackedPositions,
+            lastHeartbeatAtMs: input.scheduler.lastHeartbeatAtMs,
+            cycleElapsedMs: input.scheduler.cycleElapsedMs ?? null,
+            shuttingDown: input.scheduler.shuttingDown,
+          };
+    return this.enqueue({
+      tickStartedAtMs: tick.tickStartedAtMs,
+      reason: tick.reason,
+      batch: tick.batch,
+      scheduler,
+      observed: null,
+    });
+  }
+
+  /** Queue one wait-loop wake decision for shadow comparison. */
+  observeWaitStep(input: BloodOrchestratorWaitStepObservation): void {
+    void this.enqueue({
+      tickStartedAtMs: input.nowMs,
+      reason: "risk_subtick",
+      batch: null,
+      scheduler: {
+        nextStartAtMs: input.nextStartAtMs,
+        cycleInFlight: input.cycleInFlight,
+        trackedPositions: input.trackedPositions,
+        lastHeartbeatAtMs: null,
+        cycleElapsedMs: null,
+        shuttingDown: input.shuttingDown,
+      },
+      observed: {
+        kind: input.action,
+        wakeAtMs: input.wakeAtMs,
+        runRiskSubTick: input.runRiskSubTick,
+      },
+    });
+  }
+
+  /** Queue one heartbeat staleness observation for shadow comparison. */
+  observeHeartbeat(input: {
+    readonly nowMs: number;
+    readonly lastHeartbeatAtMs: number;
+    readonly stale: boolean;
+  }): void {
+    void this.enqueue({
+      tickStartedAtMs: input.nowMs,
+      reason: "risk_subtick",
+      batch: null,
+      scheduler: {
+        nextStartAtMs: input.nowMs + this.scanIntervalMs,
+        cycleInFlight: false,
+        trackedPositions: 0,
+        lastHeartbeatAtMs: input.lastHeartbeatAtMs,
+        cycleElapsedMs: null,
+        shuttingDown: false,
+      },
+      observed: null,
+    });
+  }
+
+  private enqueue(tick: CapturedTick): Promise<void> {
     if (this.closing || this.pendingTicks >= MAX_PENDING_SHADOW_TICKS) {
       tick.batch = null;
       if (!this.closing) {
@@ -207,6 +320,7 @@ class BloodOrchestratorShadow {
     return run;
   }
 
+  // oxlint-disable-next-line complexity -- dispatch + batch + schedule comparison over one tick.
   private async dispatch(tick: CapturedTick): Promise<void> {
     if (this.closing) return;
     this.seq += 1;
@@ -221,6 +335,8 @@ class BloodOrchestratorShadow {
           stateVersion: this.stateVersion,
           previousSeq: seq - 1,
         },
+        scheduler: tick.scheduler ?? undefined,
+        expectedNextStartAtMs: tick.scheduler?.nextStartAtMs,
         batch:
           tick.batch === null
             ? undefined
@@ -229,12 +345,61 @@ class BloodOrchestratorShadow {
               },
       });
       if (tick.batch !== null) this.compareBatch(tick.batch, decisions.batch?.results ?? []);
+      if (tick.scheduler !== null) {
+        this.compareSchedule(tick, decisions.decisions.schedule);
+      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       logger.warn("Blood orchestrator shadow tick failed (TS path authoritative)", {
         seq,
         error: detail,
       });
+    }
+  }
+
+  // oxlint-disable-next-line complexity -- field-by-field schedule parity over the oracle plan.
+  private compareSchedule(tick: CapturedTick, blood: BloodOrchestratorSchedule | undefined): void {
+    const scheduler = tick.scheduler;
+    if (scheduler === null) return;
+    const plan: OrchestratorSchedulePlan = planOrchestratorSchedule({
+      nowMs: tick.tickStartedAtMs,
+      scanIntervalMs: this.scanIntervalMs,
+      riskSubTickMs: this.riskSubTickMs,
+      nextStartAtMs: scheduler.nextStartAtMs,
+      cycleInFlight: scheduler.cycleInFlight,
+      trackedPositions: scheduler.trackedPositions,
+      lastHeartbeatAtMs: scheduler.lastHeartbeatAtMs,
+      cycleElapsedMs: scheduler.cycleElapsedMs,
+      shuttingDown: scheduler.shuttingDown,
+    });
+    if (tick.observed !== null) {
+      const observed = tick.observed;
+      if (
+        observed.kind !== plan.kind ||
+        observed.wakeAtMs !== plan.wakeAtMs ||
+        observed.runRiskSubTick !== plan.runRiskSubTick
+      ) {
+        this.recordMismatch(
+          `TS wait step (${observed.kind}@${observed.wakeAtMs}) differs from the scheduler oracle (${plan.kind}@${plan.wakeAtMs})`,
+        );
+        return;
+      }
+    }
+    if (blood === undefined) {
+      this.recordMismatch("Blood tick_decisions omitted the scheduler schedule plan");
+      return;
+    }
+    if (
+      blood.kind !== plan.kind ||
+      blood.wakeAtMs !== plan.wakeAtMs ||
+      blood.nextStartAtMs !== plan.nextStartAtMs ||
+      blood.runRiskSubTick !== plan.runRiskSubTick ||
+      blood.heartbeatStale !== plan.heartbeatStale ||
+      blood.heartbeatAgeMs !== plan.heartbeatAgeMs ||
+      blood.overrun !== plan.overrun ||
+      blood.cyclesPerDayMicro !== plan.cyclesPerDayMicro
+    ) {
+      this.recordMismatch("Blood scheduler plan differs from the TS scheduler oracle");
     }
   }
 
@@ -340,6 +505,20 @@ export function captureBloodOrchestratorShadowBatch(
   prepare: () => BloodOrchestratorShadowBatch,
 ): void {
   activeShadow?.captureBatch(prepare);
+}
+
+export function observeBloodOrchestratorWaitStep(
+  input: BloodOrchestratorWaitStepObservation,
+): void {
+  activeShadow?.observeWaitStep(input);
+}
+
+export function observeBloodOrchestratorHeartbeat(input: {
+  readonly nowMs: number;
+  readonly lastHeartbeatAtMs: number;
+  readonly stale: boolean;
+}): void {
+  activeShadow?.observeHeartbeat(input);
 }
 
 export function updateBloodOrchestratorShadowCadence(input: {
