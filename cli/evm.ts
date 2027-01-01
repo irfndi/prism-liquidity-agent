@@ -1,10 +1,20 @@
 import { Command } from "commander";
+import * as Effect from "effect/Effect";
 import { EVM_BASE_BSC_CHAINS } from "../engine/chains/evm-base-bsc.js";
+import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
+import {
+  EVM_CANARY_PROTOCOL_BY_CHAIN,
+  readEvmCanaryLedgerSnapshotReadOnly,
+  summarizeEvmCanaryDay,
+  type EvmCanaryDailyCaps,
+  type EvmCanaryTradeRecord,
+} from "../engine/evm-canary-ledger.js";
 import { loadEvmLocalAccount, resolveEffectiveEvmWallet } from "../engine/evm-wallet-keystore.js";
 import {
   EVM_LIVE_DEFAULT_MAX_GAS_USD,
   EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
   EVM_LIVE_HARD_MAX_SIZE_USD,
+  EVM_LIVE_SETTLEMENT_TOKENS,
   createSequentialNonceManager,
 } from "../engine/venues/evm-live-guardrails.js";
 import {
@@ -13,6 +23,7 @@ import {
   type EvmMicroCanaryDryRunResult,
   type EvmMicroCanaryDryRunSuccess,
 } from "../engine/venues/evm-clmm-live.js";
+import { utcDayStartMs } from "../engine/venues/evm-canary-lane.js";
 import { EVM_CLMM_CONTRACTS, createViemEvmExecutionPort } from "../engine/venues/evm-viem-port.js";
 
 /**
@@ -593,6 +604,316 @@ function printDryRunHuman(result: EvmMicroCanaryDryRunSuccess): void {
   for (const warning of result.warnings) console.log(`  Warning: ${warning}`);
 }
 
+// ---------------------------------------------------------------------------
+// lane status (read-only)
+// ---------------------------------------------------------------------------
+
+interface EvmLanePositionView {
+  readonly tradeId: string;
+  readonly status: EvmCanaryTradeRecord["status"];
+  readonly tokenId: string | null;
+  readonly poolAddress: string;
+  readonly openedAtMs: number;
+  readonly closedAtMs: number | null;
+  readonly depositedUsd: number;
+  readonly liveNetPnlUsd: number | null;
+  readonly liveGasUsd: number | null;
+  readonly openTxHash: string | null;
+  readonly closeTxHash: string | null;
+}
+
+interface EvmLaneStatusPayload {
+  readonly ok: boolean;
+  readonly paperTrading: boolean;
+  readonly enabled: boolean;
+  readonly chain: EvmChainKey;
+  readonly chainId: number;
+  readonly protocol: string;
+  readonly pools: ReadonlyArray<string>;
+  readonly caps: {
+    readonly maxSizeUsd: number;
+    readonly maxOpenPositions: number;
+    readonly maxGasUsd: number;
+    readonly scanIntervalMs: number;
+    readonly maxHoldMs: number;
+    readonly entryCooldownMs: number;
+    readonly maxDailyEntries: number;
+    readonly maxDailyLossUsd: number;
+    readonly maxDailyGasUsd: number;
+    readonly exitLossPct: number;
+    readonly rangeLowerDropPct: number;
+    readonly rangeUpperDropPct: number;
+  };
+  readonly today: {
+    readonly entries: number;
+    readonly gasUsd: number | null;
+    readonly realizedLossUsd: number;
+  };
+  readonly positions: {
+    readonly open: ReadonlyArray<EvmLanePositionView>;
+    readonly pending: ReadonlyArray<EvmLanePositionView>;
+  };
+  readonly readiness: {
+    readonly rpcConfigured: boolean;
+    readonly rpcEnvKey: string;
+    readonly signerReady: boolean;
+    readonly signerSource: "env" | "keystore" | null;
+    readonly signerAddress: string | null;
+    readonly signerError: string | null;
+    readonly nativePriceUsd: number;
+    readonly dbPath: string;
+    readonly ledgerTablePresent: boolean;
+    readonly ledgerError: string | null;
+  };
+  readonly blockers: ReadonlyArray<string>;
+  readonly nextEligibleAtMs: number | null;
+}
+
+function lanePositionView(trade: EvmCanaryTradeRecord): EvmLanePositionView {
+  return {
+    tradeId: trade.tradeId,
+    status: trade.status,
+    tokenId: trade.tokenId,
+    poolAddress: trade.poolAddress,
+    openedAtMs: trade.openedAtMs,
+    closedAtMs: trade.closedAtMs,
+    depositedUsd: trade.depositedUsd,
+    liveNetPnlUsd: trade.liveNetPnlUsd,
+    liveGasUsd: trade.liveGasUsd,
+    openTxHash: trade.openTxHash,
+    closeTxHash: trade.closeTxHash,
+  };
+}
+
+function latestActivityByPool(
+  trades: ReadonlyArray<EvmCanaryTradeRecord>,
+): ReadonlyMap<string, number> {
+  const activity = new Map<string, number>();
+  for (const trade of trades) {
+    const at = Math.max(trade.openedAtMs, trade.closedAtMs ?? 0);
+    const current = activity.get(trade.poolAddress);
+    if (current === undefined || at > current) activity.set(trade.poolAddress, at);
+  }
+  return activity;
+}
+
+function dailyCapBlockers(caps: EvmCanaryDailyCaps, config: AppConfig): string[] {
+  const blockers: string[] = [];
+  const maxEntries = config.evmLiveMaxDailyEntries ?? 12;
+  const maxGas = config.evmLiveMaxDailyGasUsd ?? 2;
+  const maxLoss = config.evmLiveMaxDailyLossUsd ?? 5;
+  if (caps.entriesToday >= maxEntries) blockers.push("daily-entry-cap");
+  if (caps.gasUsdToday === null || caps.gasUsdToday >= maxGas) blockers.push("daily-gas-cap");
+  const lossBreached =
+    maxLoss === 0 ? caps.realizedLossUsdToday > 0 : caps.realizedLossUsdToday >= maxLoss;
+  if (lossBreached) blockers.push("daily-loss-cap");
+  return blockers;
+}
+
+interface EvmLaneSignerReadiness {
+  readonly ready: boolean;
+  readonly source: "env" | "keystore" | null;
+  readonly address: string | null;
+  readonly error: string | null;
+}
+
+function resolveLaneSigner(): EvmLaneSignerReadiness {
+  const effective = resolveEffectiveEvmWallet();
+  if (effective === null || effective.error !== undefined || effective.address === "") {
+    return {
+      ready: false,
+      source: effective?.source ?? null,
+      address: null,
+      error: effective?.error ?? MISSING_WALLET_MESSAGE,
+    };
+  }
+  try {
+    const loaded = loadEvmLocalAccount({ live: true });
+    return loaded.ok
+      ? { ready: true, source: loaded.source, address: effective.address, error: null }
+      : { ready: false, source: effective.source, address: effective.address, error: loaded.error };
+  } catch (cause) {
+    return {
+      ready: false,
+      source: effective.source,
+      address: effective.address,
+      error: errorText(cause),
+    };
+  }
+}
+
+// oxlint-disable-next-line complexity -- straight-line read-model assembly over config, ledger and readiness inputs.
+function buildLaneStatus(config: AppConfig, nowMs: number): EvmLaneStatusPayload {
+  const chain: EvmChainKey = config.evmLiveChain === "bsc" ? "bsc" : "base";
+  const settlement = EVM_LIVE_SETTLEMENT_TOKENS[chain];
+  const pools = config.evmLivePools ?? [];
+  const signer = resolveLaneSigner();
+  const rpc = rpcUrlFor(chain);
+
+  let trades: ReadonlyArray<EvmCanaryTradeRecord> = [];
+  let tablePresent = false;
+  let ledgerError: string | null = null;
+  try {
+    const snapshot = readEvmCanaryLedgerSnapshotReadOnly(config.sqliteDbPath, chain);
+    trades = snapshot.trades;
+    tablePresent = snapshot.tablePresent;
+  } catch (cause) {
+    ledgerError = errorText(cause);
+  }
+  const caps = summarizeEvmCanaryDay(trades, utcDayStartMs(nowMs));
+  const open = trades.filter((trade) => trade.status === "open").map(lanePositionView);
+  const pending = trades.filter((trade) => trade.status === "pending").map(lanePositionView);
+  const blockers: string[] = [];
+  if (config.paperTrading === true) blockers.push("paper-mode");
+  if (config.evmLiveEnabled !== true) blockers.push("lane-disabled");
+  if (pools.length === 0) blockers.push("no-pools");
+  if ((config.evmLiveNativePriceUsd ?? 0) <= 0) blockers.push("native-price-unset");
+  if (rpc.url === null) blockers.push("rpc-not-configured");
+  if (!signer.ready) blockers.push("signer-not-ready");
+  if (ledgerError !== null) blockers.push("ledger-unavailable");
+  if (open.length > 0) blockers.push("position-open");
+  if (pending.length > 0) blockers.push("pending-recovery");
+  blockers.push(...dailyCapBlockers(caps, config));
+
+  const cooldownMs = config.evmLiveEntryCooldownMs ?? 1_800_000;
+  const activity = latestActivityByPool(trades);
+  let nextEligibleAtMs: number | null =
+    open.length > 0 || pending.length > 0 || ledgerError !== null ? null : nowMs;
+  if (nextEligibleAtMs !== null && pools.length > 0) {
+    let earliest: number | null = null;
+    for (const pool of pools) {
+      const latest = activity.get(pool.toLowerCase());
+      const eligibleAt = latest === undefined ? nowMs : latest + cooldownMs;
+      if (earliest === null || eligibleAt < earliest) earliest = eligibleAt;
+    }
+    nextEligibleAtMs = earliest === null ? nowMs : Math.max(nowMs, earliest);
+    if (nextEligibleAtMs > nowMs) blockers.push("entry-cooldown");
+  }
+
+  const blockable = blockers.some((blocker) => blocker !== "entry-cooldown");
+  return {
+    ok: ledgerError === null,
+    paperTrading: config.paperTrading === true,
+    enabled: config.evmLiveEnabled === true,
+    chain,
+    chainId: settlement.chainId,
+    protocol: EVM_CANARY_PROTOCOL_BY_CHAIN[chain],
+    pools,
+    caps: {
+      maxSizeUsd: config.evmLiveMaxSizeUsd ?? EVM_LIVE_HARD_MAX_SIZE_USD,
+      maxOpenPositions: config.evmLiveMaxOpenPositions ?? EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
+      maxGasUsd: config.evmLiveMaxGasUsd ?? EVM_LIVE_DEFAULT_MAX_GAS_USD,
+      scanIntervalMs: config.evmLiveScanIntervalMs ?? 300_000,
+      maxHoldMs: config.evmLiveMaxHoldMs ?? 7_200_000,
+      entryCooldownMs: cooldownMs,
+      maxDailyEntries: config.evmLiveMaxDailyEntries ?? 12,
+      maxDailyLossUsd: config.evmLiveMaxDailyLossUsd ?? 5,
+      maxDailyGasUsd: config.evmLiveMaxDailyGasUsd ?? 2,
+      exitLossPct: config.evmLiveExitLossPct ?? 0.1,
+      rangeLowerDropPct: config.evmLiveRangeLowerDropPct ?? 0.25,
+      rangeUpperDropPct: config.evmLiveRangeUpperDropPct ?? 0.01,
+    },
+    today: {
+      entries: caps.entriesToday,
+      gasUsd: caps.gasUsdToday,
+      realizedLossUsd: caps.realizedLossUsdToday,
+    },
+    positions: { open, pending },
+    readiness: {
+      rpcConfigured: rpc.url !== null,
+      rpcEnvKey: rpc.envKey,
+      signerReady: signer.ready,
+      signerSource: signer.source,
+      signerAddress: signer.address,
+      signerError: signer.error,
+      nativePriceUsd: config.evmLiveNativePriceUsd ?? 0,
+      dbPath: config.sqliteDbPath,
+      ledgerTablePresent: tablePresent,
+      ledgerError,
+    },
+    blockers,
+    nextEligibleAtMs: blockable ? null : nextEligibleAtMs,
+  };
+}
+
+function formatUsd(value: number | null): string {
+  return value === null ? "n/a" : `$${value.toFixed(2)}`;
+}
+
+function formatTime(ms: number | null): string {
+  return ms === null ? "blocked" : new Date(ms).toISOString();
+}
+
+// oxlint-disable-next-line complexity -- human report formatting over a fixed payload shape.
+function printLaneHuman(payload: EvmLaneStatusPayload): void {
+  console.log(
+    `EVM micro-canary lane (${payload.chain} chain id ${payload.chainId}, ${payload.protocol})`,
+  );
+  console.log(
+    `  State: ${payload.paperTrading ? "IDLE (PAPER_TRADING=true)" : payload.enabled ? "ENABLED" : "DISABLED (no new entries)"}`,
+  );
+  console.log(
+    `  Pools (${payload.pools.length}): ${payload.pools.length === 0 ? "none — EVM_LIVE_POOLS is empty" : payload.pools.join(", ")}`,
+  );
+  console.log(
+    `  Caps: $${payload.caps.maxSizeUsd} ticket, ${payload.caps.maxOpenPositions} open, $${payload.caps.maxGasUsd} tx gas, ${payload.caps.scanIntervalMs}ms cadence`,
+  );
+  console.log(
+    `  Timeboxes: hold ${payload.caps.maxHoldMs}ms, re-entry cooldown ${payload.caps.entryCooldownMs}ms, exit loss ${(payload.caps.exitLossPct * 100).toFixed(1)}%`,
+  );
+  console.log(
+    `  Today: ${payload.today.entries}/${payload.caps.maxDailyEntries} entries, gas ${formatUsd(payload.today.gasUsd)}/$${payload.caps.maxDailyGasUsd}, realized loss ${formatUsd(payload.today.realizedLossUsd)}/$${payload.caps.maxDailyLossUsd}`,
+  );
+  console.log(
+    `  Readiness: RPC ${payload.readiness.rpcConfigured ? `configured (${payload.readiness.rpcEnvKey}; URL redacted)` : `missing ${payload.readiness.rpcEnvKey}`}, signer ${payload.readiness.signerReady ? "ready" : "NOT ready"}${payload.readiness.signerError === null ? "" : ` (${payload.readiness.signerError})`}, native price ${payload.readiness.nativePriceUsd > 0 ? `$${payload.readiness.nativePriceUsd}` : "unset"}`,
+  );
+  console.log(
+    `  Ledger: ${payload.readiness.dbPath} (${payload.readiness.ledgerTablePresent ? "v67 table present" : "no v67 table"}${payload.readiness.ledgerError === null ? "" : `; ${payload.readiness.ledgerError}`})`,
+  );
+  console.log(
+    `  Positions: open ${payload.positions.open.length}, pending ${payload.positions.pending.length}`,
+  );
+  for (const position of payload.positions.open) {
+    console.log(
+      `    - OPEN ${position.tradeId} ${position.poolAddress} tokenId ${position.tokenId ?? "unknown"} deposited ${formatUsd(position.depositedUsd)} gas ${formatUsd(position.liveGasUsd)} tx ${position.openTxHash ?? "unknown"}`,
+    );
+  }
+  for (const position of payload.positions.pending) {
+    console.log(
+      `    - PENDING ${position.tradeId} ${position.poolAddress} mint ${position.openTxHash ?? "unknown"} (recovery blocks new entries)`,
+    );
+  }
+  console.log(
+    `  Next eligible: ${formatTime(payload.nextEligibleAtMs)}${payload.blockers.length === 0 ? "" : ` | blockers: ${payload.blockers.join(", ")}`}`,
+  );
+}
+
+async function evmLaneStatus(options: EvmCommandOptions): Promise<void> {
+  const json = options.json === true;
+  let config: AppConfig;
+  try {
+    config = await Effect.runPromise(Effect.provide(ConfigService, ConfigLive));
+  } catch (cause) {
+    emitEvmError(json, "evm_error", errorText(cause));
+    process.exitCode = 1;
+    return;
+  }
+  let payload: EvmLaneStatusPayload;
+  try {
+    payload = buildLaneStatus(config, Date.now());
+  } catch (cause) {
+    emitEvmError(json, "evm_error", errorText(cause));
+    process.exitCode = 1;
+    return;
+  }
+  if (json) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    printLaneHuman(payload);
+  }
+  if (!payload.ok) process.exitCode = 1;
+}
+
 async function evmDryRun(options: EvmDryRunOptions): Promise<void> {
   const json = options.json === true;
   const resolution = resolveDryRun(options);
@@ -659,6 +980,20 @@ export const evmCommand = new Command("evm")
       .action(async (options: EvmDryRunOptions) => {
         await evmDryRun(options);
       })
+      .exitOverride(),
+  )
+  .addCommand(
+    new Command("lane")
+      .description("Autonomous EVM micro-canary lane (read-only inspection)")
+      .addCommand(
+        new Command("status")
+          .description("Show lane readiness, caps and open/pending positions (never signs)")
+          .option("--json", "Machine-readable JSON output")
+          .action(async (options: EvmCommandOptions) => {
+            await evmLaneStatus(options);
+          })
+          .exitOverride(),
+      )
       .exitOverride(),
   )
   // Subcommands do not inherit the root exitOverride; this makes usage errors

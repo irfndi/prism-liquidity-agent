@@ -214,6 +214,8 @@ export interface LiveProgramRuntime {
   raydiumPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   orcaPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   dlmmProPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
+  /** Autonomous Base/BSC EVM micro-canary lane fiber (independent of Solana). */
+  evmCanaryLaneFiber: Fiber.Fiber<void, never> | null;
   shutdownSignalBinding: ShutdownSignalBinding | null;
   positionRangeStatsCache: Map<string, PositionRangeStats>;
   entryFailureBackoff: Map<string, EntryFailureBackoff>;

@@ -44,7 +44,7 @@ Edge auth (`engine/siws-auth.ts`, `cli/auth.ts`) is strictly optional and local-
 
 ## Operator and derived-policy config reference
 
-Tier 0 operator decisions live in `prism.toml` and Tier 1 formulas derive from them plus measured data (`docs/config-layers.md` §2–§3). Both tiers remain overridable through `config.toml`/env. The remaining research and experimental (Tier 2) flags moved to the separate research registry: [docs/research/tier2-research-flags.md](research/tier2-research-flags.md) (machine-readable registry: `engine/config/research-registry.ts`). The post-close exit settlement unwind ceiling (`EXIT_SETTLEMENT_MAX_IMPACT_BPS`) is one of those Tier 2 flags and is documented in that research registry.
+Tier 0 operator decisions live in `prism.toml` and Tier 1 formulas derive from them plus measured data (`docs/config-layers.md` §2–§3). Both tiers remain overridable through `config.toml`/env. The remaining research and experimental (Tier 2) flags moved to the separate research registry: [docs/research/tier2-research-flags.md](research/tier2-research-flags.md) (machine-readable registry: `engine/config/research-registry.ts`). The post-close exit settlement unwind ceiling (`EXIT_SETTLEMENT_MAX_IMPACT_BPS`) is one of those Tier 2 flags and is documented in that research registry. The autonomous Base/BSC EVM micro-canary lane is likewise a Tier 2 surface: every `EVM_LIVE_*` key (pool allowlist, cadence, hold/cooldown timeboxes, daily entry/gas/loss caps, exit-loss and band drops, gas-pricing native price) is documented there, and `prism evm lane status [--json]` reports the live readiness/caps snapshot without signing or trading.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

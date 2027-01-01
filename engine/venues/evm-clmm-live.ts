@@ -57,7 +57,7 @@ import {
 } from "./evm-live-guardrails.js";
 import { computeBelowSpotSingleSidedTicks, type BelowSpotTicks } from "./evm-clmm-range.js";
 import { evmSingleSidedQuoteMinimums } from "./evm-clmm-math.js";
-import { increaseLiquidityAmounts, mintedTokenId } from "./evm-clmm-receipts.js";
+import { collectAmounts, increaseLiquidityAmounts, mintedTokenId } from "./evm-clmm-receipts.js";
 
 export {
   computeBelowSpotSingleSidedTicks,
@@ -156,6 +156,12 @@ export interface EvmMicroCanaryFailure {
   readonly txHashes: ReadonlyArray<string>;
   /** Measured gas so far in USD; null when nothing landed or gas is unmeasured. */
   readonly gasPaidUsd: number | null;
+  /**
+   * The mint transaction hash when one was broadcast, distinct from an
+   * approval hash also present in `txHashes`. Callers reconciling an ambiguous
+   * ENTER must recover this hash, never the last approval.
+   */
+  readonly mintTxHash: string | null;
   /**
    * Machine-readable broadcast status, distinct from "never submitted":
    * `false` when this attempt's outcome is settled (nothing reached the
@@ -286,6 +292,12 @@ export interface EvmMicroCanaryCloseSuccess {
   };
   readonly actions: ReadonlyArray<EvmMicroCanaryCloseAction>;
   readonly gasPaidUsd: number;
+  /**
+   * Cash actually transferred to the recipient by this close, decoded from the
+   * NPM Collect (or DecreaseLiquidity) logs. Additive evidence for realized
+   * PnL: null when no matching log was emitted, never a fabricated zero.
+   */
+  readonly collected: { readonly amount0: string; readonly amount1: string } | null;
   readonly shadow: EvmShadowDriftComparison | null;
 }
 
@@ -296,6 +308,7 @@ type PlanStep<T> = { readonly ok: true; readonly value: T } | EvmMicroCanaryFail
 interface FailureDetails {
   readonly txHashes?: ReadonlyArray<string> | undefined;
   readonly gasPaidUsd?: number | null | undefined;
+  readonly mintTxHash?: string | null | undefined;
   readonly submitted?: false | "unknown" | undefined;
   readonly attemptedNonce?: number | null | undefined;
 }
@@ -312,6 +325,7 @@ function failure(
     reason,
     txHashes: details.txHashes ?? [],
     gasPaidUsd: details.gasPaidUsd ?? null,
+    mintTxHash: details.mintTxHash ?? null,
     submitted: details.submitted ?? false,
     attemptedNonce: details.attemptedNonce ?? null,
   };
@@ -1350,7 +1364,7 @@ async function readRecoveredMint(
     return failure(
       "mint",
       `previous mint ${previous} could not be read (${describeFailure(cause)}); refusing to mint a second position`,
-      { txHashes: [previous] },
+      { txHashes: [previous], mintTxHash: previous },
     );
   }
   const txHash = receipt.transactionHash;
@@ -1359,14 +1373,14 @@ async function readRecoveredMint(
     return failure(
       "mint",
       `previous mint ${txHash} reverted on chain; no position exists — retry without previousMintTxHash`,
-      { txHashes: [txHash], gasPaidUsd },
+      { txHashes: [txHash], gasPaidUsd, mintTxHash: txHash },
     );
   }
   if (gasPaidUsd === null) {
     return failure(
       "mint",
       `previous mint ${txHash} confirmed but its gas cost could not be priced; recover it from the receipt`,
-      { txHashes: [txHash] },
+      { txHashes: [txHash], mintTxHash: txHash },
     );
   }
   const tokenId = mintedTokenId(receipt, npm, owner);
@@ -1374,7 +1388,7 @@ async function readRecoveredMint(
     return failure(
       "mint",
       `previous mint ${txHash} confirmed but no ERC-721 Transfer log named a tokenId`,
-      { txHashes: [txHash], gasPaidUsd },
+      { txHashes: [txHash], gasPaidUsd, mintTxHash: txHash },
     );
   }
   const amounts = increaseLiquidityAmounts(receipt, npm, tokenId);
@@ -1382,7 +1396,7 @@ async function readRecoveredMint(
     return failure(
       "mint",
       `previous mint ${txHash} confirmed but its IncreaseLiquidity log is missing; cannot reconstruct the deposit`,
-      { txHashes: [txHash], gasPaidUsd },
+      { txHashes: [txHash], gasPaidUsd, mintTxHash: txHash },
     );
   }
   return {
@@ -1407,7 +1421,11 @@ async function recoveredOpenSuccess(
   // The mint is already known and paid for: every later failure must still
   // report its hash and measured gas so reconciliation never loses them.
   const recoveredFailure = (stage: EvmMicroCanaryStage, reason: string) =>
-    failure(stage, reason, { txHashes: [mint.txHash], gasPaidUsd: mint.gasPaidUsd });
+    failure(stage, reason, {
+      txHashes: [mint.txHash],
+      gasPaidUsd: mint.gasPaidUsd,
+      mintTxHash: mint.txHash,
+    });
   const reads = await readOnlyStep(
     () =>
       Promise.all([
@@ -1620,6 +1638,7 @@ async function executeOpen(
           ? approvals.value.txHashes
           : [...approvals.value.txHashes, mint.txHash],
       gasPaidUsd: aggregateFailureGas(approvals.value.txHashes, approvals.value.gasPaidUsd, mint),
+      mintTxHash: mint.txHash,
       submitted: mint.submitted,
       attemptedNonce: mint.attemptedNonce,
     });
@@ -1636,6 +1655,7 @@ async function executeOpen(
       {
         txHashes: [...approvals.value.txHashes, mint.txHash],
         gasPaidUsd: approvals.value.gasPaidUsd + mint.gasPaidUsd,
+        mintTxHash: mint.txHash,
       },
     );
   }
@@ -1651,6 +1671,7 @@ async function executeOpen(
       {
         txHashes: [...approvals.value.txHashes, mint.txHash],
         gasPaidUsd: approvals.value.gasPaidUsd + mint.gasPaidUsd,
+        mintTxHash: mint.txHash,
       },
     );
   }
@@ -1662,6 +1683,7 @@ async function executeOpen(
       {
         txHashes: [...approvals.value.txHashes, mint.txHash],
         gasPaidUsd: approvals.value.gasPaidUsd + mint.gasPaidUsd,
+        mintTxHash: mint.txHash,
       },
     );
   }
@@ -1877,6 +1899,7 @@ async function executeClose(
 ): Promise<EvmMicroCanaryCloseResult> {
   const actions: EvmMicroCanaryCloseAction[] = [];
   const txHashes: string[] = [];
+  const receipts: EvmTxReceipt[] = [];
   let gasPaidUsd = 0;
   for (const kind of steps) {
     const outcome = await runGuardedStep({
@@ -1899,9 +1922,15 @@ async function executeClose(
     }
     actions.push({ kind, txHash: outcome.txHash, gasPaidUsd: outcome.gasPaidUsd });
     txHashes.push(outcome.txHash);
+    receipts.push(outcome.receipt);
     gasPaidUsd += outcome.gasPaidUsd;
   }
   const shadow = shadowFor(gasPaidUsd, input.paperShadow, input.shadowTolerance);
+  const collected = collectAmounts(
+    receipts,
+    context.contracts.nonfungiblePositionManager,
+    input.tokenId,
+  );
   return {
     ok: true,
     chain: context.settlement.chain,
@@ -1915,6 +1944,10 @@ async function executeClose(
     },
     actions,
     gasPaidUsd,
+    collected:
+      collected === null
+        ? null
+        : { amount0: collected.amount0.toString(), amount1: collected.amount1.toString() },
     shadow,
   };
 }

@@ -11,6 +11,7 @@ import { isCircuitBreakerOpenError, isRpcNetworkError } from "../adapter-retry.j
 import { DEFAULT_TX_HISTORY_RPC_MIN_INTERVAL_MS, parseRpcPoolUrls } from "../config-service.js";
 import { resolveHeliusEnhancedHost } from "../helius-host.js";
 import { forkOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
+import { forkEvmCanaryLane } from "./evm-canary-scheduling.js";
 import { EntryPrepService } from "../services.js";
 import {
   createHttpTxHistoryChain,
@@ -167,6 +168,9 @@ export function runLiveProgramLifecycle(
       isShuttingDown: () => rt.shuttingDown,
       refresh: (nowMs) => rt.scheduleDlmmProPaperRefresh(nowMs),
     });
+    // Autonomous Base/BSC EVM micro-canary lane: its own fiber, its own
+    // cadence, its own isolated ledger. It never touches the Solana cycle.
+    yield* forkEvmCanaryLane(rt);
     rt.cycleInFlight = true;
     // The initial cycle runs in a stored fiber (not inline): a shutdown signal
     // during startup must be able to interrupt it after the drain deadline —

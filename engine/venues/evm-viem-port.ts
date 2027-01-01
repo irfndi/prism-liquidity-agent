@@ -133,6 +133,11 @@ export interface EvmClmmReadPort {
   readErc20Allowance(token: string, owner: string, spender: string): Promise<bigint>;
   readErc20Balance(token: string, owner: string): Promise<bigint>;
   readNativeBalance(owner: string): Promise<bigint>;
+  /**
+   * ERC-20 decimals. Required so every read port can value a position; a port
+   * that cannot answer must reject rather than guess a scale.
+   */
+  readErc20Decimals(token: string): Promise<number>;
   readPoolSlot0(poolAddress: string): Promise<EvmPoolSlot0>;
   readPoolMeta(poolAddress: string): Promise<EvmPoolMeta>;
   /** Canonical pool for `(token0, token1, fee)` per the CLMM factory. */
@@ -419,6 +424,20 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
           args: [requireAddress(owner)],
         }),
       );
+    },
+
+    async readErc20Decimals(token: string): Promise<number> {
+      const decimals = await readOrThrow("token decimals read", () =>
+        publicClient.readContract({
+          address: requireAddress(token),
+          abi: erc20Abi,
+          functionName: "decimals",
+        }),
+      );
+      if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > 36) {
+        throw new Error("evm token decimals read returned an unusable value");
+      }
+      return decimals;
     },
 
     async readNativeBalance(owner: string): Promise<bigint> {

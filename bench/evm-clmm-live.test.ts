@@ -528,6 +528,10 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
     },
     readErc20Allowance: async () => state.allowanceAtomic,
     readErc20Balance: async () => state.quoteBalanceAtomic,
+    readErc20Decimals: async (token) => {
+      const normalized = token.toLowerCase();
+      return normalized === WETH.toLowerCase() || normalized === WBNB.toLowerCase() ? 18 : 6;
+    },
     readNativeBalance: async () => state.nativeBalanceWei,
     readPoolSlot0: async () => state.slot0,
     readPoolMeta: async () => state.pool,

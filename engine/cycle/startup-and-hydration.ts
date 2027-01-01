@@ -152,6 +152,7 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     rt.raydiumPaperRefreshTaskFiber = null;
     rt.orcaPaperRefreshTaskFiber = null;
     rt.dlmmProPaperRefreshTaskFiber = null;
+    rt.evmCanaryLaneFiber = null;
     rt.shutdownSignalBinding = installShutdownListeners(rt);
     // Realized lifetime time-in-range counters (metadata-persisted); hydrated
     // lazily from the DB on each position's first trackPositionRange cycle.

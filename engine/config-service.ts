@@ -19,6 +19,7 @@ export {
 import { recordConfigWarning } from "./config/warnings.js";
 import {
   parseConfigBoolean,
+  parseEvmPoolAddressList,
   LEGACY_CONFIG_KEY_MAP,
   CAPITAL_TIER_SIZING,
   resolveCapitalTier,
@@ -403,6 +404,26 @@ function parsePublicKeyList(raw: string, envName: string): Effect.Effect<Array<s
       issues: invalid.map((candidate) => ({
         path: envName,
         message: `Invalid public key: ${candidate}`,
+      })),
+    }),
+  );
+}
+
+/**
+ * Parse the operator-approved EVM pool allowlist. A malformed entry defects
+ * config load with the offending values (the lane never guesses a pool or
+ * falls back to a partial allowlist); an empty value is the documented idle
+ * state.
+ */
+function parseEvmAddressList(raw: string, envName: string): Effect.Effect<Array<string>> {
+  const parsed = parseEvmPoolAddressList(raw);
+  if (parsed.ok) return Effect.succeed([...parsed.addresses]);
+  return Effect.die(
+    new ConfigError({
+      message: `${envName} contains invalid EVM pool addresses: ${parsed.invalid.join(", ")}`,
+      issues: parsed.invalid.map((candidate) => ({
+        path: envName,
+        message: `Expected a 0x-prefixed 20-byte non-zero address: ${candidate}`,
       })),
     }),
   );
@@ -1009,6 +1030,7 @@ const configLoadHelpers: ConfigLoadHelpers = {
   dieIfNonFiniteNumberEnv,
   dieIfNotIntegerEnv,
   parsePublicKeyList,
+  parseEvmAddressList,
   parseCopySignalV2PubkeyList,
   parseCopySignalV2FeedId,
   parseAutonomousTokenMode,

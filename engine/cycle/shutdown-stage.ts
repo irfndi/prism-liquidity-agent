@@ -36,6 +36,7 @@ export interface ShutdownSignalState {
   readonly raydiumPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   readonly orcaPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   readonly dlmmProPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
+  readonly evmCanaryLaneFiber: Fiber.Fiber<void, never> | null;
 }
 
 export interface ShutdownSignalBinding {
@@ -83,6 +84,7 @@ function handleShutdownSignal(state: ShutdownSignalState, signal: string): void 
           yield* interruptOrcaPaperRefreshLoop(state.raydiumPaperRefreshTaskFiber);
           yield* interruptOrcaPaperRefreshLoop(state.orcaPaperRefreshTaskFiber);
           yield* interruptOrcaPaperRefreshLoop(state.dlmmProPaperRefreshTaskFiber);
+          yield* interruptOrcaPaperRefreshLoop(state.evmCanaryLaneFiber);
         }),
       // Compute the status INSIDE the callback: the drain may have closed a
       // position after this handler was installed, so both the count and the

@@ -1,0 +1,1177 @@
+/**
+ * Wave 9C-1: autonomous Base/BSC EVM micro-canary lane.
+ *
+ * Failure modes pinned:
+ *  - the lane is idle when disabled, paper, pool-less, or missing a gas price;
+ *  - open happy path writes one ledger row with measured deposit/gas and the
+ *    plan's shadow fields (paper PnL stays NULL);
+ *  - the one-open invariant survives ticks, ambiguous mints and recovery;
+ *  - EXIT sovereignty: age, measured loss, two consecutive below-range ticks
+ *    and an externally vanished position all close, even while disabled or
+ *    after daily caps are exhausted;
+ *  - daily entry/gas/loss caps derive from the ledger and block ENTER only;
+ *  - valuation vectors (below/inside/above/zero) and bad inputs;
+ *  - `prism evm lane status --json` is read-only and reports the live state.
+ */
+import { Database } from "bun:sqlite";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import * as fc from "fast-check";
+import * as Effect from "effect/Effect";
+import { decodeFunctionData, encodeAbiParameters, parseAbi, type Address, type Hex } from "viem";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { evmCanaryTradesMigration } from "../engine/db/tail-migrations.js";
+import { parseEvmPoolAddressList } from "../engine/config/parse.js";
+import {
+  createEvmCanaryLedger,
+  summarizeEvmCanaryDay,
+  type EvmCanaryLedger,
+  type EvmCanaryTradeInsert,
+  type EvmCanaryTradeRecord,
+} from "../engine/evm-canary-ledger.js";
+import {
+  decideEvmCanaryAction,
+  type EvmCanaryDecisionState,
+  type EvmCanaryPolicy,
+  type EvmCanaryOpenPositionState,
+} from "../engine/venues/evm-canary-decision.js";
+import {
+  runEvmCanaryTick,
+  utcDayStartMs,
+  type EvmCanaryTickDeps,
+} from "../engine/venues/evm-canary-lane.js";
+import {
+  evmAmountUsd,
+  evmBasePriceSettlement,
+  evmClmmPositionValue,
+} from "../engine/venues/evm-clmm-position-value.js";
+import {
+  computeBelowSpotSingleSidedTicks,
+  type EvmClmmLivePort,
+} from "../engine/venues/evm-clmm-live.js";
+import { evmLiquidityForAmount1, evmSqrtRatioAtTick } from "../engine/venues/evm-clmm-math.js";
+import {
+  EVM_LIVE_SETTLEMENT_TOKENS,
+  createSequentialNonceManager,
+} from "../engine/venues/evm-live-guardrails.js";
+import {
+  EVM_CLMM_CONTRACTS,
+  type EvmNpmPositionState,
+  type EvmPoolMeta,
+  type EvmPoolSlot0,
+  type EvmReceiptReplacementHint,
+  type EvmTxLog,
+  type EvmTxReceipt,
+} from "../engine/venues/evm-viem-port.js";
+import type { EvmTransactionWithFees } from "../engine/venues/evm-live-guardrails.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(__dirname, "..", "cli", "index.ts");
+const ARTIFACT = path.join(__dirname, "tmp-e2e", "evm-canary-lane-status.json");
+
+const WETH: Address = "0x4200000000000000000000000000000000000006";
+const BASE_USDC: Address = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const OWNER: Address = "0x2222222222222222222222222222222222222222";
+const POOL: Address = "0x00000000000000000000000000000000000000aa";
+const NPM: Address = EVM_CLMM_CONTRACTS.base.nonfungiblePositionManager;
+const TOKEN_ID = 4242n;
+const GAS_PER_TX = 60_000n;
+const GAS_PRICE_WEI = 1_000_000_000n;
+const NATIVE_PRICE_USD = 3_000;
+const ENTRY_TICK = 80_073;
+const ENTRY_DEPOSIT_ATOMIC = 20_000_000n; // $20 USDC
+const NOW = Date.UTC(2027, 0, 1, 12, 0, 0);
+const SETTLEMENT = EVM_LIVE_SETTLEMENT_TOKENS.base;
+
+function requireNonNull<T>(value: T | null, message: string): T {
+  if (value === null) throw new Error(message);
+  return value;
+}
+
+const TICKS = requireNonNull(
+  computeBelowSpotSingleSidedTicks({
+    currentTick: ENTRY_TICK,
+    tickSpacing: 10,
+    lowerDropPct: 0.25,
+    upperDropPct: 0.01,
+    quoteIsToken0: false,
+  }),
+  "test range is unusable",
+);
+const SQRT_LOWER = requireNonNull(evmSqrtRatioAtTick(TICKS.tickLower), "lower sqrt unusable");
+const SQRT_UPPER = requireNonNull(evmSqrtRatioAtTick(TICKS.tickUpper), "upper sqrt unusable");
+const POSITION_LIQUIDITY = evmLiquidityForAmount1(ENTRY_DEPOSIT_ATOMIC, SQRT_LOWER, SQRT_UPPER);
+const ENTRY_SQRT = requireNonNull(evmSqrtRatioAtTick(ENTRY_TICK), "entry sqrt unusable");
+
+const TRANSFER_TOPIC: Hex = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+const ZERO_TOPIC: Hex = "0x0000000000000000000000000000000000000000000000000000000000000000";
+const INCREASE_LIQUIDITY_TOPIC: Hex =
+  "0x3067048beee31b25b2f1681f88dac838c8bba36af25bfb2b7cf7473a5847e35f";
+const COLLECT_TOPIC: Hex = "0x40d0efd1a53d60ecbf40971b9daf7dc90178c3aadc7aab1765632738fa8b8f01";
+const MINT_SELECTOR = "0x88316456";
+const DECREASE_SELECTOR = "0x0c49ccbe";
+const COLLECT_SELECTOR = "0xfc6f7865";
+const BURN_SELECTOR = "0x42966c68";
+
+const NPM_ABI = parseAbi([
+  "function mint((address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint256 amount0Desired, uint256 amount1Desired, uint256 amount0Min, uint256 amount1Min, address recipient, uint256 deadline)) returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)",
+  "function decreaseLiquidity((uint256 tokenId, uint128 liquidity, uint256 amount0Min, uint256 amount1Min, uint256 deadline)) returns (uint256 amount0, uint256 amount1)",
+  "function collect((uint256 tokenId, address recipient, uint128 amount0Max, uint128 amount1Max)) returns (uint256 amount0, uint256 amount1)",
+  "function burn(uint256 tokenId) payable",
+]);
+
+const BASE_POOL: EvmPoolMeta = { token0: WETH, token1: BASE_USDC, fee: 500, tickSpacing: 10 };
+
+function selectorOf(data: string): string {
+  return data.slice(0, 10).toLowerCase();
+}
+
+function addressTopic(address: string): Hex {
+  // SAFETY: the template is exactly 0x + 64 lower-cased hex chars.
+  return `0x${address.slice(2).toLowerCase().padStart(64, "0")}` as Hex;
+}
+
+function bigintTopic(value: bigint): Hex {
+  // SAFETY: uint256 hex is padded to exactly 64 chars; the template is 0x + hex.
+  return `0x${value.toString(16).padStart(64, "0")}` as Hex;
+}
+
+// ---------------------------------------------------------------------------
+// Fake transport port
+// ---------------------------------------------------------------------------
+
+interface FakeState {
+  chainId: number;
+  pool: EvmPoolMeta;
+  slot0: EvmPoolSlot0;
+  position: EvmNpmPositionState;
+  signerAddress: Address | null;
+  positionOwner: Address;
+  ownerOfReverts: boolean;
+  factoryPool: Address;
+  allowanceAtomic: bigint;
+  quoteBalanceAtomic: bigint;
+  nativeBalanceWei: bigint;
+  gasPerTx: bigint;
+  gasPriceWei: bigint;
+  l1FeeWei: bigint | null;
+  /** Selectors whose receipt status is `reverted`. */
+  revertSelectors: Set<string>;
+  /** Selectors whose first receipt wait throws (node lag), then recovers. */
+  unreadableOnceSelectors: Set<string>;
+  /** Selectors whose broadcast throws (ambiguous submitted outcome). */
+  failSendSelectors: Set<string>;
+  poolReadFails: boolean;
+  /** Collect-log cash returned by a close. */
+  collect0: bigint;
+  collect1: bigint;
+  sent: Array<{ readonly data: string; readonly selector: string }>;
+  receipts: Map<string, EvmTxReceipt>;
+  extraReceipts: Map<string, EvmTxReceipt>;
+  consumedUnreadable: Set<string>;
+  pendingNonce: number;
+}
+
+interface FakePort {
+  readonly port: EvmClmmLivePort;
+  readonly state: FakeState;
+}
+
+function buildReceipt(state: FakeState, tx: EvmTransactionWithFees, txHash: string): EvmTxReceipt {
+  const selector = selectorOf(tx.data);
+  const logs: EvmTxLog[] = [];
+  if (selector === MINT_SELECTOR) {
+    // SAFETY: every transaction in this fake is ABI-encoded 0x calldata.
+    const decoded = decodeFunctionData({ abi: NPM_ABI, data: tx.data as Hex });
+    if (decoded.functionName !== "mint") throw new Error("not a mint calldata");
+    logs.push({
+      address: NPM,
+      topics: [TRANSFER_TOPIC, ZERO_TOPIC, addressTopic(OWNER), bigintTopic(TOKEN_ID)],
+      data: "0x",
+    });
+    logs.push({
+      address: NPM,
+      topics: [INCREASE_LIQUIDITY_TOPIC, bigintTopic(TOKEN_ID)],
+      data: encodeAbiParameters(
+        [{ type: "uint128" }, { type: "uint256" }, { type: "uint256" }],
+        [POSITION_LIQUIDITY, decoded.args[0].amount0Desired, decoded.args[0].amount1Desired],
+      ),
+    });
+    state.position = {
+      ...state.position,
+      liquidity: POSITION_LIQUIDITY,
+    };
+  }
+  if (selector === COLLECT_SELECTOR) {
+    logs.push({
+      address: NPM,
+      topics: [COLLECT_TOPIC, bigintTopic(TOKEN_ID)],
+      data: encodeAbiParameters(
+        [{ type: "address" }, { type: "uint256" }, { type: "uint256" }],
+        [OWNER, state.collect0, state.collect1],
+      ),
+    });
+  }
+  return {
+    status: state.revertSelectors.has(selector) ? "reverted" : "success",
+    transactionHash: txHash,
+    gasUsed: state.gasPerTx,
+    effectiveGasPriceWei: state.gasPriceWei,
+    l1FeeWei: state.l1FeeWei,
+    logs,
+    blockNumber: 1n,
+  };
+}
+
+function createFakePort(overrides: Partial<FakeState> = {}): FakePort {
+  const state: FakeState = {
+    chainId: SETTLEMENT.chainId,
+    pool: BASE_POOL,
+    slot0: { sqrtPriceX96: ENTRY_SQRT, tick: ENTRY_TICK },
+    position: {
+      token0: WETH,
+      token1: BASE_USDC,
+      fee: 500,
+      tickLower: TICKS.tickLower,
+      tickUpper: TICKS.tickUpper,
+      liquidity: POSITION_LIQUIDITY,
+      tokensOwed0: 0n,
+      tokensOwed1: 0n,
+    },
+    signerAddress: OWNER,
+    positionOwner: OWNER,
+    ownerOfReverts: false,
+    factoryPool: POOL,
+    allowanceAtomic: 0n,
+    quoteBalanceAtomic: 100_000_000n,
+    nativeBalanceWei: 10n ** 18n,
+    gasPerTx: GAS_PER_TX,
+    gasPriceWei: GAS_PRICE_WEI,
+    l1FeeWei: 0n,
+    revertSelectors: new Set(),
+    unreadableOnceSelectors: new Set(),
+    failSendSelectors: new Set(),
+    poolReadFails: false,
+    collect0: 0n,
+    collect1: 10_000_000n,
+    sent: [],
+    receipts: new Map(),
+    extraReceipts: new Map(),
+    consumedUnreadable: new Set(),
+    pendingNonce: 0,
+    ...overrides,
+  };
+  const port: EvmClmmLivePort = {
+    signerAddress: state.signerAddress,
+    getChainId: async () => state.chainId,
+    ethCall: async () => ({ ok: true, returnData: "0x" }),
+    estimateGas: async () => state.gasPerTx,
+    getGasPriceWei: async () => state.gasPriceWei,
+    sendTransaction: async (tx) => {
+      const selector = selectorOf(tx.data);
+      if (state.failSendSelectors.has(selector)) {
+        throw new Error("node dropped the connection after accepting the payload");
+      }
+      const txHash = `0x${(state.sent.length + 1).toString(16).padStart(64, "0")}`;
+      state.sent.push({ data: tx.data, selector });
+      state.receipts.set(txHash, buildReceipt(state, tx, txHash));
+      state.pendingNonce += 1;
+      return { txHash };
+    },
+    getPendingTransactionCount: async () => state.pendingNonce,
+    readErc20Allowance: async () => state.allowanceAtomic,
+    readErc20Balance: async () => state.quoteBalanceAtomic,
+    readNativeBalance: async () => state.nativeBalanceWei,
+    readErc20Decimals: async (token) => {
+      const normalized = token.toLowerCase();
+      if (normalized === WETH.toLowerCase()) return 18;
+      if (normalized === BASE_USDC.toLowerCase()) return 6;
+      throw new Error("unknown token decimals");
+    },
+    readPoolSlot0: async () => {
+      if (state.poolReadFails) throw new Error("rpc unavailable");
+      return state.slot0;
+    },
+    readPoolMeta: async () => state.pool,
+    readFactoryPool: async () => state.factoryPool,
+    readNpmPosition: async () => state.position,
+    readNpmOwner: async () => {
+      if (state.ownerOfReverts) throw new Error("execution reverted: nonexistent token");
+      return state.positionOwner;
+    },
+    waitForReceipt: async (txHash: string, _hint?: EvmReceiptReplacementHint) => {
+      const receipt = state.extraReceipts.get(txHash) ?? state.receipts.get(txHash);
+      if (receipt === undefined) throw new Error("no receipt recorded");
+      const selector = findSelector(state, txHash);
+      if (state.unreadableOnceSelectors.has(selector) && !state.consumedUnreadable.has(txHash)) {
+        state.consumedUnreadable.add(txHash);
+        throw new Error("receipt temporarily unavailable");
+      }
+      return receipt;
+    },
+  };
+  return { port, state };
+}
+
+function findSelector(state: FakeState, txHash: string): string {
+  const index = Number.parseInt(txHash.slice(2), 16) - 1;
+  return state.sent[index]?.selector ?? "";
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+interface Harness {
+  readonly db: Database;
+  readonly ledger: EvmCanaryLedger;
+  readonly port: EvmClmmLivePort;
+  readonly state: FakeState;
+  readonly nonceManager: ReturnType<typeof createSequentialNonceManager>;
+  readonly belowLowerStreak: Map<string, number>;
+}
+
+function createHarness(overrides: Partial<FakeState> = {}): Harness {
+  const db = new Database(":memory:");
+  evmCanaryTradesMigration.up(db);
+  const fake = createFakePort(overrides);
+  const ledger = createEvmCanaryLedger(db);
+  const nonceManager = createSequentialNonceManager({
+    chainId: SETTLEMENT.chainId,
+    ownerAddress: OWNER,
+    port: fake.port,
+  });
+  return {
+    db,
+    ledger,
+    port: fake.port,
+    state: fake.state,
+    nonceManager,
+    belowLowerStreak: new Map(),
+  };
+}
+
+function testPolicy(overrides: Partial<EvmCanaryPolicy> = {}): EvmCanaryPolicy {
+  return {
+    enabled: true,
+    paperTrading: false,
+    chain: "base",
+    pools: [POOL],
+    maxSizeUsd: 20,
+    maxGasUsd: 0.5,
+    maxHoldMs: 7_200_000,
+    entryCooldownMs: 1_800_000,
+    maxDailyEntries: 12,
+    maxDailyLossUsd: 5,
+    maxDailyGasUsd: 2,
+    exitLossPct: 0.1,
+    lowerDropPct: 0.25,
+    upperDropPct: 0.01,
+    nativePriceUsd: NATIVE_PRICE_USD,
+    ...overrides,
+  };
+}
+
+function depsFor(harness: Harness, policy: EvmCanaryPolicy = testPolicy()): EvmCanaryTickDeps {
+  return {
+    policy,
+    ledger: harness.ledger,
+    port: harness.port,
+    nonceManager: harness.nonceManager,
+    belowLowerStreak: harness.belowLowerStreak,
+  };
+}
+
+async function tick(harness: Harness, nowMs: number, policy?: EvmCanaryPolicy) {
+  return Effect.runPromise(runEvmCanaryTick(depsFor(harness, policy), nowMs));
+}
+
+function baseTrade(overrides: Partial<EvmCanaryTradeInsert> = {}): EvmCanaryTradeInsert {
+  return {
+    tradeId: `row-${Math.random().toString(16).slice(2)}`,
+    chain: "base",
+    chainId: SETTLEMENT.chainId,
+    protocol: "uniswap-v3",
+    poolAddress: POOL.toLowerCase(),
+    tokenId: TOKEN_ID.toString(),
+    settlementSymbol: SETTLEMENT.symbol,
+    status: "open",
+    openedAtMs: NOW - 60_000,
+    closedAtMs: null,
+    depositedUsd: 20,
+    liveFillPriceUsd: null,
+    liveGasUsd: 0.0002,
+    liveFeesUsd: null,
+    liveNetPnlUsd: null,
+    paperFillPriceUsd: null,
+    paperGasUsd: null,
+    openTxHash: null,
+    closeTxHash: null,
+    notes: null,
+    ...overrides,
+  };
+}
+
+async function seed(harness: Harness, trade: EvmCanaryTradeInsert): Promise<void> {
+  await Effect.runPromise(harness.ledger.insertEvmCanaryTrade(trade));
+}
+
+async function readTrades(harness: Harness): Promise<ReadonlyArray<EvmCanaryTradeRecord>> {
+  return Effect.runPromise(harness.ledger.listEvmCanaryTradesSince("base", 0));
+}
+
+async function readRow(harness: Harness, tradeId: string): Promise<EvmCanaryTradeRecord | null> {
+  const rows = await readTrades(harness);
+  return rows.find((row) => row.tradeId === tradeId) ?? null;
+}
+
+function setPriceTick(harness: Harness, tickValue: number): void {
+  const sqrt = evmSqrtRatioAtTick(tickValue);
+  if (sqrt === null) throw new Error("bad tick");
+  harness.state.slot0 = { sqrtPriceX96: sqrt, tick: tickValue };
+}
+
+// ---------------------------------------------------------------------------
+// Decision table (pure)
+// ---------------------------------------------------------------------------
+
+describe("EVM_LIVE_POOLS parsing", () => {
+  it("normalizes, dedupes and case-folds the allowlist", () => {
+    const parsed = parseEvmPoolAddressList(
+      `${POOL}, 0x${POOL.slice(2).toUpperCase()}, 0x${"11".repeat(20)}`,
+    );
+    expect(parsed.ok).toBe(true);
+    expect(parsed.addresses).toEqual([POOL, `0x${"11".repeat(20)}`]);
+  });
+
+  it("fails the whole list on an invalid or zero address", () => {
+    expect(parseEvmPoolAddressList("").ok).toBe(true);
+    const bad = parseEvmPoolAddressList(`${POOL},not-an-address`);
+    expect(bad.ok).toBe(false);
+    expect(bad.invalid).toEqual(["not-an-address"]);
+    expect(bad.addresses).toEqual([]);
+    expect(parseEvmPoolAddressList("0x0000000000000000000000000000000000000000").ok).toBe(false);
+  });
+});
+
+function decisionState(overrides: Partial<EvmCanaryDecisionState> = {}): EvmCanaryDecisionState {
+  return {
+    openPositions: [],
+    pendingTrades: [],
+    caps: { entriesToday: 0, gasUsdToday: 0, realizedLossUsdToday: 0 },
+    poolActivity: [],
+    ...overrides,
+  };
+}
+
+function openPositionState(
+  trade: Partial<EvmCanaryTradeRecord>,
+  tickValue: number,
+  belowLowerStreak = 0,
+): EvmCanaryOpenPositionState {
+  return {
+    trade: {
+      tradeId: "decision-row",
+      chain: "base",
+      chainId: SETTLEMENT.chainId,
+      protocol: "uniswap-v3",
+      poolAddress: POOL.toLowerCase(),
+      tokenId: TOKEN_ID.toString(),
+      settlementSymbol: SETTLEMENT.symbol,
+      status: "open",
+      openedAtMs: NOW - 60_000,
+      closedAtMs: null,
+      depositedUsd: 20,
+      liveFillPriceUsd: null,
+      liveGasUsd: 0.0002,
+      liveFeesUsd: null,
+      liveNetPnlUsd: null,
+      paperFillPriceUsd: null,
+      paperGasUsd: null,
+      paperFeesUsd: null,
+      paperNetPnlUsd: null,
+      openTxHash: null,
+      closeTxHash: null,
+      notes: null,
+      ...trade,
+    },
+    observation: {
+      kind: "tracked",
+      markUsd: 20,
+      currentTick: tickValue,
+      tickLower: TICKS.tickLower,
+      tickUpper: TICKS.tickUpper,
+    },
+    belowLowerStreak,
+  };
+}
+
+describe("decideEvmCanaryAction", () => {
+  it("is idle in paper mode before reading any position", () => {
+    const action = decideEvmCanaryAction(decisionState(), testPolicy({ paperTrading: true }), NOW);
+    expect(action.kind).toBe("idle");
+    if (action.kind === "idle") expect(action.code).toBe("paper-mode");
+  });
+
+  it("is idle when disabled with nothing open", () => {
+    const action = decideEvmCanaryAction(decisionState(), testPolicy({ enabled: false }), NOW);
+    expect(action.kind).toBe("idle");
+    if (action.kind === "idle") expect(action.code).toBe("lane-disabled");
+  });
+
+  it("never guesses a pool when EVM_LIVE_POOLS is empty", () => {
+    const action = decideEvmCanaryAction(decisionState(), testPolicy({ pools: [] }), NOW);
+    expect(action.kind).toBe("idle");
+    if (action.kind === "idle") expect(action.code).toBe("no-pools");
+  });
+
+  it("idles without a native price instead of inventing one", () => {
+    const action = decideEvmCanaryAction(decisionState(), testPolicy({ nativePriceUsd: 0 }), NOW);
+    expect(action.kind).toBe("idle");
+    if (action.kind === "idle") expect(action.code).toBe("native-price-unset");
+  });
+
+  it("clamps the ticket to the hard $20 guardrail ceiling", () => {
+    const action = decideEvmCanaryAction(
+      decisionState(),
+      testPolicy({ maxSizeUsd: 500, maxDailyGasUsd: 10 }),
+      NOW,
+    );
+    expect(action.kind).toBe("open");
+    if (action.kind === "open") expect(action.sizeUsd).toBe(20);
+  });
+
+  it("closes a matured position before any ENTER gate and ignores caps", () => {
+    const trade: Partial<EvmCanaryTradeRecord> = {
+      tradeId: "aged",
+      openedAtMs: NOW - 7_200_001,
+    };
+    const action = decideEvmCanaryAction(
+      decisionState({
+        openPositions: [openPositionState(trade, ENTRY_TICK)],
+        caps: { entriesToday: 99, gasUsdToday: 99, realizedLossUsdToday: 99 },
+      }),
+      testPolicy({ enabled: false }),
+      NOW,
+    );
+    expect(action.kind).toBe("close");
+    if (action.kind === "close") expect(action.reason).toBe("max-hold");
+  });
+
+  it("needs two consecutive below-range ticks before closing", () => {
+    const trade: Partial<EvmCanaryTradeRecord> = { tradeId: "below" };
+    const first = decideEvmCanaryAction(
+      decisionState({ openPositions: [openPositionState(trade, TICKS.tickLower - 10, 1)] }),
+      testPolicy({ exitLossPct: 0.35 }),
+      NOW,
+    );
+    expect(first.kind).toBe("hold");
+    const second = decideEvmCanaryAction(
+      decisionState({ openPositions: [openPositionState(trade, TICKS.tickLower - 10, 2)] }),
+      testPolicy({ exitLossPct: 0.35 }),
+      NOW,
+    );
+    expect(second.kind).toBe("close");
+    if (second.kind === "close") expect(second.reason).toBe("below-range");
+  });
+
+  it("blocks ENTER on the daily loss cap for cap 0 only after an actual loss", () => {
+    const zero = decideEvmCanaryAction(
+      decisionState({
+        caps: { entriesToday: 0, gasUsdToday: 0, realizedLossUsdToday: 0.01 },
+      }),
+      testPolicy({ maxDailyLossUsd: 0 }),
+      NOW,
+    );
+    expect(zero.kind).toBe("idle");
+    if (zero.kind === "idle") expect(zero.code).toBe("daily-loss-cap");
+    const clean = decideEvmCanaryAction(decisionState(), testPolicy({ maxDailyLossUsd: 0 }), NOW);
+    expect(clean.kind).toBe("open");
+  });
+
+  it("respects the per-pool entry cooldown", () => {
+    const action = decideEvmCanaryAction(
+      decisionState({ poolActivity: [{ poolAddress: POOL, atMs: NOW - 1_000 }] }),
+      testPolicy({ entryCooldownMs: 1_800_000 }),
+      NOW,
+    );
+    expect(action.kind).toBe("idle");
+    if (action.kind === "idle") expect(action.code).toBe("cooldown");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Open / pending / recovery
+// ---------------------------------------------------------------------------
+
+describe("EVM canary lane open", () => {
+  let harness: Harness;
+  beforeEach(() => {
+    harness = createHarness();
+  });
+  afterEach(() => harness.db.close());
+
+  it("opens one position and records measured deposit, gas and shadow fields", async () => {
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("open");
+    expect(harness.state.sent.map((tx) => tx.selector)).toEqual(["0x095ea7b3", MINT_SELECTOR]);
+    const rows = await readTrades(harness);
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+    if (row === undefined) return;
+    expect(row.status).toBe("open");
+    expect(row.tokenId).toBe(TOKEN_ID.toString());
+    expect(row.depositedUsd).toBeCloseTo(20, 6);
+    expect(row.liveGasUsd).toBeGreaterThan(0);
+    expect(row.openTxHash).not.toBeNull();
+    expect(row.liveNetPnlUsd).toBeNull();
+    expect(row.paperNetPnlUsd).toBeNull();
+    expect(row.paperGasUsd).toBeCloseTo(row.liveGasUsd ?? -1, 9);
+    const entryPrice = evmBasePriceSettlement({
+      sqrtPriceX96: ENTRY_SQRT,
+      settlementDecimals: 6,
+      baseDecimals: 18,
+      quoteIsToken0: false,
+    });
+    expect(row.liveFillPriceUsd).toBeCloseTo(entryPrice ?? -1, 6);
+    expect(row.paperFillPriceUsd).toBeCloseTo(entryPrice ?? -1, 6);
+    // Caps are snapshotted BEFORE the action, so this open is not yet counted.
+    expect(result.caps.entriesToday).toBe(0);
+  });
+
+  it("never opens a second position while one is open", async () => {
+    await seed(harness, baseTrade({ tradeId: "existing" }));
+    const before = harness.state.sent.length;
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("hold");
+    expect(harness.state.sent.length).toBe(before);
+  });
+
+  it("turns an ambiguous mint into a pending row and blocks another open", async () => {
+    harness.state.failSendSelectors.add(MINT_SELECTOR);
+    const first = await tick(harness, NOW);
+    expect(first.decision).toBe("open");
+    const rows = await readTrades(harness);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe("pending");
+    expect(rows[0]?.notes).toContain("attemptedNonce");
+    const sentAfterFirst = harness.state.sent.length;
+    const second = await tick(harness, NOW + 60_000);
+    expect(second.decision).toBe("idle");
+    if (second.decision === "idle") expect(second.code).toBe("pending-without-hash");
+    expect(harness.state.sent.length).toBe(sentAfterFirst);
+  });
+
+  it("recovers a landed mint from previousMintTxHash without minting twice", async () => {
+    harness.state.unreadableOnceSelectors.add(MINT_SELECTOR);
+    const first = await tick(harness, NOW);
+    expect(first.decision).toBe("open");
+    const pending = (await readTrades(harness))[0];
+    expect(pending?.status).toBe("pending");
+    expect(pending?.openTxHash).not.toBeNull();
+    const mintsBefore = harness.state.sent.filter((tx) => tx.selector === MINT_SELECTOR).length;
+    const second = await tick(harness, NOW + 60_000);
+    expect(second.decision).toBe("recover");
+    const row = pending === undefined ? null : await readRow(harness, pending.tradeId);
+    expect(row?.status).toBe("open");
+    expect(row?.tokenId).toBe(TOKEN_ID.toString());
+    expect(row?.depositedUsd).toBeCloseTo(20, 6);
+    const mintsAfter = harness.state.sent.filter((tx) => tx.selector === MINT_SELECTOR).length;
+    expect(mintsAfter).toBe(mintsBefore);
+  });
+
+  it("marks a reverted previous mint failed and allows a resend", async () => {
+    const reverted: EvmTxReceipt = {
+      status: "reverted",
+      transactionHash: `0x${"ab".repeat(32)}`,
+      gasUsed: GAS_PER_TX,
+      effectiveGasPriceWei: GAS_PRICE_WEI,
+      l1FeeWei: 0n,
+      logs: [],
+      blockNumber: 1n,
+    };
+    harness.state.extraReceipts.set(reverted.transactionHash, reverted);
+    await seed(
+      harness,
+      baseTrade({
+        tradeId: "pending-reverted",
+        status: "pending",
+        tokenId: null,
+        depositedUsd: 20,
+        liveGasUsd: null,
+        openTxHash: reverted.transactionHash,
+        notes: "ambiguous broadcast",
+      }),
+    );
+    const recovery = await tick(harness, NOW);
+    expect(recovery.decision).toBe("recover");
+    const failedRow = await readRow(harness, "pending-reverted");
+    expect(failedRow?.status).toBe("failed");
+    const resend = await tick(harness, NOW + 60_000, testPolicy({ entryCooldownMs: 0 }));
+    expect(resend.decision).toBe("open");
+    expect(harness.state.sent.some((tx) => tx.selector === MINT_SELECTOR)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// EXIT sovereignty
+// ---------------------------------------------------------------------------
+
+describe("EVM canary lane exits", () => {
+  let harness: Harness;
+  beforeEach(() => {
+    harness = createHarness();
+  });
+  afterEach(() => harness.db.close());
+
+  it("closes a position past EVM_LIVE_MAX_HOLD_MS", async () => {
+    await seed(harness, baseTrade({ tradeId: "aged", openedAtMs: NOW - 7_200_001 }));
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("close");
+    const row = await readRow(harness, "aged");
+    expect(row?.status).toBe("closed");
+    expect(row?.closeTxHash).not.toBeNull();
+    expect(harness.state.sent.map((tx) => tx.selector)).toEqual([
+      DECREASE_SELECTOR,
+      COLLECT_SELECTOR,
+      BURN_SELECTOR,
+    ]);
+  });
+
+  it("closes on a measured mark drawdown and books realized PnL from collected cash", async () => {
+    await seed(harness, baseTrade({ tradeId: "loss" }));
+    setPriceTick(harness, 76_000);
+    harness.state.collect0 = 0n;
+    harness.state.collect1 = 10_000_000n;
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("close");
+    if (result.decision === "close") expect(result.reason).toContain("loss-cap");
+    const row = await readRow(harness, "loss");
+    expect(row?.status).toBe("closed");
+    expect(row?.liveNetPnlUsd).not.toBeNull();
+    if (row?.liveNetPnlUsd !== null && row?.liveNetPnlUsd !== undefined) {
+      expect(row.liveNetPnlUsd).toBeLessThan(-9);
+      expect(row.liveNetPnlUsd).toBeGreaterThan(-11);
+    }
+  });
+
+  it("waits one tick below tickLower and closes on the second", async () => {
+    await seed(harness, baseTrade({ tradeId: "below" }));
+    setPriceTick(harness, TICKS.tickLower - 20);
+    const policy = testPolicy({ exitLossPct: 0.35 });
+    const first = await tick(harness, NOW, policy);
+    expect(first.decision).toBe("hold");
+    expect(harness.state.sent).toHaveLength(0);
+    const second = await tick(harness, NOW + 60_000, policy);
+    expect(second.decision).toBe("close");
+    if (second.decision === "close") expect(second.reason).toContain("below-range");
+    expect(harness.state.sent.map((tx) => tx.selector)).toEqual([
+      DECREASE_SELECTOR,
+      COLLECT_SELECTOR,
+      BURN_SELECTOR,
+    ]);
+  });
+
+  it("closes a row whose position vanished on chain with NULL realized PnL", async () => {
+    harness.state.ownerOfReverts = true;
+    await seed(harness, baseTrade({ tradeId: "vanished" }));
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("close");
+    if (result.decision === "close") expect(result.reason).toContain("vanished");
+    const row = await readRow(harness, "vanished");
+    expect(row?.status).toBe("closed");
+    expect(row?.liveNetPnlUsd).toBeNull();
+    expect(row?.closeTxHash).toBeNull();
+    expect(harness.state.sent).toHaveLength(0);
+  });
+
+  it("exits while the lane is disabled", async () => {
+    await seed(harness, baseTrade({ tradeId: "disabled-exit", openedAtMs: NOW - 7_200_001 }));
+    const result = await tick(harness, NOW, testPolicy({ enabled: false }));
+    expect(result.decision).toBe("close");
+    const row = await readRow(harness, "disabled-exit");
+    expect(row?.status).toBe("closed");
+  });
+
+  it("exits after every daily cap is exhausted", async () => {
+    await seed(
+      harness,
+      baseTrade({
+        tradeId: "cap-exit",
+        status: "closed",
+        openedAtMs: NOW - 60_000,
+        closedAtMs: NOW - 30_000,
+        liveGasUsd: 9,
+        liveNetPnlUsd: -30,
+      }),
+    );
+    await seed(harness, baseTrade({ tradeId: "open", openedAtMs: NOW - 7_200_001 }));
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("close");
+    const row = await readRow(harness, "open");
+    expect(row?.status).toBe("closed");
+  });
+
+  it("holds without a close when the chain read fails", async () => {
+    harness.state.poolReadFails = true;
+    await seed(harness, baseTrade({ tradeId: "read-failure" }));
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("hold");
+    expect(harness.state.sent).toHaveLength(0);
+    expect((await readRow(harness, "read-failure"))?.status).toBe("open");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Daily caps
+// ---------------------------------------------------------------------------
+
+describe("EVM canary lane daily caps", () => {
+  let harness: Harness;
+  beforeEach(() => {
+    harness = createHarness();
+  });
+  afterEach(() => harness.db.close());
+
+  it("derives the UTC-day caps from ledger rows", () => {
+    const dayStart = utcDayStartMs(NOW);
+    const rows: EvmCanaryTradeRecord[] = [
+      {
+        ...baseTradeRow("a", "closed", NOW - 1_000, NOW - 500),
+        liveGasUsd: 0.5,
+        liveNetPnlUsd: -2,
+      },
+      {
+        ...baseTradeRow("b", "closed", NOW - 2_000, null),
+        liveGasUsd: 0.25,
+        liveNetPnlUsd: null,
+      },
+      {
+        ...baseTradeRow("c", "closed", dayStart - 1, dayStart - 10),
+        liveGasUsd: 7,
+        liveNetPnlUsd: -100,
+      },
+      {
+        ...baseTradeRow("f", "failed", NOW - 3_000, null),
+        liveGasUsd: 0.1,
+      },
+    ];
+    const caps = summarizeEvmCanaryDay(rows, dayStart);
+    expect(caps.entriesToday).toBe(2);
+    expect(caps.gasUsdToday).toBeCloseTo(0.85, 9);
+    expect(caps.realizedLossUsdToday).toBeCloseTo(2, 9);
+  });
+
+  it("blocks ENTER inside the per-pool cooldown derived from the ledger", async () => {
+    await seed(
+      harness,
+      baseTrade({
+        tradeId: "recent-failed",
+        status: "failed",
+        tokenId: null,
+        openedAtMs: NOW - 1_000,
+        liveGasUsd: null,
+        notes: "previous attempt failed",
+      }),
+    );
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("idle");
+    if (result.decision === "idle") expect(result.code).toBe("cooldown");
+    expect(harness.state.sent).toHaveLength(0);
+  });
+
+  it("blocks ENTER on the daily entry cap but still exits", async () => {
+    await seed(
+      harness,
+      baseTrade({
+        tradeId: "done",
+        status: "closed",
+        openedAtMs: NOW - 60_000,
+        closedAtMs: NOW - 30_000,
+        liveNetPnlUsd: 1,
+      }),
+    );
+    const blocked = await tick(harness, NOW, testPolicy({ maxDailyEntries: 1 }));
+    expect(blocked.decision).toBe("idle");
+    if (blocked.decision === "idle") expect(blocked.code).toBe("daily-entry-cap");
+    expect(harness.state.sent).toHaveLength(0);
+    await seed(harness, baseTrade({ tradeId: "open", openedAtMs: NOW - 7_200_001 }));
+    const exit = await tick(harness, NOW, testPolicy({ maxDailyEntries: 1 }));
+    expect(exit.decision).toBe("close");
+  });
+
+  it("blocks ENTER on the daily gas cap", async () => {
+    await seed(
+      harness,
+      baseTrade({
+        tradeId: "gas",
+        status: "closed",
+        openedAtMs: NOW - 60_000,
+        closedAtMs: NOW - 30_000,
+        liveGasUsd: 2,
+        liveNetPnlUsd: 1,
+      }),
+    );
+    const result = await tick(harness, NOW, testPolicy({ maxDailyGasUsd: 2 }));
+    expect(result.decision).toBe("idle");
+    if (result.decision === "idle") expect(result.code).toBe("daily-gas-cap");
+    expect(harness.state.sent).toHaveLength(0);
+  });
+
+  it("blocks ENTER on the daily realized-loss cap", async () => {
+    await seed(
+      harness,
+      baseTrade({
+        tradeId: "loss-cap",
+        status: "closed",
+        openedAtMs: NOW - 60_000,
+        closedAtMs: NOW - 30_000,
+        liveNetPnlUsd: -5,
+      }),
+    );
+    const result = await tick(harness, NOW, testPolicy({ maxDailyLossUsd: 5 }));
+    expect(result.decision).toBe("idle");
+    if (result.decision === "idle") expect(result.code).toBe("daily-loss-cap");
+    expect(harness.state.sent).toHaveLength(0);
+  });
+});
+
+function baseTradeRow(
+  tradeId: string,
+  status: EvmCanaryTradeRecord["status"],
+  openedAtMs: number,
+  closedAtMs: number | null,
+): EvmCanaryTradeRecord {
+  return {
+    tradeId,
+    chain: "base",
+    chainId: SETTLEMENT.chainId,
+    protocol: "uniswap-v3",
+    poolAddress: POOL.toLowerCase(),
+    tokenId: TOKEN_ID.toString(),
+    settlementSymbol: "USDC",
+    status,
+    openedAtMs,
+    closedAtMs,
+    depositedUsd: 20,
+    liveFillPriceUsd: null,
+    liveGasUsd: null,
+    liveFeesUsd: null,
+    liveNetPnlUsd: null,
+    paperFillPriceUsd: null,
+    paperGasUsd: null,
+    paperFeesUsd: null,
+    paperNetPnlUsd: null,
+    openTxHash: null,
+    closeTxHash: null,
+    notes: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Valuation
+// ---------------------------------------------------------------------------
+
+describe("evmClmmPositionValue", () => {
+  it("marks a below-range position as all base token", () => {
+    const sqrt = evmSqrtRatioAtTick(76_000);
+    if (sqrt === null) throw new Error("bad tick");
+    const value = evmClmmPositionValue({
+      sqrtPriceX96: sqrt,
+      liquidity: POSITION_LIQUIDITY,
+      tickLower: TICKS.tickLower,
+      tickUpper: TICKS.tickUpper,
+      settlementDecimals: 6,
+      baseDecimals: 18,
+      quoteIsToken0: false,
+    });
+    expect(value).not.toBeNull();
+    if (value === null) return;
+    expect(value.rangeSide).toBe("below");
+    expect(value.amount1).toBe(0n);
+    expect(value.baseAtomic).toBe(value.amount0);
+    const expected = (Number(value.amount0) / 1e18) * (value.basePriceSettlement ?? Number.NaN);
+    expect(value.totalUsd).toBeCloseTo(expected, 6);
+    expect(value.totalUsd).toBeLessThan(20);
+    expect(value.totalUsd).toBeGreaterThan(15);
+  });
+
+  it("marks an above-range position as all settlement", () => {
+    const value = evmClmmPositionValue({
+      sqrtPriceX96: ENTRY_SQRT,
+      liquidity: POSITION_LIQUIDITY,
+      tickLower: TICKS.tickLower,
+      tickUpper: TICKS.tickUpper,
+      settlementDecimals: 6,
+      baseDecimals: 18,
+      quoteIsToken0: false,
+    });
+    expect(value).not.toBeNull();
+    if (value === null) return;
+    expect(value.rangeSide).toBe("above");
+    expect(value.amount0).toBe(0n);
+    expect(value.settlementAtomic).toBe(value.amount1);
+    expect(value.totalUsd).toBeCloseTo(20, 4);
+  });
+
+  it("marks an inside-range position with both legs", () => {
+    const sqrt = evmSqrtRatioAtTick(78_500);
+    if (sqrt === null) throw new Error("bad tick");
+    const value = evmClmmPositionValue({
+      sqrtPriceX96: sqrt,
+      liquidity: POSITION_LIQUIDITY,
+      tickLower: TICKS.tickLower,
+      tickUpper: TICKS.tickUpper,
+      settlementDecimals: 6,
+      baseDecimals: 18,
+      quoteIsToken0: false,
+    });
+    expect(value).not.toBeNull();
+    if (value === null) return;
+    expect(value.rangeSide).toBe("inside");
+    expect(value.inRange).toBe(true);
+    expect(value.amount0).toBeGreaterThan(0n);
+    expect(value.amount1).toBeGreaterThan(0n);
+    expect(value.totalUsd).not.toBeNull();
+    if (value.totalUsd !== null) {
+      expect(value.totalUsd).toBeGreaterThan(15);
+      expect(value.totalUsd).toBeLessThan(25);
+    }
+  });
+
+  it("treats zero liquidity as a measured zero", () => {
+    const value = evmClmmPositionValue({
+      sqrtPriceX96: ENTRY_SQRT,
+      liquidity: 0n,
+      tickLower: TICKS.tickLower,
+      tickUpper: TICKS.tickUpper,
+      settlementDecimals: 6,
+      baseDecimals: 18,
+      quoteIsToken0: false,
+    });
+    expect(value?.totalUsd).toBe(0);
+    expect(value?.amount0).toBe(0n);
+    expect(value?.amount1).toBe(0n);
+  });
+
+  it("returns null for bad ticks, prices and decimals", () => {
+    const good = {
+      sqrtPriceX96: ENTRY_SQRT,
+      liquidity: POSITION_LIQUIDITY,
+      tickLower: TICKS.tickLower,
+      tickUpper: TICKS.tickUpper,
+      settlementDecimals: 6,
+      baseDecimals: 18,
+      quoteIsToken0: false,
+    };
+    expect(evmClmmPositionValue({ ...good, tickLower: TICKS.tickUpper })).toBeNull();
+    expect(evmClmmPositionValue({ ...good, tickLower: 900_000 })).toBeNull();
+    expect(evmClmmPositionValue({ ...good, sqrtPriceX96: 0n })).toBeNull();
+    expect(evmClmmPositionValue({ ...good, settlementDecimals: 99 })).toBeNull();
+    expect(evmClmmPositionValue({ ...good, baseDecimals: -1 })).toBeNull();
+  });
+
+  it("keeps amount/price invariants across random inside ticks (property)", async () => {
+    await fc.assert(
+      fc.property(fc.integer({ min: TICKS.tickLower, max: TICKS.tickUpper - 10 }), (tickValue) => {
+        const sqrt = evmSqrtRatioAtTick(tickValue);
+        if (sqrt === null) return;
+        const value = evmClmmPositionValue({
+          sqrtPriceX96: sqrt,
+          liquidity: POSITION_LIQUIDITY,
+          tickLower: TICKS.tickLower,
+          tickUpper: TICKS.tickUpper,
+          settlementDecimals: 6,
+          baseDecimals: 18,
+          quoteIsToken0: false,
+        });
+        expect(value).not.toBeNull();
+        if (value === null) return;
+        expect(value.rangeSide).toBe("inside");
+        expect(value.amount0 >= 0n).toBe(true);
+        expect(value.amount1 >= 0n).toBe(true);
+        expect(value.totalUsd).not.toBeNull();
+        if (value.totalUsd !== null) {
+          // Inside-range USD value is bounded by the all-quote upper edge
+          // (~$20) and the all-base lower-edge value (~$17.4); it is NOT
+          // constant because the inventory mix moves with the price.
+          expect(value.totalUsd).toBeGreaterThan(17);
+          expect(value.totalUsd).toBeLessThanOrEqual(20.1);
+        }
+      }),
+      { numRuns: 50 },
+    );
+  });
+
+  it("prices raw amounts through evmAmountUsd without fabricating values", () => {
+    expect(evmAmountUsd(1_000_000n, 6, 1)).toBeCloseTo(1, 9);
+    expect(evmAmountUsd(1_000_000n, 6, 0)).toBeNull();
+    expect(evmAmountUsd(-1n, 6, 1)).toBeNull();
+    expect(evmAmountUsd(1_000_000n, 99, 1)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CLI status E2E
+// ---------------------------------------------------------------------------
+
+describe("prism evm lane status", () => {
+  it("reports readiness and open rows read-only as JSON", async () => {
+    fs.mkdirSync(path.join(__dirname, "tmp-e2e"), { recursive: true });
+    const dir = fs.mkdtempSync(path.join(__dirname, "tmp-e2e", "evm-lane-"));
+    const dbPath = path.join(dir, "prism.db");
+    const db = new Database(dbPath);
+    evmCanaryTradesMigration.up(db);
+    db.close();
+    const env = {
+      ...process.env,
+      PRISM_CONFIG_DIR: dir,
+      SQLITE_DB_PATH: dbPath,
+      EVM_LIVE_ENABLED: "true",
+      EVM_LIVE_CHAIN: "base",
+      EVM_LIVE_POOLS: POOL,
+      EVM_LIVE_NATIVE_PRICE_USD: "3000",
+      EVM_LIVE_RANGE_LOWER_DROP_PCT: "0.25",
+      EVM_LIVE_RANGE_UPPER_DROP_PCT: "0.01",
+      BASE_RPC_URL: "http://127.0.0.1:1",
+      PRISM_FEEDBACK_OPT_OUT: "true",
+      PAPER_TRADING: "false",
+      WALLET_PRIVATE_KEY: "",
+      EVM_PRIVATE_KEY: "",
+    };
+    const proc = Bun.spawnSync(["bun", CLI, "evm", "lane", "status", "--json"], {
+      cwd: path.join(__dirname, ".."),
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const stdout = new TextDecoder().decode(proc.stdout);
+    if (proc.exitCode !== 0) {
+      throw new Error(
+        `lane status failed (${proc.exitCode}): ${stdout} ${new TextDecoder().decode(proc.stderr)}`,
+      );
+    }
+    // SAFETY: the command emits exactly this JSON envelope (asserted field by field below).
+    const parsed = JSON.parse(stdout) as {
+      ok: boolean;
+      enabled: boolean;
+      chain: string;
+      pools: string[];
+      positions: { open: unknown[]; pending: unknown[] };
+      readiness: { rpcConfigured: boolean; ledgerTablePresent: boolean };
+      caps: { maxSizeUsd: number };
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.enabled).toBe(true);
+    expect(parsed.chain).toBe("base");
+    expect(parsed.pools).toEqual([POOL]);
+    expect(parsed.positions.open).toHaveLength(0);
+    expect(parsed.readiness.rpcConfigured).toBe(true);
+    expect(parsed.readiness.ledgerTablePresent).toBe(true);
+    expect(parsed.caps.maxSizeUsd).toBe(20);
+    fs.mkdirSync(path.dirname(ARTIFACT), { recursive: true });
+    fs.writeFileSync(ARTIFACT, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

@@ -904,4 +904,34 @@ export interface AppConfigCore {
    * live-vs-paper drift is measurable from day one.
    */
   readonly evmShadowPaperEnabled?: boolean;
+  /**
+   * Operator-approved pool allowlist for the autonomous lane. The lane acts
+   * only on these pools; empty (default) leaves it idle even when enabled.
+   * Malformed addresses fail config load.
+   */
+  readonly evmLivePools?: ReadonlyArray<string>;
+  /** Autonomous lane cadence in ms (default 300000, floor 60000). */
+  readonly evmLiveScanIntervalMs?: number;
+  /** Maximum hold before the lane closes a position in ms (default 7200000, floor 600000). */
+  readonly evmLiveMaxHoldMs?: number;
+  /** Per-pool re-entry cooldown in ms after the pool's latest lane activity (default 1800000). */
+  readonly evmLiveEntryCooldownMs?: number;
+  /** Daily ENTER cap (default 12, clamped 1..100). Blocks ENTER only. */
+  readonly evmLiveMaxDailyEntries?: number;
+  /** Daily realized-loss cap in USD (default 5, clamped 0..20; 0 = any loss blocks ENTER). */
+  readonly evmLiveMaxDailyLossUsd?: number;
+  /** Daily gas cap in USD (default 2, clamped 0..10). Blocks ENTER only. */
+  readonly evmLiveMaxDailyGasUsd?: number;
+  /** Mark drawdown fraction that forces an EXIT (default 0.10, clamped 0.02..0.35). */
+  readonly evmLiveExitLossPct?: number;
+  /** Far band edge as a drop from spot (default 0.25). */
+  readonly evmLiveRangeLowerDropPct?: number;
+  /** Near band edge as a drop from spot (default 0.01). */
+  readonly evmLiveRangeUpperDropPct?: number;
+  /**
+   * Operator-supplied native-asset USD price used to price the per-transaction
+   * gas ceiling (default 0 = unset). The guardrails refuse to transact without
+   * a price, so the lane idles rather than inventing one.
+   */
+  readonly evmLiveNativePriceUsd?: number;
 }
