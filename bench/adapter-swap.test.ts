@@ -2098,3 +2098,52 @@ describe("AdapterService shadow /order evidence persistence", () => {
     }
   });
 });
+
+describe("AdapterService.quoteSwap onlyDirectRoutes (PRIS-234)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("adds onlyDirectRoutes=true only when the caller opts in", async () => {
+    const urls: string[] = [];
+    const restore = mockFetch(async (url: string | URL | Request) => {
+      // SAFETY: the mocked Jupiter URL is plain text for assertions.
+      const u = String(url as unknown);
+      if (u.includes("/swap/v1/quote")) {
+        urls.push(u);
+        return new Response(JSON.stringify(jupiterQuote(SOL_MINT, USDC_MINT, 1_000_000n)), {
+          status: 200,
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (!adapter.quoteSwap) {
+            return yield* Effect.fail(new Error("generic swap API unavailable"));
+          }
+          yield* adapter.quoteSwap({
+            inputMint: SOL_MINT,
+            outputMint: USDC_MINT,
+            amountAtomic: 1_000_000n,
+            slippageBps: 50,
+          });
+          yield* adapter.quoteSwap({
+            inputMint: SOL_MINT,
+            outputMint: USDC_MINT,
+            amountAtomic: 1_000_000n,
+            slippageBps: 50,
+            onlyDirectRoutes: true,
+          });
+        }).pipe(Effect.provide(buildLayer())),
+      );
+      expect(urls).toHaveLength(2);
+      expect(urls[0]).not.toContain("onlyDirectRoutes");
+      expect(urls[1]).toContain("onlyDirectRoutes=true");
+    } finally {
+      restore();
+    }
+  });
+});
