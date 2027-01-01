@@ -14,6 +14,11 @@
 
 import { computeFeeEfficiency } from "./book-economics.js";
 import {
+  holdDurationBucketKey,
+  quoteTokenBucketKey,
+  type CohortVetoSimulation,
+} from "./cohort-fee-il.js";
+import {
   classifyLedgerRow,
   emptyQuarantineByReason,
   type QuarantineReason,
@@ -53,6 +58,7 @@ export interface StrategyScorecardPosition {
   readonly openedAt?: number | null | undefined;
   readonly closedAt?: number | null | undefined;
   readonly tokenYSymbol?: string | null | undefined;
+  readonly poolAddress?: string | null | undefined;
 }
 
 interface StrategyScorecardRow {
@@ -86,6 +92,11 @@ export interface StrategyScorecardCohortReport {
   readonly byFeeRealizationArm: ReadonlyArray<StrategyScorecardRow>;
   readonly holdDurationBuckets: ReadonlyArray<StrategyScorecardRow>;
   readonly quoteTokenBuckets: ReadonlyArray<StrategyScorecardRow>;
+  /**
+   * Realized fee-vs-IL decomposition and the causal entry-veto counterfactual,
+   * attached by the CLI reader; absent on a hand-built cohort.
+   */
+  readonly vetoSimulation?: CohortVetoSimulation | undefined;
 }
 
 export interface StrategyScorecardReport {
@@ -201,31 +212,6 @@ function overheadBucketKey(row: StrategyScorecardPosition): string {
   if (rate <= 5) return "2-5pct";
   if (rate <= 10) return "5-10pct";
   return "over-10pct";
-}
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 3_600_000;
-
-function holdDurationBucketKey(row: StrategyScorecardPosition): string {
-  const openedAt = finiteOrNull(row.openedAt);
-  const closedAt = finiteOrNull(row.closedAt);
-  if (openedAt === null || closedAt === null || openedAt < 0 || closedAt < 0) return "unknown";
-  if (closedAt < openedAt) return "unknown";
-  const durationMs = closedAt - openedAt;
-  if (durationMs < 15 * MINUTE_MS) return "under-15m";
-  if (durationMs < HOUR_MS) return "15m-1h";
-  if (durationMs < 4 * HOUR_MS) return "1h-4h";
-  if (durationMs < 12 * HOUR_MS) return "4h-12h";
-  return "12h-plus";
-}
-
-function quoteTokenBucketKey(row: StrategyScorecardPosition): string {
-  const symbol = (row.tokenYSymbol ?? "").trim().toUpperCase();
-  if (symbol.length === 0) return "unknown";
-  if (symbol === "SOL" || symbol === "WSOL") return "sol";
-  if (symbol === "USDC") return "usdc";
-  if (symbol === "USDT" || symbol === "PYUSD" || symbol === "EURC") return "stable-other";
-  return "exotic";
 }
 
 /** Classify the observed fee-realization disposition for one closed position. */

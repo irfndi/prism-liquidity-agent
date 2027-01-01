@@ -48,6 +48,7 @@ import {
   type StrategyScorecardLedgerKernelDeps,
   type StrategyScorecardPositionDbRow,
 } from "../engine/blood-strategy-scorecard-ledger-kernel.js";
+import { simulateCohortEntryVetoes } from "../engine/cohort-fee-il.js";
 import {
   buildStrategyScorecardCohort,
   STRATEGY_SCORECARD_NOTE,
@@ -713,6 +714,7 @@ function toScorecardPosition(row: StrategyScorecardPositionDbRow): StrategyScore
     openedAt: row.timestamp,
     closedAt: row.closed_at,
     tokenYSymbol: row.token_y_symbol,
+    poolAddress: row.pool_address,
   };
 }
 
@@ -734,7 +736,9 @@ function readScorecardCohort(
   const rows = readStrategyScorecardLedger(dbPath, deps).filter(
     (row) => windowMs <= 0 || (row.closed_at !== null && row.closed_at >= cutoff),
   );
-  return buildStrategyScorecardCohort(cohort, rows.map(toScorecardPosition));
+  const positions = rows.map(toScorecardPosition);
+  const report = buildStrategyScorecardCohort(cohort, positions);
+  return { ...report, vetoSimulation: simulateCohortEntryVetoes(positions) };
 }
 
 /**
