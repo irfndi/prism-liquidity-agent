@@ -103,7 +103,7 @@ interface CapturedTick {
   batch: BloodOrchestratorShadowBatch | null;
 }
 
-export interface BloodOrchestratorShadowOptions {
+interface BloodOrchestratorShadowOptions {
   readonly supervisor: BloodOrchestratorSupervisor;
   readonly scanIntervalMs: number;
   readonly riskSubTickMs: number;

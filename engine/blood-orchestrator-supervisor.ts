@@ -64,7 +64,7 @@ const DEFAULT_CHILD_ENV_KEYS = [
 
 const SECRET_ENV_KEY_RE = /(?:KEY|SECRET|TOKEN|PASS|PRIVATE|MNEMONIC|SEED|AUTH)/i;
 
-export type BloodOrchestratorErrorCode =
+type BloodOrchestratorErrorCode =
   | "disabled"
   | "unavailable"
   | "timeout"
@@ -103,7 +103,7 @@ export interface BloodOrchestratorSupervisorConfig {
   readonly passEnvKeys: readonly string[];
 }
 
-export interface BloodOrchestratorConfigResult {
+interface BloodOrchestratorConfigResult {
   readonly config: BloodOrchestratorSupervisorConfig;
   readonly issues: readonly string[];
 }
