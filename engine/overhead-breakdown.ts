@@ -12,10 +12,12 @@
  * changing any live default.
  *
  * Constants:
- * - DLMM position/bin-array rents mirror `@meteora-ag/dlmm`'s simulation
- *   constants `POSITION_FEE` / `BIN_ARRAY_FEE`; the position covers the first
- *   70 bins and every extra bin adds `POSITION_BIN_DATA_SIZE` (112) bytes of
- *   rent-exempt data. All rent is refunded on close.
+ * - DLMM position rent mirrors `@meteora-ag/dlmm`'s simulation constant
+ *   `POSITION_FEE`; the position covers the first 70 bins and every extra bin
+ *   adds `POSITION_BIN_DATA_SIZE` (112) bytes of rent-exempt data. Position /
+ *   ATA / wSOL rent is refundable. Bin-array and bitmap-extension accounts are
+ *   shared pool-level accounts that are not returned to the position owner on
+ *   close, so they are priced as non-refundable locks here.
  * - ATA rent is the Solana rent-exempt minimum for a 165-byte token account
  *   (0.00203928 SOL), already used by `engine/wallet-dust.ts`.
  * - Base transaction fee is Solana's 5,000 lamports per signature.
@@ -33,8 +35,10 @@ export const BASE_TX_FEE_LAMPORTS = 5_000;
 export const ATA_RENT_LAMPORTS = 2_039_280;
 /** `@meteora-ag/dlmm` POSITION_FEE (SOL) — base position account rent. */
 export const DLMM_POSITION_RENT_SOL = 0.04189984;
-/** `@meteora-ag/dlmm` BIN_ARRAY_FEE (SOL) — one new bin-array account rent. */
-export const DLMM_BIN_ARRAY_RENT_SOL = 0.05214112;
+/** Rent-exempt reserve for one new DLMM bin-array account (repo SDK-rent fixture). */
+export const DLMM_BIN_ARRAY_RENT_SOL = 0.07143744;
+/** Rent-exempt reserve for one new DLMM bin-array bitmap-extension account. */
+export const DLMM_BITMAP_EXTENSION_RENT_SOL = 0.01180416;
 /** DLMM position rent-included bin count; wider positions add per-bin rent. */
 export const DLMM_INCLUDED_BINS = 70;
 /** `(112 + 0) * 6960` lamports rent-exempt per extra 112-byte bin entry. */
@@ -55,6 +59,10 @@ export interface OverheadModelInput {
   readonly binRangeWidthBins?: number | undefined;
   /** True when the entry initializes a new DLMM bin-array account. */
   readonly createsBinArray?: boolean | undefined;
+  /** Explicit count of newly initialized DLMM bin-array accounts (overrides createsBinArray). */
+  readonly binArrayCount?: number | undefined;
+  /** True when the entry initializes the DLMM bin-array bitmap extension. */
+  readonly createsBitmapExtension?: boolean | undefined;
   /** True when the entry creates a new pool-token ATA. */
   readonly createsAta?: boolean | undefined;
   /** True when a temporary wSOL account is wrapped for the entry. */
@@ -93,6 +101,7 @@ export type OverheadComponentId =
   | "positionRent"
   | "extraBinRent"
   | "binArrayRent"
+  | "bitmapExtensionRent"
   | "ataRent"
   | "wsolWrapRent"
   | "baseTxFee"
@@ -153,6 +162,11 @@ function positiveBps(value: number | undefined, fallback: number): number {
   return value;
 }
 
+function nonNegativeWithDefault(value: number | undefined, fallback: number): number {
+  if (value == null || !Number.isFinite(value) || value < 0) return fallback;
+  return value;
+}
+
 /**
  * Priority-fee lamports for one transaction under the Blood/TS clamp:
  * `price = min(requested, cap × 1e6 / cuLimit)`, charged on `cuLimit`.
@@ -165,8 +179,8 @@ export function clampedPriorityFeeLamports(input: {
 }): number {
   const requested = positive(input.microLamports);
   const cuLimit = positive(input.computeUnitLimit) ?? DEFAULT_COMPUTE_UNIT_LIMIT;
-  const cap = positive(input.maxFeeLamports) ?? DEFAULT_MAX_PRIORITY_FEE_LAMPORTS;
-  if (requested === null) return 0;
+  const cap = nonNegativeWithDefault(input.maxFeeLamports, DEFAULT_MAX_PRIORITY_FEE_LAMPORTS);
+  if (requested === null || cap === 0) return 0;
   const maxMicro = Math.floor((cap * 1_000_000) / cuLimit);
   const micro = Math.min(Math.floor(requested), maxMicro);
   return Math.min(cap, Math.floor((cuLimit * micro) / 1_000_000));
@@ -218,6 +232,12 @@ export function breakdownPerTradeOverhead(input: OverheadModelInput): PerTradeOv
   const txCount = finiteIntegerAtLeast(input.entryTxCount, 1 + prepSwapCount);
   const binRangeWidthBins = nonNegative(input.binRangeWidthBins);
   const extraBins = Math.max(0, Math.floor(binRangeWidthBins) - DLMM_INCLUDED_BINS);
+  const binArrayCount =
+    input.binArrayCount != null && Number.isFinite(input.binArrayCount)
+      ? Math.max(0, Math.floor(input.binArrayCount))
+      : input.createsBinArray === true
+        ? 1
+        : 0;
   const prep = swapCostUsd(
     nonNegative(input.prepSwapNotionalUsd),
     poolFeeBps,
@@ -253,10 +273,17 @@ export function breakdownPerTradeOverhead(input: OverheadModelInput): PerTradeOv
     ),
     component(
       "binArrayRent",
-      "New bin-array rent (refunded on close)",
-      input.createsBinArray === true ? DLMM_BIN_ARRAY_RENT_SOL * solPriceUsd : 0,
+      "New bin-array rent (shared pool account, not refunded on close)",
+      binArrayCount * DLMM_BIN_ARRAY_RENT_SOL * solPriceUsd,
       solPriceUsd,
-      true,
+      false,
+    ),
+    component(
+      "bitmapExtensionRent",
+      "New bitmap-extension rent (shared pool account, not refunded on close)",
+      input.createsBitmapExtension === true ? DLMM_BITMAP_EXTENSION_RENT_SOL * solPriceUsd : 0,
+      solPriceUsd,
+      false,
     ),
     component(
       "ataRent",
@@ -362,9 +389,10 @@ function prepBufferSavingUsd(
   const deltaBps = Math.max(0, baselineBufferBps - targetBufferBps);
   if (deltaBps <= 0) return 0;
   const poolFeeBps = positiveBps(input.poolFeeBps, DEFAULT_POOL_FEE_BPS);
+  const hops = finiteIntegerAtLeast(input.prepRouteHops, 1);
   const impactBps = positiveBps(input.prepPriceImpactBps, 0);
   const extraNotional = (notional * deltaBps) / 10_000;
-  return (extraNotional * (poolFeeBps + impactBps)) / 10_000;
+  return (extraNotional * (poolFeeBps * hops + impactBps)) / 10_000;
 }
 
 /**
@@ -378,14 +406,10 @@ export function overheadReductionScenarios(
   const poolFeeBps = positiveBps(input.poolFeeBps, DEFAULT_POOL_FEE_BPS);
   const prepNotional = nonNegative(input.prepSwapNotionalUsd);
   const prepHops = finiteIntegerAtLeast(input.prepRouteHops, 1);
-  const feeConversionNotional = nonNegative(input.feeConversionNotionalUsd);
-  const feeHops = finiteIntegerAtLeast(input.feeConversionHops, 1);
   const baselineBuffer = positiveBps(options.prepBufferBps ?? input.prepBufferBps, 100);
   const targetBuffer = positiveBps(options.targetPrepBufferBps, 25);
 
-  const directRouteSaving =
-    ((prepHops - 1) * prepNotional * poolFeeBps) / 10_000 +
-    ((feeHops - 1) * feeConversionNotional * poolFeeBps) / 10_000;
+  const directRouteSaving = ((prepHops - 1) * prepNotional * poolFeeBps) / 10_000;
   const bufferSaving = prepBufferSavingUsd(input, baselineBuffer, targetBuffer);
 
   const priorityPerTx = clampedPriorityFeeLamports({
@@ -415,11 +439,11 @@ export function overheadReductionScenarios(
   return [
     {
       id: "single-hop-routes",
-      label: "Single-hop (direct) swap routes",
+      label: "Single-hop (direct) prep-swap routes",
       savingUsdPerTrade: directRouteSaving,
       detail:
-        `Avoids ${Math.max(0, prepHops - 1)} extra prep hop(s) and ` +
-        `${Math.max(0, feeHops - 1)} extra fee-conversion hop(s) at ${poolFeeBps} bps each.`,
+        `Avoids ${Math.max(0, prepHops - 1)} extra entry-prep hop(s) at ${poolFeeBps} bps each. ` +
+        "Fee-conversion swaps are not covered by the entry-prep routing option.",
     },
     {
       id: "trim-prep-buffer",

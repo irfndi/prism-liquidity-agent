@@ -10,7 +10,8 @@ includes **refundable** DLMM account rent. Pricing the actual on-chain stack
 |---|---:|---|---:|
 | DLMM position account rent (first 70 bins, `POSITION_FEE`) | $1.2900 | yes | 100.0% |
 | extra-bin position rent (per bin over 70, 112 bytes) | $0.0000 | yes | 0.0% |
-| new bin-array rent (`BIN_ARRAY_FEE`, only when initialized) | $0.0000 | yes | 0.0% |
+| new bin-array rent (0.07143744 SOL each, when initialized) | $0.0000 | no (shared pool account) | 0.0% |
+| new bitmap-extension rent (0.01180416 SOL, when initialized) | $0.0000 | no (shared pool account) | 0.0% |
 | token ATA rent (new pool-token account) | $0.0000 | yes | 0.0% |
 | temporary wSOL account rent | $0.0000 | yes | 0.0% |
 | base transaction fee (5,000 lamports/tx) | $0.0002 | no | 0.0% |
@@ -32,8 +33,13 @@ bun run overhead-breakdown --ticket=80 --overhead=1.29 --fees=0.715
 bun run overhead-breakdown --db=$HOME/.local/share/prism/prism.db --json
 ```
 
-`--db` summarises real ledger rows (`entry_overhead_usd`, `deposited_usd`,
-`entry_sol_price_usd`, ENTER-event `adapterOverheadUsd` / `prepCostUsd`).
+`--db` summarises real LIVE ledger rows (closed positions with a `position_pubkey`,
+`entry_overhead_usd`, `deposited_usd`, `entry_sol_price_usd`, and their ENTER-event
+`adapterOverheadUsd` / `prepCostUsd` metadata). Measured and modeled totals are
+reported separately; any unexplained measured residual stays visible as
+`unallocatedMeasuredUsd` rather than being folded into the model. A missing,
+unreadable, or empty `--db` exits non-zero instead of silently falling back to
+the aggregate.
 
 ## Where the real per-trade cost lives
 
@@ -51,10 +57,10 @@ The same model produces the opt-in reduction estimates:
 
 | lever | estimated saving / trade | notes |
 |---|---:|---|
-| Single-hop routes (`onlyDirectRoutes`) | $0.10 for a 2-hop, $40 prep swap | avoids one extra pool fee/hop |
+| Single-hop routes (`onlyDirectRoutes`) | $0.10 for a 2-hop, $40 prep swap | entry-prep only; avoids one extra pool fee/hop |
 | Trim prep-swap input buffer (100 → 25 bps) | ~$0.001 | small over-swap dust only |
 | Priority-fee clamp (100k → 20k lamports cap) | ~$0.0015 | zero when priority fees are off (default) |
-| Ticket-size floor | not a per-trade saving | moves rent/sunk share: at $80, sunk = 0.0% and all-in rent = 1.6% of ticket |
+| Ticket-size floor | not a per-trade saving | moves rent/sunk share: at $80, sunk <0.01% and all-in rent = 1.6% of ticket |
 | ATA rent reclaim | 0.00203928 SOL per reclaimed account | already default-on (`ATA_RENT_RECLAIM_ENABLED`) |
 | Jito tip | $0 | dontfront marker is a read-only account marker |
 
@@ -79,7 +85,8 @@ The same model produces the opt-in reduction estimates:
   with the existing `MAX_PRIORITY_FEE_LAMPORTS` clamp, and prefer
   `onlyDirectRoutes: true` on prep swaps where direct liquidity exists.
 - Keep ranges at or under 70 bins where possible: each extra bin adds
-  rent-exempt data, and each newly initialized bin array locks 0.05214112 SOL
-  until closed.
+  rent-exempt data, and each newly initialized bin array locks 0.07143744 SOL
+  (bitmap extension 0.01180416 SOL) in a shared pool account that is not
+  returned to the position owner on close.
 - Use `--db` against a live ledger copy for the exact per-component split
   before changing any downstream gate.

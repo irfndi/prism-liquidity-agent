@@ -3,6 +3,7 @@ import {
   ATA_RENT_LAMPORTS,
   BASE_TX_FEE_LAMPORTS,
   DLMM_BIN_ARRAY_RENT_SOL,
+  DLMM_BITMAP_EXTENSION_RENT_SOL,
   DLMM_EXTRA_BIN_RENT_SOL,
   DLMM_POSITION_RENT_SOL,
   breakdownPerTradeOverhead,
@@ -17,6 +18,15 @@ const LIVE_OVERHEAD = 1.29;
 const IMPLIED_SOL_PRICE = LIVE_OVERHEAD / DLMM_POSITION_RENT_SOL;
 
 describe("overhead breakdown (PRIS-234)", () => {
+  it("pins the on-chain rent and fee literals the model relies on", () => {
+    expect(DLMM_POSITION_RENT_SOL).toBeCloseTo(0.04189984, 10);
+    expect(DLMM_EXTRA_BIN_RENT_SOL).toBeCloseTo(0.00077952, 10);
+    expect(DLMM_BIN_ARRAY_RENT_SOL).toBeCloseTo(0.07143744, 10);
+    expect(DLMM_BITMAP_EXTENSION_RENT_SOL).toBeCloseTo(0.01180416, 10);
+    expect(ATA_RENT_LAMPORTS).toBe(2_039_280);
+    expect(BASE_TX_FEE_LAMPORTS).toBe(5_000);
+  });
+
   it("attributes the live $1.29 overhead to refundable DLMM position rent", () => {
     const breakdown = breakdownPerTradeOverhead({
       ticketSizeUsd: 80,
@@ -40,24 +50,41 @@ describe("overhead breakdown (PRIS-234)", () => {
     );
   });
 
-  it("prices extra bins, bin arrays, ATAs and wSOL wrap as refundable rent", () => {
+  it("prices extra bins, bin arrays, bitmap extensions, ATAs and wSOL wrap", () => {
     const solPriceUsd = 30;
     const breakdown = breakdownPerTradeOverhead({
       ticketSizeUsd: 80,
       solPriceUsd,
       binRangeWidthBins: 80,
       createsBinArray: true,
+      createsBitmapExtension: true,
       createsAta: true,
       wsolWrap: true,
     });
     const byId = (id: string) => breakdown.components.find((item) => item.id === id);
     expect(byId("extraBinRent")?.usd).toBeCloseTo(10 * DLMM_EXTRA_BIN_RENT_SOL * solPriceUsd, 8);
     expect(byId("binArrayRent")?.usd).toBeCloseTo(DLMM_BIN_ARRAY_RENT_SOL * solPriceUsd, 8);
+    expect(byId("bitmapExtensionRent")?.usd).toBeCloseTo(
+      DLMM_BITMAP_EXTENSION_RENT_SOL * solPriceUsd,
+      8,
+    );
     expect(byId("ataRent")?.usd).toBeCloseTo((ATA_RENT_LAMPORTS / 1e9) * solPriceUsd, 8);
     expect(byId("wsolWrapRent")?.usd).toBeCloseTo((ATA_RENT_LAMPORTS / 1e9) * solPriceUsd, 8);
-    for (const id of ["extraBinRent", "binArrayRent", "ataRent", "wsolWrapRent"]) {
+    for (const id of ["extraBinRent", "ataRent", "wsolWrapRent"]) {
       expect(byId(id)?.refundable).toBe(true);
     }
+    for (const id of ["binArrayRent", "bitmapExtensionRent"]) {
+      expect(byId(id)?.refundable).toBe(false);
+    }
+    const multi = breakdownPerTradeOverhead({
+      ticketSizeUsd: 80,
+      solPriceUsd,
+      binArrayCount: 2,
+    });
+    expect(multi.components.find((item) => item.id === "binArrayRent")?.usd).toBeCloseTo(
+      2 * DLMM_BIN_ARRAY_RENT_SOL * solPriceUsd,
+      8,
+    );
   });
 
   it("prices single-hop routing as the avoided extra-hop fee", () => {
@@ -76,6 +103,16 @@ describe("overhead breakdown (PRIS-234)", () => {
       (item) => item.id === "single-hop-routes",
     );
     expect(scenario?.savingUsdPerTrade).toBeCloseTo(0.1, 8);
+    const noFeeConversionSavings = overheadReductionScenarios({
+      ticketSizeUsd: 80,
+      solPriceUsd: 30,
+      prepSwapNotionalUsd: 40,
+      prepRouteHops: 1,
+      feeConversionNotionalUsd: 100,
+      feeConversionHops: 2,
+      poolFeeBps: 25,
+    }).find((item) => item.id === "single-hop-routes");
+    expect(noFeeConversionSavings?.savingUsdPerTrade).toBe(0);
   });
 
   it("clamps the priority fee against the CU limit and caps it per transaction", () => {
@@ -100,6 +137,20 @@ describe("overhead breakdown (PRIS-234)", () => {
         maxFeeLamports: 100_000,
       }),
     ).toBe(0);
+    expect(
+      clampedPriorityFeeLamports({
+        microLamports: 50_000,
+        computeUnitLimit: 1_400_000,
+        maxFeeLamports: 0,
+      }),
+    ).toBe(0);
+    const zeroCap = breakdownPerTradeOverhead({
+      ticketSizeUsd: 80,
+      solPriceUsd: 30,
+      priorityFeeMicroLamports: 50_000,
+      maxPriorityFeeLamports: 0,
+    });
+    expect(zeroCap.components.find((item) => item.id === "priorityFee")?.usd).toBe(0);
     const input = {
       ticketSizeUsd: 80,
       solPriceUsd: 30,
