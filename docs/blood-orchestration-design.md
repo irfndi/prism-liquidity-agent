@@ -200,7 +200,7 @@ existing restart/backoff/circuit breaker applies; `SchedulerState` is versioned
   `program` effect with recorded boundary services (clock/network/sqlite) and
   captures one completed cycle — the same harness can capture and replay tick
   streams for a Blood scheduler parity fixture.
-- Default-off flag `PRISM_BLOOD_ORCHESTRATOR` (`off` default; `shadow` only in
+- Default-off opt-in flag PRISM_BLOOD_ORCHESTRATOR (`off` default; `shadow` only in
   slice 1; `primary` reserved for slice 5) keeps the current TS loop authoritative.
 
 ## 4. First safe slice — S1: Blood-hosted shadow scheduler, one kernel batch per tick
@@ -208,7 +208,7 @@ existing restart/backoff/circuit breaker applies; `SchedulerState` is versioned
 Goal: prove the process model, protocol, and in-process kernel batch on one tick,
 with zero behavioural change.
 
-- **Blood side** (`native/blood/orchestrate.blood`, ~450–600 LOC): an
+- **Blood side** (new native/blood/orchestrate.blood, ~450–600 LOC): an
   `orchestrate` subcommand that loops on the existing stdio framing, emits
   `tick_request` on the supervisor-supplied `nextStartAtMs`, validates
   `tick_inputs`, runs **one** kernel batch in-process by reusing `run_family`
@@ -218,17 +218,17 @@ with zero behavioural change.
   `tick_applied`. No DB, no RPC, no secrets, no config reads (interval is in the
   input document).
 - **TS side**:
-  - `engine/blood-orchestrator-protocol.ts` (~180 LOC): zod schemas + version.
-  - `engine/blood-orchestrator-supervisor.ts` (~350–450 LOC): child lifecycle
+  - engine/blood-orchestrator-protocol.ts (proposed, ~180 LOC): zod schemas + version.
+  - engine/blood-orchestrator-supervisor.ts (proposed, ~350–450 LOC): child lifecycle
     reusing `engine/blood-sidecar-supervisor.ts` (spawn allowlist, readiness,
     restart/backoff, redaction, telemetry) plus the tick loop above.
-  - `engine/cycle/blood-orchestrator-shadow.ts` (~120 LOC): called from
+  - engine/cycle/blood-orchestrator-shadow.ts (proposed, ~120 LOC): called from
     `program-lifecycle.ts` only when the flag is `shadow`; feeds the same
     market-scan inputs the TS path uses and records a shadow diff per tick.
   - `engine/capabilities` / `/v1/capabilities` telemetry (`bloodOrchestrator`:
     `enabled`, `mode`, `ticks`, `mismatches`, `p95TickMs`, `sidecarRssKb`) — the
     same read-only pattern as the existing `bloodKernel` supervisor fields.
-- **Tests** (~250 LOC): `bench/blood-orchestrator.test.ts` — protocol framing,
+- **Tests** (~250 LOC): bench/blood-orchestrator.test.ts (proposed) — protocol framing,
   restart/circuit, timeout, malformed input fail-closed, byte-identical decision
   batch vs the existing `runBloodEntryBatch` path on fixtures, and a
   record-and-replay one-cycle tick fixture through `engine/replay`.
