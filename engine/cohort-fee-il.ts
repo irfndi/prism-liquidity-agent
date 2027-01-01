@@ -101,7 +101,7 @@ export function quoteTokenBucketKey(row: CohortFeeIlRow): string {
   return "exotic";
 }
 
-export interface FeeIlDecomposition {
+interface FeeIlDecomposition {
   readonly claimedFeesUsd: number | null;
   readonly liquidityPnlUsd: number | null;
   readonly netPnlUsd: number | null;
