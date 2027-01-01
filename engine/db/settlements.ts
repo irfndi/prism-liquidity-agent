@@ -246,51 +246,51 @@ function nullableNumber(value: SqlValue | null | undefined): number | null {
   return value == null ? null : Number(value);
 }
 
-interface SettlementJobAttribution {
-  readonly positionId: string | null;
-  readonly attributionKey: string | null;
+function rowPositionId(row: DbRow): string | null {
+  return row.position_id == null ? null : String(row.position_id);
 }
 
-function settlementJobAttribution(row: DbRow): SettlementJobAttribution {
-  return {
-    positionId: row.position_id == null ? null : String(row.position_id),
-    attributionKey: row.attribution_key == null ? null : String(row.attribution_key),
-  };
+function withAttributionKey(record: SettlementJobRecord, row: DbRow): SettlementJobRecord {
+  if (row.attribution_key == null) return record;
+  return { ...record, attributionKey: String(row.attribution_key) };
 }
 
 function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): SettlementJobRecord {
-  return {
-    id: String(row.id),
-    walletAddress: String(row.wallet_address),
-    agentInstanceId: String(row.agent_instance_id),
-    ...settlementJobAttribution(row),
-    poolAddress: String(row.pool_address),
-    tokenMint: String(row.token_mint),
-    amountAtomic: String(row.amount_atomic),
-    destinationAsset: parseSettlementAsset(String(row.destination_asset), contractError),
-    status: parseSettlementJobStatus(String(row.status), contractError),
-    attempts: Number(row.attempts),
-    nextRetryAt: row.next_retry_at === null ? null : Number(row.next_retry_at),
-    // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
-    txSignature: row.tx_signature === null ? null : String(row.tx_signature as unknown),
-    ...lastValidBlockHeightField(row),
-    confirmedOutputAtomic:
+  return withAttributionKey(
+    {
+      id: String(row.id),
+      walletAddress: String(row.wallet_address),
+      agentInstanceId: String(row.agent_instance_id),
+      positionId: rowPositionId(row),
+      poolAddress: String(row.pool_address),
+      tokenMint: String(row.token_mint),
+      amountAtomic: String(row.amount_atomic),
+      destinationAsset: parseSettlementAsset(String(row.destination_asset), contractError),
+      status: parseSettlementJobStatus(String(row.status), contractError),
+      attempts: Number(row.attempts),
+      nextRetryAt: row.next_retry_at === null ? null : Number(row.next_retry_at),
       // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
-      row.confirmed_output_atomic == null ? null : String(row.confirmed_output_atomic as unknown),
-    outputUsd: nullableNumber(row.output_usd),
-    executionCostUsd: nullableNumber(row.execution_cost_usd),
-    finalizedAt: nullableNumber(row.finalized_at),
-    realizedPnlUsd: nullableNumber(row.realized_pnl_usd),
-    ...(row.chunk_remainder_atomic != null
-      ? { chunkRemainderAtomic: String(row.chunk_remainder_atomic) }
-      : undefined),
-    ...settlementClaimFields(row),
-    expiresAt: Number(row.expires_at),
-    // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
-    error: row.error === null ? null : String(row.error as unknown),
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-  };
+      txSignature: row.tx_signature === null ? null : String(row.tx_signature as unknown),
+      ...lastValidBlockHeightField(row),
+      confirmedOutputAtomic:
+        // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+        row.confirmed_output_atomic == null ? null : String(row.confirmed_output_atomic as unknown),
+      outputUsd: nullableNumber(row.output_usd),
+      executionCostUsd: nullableNumber(row.execution_cost_usd),
+      finalizedAt: nullableNumber(row.finalized_at),
+      realizedPnlUsd: nullableNumber(row.realized_pnl_usd),
+      ...(row.chunk_remainder_atomic != null
+        ? { chunkRemainderAtomic: String(row.chunk_remainder_atomic) }
+        : undefined),
+      ...settlementClaimFields(row),
+      expiresAt: Number(row.expires_at),
+      // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
+      error: row.error === null ? null : String(row.error as unknown),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    },
+    row,
+  );
 }
 
 /** Synthetic attribution namespaces: a settlement job with one of these keys
