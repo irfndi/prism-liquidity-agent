@@ -543,6 +543,25 @@ function explicitOperatorKeys(
   return keys;
 }
 
+/** Warn for each explicitly set deprecated-but-honored key; the loaded value
+ *  is unchanged. Reads the prefixed DB key and treats an empty env value as
+ *  unset, matching the loader's own layered precedence. */
+function warnDeprecatedConfigKeys(
+  env: Readonly<Record<string, string | undefined>>,
+  dbOverrides: ReadonlyMap<string, string>,
+  explicitKeys: ReadonlySet<string>,
+): void {
+  for (const [key, deprecated] of DEPRECATED_CONFIG_KEYS) {
+    if (!explicitKeys.has(key)) continue;
+    const envRaw = env[key];
+    const raw =
+      envRaw !== undefined && envRaw !== ""
+        ? envRaw
+        : (dbOverrides.get(dbConfigKey(key)) ?? envRaw ?? "");
+    recordDeprecatedConfigKey(key, raw, deprecated.replacement);
+  }
+}
+
 function systemOneMissingCredentials(cfg: AppConfig): ReadonlyArray<string> {
   return resolveSystemOneTarget(cfg, {}).missingCredentials;
 }
@@ -1105,15 +1124,7 @@ const loadConfig = Effect.gen(function* () {
   // Deprecated-but-honored keys: an explicitly set key is warned so the
   // operator can move to its canonical replacement before retirement; the
   // loaded value itself is unchanged.
-  for (const [key, deprecated] of DEPRECATED_CONFIG_KEYS) {
-    if (!explicitKeys.has(key)) continue;
-    const envRaw = env[key];
-    const raw =
-      envRaw !== undefined && envRaw !== ""
-        ? envRaw
-        : (withDb.dbOverrides.get(dbConfigKey(key)) ?? envRaw ?? "");
-    recordDeprecatedConfigKey(key, raw, deprecated.replacement);
-  }
+  warnDeprecatedConfigKeys(env, withDb.dbOverrides, explicitKeys);
   for (const { key, raw, applied } of guarded.disabled) {
     recordConfigWarning(
       key,
