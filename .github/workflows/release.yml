@@ -165,16 +165,16 @@ jobs:
           # ubuntu-latest: latest rolled over to ubuntu-26.04 (glibc 2.42) and
           # binaries built there die on Ubuntu 24.04 LTS hosts with
           # "GLIBC_2.42 not found" (the prism-new deploy target). The pinned
-          # Blood 0.0.29 toolchain itself only needs GLIBC_2.27, so it runs on
+          # Blood 0.0.30 toolchain itself only needs GLIBC_2.27, so it runs on
           # 24.04, and a 24.04 build links at most glibc 2.39.
           - os: ubuntu-24.04
             platform-key: linux-x64
-            blood_archive: blood-0.0.29-linux-x86_64.tar.gz
-            blood_sha256: 9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083
+            blood_archive: blood-0.0.30-linux-x86_64.tar.gz
+            blood_sha256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
           - os: ubuntu-24.04-arm
             platform-key: linux-arm64
-            blood_archive: blood-0.0.29-linux-arm64.tar.gz
-            blood_sha256: 7d89c373b932ae318c022644e7101fa9a2cd792ff293e76012c19abcc5b51025
+            blood_archive: blood-0.0.30-linux-arm64.tar.gz
+            blood_sha256: db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
           # darwin-x64 has no pinned Blood prebuilt archive, so its bundle is
           # pure JS + the lockfile's sqlite-vec-darwin-x64 binary and is
           # cross-built on ubuntu-latest (PRISM_BUNDLE_PLATFORM/ARCH). The
@@ -191,8 +191,8 @@ jobs:
           # darwin-arm64 moved to the sibling `build-darwin-arm64` job so a
           # starved GitHub macOS pool (runner_id: 0 / cancellation) can never
           # block a Linux release. The pin is unchanged:
-          #   blood_archive: blood-0.0.29-macos-arm64.tar.gz
-          #   blood_sha256: f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86
+          #   blood_archive: blood-0.0.30-macos-arm64.tar.gz
+          #   blood_sha256: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -240,19 +240,19 @@ jobs:
             bun add --no-save "sqlite-vec-${PLATFORM_KEY}@0.1.9"
           fi
 
-      # Blood renderer binary: pinned toolchain (0.0.29), sha256-checked, built
+      # Blood renderer binary: pinned toolchain (0.0.30), sha256-checked, built
       # before the bundle so lib/prism-blood-kernels ships inside the platform
       # tarball and `prism tui` / `prism scan-diag` / `prism backtest` /
       # `prism forensics` / `prism audit-replay` / the venue paper reports /
       # `prism report` resolve it as the bundled default renderer on linux-x64,
-      # linux-arm64 and darwin-arm64. darwin-x64 has no upstream Blood 0.0.29
+      # linux-arm64 and darwin-arm64. darwin-x64 has no upstream Blood 0.0.30
       # prebuilt archive: it ships unbundled (set PRISM_BLOOD_BIN, or use
       # `--json` on the text-only commands).
       - name: Build Blood renderer binary (${{ matrix.platform-key }})
         if: matrix.blood_archive != ''
         env:
           PLATFORM_KEY: ${{ matrix.platform-key }}
-          BLOOD_PIN: 0.0.29
+          BLOOD_PIN: 0.0.30
           BLOOD_ARCHIVE: ${{ matrix.blood_archive }}
           BLOOD_SHA256: ${{ matrix.blood_sha256 }}
           BLOOD_INSTALL_SHA256: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
@@ -360,15 +360,15 @@ jobs:
         # build-bundle.ts fails closed without lib/vec0.dylib.
         run: bun add --no-save sqlite-vec-darwin-arm64@0.1.9
 
-      # Blood renderer binary: pinned toolchain (0.0.29), sha256-checked, built
+      # Blood renderer binary: pinned toolchain (0.0.30), sha256-checked, built
       # before the bundle so lib/prism-blood-kernels ships inside the platform
       # tarball. Same archive and digest as the pin recorded in build-bundles.
       - name: Build Blood renderer binary (darwin-arm64)
         env:
           PLATFORM_KEY: darwin-arm64
-          BLOOD_PIN: 0.0.29
-          BLOOD_ARCHIVE: blood-0.0.29-macos-arm64.tar.gz
-          BLOOD_SHA256: f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86
+          BLOOD_PIN: 0.0.30
+          BLOOD_ARCHIVE: blood-0.0.30-macos-arm64.tar.gz
+          BLOOD_SHA256: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
           BLOOD_INSTALL_SHA256: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
         run: |
           set -euo pipefail
@@ -604,7 +604,7 @@ jobs:
               fi
               # Blood renderer binary: bundled inside the platform tarball at
               # lib/prism-blood-kernels, and published as a versioned standalone
-              # asset on platforms with an upstream Blood 0.0.29 prebuilt
+              # asset on platforms with an upstream Blood 0.0.30 prebuilt
               # (linux-x64, linux-arm64, darwin-arm64). darwin-x64 has no
               # upstream archive and publishes no standalone binary.
               for blood_bin in "$dir"/prism-blood-kernels-*; do

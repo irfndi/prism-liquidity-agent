@@ -28,7 +28,7 @@ writer stay in TypeScript. A module only leaves the TS lane when its parity gate
 
 Blood: <https://blood-lang.org/> · source <https://github.com/anomalyco/blood>
 
-GPU batch path (opt-in, default-off): Blood 0.0.29 has no GPU backend, so
+GPU batch path (opt-in, default-off): Blood 0.0.30 has no GPU backend, so
 `pool-score`, `config-units`, and `fee-il` are mirrored into PTX-compiled
 device C and parity-gated against the Blood CPU binary for dev sweeps — see
 `docs/blood-gpu.md` and `bun run blood:gpu --gpu --verify`.
@@ -692,7 +692,7 @@ is used.
   proof lanes.
 - **Pin compatibility caveat.** The tool targets Blood **0.0.19** (`doctor`
   asks for 0.0.19; README and install docs reference v0.0.19), while Prism pins
-  Blood **0.0.29**. Re-verify compatibility on every pre-alpha Blood bump,
+  Blood **0.0.30**. Re-verify compatibility on every pre-alpha Blood bump,
   alongside `bun run blood:check-latest`; when the tool lags, adapt/fork it or
   write the port manually under the same fixture + negative-control + law-check
   gate.
@@ -742,12 +742,35 @@ glibc 2.39. Numbers are wall clock from this box, not vendor claims.
 | Parity run: 312 fixture rows                      | 4–6 ms (52k–78k rows/s)                                           |
 | **Compiler self-build from source**               | **did not complete: OOM-killed twice**                            |
 
-**Toolchain pin (0.0.29).** The lane is pinned to **Blood 0.0.29** (store vintage
-`#0a10e4f8`; `blood --version` is `blood 0.0.29 (#60aab0c7, store vintage #0a10e4f8)`)
+**Toolchain pin (0.0.30).** The lane is pinned to **Blood 0.0.30** (store vintage
+`#0a10e4f8`; `blood --version` is `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`)
 in `.github/workflows/blood-parity.yml`, the release build-bundles job
 (`.github/workflows/release.yml`) and the canary build (`.github/workflows/canary.yml`) —
 the BLOOD_PIN env var — not to `latest`: pre-alpha has no back-compat, so a compiler bump
-is a deliberate commit that re-verifies the lane. The 0.0.28 → 0.0.29 upgrade is a
+is a deliberate commit that re-verifies the lane. The 0.0.29 → 0.0.30 upgrade moves no
+`std/` or `pkg/` signature (`api-diff.txt`: 0 removed, 0 changed, 0 added) and carries no
+automatic migration rules; what it does change is the ownership rules — rebinding a lent
+local while an inline slot borrow derived from it is still live is now rejected (including
+across sibling call arguments), and returning or storing a `view buf<T>` formed from a lent
+local is rejected with `view_escapes` — a `pkg/grammar` cumulative tag-dispatch limit
+(65,536 states / 262,144 suffixes, returning the grammar compile limit error), non-Windows
+AArch64 requiring Clang 18+ (Apple Clang 17+), the oldest auto-dispatched checkout pin
+raised to `0.0.30` (older checkouts need `BLOOD_TOOLCHAIN=local`), and the store vintage
+unchanged at `#0a10e4f8`. It needed **no
+source change** in `native/blood/`: `blood rewrite --to 0.0.30 --from 0.0.29` reports 0
+files would change, `blood load .` / `blood check` are clean, no lent local is rebound
+while an inline slot borrow is live and no `view buf<T>` escapes a lent local, and no
+grammar over the exclude patterns in this tree crosses the new cumulative limits. `blood
+pkg update` refreshed `package.lock` to `v0.0.30` (commit `e81cbcb1b714` →
+`c28f09053cb2`; all eight dependency hashes are byte-identical this time, so this bump
+changes refs only), a full run of all 54 `scripts/blood/gen-*-fixtures.ts` generators
+produced no fixture change, every kernel family, text renderer and read-only `bsqlite`
+ledger read agrees, and `blood test` is 391/391. `blood lint` is not advice-only and was
+not before this bump: the same tree reports 88 findings under both 0.0.29 and 0.0.30 (74
+advice + 14 warnings, exit 1 both ways) — byte-identical output, zero new findings and
+zero fixed, so the 14 warnings (`silent_catch` ×12, `clone_in_loop`, `conditional_assert`)
+and the 74 advice findings (`needless_clone` ×52, `bool_param_flag` ×17, `unmarked_copy`
+×3, `unused_needs`, `manual_for_else`) are unchanged. The previous 0.0.28 → 0.0.29 upgrade is a
 compiler/store release with 365 migration rules (103 automatic renames, 262 notes) aimed
 almost entirely at packages this kernel lane never calls (`arrow`, `audio`, `decimal`,
 `msgpack`, `yaml`, `uint`, `tree_sitter`, `trie`, `ui`). The changes a Blood package can
@@ -812,22 +835,22 @@ this single-package kernel tree either.
 
 The pin carries two digests, bumped in the same commit as BLOOD_PIN:
 
-- BLOOD_SHA256 = `9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083` for
-  `blood-0.0.29-linux-x86_64.tar.gz`, from the release's `SHA256SUMS.txt`
-  (`anomalyco/blood` tag `v0.0.29`; independently re-computed on download).
+- BLOOD_SHA256 = `634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab` for
+  `blood-0.0.30-linux-x86_64.tar.gz`, from the release's `SHA256SUMS.txt`
+  (`anomalyco/blood` tag `v0.0.30`; independently re-computed on download).
 - BLOOD_INSTALL_SHA256 = `aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e`
-  for `tools/install/install.sh` at tag `v0.0.29` (changed this time — v0.0.28's was
-  `29e42b57…`, unchanged from v0.0.27).
+  for `tools/install/install.sh` at tag `v0.0.30` (unchanged from v0.0.29, which changed
+  from v0.0.28's `29e42b57…`).
 
 The release workflow bundles the renderer binary on `linux-x64`, `linux-arm64` and
-`darwin-arm64` from the matching v0.0.29 prebuilt archives, each pinned by digest in the
-matrix: `blood-0.0.29-linux-x86_64.tar.gz`
-(`9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083`),
-`blood-0.0.29-linux-arm64.tar.gz`
-(`7d89c373b932ae318c022644e7101fa9a2cd792ff293e76012c19abcc5b51025`), and
-`blood-0.0.29-macos-arm64.tar.gz`
-(`f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86`). `darwin-x64` has no
-upstream v0.0.29 prebuilt archive and stays unbundled (set `PRISM_BLOOD_BIN`, or use `--json`
+`darwin-arm64` from the matching v0.0.30 prebuilt archives, each pinned by digest in the
+matrix: `blood-0.0.30-linux-x86_64.tar.gz`
+(`634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab`),
+`blood-0.0.30-linux-arm64.tar.gz`
+(`db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387`), and
+`blood-0.0.30-macos-arm64.tar.gz`
+(`302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed`). `darwin-x64` has no
+upstream v0.0.30 prebuilt archive and stays unbundled (set `PRISM_BLOOD_BIN`, or use `--json`
 on the text-only commands).
 
 The 0.0.20 → 0.0.21, 0.0.21 → 0.0.22, 0.0.22 → 0.0.23 and 0.0.23 → 0.0.24

@@ -87,12 +87,12 @@ jobs:
           # glibc 2.39.
           - os: ubuntu-24.04
             platform-key: linux-x64
-            blood_archive: blood-0.0.29-linux-x86_64.tar.gz
-            blood_sha256: 9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083
+            blood_archive: blood-0.0.30-linux-x86_64.tar.gz
+            blood_sha256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
           - os: ubuntu-24.04-arm
             platform-key: linux-arm64
-            blood_archive: blood-0.0.29-linux-arm64.tar.gz
-            blood_sha256: 7d89c373b932ae318c022644e7101fa9a2cd792ff293e76012c19abcc5b51025
+            blood_archive: blood-0.0.30-linux-arm64.tar.gz
+            blood_sha256: db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387
           # darwin-x64 bundles are pure JS + the lockfile's sqlite-vec-darwin-x64
           # binary (no Blood prebuilt exists for it), so they cross-build on
           # ubuntu-latest instead of waiting on the scarce macos-15-intel pool.
@@ -104,8 +104,8 @@ jobs:
             blood_sha256: ""
           - os: macos-latest
             platform-key: darwin-arm64
-            blood_archive: blood-0.0.29-macos-arm64.tar.gz
-            blood_sha256: f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86
+            blood_archive: blood-0.0.30-macos-arm64.tar.gz
+            blood_sha256: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -156,19 +156,19 @@ jobs:
             bun add --no-save "sqlite-vec-${PLATFORM_KEY}@0.1.9"
           fi
 
-      # Blood renderer binary: pinned toolchain (0.0.29), sha256-checked, built
+      # Blood renderer binary: pinned toolchain (0.0.30), sha256-checked, built
       # before the bundle so lib/prism-blood-kernels ships inside the platform
       # tarball and `prism tui` / `prism scan-diag` / `prism backtest` /
       # `prism forensics` / `prism audit-replay` / the venue paper reports /
       # `prism report` resolve it as the bundled default renderer on linux-x64,
-      # linux-arm64 and darwin-arm64. darwin-x64 has no upstream Blood 0.0.29
+      # linux-arm64 and darwin-arm64. darwin-x64 has no upstream Blood 0.0.30
       # prebuilt archive: it ships unbundled (set PRISM_BLOOD_BIN, or use
       # `--json` on the text-only commands).
       - name: Build Blood renderer binary (${{ matrix.platform-key }})
         if: matrix.blood_archive != ''
         env:
           PLATFORM_KEY: ${{ matrix.platform-key }}
-          BLOOD_PIN: 0.0.29
+          BLOOD_PIN: 0.0.30
           BLOOD_ARCHIVE: ${{ matrix.blood_archive }}
           BLOOD_SHA256: ${{ matrix.blood_sha256 }}
           BLOOD_INSTALL_SHA256: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
