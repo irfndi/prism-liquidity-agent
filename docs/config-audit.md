@@ -2,9 +2,13 @@
 
 Every env key the engine's config loader reads, classified into exactly one of
 **DEAD**, **DEGENERATE**, **DERIVABLE**, or **KEEP**, with the evidence that put
-it in that bucket. Scope is the 520 names in `engine/config/fields.ts`
-(`KNOWN_CONFIG_KEYS`) plus the four names already retired from the surface
-(`RETIRED_CONFIG_KEYS`).
+it in that bucket. Scope of the original audit was the 520 names in
+`engine/config/fields.ts` (`KNOWN_CONFIG_KEYS`) plus the four names already
+retired from the surface (`RETIRED_CONFIG_KEYS`). The surface has since grown
+to 624 known keys and 21 retired keys (`#1320`, EVM canary, per-venue paper
+lanes); the current inventory and pruning register is
+`docs/config-surface-diet.md`. Retired-lane rows were removed from the
+inventory below so the table only lists keys that are still on the surface.
 
 The point of the audit is operator surface, not capability: a key that cannot
 change behaviour, or whose documented range is wider than what the code can
@@ -76,6 +80,9 @@ carrying them gets the retired-key diagnostic and still loads.
 | DERIVABLE | 1 | 0.2% |
 | KEEP | 510 | 97.3% |
 | **Total known** | **520** | |
+
+*Counts are the 2026-12-31 snapshot; the live count is 624 known keys and 21
+retired keys — see `docs/config-surface-diet.md`.*
 
 The headline is uncomfortable and worth stating plainly: the surface is not
 mostly dead. 510 of 520 keys reach code that reads them. The usability problem
@@ -225,12 +232,6 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `AUTO_UPDATE` | `true` | boolean | 1 (engine/update-check.ts) | operator decision |
 | `AUTONOMOUS_TOKEN_MODE` | `AUTONOMOUS_TOKEN_CONFIG_DEFAULTS.autonomousTokenMode` | string | 15 (engine/cycle/live-decision-execution.ts, engine/cycle/pool-state-hydration.ts) | operator decision |
 | `BACKTEST_TOLERATE_EMPTY_BINS` | `true` | boolean | 3 (ops/backtest/reporting.ts, ops/backtest/simulator.ts) | operator decision |
-| `BIDASK_FLIP_COOLDOWN_MS` | `1_800_000` | number | 1 (engine/cycle/live-rebalance-evaluation.ts) | operator decision |
-| `BIDASK_FLIP_ENABLED` | `false` | boolean | 2 (engine/cycle/live-rebalance-evaluation.ts, ops/backtest/replay-lanes.ts) | operator decision |
-| `BIDASK_FLIP_GAP_BINS` | `1` | number | 2 (engine/cycle/live-rebalance-evaluation.ts, ops/backtest/replay-lanes.ts) | operator decision |
-| `BIDASK_FLIP_HALF_WIDTH_BINS` | `0` | number | 2 (engine/cycle/live-rebalance-evaluation.ts, ops/backtest/replay-lanes.ts) | operator decision |
-| `BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT` | `0.25` | number | 1 (engine/cycle/live-rebalance-evaluation.ts) | operator decision |
-| `BIDASK_FLIP_MIN_FEE_DENSITY` | `0` | number | 1 (engine/cycle/live-rebalance-evaluation.ts) | operator decision |
 | `BIN_CROWDING_ENABLED` | `false` | boolean | 3 (engine/cycle/bin-crowding-gate.ts, engine/cycle/live-decision-risk.ts) | operator decision |
 | `BIN_CROWDING_HORIZON_BINS` | `10` | number | 2 (engine/cycle/bin-crowding-gate.ts, engine/db-config.ts) | operator decision |
 | `BIN_CROWDING_MAX_CONTESTED_BINS` | `4` | number | 2 (engine/cycle/bin-crowding-gate.ts, engine/db-config.ts) | operator decision |
@@ -659,13 +660,6 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `SQLITE_DB_PATH` | `getPrismDbPath(` | string | 2 (engine/http-status-server.ts, engine/program.ts) | operator decision |
 | `STABLECOIN_MINTS` | `"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v,Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB,2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo",` | string | 36 (engine/adapter/entry-planning.ts, engine/adapter/live/position-entry.ts) | safety floor/kill switch |
 | `STOP_LOSS_PCT` | `0.15` | number | 13 (engine/db-config.ts, engine/dlmm-pro-paper-service.ts) | safety floor/kill switch |
-| `SUPPORT_RANGE_ATH_EXTREME_PROXIMITY` | `0.95` | number | 1 (engine/cycle/live-pool-signals.ts) | operator decision |
-| `SUPPORT_RANGE_DEFAULT_LOWER_PCT` | `0.5` | number | 1 (engine/cycle/live-pool-signals.ts) | operator decision |
-| `SUPPORT_RANGE_ENABLED` | `false` | boolean | 4 (engine/cycle/live-decision-execution.ts, engine/cycle/live-pool-screening.ts) | operator decision |
-| `SUPPORT_RANGE_EXTENDED_LOWER_PCT` | `0.7` | number | 1 (engine/cycle/live-pool-signals.ts) | operator decision |
-| `SUPPORT_RANGE_INVALIDATION_STOP_PCT` | `0.08` | number | 1 (engine/cycle/live-pool-signals.ts) | operator decision |
-| `SUPPORT_RANGE_MAX_HOLD_MS` | `0` | number | 1 (engine/cycle/live-pool-signals.ts) | operator decision |
-| `SUPPORT_RANGE_UPPER_PCT` | `0.05` | number | 1 (engine/cycle/live-pool-signals.ts) | operator decision |
 | `SYSTEMONE_API_KEY` | `""` | string | 2 (engine/systemone-service.ts, cli/lib/doctor-systemone.ts) | operator decision |
 | `SYSTEMONE_BASE_URL` | `""` | string | 2 (engine/systemone-service.ts, cli/lib/doctor-systemone.ts) | operator decision |
 | `SYSTEMONE_CACHE_TTL_MS` | `45 * 60_000` | number | 6 (engine/cycle/live-pool-signals.ts, engine/cycle/post-cycle-maintenance.ts) | operator decision |

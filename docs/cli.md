@@ -403,6 +403,14 @@ only (no live strategy knob or default changes) and cannot be combined with
 `--reconcile`, `--strategy-scorecard`, `--paper-drift`, `--paper-db` or
 `--epoch-attribution`. `--damm-db` requires `--venue-scorecard`.
 
+`--venue-allocation` emits the read-only venue allocation plan as JSON over the
+`--venue-scorecard` cohorts: per-venue evidence grade, 95% Wilson win-rate
+interval, 95% Student-t mean-PnL interval, promotion/demotion verdict with
+explicit reasons, and the proposed default-off paper A/B arm weights
+(`docs/venue-allocation.md`). It is read-only, changes no strategy knob or
+default, accepts `--db` only, and cannot be combined with any other forensics
+mode.
+
 `--epoch-attribution` emits a read-only attribution report over the existing
 `deploy_epoch:` and `config_history:` metadata journals: deploy epochs plus
 config epochs derived from applied `config_history:` events (consecutive
@@ -439,6 +447,7 @@ prism forensics --strategy-scorecard --db ./live.db --paper-db ./paper.db
 prism forensics --strategy-scorecard --json --db ./live.db
 prism forensics --venue-scorecard --db ./prism.db
 prism forensics --venue-scorecard --damm-db ./damm-recorder.db --json --db ./prism.db
+prism forensics --venue-allocation --db ./prism.db
 prism forensics --epoch-attribution --db ./prism.db
 prism forensics --epoch-attribution --json --db ./prism.db
 ```

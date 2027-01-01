@@ -47,6 +47,10 @@ interface VenueScorecardRow {
   readonly maxDrawdownPct: number | null;
   readonly avgHoldMin: number | null;
   readonly promotionReady: boolean | null;
+  readonly wins: number;
+  readonly pnlStdDevUsd: number | null;
+  readonly firstPricedClosedAtMs: number | null;
+  readonly lastPricedClosedAtMs: number | null;
 }
 
 export interface VenueScorecardReport {
@@ -73,7 +77,7 @@ const VENUE_SCORECARD_PROMOTION_THRESHOLDS = {
 } as const;
 
 const VENUE_SCORECARD_NOTE =
-  "diagnostic evidence only: no strategy knob or default is derived; unpriced closes (realized_pnl_usd NULL/non-finite) are counted but never zero-filled; monetary and ratio metrics are priced-only (null when there are no priced closes, never $0.00); feeRetentionPct = 100 * netPnlUsd / grossFeesUsd (grossFeesUsd is null when any priced close lacks a measured fee); maxDrawdownPct = realized peak-to-trough drawdown / total deposited of priced closes (null when any priced close lacks a positive deposit); avgHoldMin averages closed (closedAt - openedAt) over closed rows with known timestamps; promotionReady is null without priced closes and otherwise requires >= 20 priced closes with no unpriced closes, netPnlUsd > 0, profitFactor >= 1.1 (or unbounded), and maxDrawdownPct <= 20%";
+  "diagnostic evidence only: no strategy knob or default is derived; unpriced closes (realized_pnl_usd NULL/non-finite) are counted but never zero-filled; monetary and ratio metrics are priced-only (null when there are no priced closes, never $0.00); feeRetentionPct = 100 * netPnlUsd / grossFeesUsd (grossFeesUsd is null when any priced close lacks a measured fee); maxDrawdownPct = realized peak-to-trough drawdown / total deposited of priced closes (null when any priced close lacks a positive deposit); avgHoldMin averages closed (closedAt - openedAt) over closed rows with known timestamps; promotionReady is null without priced closes and otherwise requires >= 20 priced closes with no unpriced closes, netPnlUsd > 0, profitFactor >= 1.1 (or unbounded), and maxDrawdownPct <= 20%; wins counts priced closes with realized_pnl_usd > 0; pnlStdDevUsd is the sample standard deviation of priced realized PnL (null below 2 priced closes); firstPricedClosedAtMs/lastPricedClosedAtMs bound the priced closed rows with known close timestamps (null when none); unpriced closes never extend that window";
 
 interface VenueDefinition {
   readonly venue: VenueScorecardVenueId;
@@ -163,6 +167,31 @@ function avgHoldMinOf(positions: ReadonlyArray<VenueScorecardPosition>): number 
     measured += 1;
   }
   return measured > 0 ? totalMs / measured / 60_000 : null;
+}
+
+function sampleStdDevOf(values: ReadonlyArray<number>): number | null {
+  if (values.length < 2) return null;
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  const variance =
+    values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (values.length - 1);
+  return Math.sqrt(variance);
+}
+
+interface ClosedSpan {
+  readonly first: number | null;
+  readonly last: number | null;
+}
+
+function pricedClosedSpanOf(positions: ReadonlyArray<VenueScorecardPosition>): ClosedSpan {
+  let first: number | null = null;
+  let last: number | null = null;
+  for (const position of positions) {
+    const closedAt = finiteOrNull(position.closedAt);
+    if (closedAt === null) continue;
+    if (first === null || closedAt < first) first = closedAt;
+    if (last === null || closedAt > last) last = closedAt;
+  }
+  return { first, last };
 }
 
 interface PricedTotals {
@@ -264,6 +293,7 @@ function buildVenueRow(
     maxDrawdownUsd === null || totals.depositedUsd === null
       ? null
       : (maxDrawdownUsd / totals.depositedUsd) * 100;
+  const closedSpan = pricedClosedSpanOf(priced);
   return {
     venue: definition.venue,
     label: definition.label,
@@ -285,6 +315,12 @@ function buildVenueRow(
       profitFactorUnbounded,
       maxDrawdownPct,
     }),
+    wins: totals.wins,
+    pnlStdDevUsd: sampleStdDevOf(
+      priced.map((position) => finiteOrNull(position.realizedPnlUsd) ?? 0),
+    ),
+    firstPricedClosedAtMs: closedSpan.first,
+    lastPricedClosedAtMs: closedSpan.last,
   };
 }
 

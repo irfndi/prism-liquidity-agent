@@ -36,6 +36,7 @@
     "fee-realization-ab": "bun scripts/fee-realization-ab.ts",
     "small-book-economics": "bun scripts/small-book-economics.ts",
     "overhead-breakdown": "bun scripts/overhead-breakdown.ts",
+    "idle-book": "bun scripts/idle-book-report.ts",
     "maker-unwind-ab": "bun ops/maker-unwind-ab.ts",
     "test": "bun --bun vitest run",
     "test:watch": "bun --bun vitest",
