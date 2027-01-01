@@ -30,9 +30,10 @@ not accumulated dead keys.
 A fresh read-site → `AppConfig` field → consumer trace over the current tree
 finds **no** key whose effective value reaches zero non-config code:
 
-- `prismVec0Path` has no `AppConfig` consumer (`engine/db.ts` reads
-  `process.env.PRISM_VEC0_PATH` directly). The loaded field is dead, but the
-  env key is live; this is a duplicate read path, not a dead key.
+- `PRISM_VEC0_PATH` stays in `KNOWN_CONFIG_KEYS`/`ENV_ONLY_KEYS` and stays
+  live: `engine/db.ts` reads `process.env.PRISM_VEC0_PATH` directly. The dead
+  `prismVec0Path` `AppConfig` field was deleted (step 3 below); there is no
+  layered duplicate of the env key left to read.
 - `capitalTier`, `marketScanRunnerConfirmMs`, `oorRecoveryLookbackMs` have no
   external consumers because they are config-layer inputs:
   `applyCapitalTierDefaults` and `resolveCycleKnobResolution` derive other
@@ -57,10 +58,10 @@ value is now fully derived.
 
 | Surface | Canonical | Status | Proposal |
 | --- | --- | --- | --- |
-| `MARKET_SCAN_MIN_TOKEN_MCAP_USD` | `MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD` | Live alias: loader folds a positive alias into `marketScanMinTokenMarketCapUsd`; `engine/market-gate.ts` re-reads the raw env with the same precedence | **Deprecate** with a config warning when set; drop the duplicate raw-env read in `market-gate.ts` in the same change after one release (needs the gate owner, it is a risk-gate file) |
+| `MARKET_SCAN_MIN_TOKEN_MCAP_USD` | `MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD` | Deprecated live alias: loader still folds a positive alias into `marketScanMinTokenMarketCapUsd` and now warns when it is explicitly set (`DEPRECATED_CONFIG_KEYS`); `engine/market-gate.ts` still re-reads the raw env with the same precedence | **Deprecated** (warning shipped 2027-01-01). Drop the duplicate raw-env read in `market-gate.ts` after one release — needs the gate owner, it is a risk-gate file; retire after that |
 | `JEV_ENABLED`, `JEV_TIMEOUT_MS`, `JEV_STRESS_HALVE_ENABLED`, `JEV_STRESS_HALVE_THRESHOLD` | `SYSTEMONE_*` | Migration-only alias (`LEGACY_CONFIG_KEY_MAP`): the engine loader never rewrites `JEV_*`, only `prism config migrate` does | **Keep** for migration; document that setting `JEV_*` at runtime is an unknown key |
-| `OOR_GRACE_PERIOD_CYCLES`, `OOR_RECOVERY_LOOKBACK_CYCLES`, `TRAILING_STOP_CONFIRM_CYCLES`, `MARKET_SCAN_RUNNER_CONFIRM_CYCLES` | `*_MS` duration keys (`engine/config/cycle-units.ts`) | Live explicit legacy overrides; canonical `*_MS` wins when both are set | **Deprecate** (warning) after operator configs migrate; keep until then |
-| `VOLATILITY_EXIT_STDDEV` | `VOLATILITY_EXIT_PRICE_BPS` | Deprecated raw-bin override; explicit-only verbatim comparison | **Deprecate** with warning, retire one window after `VOLATILITY_EXIT_PRICE_BPS` is universal |
+| `OOR_GRACE_PERIOD_CYCLES`, `OOR_RECOVERY_LOOKBACK_CYCLES`, `TRAILING_STOP_CONFIRM_CYCLES`, `MARKET_SCAN_RUNNER_CONFIRM_CYCLES` | `*_MS` duration keys (`engine/config/cycle-units.ts`) | Deprecated live explicit legacy overrides: still honored verbatim and canonical `*_MS` still wins when both are set; the loader warns when one is explicitly set (`DEPRECATED_CONFIG_KEYS`) | **Deprecated** (warning shipped 2027-01-01). Retirement needs the lane owner's call (step 4); keep until then |
+| `VOLATILITY_EXIT_STDDEV` | `VOLATILITY_EXIT_PRICE_BPS` | Deprecated raw-bin override; explicit-only verbatim comparison; the loader warns when it is explicitly set (`DEPRECATED_CONFIG_KEYS`) | **Deprecated** (warning shipped 2027-01-01); retire one window after `VOLATILITY_EXIT_PRICE_BPS` is universal |
 | `AGENT_PROPOSAL_MODE` old literals `veto` / `suggest` / `full` | `autonomous` / `supervised` | Migration value map only | **Keep** in migration; runtime already rejects old literals |
 | Per-venue paper lanes (`RAYDIUM_PAPER_*`, `ORCA_PAPER_*`, `DLMM_PRO_PAPER_*`) | — | Deliberate per-venue copies sharing one spec table (`engine/config/sections/venue-paper-shared.ts`) | **Keep** — one venue profile must be able to diverge without moving another |
 
@@ -98,15 +99,21 @@ pin a near-default value would start following the derivation.
 2. **This PR (no behaviour change):** refresh the stale audit rows for the
    retired lanes, remove retired-lane comment references, and lock the
    compatibility contract with a regression test.
-3. **Next, safe with `fields.ts` free (no behaviour change):**
-   - delete the dead `prismVec0Path` `AppConfig` field (the env key stays;
-     `engine/db.ts` already reads it directly);
-   - emit a deprecation warning for `MARKET_SCAN_MIN_TOKEN_MCAP_USD` when set
-     and drop the duplicate raw-env read in `engine/market-gate.ts`;
-   - emit a deprecation warning for `VOLATILITY_EXIT_STDDEV` when set.
+3. **Shipped (phase 2, no behaviour change):**
+   - deleted the dead `prismVec0Path` `AppConfig` field (the env key stays;
+     `engine/db.ts` reads it directly);
+   - `DEPRECATED_CONFIG_KEYS` in `engine/config/warnings.ts` + a loader warning
+     in `engine/config-service.ts` when an explicitly set deprecated key is
+     present (`recordDeprecatedConfigKey` pushes a `ConfigWarning` with its
+     `replacement`, surfaced by `prism doctor`): covers
+     `MARKET_SCAN_MIN_TOKEN_MCAP_USD`, `VOLATILITY_EXIT_STDDEV`, and the four
+     legacy `*_CYCLES` duals. The values are unchanged — nothing is retired.
+   - left alone: the duplicate raw-env read in `engine/market-gate.ts` (needs
+     the gate owner; it is a risk-gate file) and every retirement in step 4.
 4. **Needs a lane owner's call:** retire the `*_CYCLES` legacy overrides and
    the T1-governed pins listed above, one cohort at a time, each moved to
-   `RETIRED_CONFIG_KEYS` so old profiles still load.
+   `RETIRED_CONFIG_KEYS` so old profiles still load. The `*_CYCLES` keys now
+   emit a deprecation warning; retiring them still waits for that call.
 
 ## Compatibility contract (must not regress)
 

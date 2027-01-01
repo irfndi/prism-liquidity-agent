@@ -16,7 +16,11 @@ export {
   suggestConfigKey,
 } from "./config/fields.js";
 // ─── Pure config leaves (move-only extraction)
-import { recordConfigWarning } from "./config/warnings.js";
+import {
+  DEPRECATED_CONFIG_KEYS,
+  recordConfigWarning,
+  recordDeprecatedConfigKey,
+} from "./config/warnings.js";
 import {
   parseConfigBoolean,
   LEGACY_CONFIG_KEY_MAP,
@@ -70,6 +74,7 @@ import {
   applyDbConfigOverrides,
   DB_CONFIG_KEYS,
   DB_CONFIG_PREFIX,
+  dbConfigKey,
   readDbConfigOverrides,
 } from "./db-config.js";
 
@@ -536,6 +541,25 @@ function explicitOperatorKeys(
     keys.add(key.startsWith(DB_CONFIG_PREFIX) ? key.slice(DB_CONFIG_PREFIX.length) : key);
   }
   return keys;
+}
+
+/** Warn for each explicitly set deprecated-but-honored key; the loaded value
+ *  is unchanged. Reads the prefixed DB key and treats an empty env value as
+ *  unset, matching the loader's own layered precedence. */
+function warnDeprecatedConfigKeys(
+  env: Readonly<Record<string, string | undefined>>,
+  dbOverrides: ReadonlyMap<string, string>,
+  explicitKeys: ReadonlySet<string>,
+): void {
+  for (const [key, deprecated] of DEPRECATED_CONFIG_KEYS) {
+    if (!explicitKeys.has(key)) continue;
+    const envRaw = env[key];
+    const raw =
+      envRaw !== undefined && envRaw !== ""
+        ? envRaw
+        : (dbOverrides.get(dbConfigKey(key)) ?? envRaw ?? "");
+    recordDeprecatedConfigKey(key, raw, deprecated.replacement);
+  }
 }
 
 function systemOneMissingCredentials(cfg: AppConfig): ReadonlyArray<string> {
@@ -1092,10 +1116,15 @@ const loadConfig = Effect.gen(function* () {
   // Fail-closed paper-only guard: an armed paper-only Tier 2 switch supplied
   // by config.toml/.env/process env/DB on a live box is disabled before the
   // engine sees it, with a structured warning for every key.
+  const explicitKeys = explicitOperatorKeys(env, withDb.dbOverrides);
   const guarded = enforcePaperOnlyStartupGuard({
     config: resolved,
-    explicitKeys: explicitOperatorKeys(env, withDb.dbOverrides),
+    explicitKeys,
   });
+  // Deprecated-but-honored keys: an explicitly set key is warned so the
+  // operator can move to its canonical replacement before retirement; the
+  // loaded value itself is unchanged.
+  warnDeprecatedConfigKeys(env, withDb.dbOverrides, explicitKeys);
   for (const { key, raw, applied } of guarded.disabled) {
     recordConfigWarning(
       key,
