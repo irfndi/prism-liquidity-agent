@@ -1,0 +1,98 @@
+// Read-only ledger inputs for the Blood-hosted shadow tick scheduler
+// (orchestrator protocol v1, slice S3 — docs/blood-orchestration-design.md).
+//
+// Opens the Prism ledger database reader-only with bsqlite and emits the
+// per-tick ledger read model the TypeScript cycle hydrates instead of passing
+// it through the protocol: the active / pending-close / closed position
+// counts, the closed realized USD total in integer micro-dollars, the ledger
+// schema version and the `cycle_health` heartbeat timestamp.
+//
+// The child never holds a write handle: bsqlite's `Database.open` is the
+// reader constructor (writers need `open_rw` / `open_writer`, which this
+// module never calls) and the open handle is closed at the end of every read
+// (`defer`), so no write path exists to reach. The connection-level
+// `PRAGMA query_only` pin is not settable through the bsqlite 0.0.29 query
+// surface, which is recorded as an S3 gap in
+// `docs/blood-orchestration-design.md`; the parity driver additionally proves
+// the ledger file is byte-identical before and after a run. Single-writer
+// duty, migrations and backups stay in TypeScript (the bsqlite single-writer
+// proof is a later gate).
+//
+// A missing database, missing table or malformed cell returns no document and
+// leaves the TypeScript inputs authoritative; the parity oracle is
+// `engine/blood-orchestrator-ledger.ts` and the generated fixture is
+// `native/blood/fixtures/orchestrator-ledger.json`
+// (`scripts/blood/gen-orchestrator-ledger-fixture.ts`). No writes, no schema
+// change.
+namespace orchestrator_ledger
+
+@derive(std.Json)
+pub struct LedgerInputs {
+    pub schema_version: i64,
+    pub active_positions: i64,
+    pub pending_close_positions: i64,
+    pub closed_positions: i64,
+    pub realized_pnl_usd_micro: i64,
+    pub last_heartbeat_at_ms: Option<i64>,
+}
+
+// The active / pending-close / closed predicates are the ones the existing
+// ledger reads use (`harness_ledger_snapshot.blood`, `ledger_parity.blood`).
+const COUNTS_SQL: str = "SELECT
+  (SELECT COUNT(*) FROM positions WHERE paper_exited_at IS NULL AND closed_at IS NULL AND close_pending_verification_at IS NULL) AS active_positions,
+  (SELECT COUNT(*) FROM positions WHERE close_pending_verification_at IS NOT NULL AND closed_at IS NULL AND paper_exited_at IS NULL) AS pending_close_positions,
+  (SELECT COUNT(*) FROM positions WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL) AS closed_positions,
+  CAST(ROUND(COALESCE((SELECT SUM(realized_pnl_usd) FROM positions WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL AND realized_pnl_usd IS NOT NULL AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308), 0) * 1000000, 0) AS INTEGER) AS realized_pnl_usd_micro"
+
+// `cycle_health.timestamp` only when the stored metadata value is valid JSON
+// and the timestamp is a JSON number (integer or real, truncated like the
+// TypeScript oracle); anything else is NULL (fail-open, matches
+// `parseCycleHealth`).
+const HEARTBEAT_SQL: str = "SELECT CASE
+  WHEN json_valid(CAST(value AS TEXT)) AND json_type(CAST(value AS TEXT), '$.timestamp') IN ('integer', 'real')
+  THEN CAST(json_extract(CAST(value AS TEXT), '$.timestamp') AS INTEGER)
+  ELSE NULL END AS ts
+FROM metadata WHERE key = 'cycle_health'"
+
+const USER_VERSION_SQL: str = "PRAGMA user_version"
+
+fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> Option<i64> {
+    match rs.rows.get_view(row) {
+        .Some(view) => match view.vals.get_view(col) {
+            .Some(cell) => cell.as_i64(),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn read_inputs(path: str) -> Option<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) ?? { return .None }
+    defer bsqlite.Database.close(move db)
+
+    let version_rs = db.query(USER_VERSION_SQL) ?? { return .None }
+    let schema_version = cell_i64(version_rs, 0, 0) ?? { return .None }
+
+    let counts_rs = db.query(COUNTS_SQL) ?? { return .None }
+    let active_positions = cell_i64(counts_rs, 0, 0) ?? { return .None }
+    let pending_close_positions = cell_i64(counts_rs, 0, 1) ?? { return .None }
+    let closed_positions = cell_i64(counts_rs, 0, 2) ?? { return .None }
+    let realized_pnl_usd_micro = cell_i64(counts_rs, 0, 3) ?? { return .None }
+
+    let heartbeat_rs = db.query(HEARTBEAT_SQL) ?? { return .None }
+    let last_heartbeat_at_ms: Option<i64> = if heartbeat_rs.rows.len() > 0 {
+        cell_i64(heartbeat_rs, 0, 0)
+    } else {
+        .None
+    }
+
+    let doc = LedgerInputs {
+        schema_version: schema_version,
+        active_positions: active_positions,
+        pending_close_positions: pending_close_positions,
+        closed_positions: closed_positions,
+        realized_pnl_usd_micro: realized_pnl_usd_micro,
+        last_heartbeat_at_ms: last_heartbeat_at_ms,
+    }
+    .Some(std.json.encode(doc))
+}

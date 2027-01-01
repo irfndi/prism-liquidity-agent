@@ -12,8 +12,13 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   bloodOrchestratorModeFromEnv,
+  buildSchedulerConfig,
   parseBloodOrchestratorLine,
 } from "../engine/blood-orchestrator-protocol.js";
+import {
+  orchestratorLedgerInputsEqual,
+  readOrchestratorLedgerInputs,
+} from "../engine/blood-orchestrator-ledger.js";
 import { BloodOrchestratorSupervisor } from "../engine/blood-orchestrator-supervisor.js";
 import {
   bloodOrchestratorShadowEnabled,
@@ -69,6 +74,7 @@ if (mode !== "no-ready") {
 }
 let interval = 0;
 let riskSubTick = 0;
+let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
   const now = msg.tickStartedAtMs;
@@ -88,7 +94,7 @@ function plan(msg) {
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
-  if (msg.type === "scheduler_config") { interval = msg.scanIntervalMs; riskSubTick = msg.riskSubTickMs ?? 0; return; }
+  if (msg.type === "scheduler_config") { interval = msg.scanIntervalMs; riskSubTick = msg.riskSubTickMs ?? 0; ledgerConfigured = typeof msg.ledgerPath === "string" && msg.ledgerPath.length > 0; return; }
   if (msg.type === "tick_inputs") {
     if (mode === "hang") return;
     if (mode === "abort") {
@@ -101,6 +107,7 @@ rl.on("line", (line) => {
       ? msg.batch.items.map((item) => ({ key: item.key, family: item.family, ok: true, result: JSON.stringify([{ name: "ok", key: item.key }]) }))
       : undefined;
     const schedule = msg.scheduler !== undefined && msg.scheduler !== null ? plan(msg) : undefined;
+    const ledgerInputs = ledgerConfigured && process.env.FAKE_LEDGER_INPUTS !== undefined ? JSON.parse(process.env.FAKE_LEDGER_INPUTS) : undefined;
     const nextStartAtMs = msg.reason === "risk_subtick" && msg.scheduler !== undefined && msg.scheduler !== null
       ? msg.scheduler.nextStartAtMs
       : msg.tickStartedAtMs + interval + (mode === "bad-cadence" ? 1 : 0);
@@ -108,7 +115,7 @@ rl.on("line", (line) => {
       type: "tick_decisions",
       v: 1,
       seq: msg.seq,
-      decisions: { kind: "shadow", reason: msg.reason, tickStartedAtMs: msg.tickStartedAtMs, kernelBatch: hasBatch, ...(schedule === undefined ? {} : { schedule }) },
+      decisions: { kind: "shadow", reason: msg.reason, tickStartedAtMs: msg.tickStartedAtMs, kernelBatch: hasBatch, ...(schedule === undefined ? {} : { schedule }), ...(ledgerInputs === undefined ? {} : { ledgerInputs }) },
       ...(hasBatch ? { batch: { results } } : {}),
       nextState: { v: 1, lastTickSeq: msg.seq, lastCommittedSeq: msg.seq - 1, ticks: 1 },
       nextStartAtMs,
@@ -544,6 +551,120 @@ describe("blood orchestrator S2 supervisor + shadow scheduler parity", () => {
       env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "bad-schedule" }),
       scanIntervalMs: 60_000,
       riskSubTickMs: 10_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    shadow.beginTick({ tickStartedAtMs: 1_000, reason: "startup" });
+    await shadow.finishTick({
+      scheduler: {
+        cycleInFlight: false,
+        trackedPositions: 0,
+        lastHeartbeatAtMs: 1_000,
+        cycleElapsedMs: null,
+        shuttingDown: false,
+      },
+    });
+    expect(shadow.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator S3 read-only ledger inputs", () => {
+  const ledgerFixture = join(process.cwd(), "bench/fixtures/orchestrator-ledger-inputs.sqlite");
+
+  it("reads the generated ledger fixture through the read-only oracle", () => {
+    const inputs = readOrchestratorLedgerInputs(ledgerFixture);
+    expect(inputs).toEqual({
+      schema_version: expect.any(Number),
+      active_positions: 2,
+      pending_close_positions: 1,
+      closed_positions: 3,
+      realized_pnl_usd_micro: 9_250_000,
+      last_heartbeat_at_ms: 1_700_000_123_456,
+    });
+    expect(
+      readOrchestratorLedgerInputs(join(process.cwd(), "bench/fixtures/missing.sqlite")),
+    ).toBeNull();
+    expect(orchestratorLedgerInputsEqual(inputs, null)).toBe(false);
+    expect(orchestratorLedgerInputsEqual(inputs, inputs)).toBe(true);
+    expect(orchestratorLedgerInputsEqual(null, null)).toBe(true);
+  });
+
+  it("sends ledgerPath only when the supervisor has one", () => {
+    const without = buildSchedulerConfig({
+      scanIntervalMs: 60_000,
+      firstTickAtMs: 1_000,
+      resumeSeq: 0,
+      riskSubTickMs: 0,
+    });
+    expect("ledgerPath" in without).toBe(false);
+    const withPath = buildSchedulerConfig({
+      scanIntervalMs: 60_000,
+      firstTickAtMs: 1_000,
+      resumeSeq: 0,
+      riskSubTickMs: 0,
+      ledgerPath: ledgerFixture,
+    });
+    expect(withPath.ledgerPath).toBe(ledgerFixture);
+  });
+
+  it("compares Blood ledger inputs against the TS oracle", async () => {
+    const oracle = readOrchestratorLedgerInputs(ledgerFixture);
+    expect(oracle).not.toBeNull();
+    if (oracle === null) return;
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: {
+        ...baseEnv({
+          [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+          FAKE_ORCHESTRATOR_MODE: "ok",
+          FAKE_LEDGER_INPUTS: JSON.stringify(oracle),
+        }),
+        PRISM_BLOOD_SIDECAR_PASS_ENV: "FAKE_ORCHESTRATOR_MODE,FAKE_LEDGER_INPUTS",
+      },
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+      ledgerPath: ledgerFixture,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    shadow.beginTick({ tickStartedAtMs: 1_000, reason: "startup" });
+    await shadow.finishTick({
+      scheduler: {
+        cycleInFlight: false,
+        trackedPositions: 2,
+        lastHeartbeatAtMs: 1_000,
+        cycleElapsedMs: null,
+        shuttingDown: false,
+      },
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+  });
+
+  it("records a mismatch when the Blood ledger inputs diverge", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: {
+        ...baseEnv({
+          [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+          FAKE_ORCHESTRATOR_MODE: "ok",
+          FAKE_LEDGER_INPUTS: JSON.stringify({
+            schema_version: 1,
+            active_positions: 99,
+            pending_close_positions: 0,
+            closed_positions: 0,
+            realized_pnl_usd_micro: 0,
+            last_heartbeat_at_ms: null,
+          }),
+        }),
+        PRISM_BLOOD_SIDECAR_PASS_ENV: "FAKE_ORCHESTRATOR_MODE,FAKE_LEDGER_INPUTS",
+      },
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+      ledgerPath: ledgerFixture,
       log: () => {},
     });
     expect(shadow).not.toBeNull();

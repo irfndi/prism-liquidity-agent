@@ -21,6 +21,7 @@ import {
 import { checkForAutoUpdate } from "../update-check.js";
 import { logger } from "./cycle-support.js";
 import { CYCLE_HEALTH_METADATA_KEY } from "../cycle-health.js";
+import { getPrismDbPath } from "../paths.js";
 import { runHeartbeatWatch } from "./heartbeat-watch.js";
 import { removeShutdownListeners } from "./shutdown-stage.js";
 import { reconcilePositions } from "./position-reconcile.js";
@@ -164,6 +165,7 @@ export function runLiveProgramLifecycle(
           riskSubTickMs: riskWatchdogSliceMs(rt),
           firstTickAtMs: Date.now() + rt.config.scanIntervalMs,
           resumeSeq: 0,
+          ledgerPath: getPrismDbPath(),
         })
       : null;
     // ─── Run initial cycle and schedule ────────────────────────────────────────

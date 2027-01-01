@@ -251,7 +251,7 @@ Rules:
 
 ## 4. First safe slice — S1: Blood-hosted shadow scheduler, one kernel batch per refresh tick
 
-Status: S1 shipped (#1367); S2 shipped as an additive shadowed scheduler state machine — Blood answers a `schedule` plan (pacing wake kind, risk sub-tick slice/guard, heartbeat staleness, overrun, integer cycles/day) for every tick that carries a `scheduler` state snapshot, still default-off behind `PRISM_BLOOD_ORCHESTRATOR=shadow` and TS-authoritative (no loop ownership moved).
+Status: S1 shipped (#1367); S2 shipped as an additive shadowed scheduler state machine — Blood answers a `schedule` plan (pacing wake kind, risk sub-tick slice/guard, heartbeat staleness, overrun, integer cycles/day) for every tick that carries a `scheduler` state snapshot, still default-off behind `PRISM_BLOOD_ORCHESTRATOR=shadow` and TS-authoritative (no loop ownership moved); S3 shipped as the first reader-only ledger input slice (see S3 below and the gap note in §6.2) — the resolved `ledgerPath` in `scheduler_config` lets Blood read the tick's ledger inputs through bsqlite and echo them in `tick_decisions.decisions.ledgerInputs`, with no write handle and the TS oracle unchanged as fallback.
 
 Goal: prove the process model, protocol, and in-process kernel batch on one tick,
 with zero behavioural change and TS authoritative throughout.
@@ -306,7 +306,7 @@ net deletion 0; runtime cost one extra ~4 MiB RSS Blood child.
 | **S0** | this design spike | — | ~0 | docs only |
 | **S1** | shadow scheduler + one kernel batch per refresh tick (default off) | scheduler scaffold, 1 batch in-process | ~500 / 0 | fixture parity + 3–4 h canary 0 mismatches |
 | **S2** | scheduler state machine + pacing/sub-tick/wait loop primary in canary | `program-lifecycle.ts` loop, `heartbeat-watch`, pacing part of state | ~800–1 200 / ~1 000 | same fixture replication; cadence parity (cycles/day, start-to-start) |
-| **S3** | read-only DB inputs via `bsqlite` reader | cycle DB read callsites (42) | ~600 / ~300 | reader-only parity; no write handle |
+| **S3** | read-only DB inputs via `bsqlite` reader — **first slice shipped**: orchestrator ledger inputs (active/pending-close/closed counts, closed realized USD micro-total, schema version, `cycle_health` heartbeat); the wider 42-callsite cycle read surface stays TS (gap in §6.2) | orchestrator ledger read path only | ~250 / 0 (TS, not removed) | reader-only parity; no write handle |
 | **S4** | entry/exit/rebalance decision assembly | ~20–25k cycle decision code | ~20–25k / ~25k | integer/float parity + Effect-semantics equivalence (cancel, ensuring, retry) |
 | **S5** (policy-gated) | full tick ownership (`primary`, flag-gated canary) — **requires owner/Captain approval to change the AGENTS.md source-of-truth rule first** | remaining loop 49.8k + glue collapse 16.3k | ~20k / ~45–55k | explicit policy sign-off + paper soak → small live soak per soak policy; rollback flag |
 | **S6** (policy-gated) | retire TS cycle modules + old NDJSON kernel-glue paths (TS oracle/tests retained) | — | — / ~16k glue | same approval + soak + no mismatches |
@@ -323,6 +323,17 @@ collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
 2. **`bsqlite` single-writer proof** — S3+ is limited to read-only reader
    connections until crash/transaction/WAL/backup tests prove writer parity;
    the writer owns the ledger lock, migrations and backups.
+   **S3 gap (recorded at ship time):** the shipped S3 slice covers the
+   orchestrator's own ledger inputs only, not the 42 cycle DB read callsites.
+   bsqlite's `Database.open` is the reader constructor (writes need
+   `open_rw`/`open_writer`, which `orchestrator_ledger.blood` never calls) and
+   the handle is closed after every read, but the connection-level
+   `PRAGMA query_only` pin cannot be set through the bsqlite 0.0.29 query
+   surface, so the "no write handle" property rests on the reader constructor
+   plus the parity driver's proof that the ledger fixture is byte-identical
+   before and after a run. Moving the remaining cycle reads (and the
+   `cycle_health`/tracked-position parity that decides tick inputs) needs the
+   single-writer proof and a per-read parity oracle.
 3. **`std.tasks` / clock maturity on `0.0.29`** — no current `native/blood/*.blood`
    uses `std.tasks` (only `std.time.wall_ns()` in `readonly_mcp.blood`), so
    structured concurrency, cancellation and deterministic clocks are unproven

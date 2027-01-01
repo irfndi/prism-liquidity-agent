@@ -1,0 +1,15 @@
+{
+  "scanIntervalMs": 120000,
+  "firstTickAtMs": 1700000200000,
+  "resumeSeq": 0,
+  "riskSubTickMs": 0,
+  "ledgerFixture": "bench/fixtures/orchestrator-ledger-inputs.sqlite",
+  "expectedLedgerInputs": {
+    "schema_version": 67,
+    "active_positions": 2,
+    "pending_close_positions": 1,
+    "closed_positions": 3,
+    "realized_pnl_usd_micro": 9250000,
+    "last_heartbeat_at_ms": 1700000123456
+  }
+}

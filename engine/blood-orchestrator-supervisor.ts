@@ -103,6 +103,7 @@ export interface BloodOrchestratorSupervisorConfig {
   readonly shutdownGraceMs: number;
   readonly maxStderrBytes: number;
   readonly passEnvKeys: readonly string[];
+  readonly ledgerPath: string | null;
 }
 
 interface BloodOrchestratorConfigResult {
@@ -249,6 +250,7 @@ function readBloodOrchestratorConfig(
       shutdownGraceMs,
       maxStderrBytes: DEFAULT_MAX_STDERR_BYTES,
       passEnvKeys: passEnvKeysFrom(env, issues),
+      ledgerPath: null,
     },
   };
 }
@@ -260,6 +262,7 @@ export interface BloodOrchestratorSupervisorOptions {
   readonly riskSubTickMs?: number | undefined;
   readonly firstTickAtMs?: number | undefined;
   readonly resumeSeq?: number | undefined;
+  readonly ledgerPath?: string | null | undefined;
   readonly config?: Partial<BloodOrchestratorSupervisorConfig> | undefined;
   readonly correlationId?: string | undefined;
   readonly log?: ((line: string) => void) | undefined;
@@ -393,6 +396,7 @@ export class BloodOrchestratorSupervisor {
       ...merged,
       firstTickAtMs: options.firstTickAtMs ?? merged.firstTickAtMs,
       resumeSeq: options.resumeSeq ?? merged.resumeSeq,
+      ledgerPath: options.ledgerPath ?? merged.ledgerPath,
       requestTimeoutMs: positiveDuration(merged.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
       readinessTimeoutMs: positiveDuration(merged.readinessTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
       shutdownGraceMs: positiveDuration(merged.shutdownGraceMs, DEFAULT_SHUTDOWN_GRACE_MS),
@@ -656,6 +660,7 @@ export class BloodOrchestratorSupervisor {
         firstTickAtMs: this.config.firstTickAtMs,
         resumeSeq: this.lastCommittedSeq,
         riskSubTickMs: this.config.riskSubTickMs,
+        ledgerPath: this.config.ledgerPath,
       }),
     );
   }
