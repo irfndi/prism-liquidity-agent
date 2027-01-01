@@ -36,6 +36,11 @@ import {
   type BloodOrchestratorSupervisorConfig,
   type BloodOrchestratorStatus,
 } from "../blood-orchestrator-supervisor.js";
+import {
+  candidateGateWireInput,
+  type CandidateGateInput,
+  type CandidateGateLeg,
+} from "../blood-candidate-gates.js";
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
@@ -135,6 +140,17 @@ interface ObservedAction {
   readonly kind: OrchestratorScheduleKind;
   readonly wakeAtMs: number;
   readonly runRiskSubTick: boolean;
+}
+
+const CANDIDATE_GATE_KEY = "candidate-gate";
+
+/** One live candidate-gate verdict observed for shadow comparison. */
+export interface BloodOrchestratorCandidateGateObservation {
+  readonly input: CandidateGateInput;
+  readonly tsVerdict: {
+    readonly passed: boolean;
+    readonly failures: readonly CandidateGateLeg[];
+  };
 }
 
 interface CapturedTick {
@@ -254,6 +270,18 @@ class BloodOrchestratorShadow {
       scheduler,
       observed: null,
     });
+  }
+
+  /**
+   * Queue one candidate-gate verdict for shadow comparison: the Blood assembly
+   * answers from the same quantized operands the TS decision core used and the
+   * verdict is diffed against the observed TS verdict (never applied).
+   */
+  observeCandidateGate(observation: BloodOrchestratorCandidateGateObservation): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    const run = this.chain.then(() => this.dispatchCandidateGate(observation));
+    this.chain = run.catch(() => undefined);
+    return run;
   }
 
   /** Queue one wait-loop wake decision for shadow comparison. */
@@ -442,6 +470,36 @@ class BloodOrchestratorShadow {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one stateless round-trip plus the verdict diff.
+  private async dispatchCandidateGate(
+    observation: BloodOrchestratorCandidateGateObservation,
+  ): Promise<void> {
+    if (this.closing) return;
+    try {
+      const verdicts = await this.supervisor.runCandidateGate([
+        { key: CANDIDATE_GATE_KEY, input: candidateGateWireInput(observation.input) },
+      ]);
+      const result = verdicts.results[0];
+      if (result === undefined || result.key !== CANDIDATE_GATE_KEY) {
+        this.recordMismatch("Blood candidate-gate verdict missing or key mismatch");
+        return;
+      }
+      if (
+        result.passed !== observation.tsVerdict.passed ||
+        canonicalJson(result.failures) !== canonicalJson([...observation.tsVerdict.failures])
+      ) {
+        this.recordMismatch(
+          `Blood candidate-gate verdict differs from the TS verdict (passed ${String(result.passed)} vs ${String(observation.tsVerdict.passed)}, failures [${result.failures.join(",")}] vs [${observation.tsVerdict.failures.join(",")}])`,
+        );
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logger.warn("Blood orchestrator shadow candidate-gate eval failed (TS path authoritative)", {
+        error: detail,
+      });
+    }
+  }
+
   private recordMismatch(detail: string): void {
     this.mismatchCount += 1;
     this.supervisor.recordMismatch();
@@ -511,6 +569,12 @@ export function observeBloodOrchestratorWaitStep(
   input: BloodOrchestratorWaitStepObservation,
 ): void {
   activeShadow?.observeWaitStep(input);
+}
+
+export function observeBloodOrchestratorCandidateGate(
+  observation: BloodOrchestratorCandidateGateObservation,
+): void {
+  void activeShadow?.observeCandidateGate(observation);
 }
 
 export function observeBloodOrchestratorHeartbeat(input: {

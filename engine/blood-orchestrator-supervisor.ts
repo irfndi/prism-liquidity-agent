@@ -24,6 +24,8 @@ import {
   encodeBloodOrchestratorLine,
   parseBloodOrchestratorLine,
   type BloodOrchestratorBatchItem,
+  type BloodOrchestratorCandidateGateItem,
+  type BloodOrchestratorCandidateGateVerdicts,
   type BloodOrchestratorMode,
   type BloodOrchestratorReady,
   type BloodOrchestratorSchedulerState,
@@ -266,10 +268,11 @@ export interface BloodOrchestratorSupervisorOptions {
   readonly nowMs?: (() => number) | undefined;
 }
 
-type PendingKind = "ready" | "tick" | "shutdown";
+type PendingKind = "ready" | "tick" | "decision" | "shutdown";
 type PendingMessage =
   | { readonly kind: "ready"; readonly ready: BloodOrchestratorReady }
   | { readonly kind: "tick"; readonly decisions: BloodOrchestratorTickDecisions }
+  | { readonly kind: "decision"; readonly verdicts: BloodOrchestratorCandidateGateVerdicts }
   | { readonly kind: "shutdown"; readonly done: true };
 
 interface PendingRequest {
@@ -374,6 +377,7 @@ export class BloodOrchestratorSupervisor {
   private closing = false;
   private closed = false;
   private lastCommittedSeq: number;
+  private decisionSeq = 0;
   private tickCount = 0;
   private abortCount = 0;
   private mismatchCount = 0;
@@ -824,6 +828,15 @@ export class BloodOrchestratorSupervisor {
       }
       return;
     }
+    if (message.type === "candidate_gate_verdicts") {
+      const pending = this.pending;
+      if (pending?.kind === "decision") {
+        this.pending = null;
+        clearTimeout(pending.timer);
+        pending.resolve({ kind: "decision", verdicts: message });
+      }
+      return;
+    }
     if (message.type === "tick_aborted") {
       this.abortCount += 1;
       const code = message.reason === "kernel_error" ? "kernel_error" : "invalid_input";
@@ -849,7 +862,7 @@ export class BloodOrchestratorSupervisor {
     child.stdin.write(encodeBloodOrchestratorLine(message));
   }
 
-  private waitFor(kind: "tick", seq: number): Promise<PendingMessage> {
+  private waitFor(kind: "tick" | "decision", seq: number): Promise<PendingMessage> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.pending?.kind !== kind || this.pending.seq !== seq) return;
@@ -860,7 +873,7 @@ export class BloodOrchestratorSupervisor {
         reject(
           new BloodOrchestratorError(
             "timeout",
-            `orchestrator tick ${seq} timed out after ${this.config.requestTimeoutMs}ms`,
+            `orchestrator ${kind} ${seq} timed out after ${this.config.requestTimeoutMs}ms`,
             seq,
           ),
         );
@@ -982,6 +995,63 @@ export class BloodOrchestratorSupervisor {
     this.latencies.push(performance.now() - started);
     if (this.latencies.length > 512) this.latencies.shift();
     return decisions;
+  }
+
+  /**
+   * Run one stateless candidate-gate decision assembly round-trip: send
+   * `candidate_gate_inputs`, await `candidate_gate_verdicts`, validate the seq
+   * echo and the result count. Throws `BloodOrchestratorError` on abort,
+   * timeout, crash, or protocol violation (fail closed; the TS path is
+   * untouched).
+   */
+  async runCandidateGate(
+    items: readonly BloodOrchestratorCandidateGateItem[],
+  ): Promise<BloodOrchestratorCandidateGateVerdicts> {
+    if (items.length === 0) {
+      throw new BloodOrchestratorError(
+        "invalid_input",
+        "candidate-gate request must carry at least one item",
+      );
+    }
+    if (!this.ready) await this.start();
+    this.decisionSeq += 1;
+    const seq = this.decisionSeq;
+    const pendingResponse = this.waitFor("decision", seq);
+    try {
+      this.sendLine({
+        type: "candidate_gate_inputs",
+        v: BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
+        seq,
+        items: [...items],
+      });
+    } catch (error) {
+      this.failPending(
+        new BloodOrchestratorError("worker_crashed", "failed to send candidate_gate_inputs", seq),
+      );
+      throw error;
+    }
+    const message = await pendingResponse;
+    if (message.kind !== "decision") {
+      throw new BloodOrchestratorError("protocol_error", "unexpected orchestrator response");
+    }
+    const verdicts = message.verdicts;
+    if (verdicts.seq !== seq) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator answered candidate-gate seq ${verdicts.seq} for seq ${seq}`,
+        seq,
+        "protocol_error",
+      );
+    }
+    if (verdicts.results.length !== items.length) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator returned ${verdicts.results.length} candidate-gate verdicts for ${items.length} items`,
+        seq,
+        "protocol_error",
+      );
+    }
+    return verdicts;
   }
 
   /** Send a `tick_rejected` acknowledgement (the TS apply path failed). */

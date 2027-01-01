@@ -122,6 +122,45 @@ const tickDecisionsSchema = z.object({
   nextStartAtMs: z.number().int(),
 });
 
+const candidateGateLegSchema = z.enum([
+  "feeIlRatio",
+  "volumeAuthenticity",
+  "binUtilization",
+  "tvlUsd",
+]);
+
+const candidateGateVerdictSchema = z.object({
+  key: z.string(),
+  fee_il_passes: z.boolean(),
+  volume_auth_passes: z.boolean(),
+  bin_utilization_passes: z.boolean(),
+  tvl_passes: z.boolean(),
+  passed: z.boolean(),
+  failures: z.array(candidateGateLegSchema),
+});
+
+const candidateGateVerdictsSchema = z.object({
+  type: z.literal("candidate_gate_verdicts"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  results: z.array(candidateGateVerdictSchema),
+});
+
+const candidateGateInputSchema = z.object({
+  fee_il_known: z.boolean(),
+  fee_il_ratio_ppm: z.number().int().nullable(),
+  min_fee_il_ratio_ppm: z.number().int().nullable(),
+  volume_auth_known: z.boolean(),
+  volume_auth_milli: z.number().int().nullable(),
+  min_volume_auth_milli: z.number().int().nullable(),
+  bin_util_known: z.boolean(),
+  bin_util_active: z.number().int().nullable(),
+  bin_util_total: z.number().int().nullable(),
+  bin_util_threshold_bps: z.number().int(),
+  tvl_micro: z.number().int().nullable(),
+  candidate_tvl_floor_micro: z.number().int().nullable(),
+});
+
 const tickAbortedSchema = z.object({
   type: z.literal("tick_aborted"),
   v: versionSchema,
@@ -132,6 +171,7 @@ const tickAbortedSchema = z.object({
 const bloodOrchestratorMessageSchema = z.discriminatedUnion("type", [
   orchestratorReadySchema,
   tickDecisionsSchema,
+  candidateGateVerdictsSchema,
   tickAbortedSchema,
 ]);
 
@@ -142,6 +182,13 @@ export type BloodOrchestratorMessage = z.infer<typeof bloodOrchestratorMessageSc
 export type BloodOrchestratorBatchItem = z.infer<typeof batchItemSchema>;
 export type BloodOrchestratorSchedulerState = z.infer<typeof tickSchedulerStateSchema>;
 export type BloodOrchestratorSchedule = z.infer<typeof tickScheduleSchema>;
+export type BloodOrchestratorCandidateGateInput = z.infer<typeof candidateGateInputSchema>;
+export type BloodOrchestratorCandidateGateVerdicts = z.infer<typeof candidateGateVerdictsSchema>;
+
+export interface BloodOrchestratorCandidateGateItem {
+  readonly key: string;
+  readonly input: BloodOrchestratorCandidateGateInput;
+}
 
 class BloodOrchestratorProtocolError extends Error {
   readonly reason: string;
@@ -170,6 +217,12 @@ export type BloodOrchestratorWireMessage =
   | BloodOrchestratorTickInputsOutbound
   | { type: "tick_applied"; v: 1; seq: number; applied: boolean }
   | { type: "tick_rejected"; v: 1; seq: number; reason: string }
+  | {
+      type: "candidate_gate_inputs";
+      v: 1;
+      seq: number;
+      items: readonly BloodOrchestratorCandidateGateItem[];
+    }
   | { type: "shutdown"; v: 1; reason: string; drainDeadlineMs: number };
 
 export function encodeBloodOrchestratorLine(message: BloodOrchestratorWireMessage): string {

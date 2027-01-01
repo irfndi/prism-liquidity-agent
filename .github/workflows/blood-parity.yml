@@ -36,6 +36,16 @@ on:
       - "engine/capital-policy-kernels.ts"
       - "engine/blood-kernel-probe.ts"
       - "native/blood/capital_policy_kernels.blood"
+      - "native/blood/candidate_gate_kernels.blood"
+      - "native/blood/orchestrate.blood"
+      - "engine/blood-candidate-gates.ts"
+      - "engine/blood-orchestrator-protocol.ts"
+      - "engine/blood-orchestrator-supervisor.ts"
+      - "engine/blood-orchestrator-scheduler.ts"
+      - "engine/cycle/blood-orchestrator-shadow.ts"
+      - "scripts/blood/gen-candidate-gate-fixtures.ts"
+      - "scripts/blood/parity-candidate-gate.ts"
+      - "scripts/blood/parity-orchestrator.ts"
       - "native/blood/net_ev_kernels.blood"
       - "native/blood/quote_allowlist_kernels.blood"
       - "native/blood/kernel_tests.blood"
@@ -191,6 +201,7 @@ jobs:
           bun run scripts/blood/gen-analytics-fixtures.ts
           bun run scripts/blood/gen-shortfall-fixtures.ts
           bun run scripts/blood/gen-volume-auth-fixtures.ts
+          bun run scripts/blood/gen-candidate-gate-fixtures.ts
           bun run scripts/blood/gen-bin-utilization-fixtures.ts
           bun run scripts/blood/gen-tvl-threshold-fixtures.ts
           bun run scripts/blood/gen-ticket-sizing-fixtures.ts
