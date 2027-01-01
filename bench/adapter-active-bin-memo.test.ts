@@ -616,7 +616,7 @@ describe("BR19/21 batched active-bin prefetch and cached bin prices", () => {
     }
   });
 
-  it("prefetchActiveSlices chunks >100 pools into one getMultipleAccounts per 100 (active + verify rounds)", async () => {
+  it("prefetchActiveSlices chunks >100 pools into <=10-account getMultipleAccounts requests (active + verify rounds)", async () => {
     const activeById = new Map<string, number>();
     const pools = Array.from({ length: 101 }, () => {
       const pool = Keypair.generate().publicKey.toBase58();
@@ -635,8 +635,11 @@ describe("BR19/21 batched active-bin prefetch and cached bin prices", () => {
         ),
       );
       const batchCalls = rpc.calls.filter((call) => call.method === "getMultipleAccounts");
-      // Round 1: active slices (100 + 1). Round 2: bins verify slices (100 + 1).
-      expect(batchCalls.map((call) => call.count)).toEqual([100, 1, 100, 1]);
+      // Round 1: active slices (100 split into ten 10-account requests, then 1).
+      // Round 2: bins verify slices (same shape).
+      expect(batchCalls.map((call) => call.count)).toEqual([
+        10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1,
+      ]);
     } finally {
       rpc.restore();
       vi.restoreAllMocks();
