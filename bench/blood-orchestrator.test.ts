@@ -71,6 +71,11 @@ import {
   type LaunchLaneBranches,
 } from "../engine/blood-launch-lane.js";
 import {
+  evaluateWeightedScoreOracle,
+  weightedScoreWireInput,
+  type WeightedScoreOrderingInput,
+} from "../engine/blood-weighted-score.js";
+import {
   isHeartbeatStale,
   planOrchestratorSchedule,
   type OrchestratorScheduleInput,
@@ -292,6 +297,19 @@ function launchLaneVerdict(input) {
   const [tag, , action] = fired[0];
   return { winner: tag, action, fired: fired.map(([branchTag]) => branchTag) };
 }
+function weightedScoreVerdict(input) {
+  if (!input.candidate_gate_passed) {
+    return { winner: "candidate-gate", action: "REJECT", fired: ["candidate-gate"] };
+  }
+  if (
+    input.entry_score_ppm === null ||
+    input.threshold_ppm === null ||
+    input.entry_score_ppm <= input.threshold_ppm
+  ) {
+    return { winner: "weighted-score", action: "REJECT", fired: ["weighted-score"] };
+  }
+  return { winner: null, action: "PASS", fired: [] };
+}
 let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
@@ -408,6 +426,23 @@ rl.on("line", (line) => {
     }
     const results = msg.launchItems.map((item) => ({ key: item.key, ...launchLaneVerdict(item.input) }));
     process.stdout.write(JSON.stringify({ type: "launch_lane_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
+    return;
+  }
+  if (msg.type === "weighted_score_inputs") {
+    if (mode === "weighted-hang") return;
+    if (mode === "weighted-abort") {
+      process.stdout.write(JSON.stringify({ type: "tick_aborted", v: 1, seq: msg.seq, reason: "invalid_input" }) + "\\n");
+      return;
+    }
+    const results = msg.weightedItems.map((item) => {
+      const answer = weightedScoreVerdict(item.input);
+      if (mode !== "weighted-mismatch") return { key: item.key, ...answer };
+      const flipped = answer.action === "PASS"
+        ? { winner: "weighted-score", action: "REJECT", fired: ["weighted-score"] }
+        : { winner: null, action: "PASS", fired: [] };
+      return { key: item.key, ...flipped };
+    });
+    process.stdout.write(JSON.stringify({ type: "weighted_score_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
     return;
   }
   if (msg.type === "shutdown") process.exit(0);
@@ -1717,6 +1752,185 @@ describe("blood orchestrator launch-lane decision assembly (S4g)", () => {
     await mismatching.observeLaunchLane({
       input: contested,
       tsVerdict: evaluateLaunchLaneOracle(contested),
+    });
+    expect(mismatching.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator weighted-score ordering decision assembly (S4h)", () => {
+  const admit: WeightedScoreOrderingInput = {
+    candidateGatesPassed: true,
+    entryScorePpm: 1_800_001,
+    thresholdPpm: 1_800_000,
+  };
+  const equal: WeightedScoreOrderingInput = {
+    candidateGatesPassed: true,
+    entryScorePpm: 1_800_000,
+    thresholdPpm: 1_800_000,
+  };
+  const unmeasured: WeightedScoreOrderingInput = {
+    candidateGatesPassed: true,
+    entryScorePpm: null,
+    thresholdPpm: 1_800_000,
+  };
+  const gatesFailed: WeightedScoreOrderingInput = {
+    candidateGatesPassed: false,
+    entryScorePpm: 2_000_000,
+    thresholdPpm: 1_800_000,
+  };
+
+  it("matches the TS oracle over the weighted_score_inputs round-trip", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    const verdicts = await supervisor.runWeightedScore([
+      { key: "admit", input: weightedScoreWireInput(admit) },
+      { key: "equal", input: weightedScoreWireInput(equal) },
+      { key: "unmeasured", input: weightedScoreWireInput(unmeasured) },
+      { key: "gates-failed", input: weightedScoreWireInput(gatesFailed) },
+    ]);
+    expect(verdicts.seq).toBe(1);
+    expect(verdicts.results[0]).toMatchObject({
+      key: "admit",
+      winner: null,
+      action: "PASS",
+      fired: [],
+    });
+    expect(verdicts.results[1]).toMatchObject({
+      key: "equal",
+      winner: "weighted-score",
+      action: "REJECT",
+      fired: ["weighted-score"],
+    });
+    expect(verdicts.results[2]).toMatchObject({
+      key: "unmeasured",
+      winner: "weighted-score",
+      action: "REJECT",
+      fired: ["weighted-score"],
+    });
+    expect(verdicts.results[3]).toMatchObject({
+      key: "gates-failed",
+      winner: "candidate-gate",
+      action: "REJECT",
+      fired: ["candidate-gate"],
+    });
+    expect(verdicts.results[0]?.action).toBe(evaluateWeightedScoreOracle(admit).action);
+    expect(verdicts.results[3]?.winner).toBe(evaluateWeightedScoreOracle(gatesFailed).winner);
+    await supervisor.close();
+  });
+
+  it("rejects an internally inconsistent weighted-score verdict frame", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "weighted_score_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            { key: "k", winner: "candidate-gate", action: "PASS", fired: ["candidate-gate"] },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "weighted_score_verdicts",
+          v: 1,
+          seq: 1,
+          results: [{ key: "k", winner: null, action: "PASS", fired: ["weighted-score"] }],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("rejects a both-gates-fired verdict the ordering can never produce", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "weighted_score_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "candidate-gate",
+              action: "REJECT",
+              fired: ["candidate-gate", "weighted-score"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "weighted_score_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "weighted-score",
+              action: "REJECT",
+              fired: ["weighted-score", "candidate-gate"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("fails closed when the weighted-score request aborts", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "weighted-abort",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    await expect(
+      supervisor.runWeightedScore([{ key: "admit", input: weightedScoreWireInput(admit) }]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await supervisor.close();
+  });
+
+  it("counts a shadow weighted-score verdict mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    await shadow.observeWeightedScore({
+      input: admit,
+      tsVerdict: evaluateWeightedScoreOracle(admit),
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+
+    const mismatching = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "weighted-mismatch",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(mismatching).not.toBeNull();
+    if (mismatching === null) return;
+    await mismatching.observeWeightedScore({
+      input: admit,
+      tsVerdict: evaluateWeightedScoreOracle(admit),
     });
     expect(mismatching.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();

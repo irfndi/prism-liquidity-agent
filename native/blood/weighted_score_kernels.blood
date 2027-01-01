@@ -1,0 +1,147 @@
+// Weighted-score ordering decision assembly kernels (orchestrator-v1 slice S4h).
+//
+// Two oracles must agree:
+// - TS oracle: `engine/blood-weighted-score.ts` (`evaluateWeightedScoreOracle`),
+//   the integer mirror of the composite branch order of
+//   `evaluateEnterCandidateVerdict` (`engine/cycle/decide-pool.ts`)
+// - this file
+//
+// The host keeps the float weighted sum (`weightedEntryScore`) and its ppm
+// projection (`quantizePpm`); this assembly takes the quantized operands and
+// decides the ordering:
+//
+//   candidate-gate   the candidate-gate assembly failed (preempts the score)
+//   weighted-score   score_ppm is null, threshold_ppm is null, or
+//                    score_ppm <= threshold_ppm (strict greater-than admits)
+//   (pass)           no gate fired
+//
+// No floats, no clock, no state: pure integer decision assembly.
+namespace weighted_score_kernels
+
+@derive(std.Json)
+pub struct WeightedScoreInput {
+    /// The candidate-gate assembly passed (`failures.length == 0`).
+    pub candidate_gate_passed: bool,
+    /// Host-quantized weighted entry score in ppm (`quantizePpm`).
+    pub entry_score_ppm: Option<i64>,
+    /// Policy `weightedEntryScoreThresholdPpm`.
+    pub threshold_ppm: Option<i64>,
+}
+
+@derive(std.Json)
+pub struct WeightedScoreExpected {
+    pub winner: Option<str>,
+    pub action: str,
+    pub fired: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct WeightedScoreCase {
+    pub name: str,
+    pub input: WeightedScoreInput,
+    pub expected: WeightedScoreExpected,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<WeightedScoreCase>,
+}
+
+/// Ordered weighted-score leg code: 1 = candidate-gate, 2 = weighted-score,
+/// 0 = the ordering passed.
+pub fn winner_code(input: WeightedScoreInput) -> u64 {
+    if !input.candidate_gate_passed {
+        return 1
+    }
+    let score = match input.entry_score_ppm {
+        .Some(value) => value,
+        .None => return 2,
+    }
+    let threshold = match input.threshold_ppm {
+        .Some(value) => value,
+        .None => return 2,
+    }
+    if score > threshold {
+        return 0
+    }
+    2
+}
+
+/// Tag for the winning leg code (empty for 0).
+fn tag_str(code: u64) -> str {
+    if code == 1 {
+        return "candidate-gate"
+    }
+    if code == 2 {
+        return "weighted-score"
+    }
+    ""
+}
+
+/// Action the live decision carries for the winning leg code.
+pub fn action_str(code: u64) -> str {
+    if code == 0 {
+        return "PASS"
+    }
+    "REJECT"
+}
+
+fn push_tag(mut out: std.bytes.Bytes, tag: str) {
+    out.push_str("\"")
+    out.push_str(tag)
+    out.push_str("\"")
+}
+
+/// Verdict fields (no enclosing braces): the winning gate tag (or null), the
+/// REJECT/PASS action and the ordered firing-gate list.
+pub fn verdict_fields(input: WeightedScoreInput) -> str {
+    let code = winner_code(input)
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"winner\":")
+    if code == 0 {
+        out.push_str("null")
+    } else {
+        push_tag(mut out, tag_str(code))
+    }
+    out.push_str(",\"action\":")
+    push_tag(mut out, action_str(code))
+    out.push_str(",\"fired\":[")
+    if code != 0 {
+        push_tag(mut out, tag_str(code))
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let c = file.cases[i]
+        let fields = verdict_fields(c.input)
+        if fields.len() == 0 {
+            return .None
+        }
+        out.push_str("{\"name\":")
+        out.push_str(std.json.encode(c.name))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

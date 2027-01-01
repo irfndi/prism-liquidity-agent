@@ -1,0 +1,622 @@
+{
+  "cases": [
+    {
+      "name": "ws:pass:null:null",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": null,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:null:0",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": null,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:null:1800000",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": null,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:-1:null",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": -1,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:-1:0",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": -1,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:-1:1800000",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": -1,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:0:null",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 0,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:0:0",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 0,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:0:1800000",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 0,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:1799999:null",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1799999,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:1799999:0",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1799999,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": null,
+        "action": "PASS",
+        "fired": []
+      }
+    },
+    {
+      "name": "ws:pass:1799999:1800000",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1799999,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:1800000:null",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1800000,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:1800000:0",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1800000,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": null,
+        "action": "PASS",
+        "fired": []
+      }
+    },
+    {
+      "name": "ws:pass:1800000:1800000",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1800000,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:1800001:null",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1800001,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:1800001:0",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1800001,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": null,
+        "action": "PASS",
+        "fired": []
+      }
+    },
+    {
+      "name": "ws:pass:1800001:1800000",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 1800001,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": null,
+        "action": "PASS",
+        "fired": []
+      }
+    },
+    {
+      "name": "ws:pass:2000000:null",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 2000000,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "weighted-score",
+        "action": "REJECT",
+        "fired": [
+          "weighted-score"
+        ]
+      }
+    },
+    {
+      "name": "ws:pass:2000000:0",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 2000000,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": null,
+        "action": "PASS",
+        "fired": []
+      }
+    },
+    {
+      "name": "ws:pass:2000000:1800000",
+      "input": {
+        "candidate_gate_passed": true,
+        "entry_score_ppm": 2000000,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": null,
+        "action": "PASS",
+        "fired": []
+      }
+    },
+    {
+      "name": "ws:fail:null:null",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": null,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:null:0",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": null,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:null:1800000",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": null,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:-1:null",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": -1,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:-1:0",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": -1,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:-1:1800000",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": -1,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:0:null",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 0,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:0:0",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 0,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:0:1800000",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 0,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1799999:null",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1799999,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1799999:0",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1799999,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1799999:1800000",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1799999,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1800000:null",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1800000,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1800000:0",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1800000,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1800000:1800000",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1800000,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1800001:null",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1800001,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1800001:0",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1800001,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:1800001:1800000",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 1800001,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:2000000:null",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 2000000,
+        "threshold_ppm": null
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:2000000:0",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 2000000,
+        "threshold_ppm": 0
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    },
+    {
+      "name": "ws:fail:2000000:1800000",
+      "input": {
+        "candidate_gate_passed": false,
+        "entry_score_ppm": 2000000,
+        "threshold_ppm": 1800000
+      },
+      "expected": {
+        "winner": "candidate-gate",
+        "action": "REJECT",
+        "fired": [
+          "candidate-gate"
+        ]
+      }
+    }
+  ]
+}
