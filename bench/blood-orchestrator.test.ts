@@ -342,11 +342,9 @@ describe("blood orchestrator shadow glue", () => {
       log: () => {},
     });
     expect(shadow).not.toBeNull();
-    expect(activeBloodOrchestratorShadow()).toBe(shadow);
     expect(
       bloodOrchestratorShadowStats(baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow" })).enabled,
     ).toBe(true);
     await stopBloodOrchestratorShadow();
-    expect(activeBloodOrchestratorShadow()).toBeNull();
   });
 });

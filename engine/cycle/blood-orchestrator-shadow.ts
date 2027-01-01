@@ -295,10 +295,6 @@ export function startBloodOrchestratorShadow(options: {
   return activeShadow;
 }
 
-function activeBloodOrchestratorShadow(): BloodOrchestratorShadow | null {
-  return activeShadow;
-}
-
 export function captureBloodOrchestratorShadowBatch(batch: BloodOrchestratorShadowBatch): void {
   activeShadow?.captureBatch(batch);
 }

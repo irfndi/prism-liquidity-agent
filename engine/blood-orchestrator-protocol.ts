@@ -13,7 +13,7 @@
 import { z } from "zod";
 import type { JsonValue } from "./types.js";
 
-const BLOOD_ORCHESTRATOR_FLAG = "PRISM_BLOOD_ORCHESTRATOR";
+export const BLOOD_ORCHESTRATOR_FLAG = "PRISM_BLOOD_ORCHESTRATOR";
 export const BLOOD_ORCHESTRATOR_PROTOCOL_VERSION = 1;
 
 export type BloodOrchestratorMode = "off" | "shadow";
@@ -117,7 +117,7 @@ export type BloodOrchestratorTickDecisions = z.infer<typeof tickDecisionsSchema>
 export type BloodOrchestratorMessage = z.infer<typeof bloodOrchestratorMessageSchema>;
 export type BloodOrchestratorBatchItem = z.infer<typeof batchItemSchema>;
 
-class BloodOrchestratorProtocolError extends Error {
+export class BloodOrchestratorProtocolError extends Error {
   readonly reason: string;
 
   constructor(message: string, reason = "protocol_error") {
