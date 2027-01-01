@@ -49,7 +49,7 @@ const launchLaneRowSchema = z.object({
   name: z.string(),
   winner: launchLaneBranchSchema.nullable(),
   action: z.enum(["EXIT", "REBALANCE", "NONE"]),
-  fired: z.array(z.string()),
+  fired: z.array(launchLaneBranchSchema),
 });
 
 type LaunchLaneCase = z.infer<typeof launchLaneCaseSchema>;

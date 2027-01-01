@@ -4887,7 +4887,8 @@ decides:
   `scale-in-winner` (winner top-up scale-in REBALANCE; none fired = the lane
   produced no decision);
 - the `EXIT` / `REBALANCE` / `NONE` action the live branch decision carries;
-- the ordered list of firing branches the audit trail renders.
+- the ordered list of firing branches, surfaced in the shadow mismatch
+  diagnostic (the live path's own audit rows are unchanged).
 
 The settlement lane (`engine/cycle/live-exit-settlement.ts`) is deliberately
 not in this slice: its body is swap/signing/tx-submission evidence, settlement

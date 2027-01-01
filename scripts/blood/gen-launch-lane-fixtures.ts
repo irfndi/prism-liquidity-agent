@@ -59,11 +59,24 @@ const LIVE_ACTION: Readonly<Record<LaunchLaneBranch, string>> = {
   "scale-in-winner": "REBALANCE",
 };
 
+/** The live chain's own branch order, restated independently of the oracle's
+ *  precedence list so a swapped oracle order cannot pass its own check. */
+const LIVE_BRANCH_ORDER: readonly LaunchLaneBranch[] = [
+  "launch-tp",
+  "timebox",
+  "volume-decay",
+  "drawdown",
+  "fee-il",
+  "stale-no-fee",
+  "scale-in-runner",
+  "scale-in-winner",
+];
+
 /** The live chain's own rule, restated from the inputs. Independent of the
  *  oracle's output so a reordered oracle cannot pass its own check. */
 function liveChainOutcome(branches: LaunchLaneBranches) {
   const fired: LaunchLaneBranch[] = [];
-  for (const branch of LAUNCH_LANE_BRANCHES) {
+  for (const branch of LIVE_BRANCH_ORDER) {
     if (branches[branch]) fired.push(branch);
   }
   const winner = fired[0] ?? null;

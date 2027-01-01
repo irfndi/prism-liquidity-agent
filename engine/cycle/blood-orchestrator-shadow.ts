@@ -80,6 +80,7 @@ import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
 const MAX_PENDING_SHADOW_TICKS = 2;
+const MAX_PENDING_LAUNCH_LANE_OBSERVATIONS = 32;
 
 export interface BloodOrchestratorShadowBatch {
   readonly items: readonly (BloodOrchestratorBatchItem & {
@@ -266,6 +267,7 @@ class BloodOrchestratorShadow {
   } | null = null;
   private chain: Promise<void> = Promise.resolve();
   private pendingTicks = 0;
+  private pendingLaunchLaneObservations = 0;
   private mismatchCount = 0;
   private oracleUnavailableCount = 0;
   private closing = false;
@@ -454,13 +456,25 @@ class BloodOrchestratorShadow {
    */
   observeLaunchLane(observation: BloodOrchestratorLaunchLaneObservation): Promise<void> {
     if (this.closing) return Promise.resolve();
+    if (this.pendingLaunchLaneObservations >= MAX_PENDING_LAUNCH_LANE_OBSERVATIONS) {
+      logger.warn(
+        "Blood orchestrator shadow launch-lane observation dropped (queue full; TS path authoritative)",
+        { pendingLaunchLaneObservations: this.pendingLaunchLaneObservations },
+      );
+      return Promise.resolve();
+    }
     // Snapshot the branch map: the observation is compared on a later turn.
     const snapshot: BloodOrchestratorLaunchLaneObservation = {
       input: { ...observation.input },
       tsVerdict: observation.tsVerdict,
     };
+    this.pendingLaunchLaneObservations += 1;
     const run = this.chain.then(() => this.dispatchLaunchLane(snapshot));
-    this.chain = run.catch(() => undefined);
+    this.chain = run
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingLaunchLaneObservations = Math.max(0, this.pendingLaunchLaneObservations - 1);
+      });
     return run;
   }
 
