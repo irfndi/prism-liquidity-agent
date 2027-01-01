@@ -432,15 +432,12 @@ function decodeTaPolicy(
   };
 }
 
-function resolveTaExitReason(context: QuantizedPoolContext, kernels: ReplayKernels): string | null {
-  const { position, policy } = context;
-  if (position === null) return null;
-  if (position.taClosesFixed === null || policy.taPolicy === null || position.ageMs === null) {
-    return null;
-  }
-  const closes = position.taClosesFixed.map((close) => priceFixedToUsd(close));
-  const ageMs = position.ageMs;
-  const taPolicy = decodeTaPolicy(policy.taPolicy);
+function resolveTaVote(
+  closes: readonly number[],
+  ageMs: number,
+  taPolicy: DecodedTaPolicy,
+  kernels: ReplayKernels,
+): ReturnType<typeof taExhaustionSignals> {
   if (!taPolicy.enabled) return null;
   const minHoldMs = Number.isFinite(taPolicy.minHoldMs) ? Math.max(taPolicy.minHoldMs, 0) : 0;
   if (!(ageMs >= minHoldMs)) return null;
@@ -451,8 +448,20 @@ function resolveTaExitReason(context: QuantizedPoolContext, kernels: ReplayKerne
     aboveBbUpper: signals.aboveBbUpper,
     macdFirstGreen: signals.macdFirstGreen,
   });
-  if (!confluent) return null;
-  const vote = signals;
+  return confluent ? signals : null;
+}
+
+function resolveTaExitReason(context: QuantizedPoolContext, kernels: ReplayKernels): string | null {
+  const { position, policy } = context;
+  if (position === null) return null;
+  if (position.taClosesFixed === null || policy.taPolicy === null || position.ageMs === null) {
+    return null;
+  }
+  const closes = position.taClosesFixed.map((close) => priceFixedToUsd(close));
+  const ageMs = position.ageMs;
+  const taPolicy = decodeTaPolicy(policy.taPolicy);
+  const vote = resolveTaVote(closes, ageMs, taPolicy, kernels);
+  if (vote === null) return null;
   const netPnlUsd = replayTaNetPnlUsd(context, ageMs);
   const depositedMicro = position.depositedMicro;
   const passes = kernels.taProfitFloorPasses({
