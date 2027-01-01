@@ -377,6 +377,20 @@ function assignFolds(rows: ReadonlyArray<CohortFeeIlRow>): (Fold | null)[] {
   return folds;
 }
 
+/** Aggregate fee coverage over the decomposed closes only; unknown rows abstain. */
+function coverageVeto(history: ReadonlyArray<ReplayClose>): boolean {
+  let fees = 0;
+  let liquidityPnl = 0;
+  let decomposed = 0;
+  for (const close of history) {
+    if (!close.complete) continue;
+    decomposed += 1;
+    fees += close.claimedFeesUsd ?? 0;
+    liquidityPnl += close.liquidityPnlUsd ?? 0;
+  }
+  return decomposed > 0 && liquidityPnl < 0 && fees < Math.abs(liquidityPnl);
+}
+
 function vetoedBy(
   rule: CohortVetoRuleId,
   row: ReplayClose,
@@ -389,18 +403,8 @@ function vetoedBy(
       return history.some((close) => (close.realizedPnlUsd ?? 0) < 0);
     case "pool-fee-il-memory":
       return history.some((close) => close.ilDominates);
-    case "pool-fee-il-coverage": {
-      let fees = 0;
-      let liquidityPnl = 0;
-      let decomposed = 0;
-      for (const close of history) {
-        if (!close.complete) continue;
-        decomposed += 1;
-        fees += close.claimedFeesUsd ?? 0;
-        liquidityPnl += close.liquidityPnlUsd ?? 0;
-      }
-      return decomposed > 0 && liquidityPnl < 0 && fees < Math.abs(liquidityPnl);
-    }
+    case "pool-fee-il-coverage":
+      return coverageVeto(history);
   }
 }
 
