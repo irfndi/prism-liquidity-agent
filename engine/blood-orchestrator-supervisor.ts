@@ -74,7 +74,7 @@ export type BloodOrchestratorErrorCode =
   | "invalid_input"
   | "cadence_mismatch";
 
-export class BloodOrchestratorError extends Error {
+class BloodOrchestratorError extends Error {
   readonly code: BloodOrchestratorErrorCode;
   readonly seq: number | null;
 
@@ -160,7 +160,7 @@ function passEnvKeysFrom(env: Readonly<Record<string, string | undefined>>, issu
   return keys;
 }
 
-export function readBloodOrchestratorConfig(
+function readBloodOrchestratorConfig(
   env: Readonly<Record<string, string | undefined>>,
   cadence: { readonly scanIntervalMs: number; readonly riskSubTickMs?: number | undefined },
 ): BloodOrchestratorConfigResult {
