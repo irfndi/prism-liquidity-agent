@@ -472,7 +472,7 @@ const ORCHESTRATOR_LEDGER_FIXTURE_PATH = join(
 
 interface OrchestratorLedgerEntry {
   readonly ledgerFixture: string;
-  readonly expectedLedgerInputs: BloodOrchestratorLedgerInputs;
+  readonly expectedLedgerInputs: BloodOrchestratorLedgerInputs | null;
 }
 
 interface OrchestratorLedgerFixture {
@@ -502,10 +502,6 @@ async function orchestratorLedgerRunDiffs(
     return diffs;
   }
   const oracle = readOrchestratorLedgerInputs(ledgerPath);
-  if (oracle === null) {
-    diffs.push("TS ledger oracle returned no document for the orchestrator ledger fixture");
-    return diffs;
-  }
   if (canonical(oracle) !== canonical(entry.expectedLedgerInputs)) {
     diffs.push(
       `orchestrator ledger fixture ${entry.ledgerFixture} is stale — run bun run scripts/blood/gen-orchestrator-ledger-fixture.ts (oracle ${canonical(oracle)} !== fixture ${canonical(entry.expectedLedgerInputs)})`,
@@ -547,7 +543,11 @@ async function orchestratorLedgerRunDiffs(
       diffs.push(`ledger tick expected tick_decisions, got ${canonical(response.message)}`);
     } else {
       const decisions = response.message.decisions;
-      if (decisions.ledgerInputs === undefined) {
+      if (oracle === null) {
+        if (decisions.ledgerInputs !== undefined) {
+          diffs.push("an unavailable ledger still returned ledgerInputs");
+        }
+      } else if (decisions.ledgerInputs === undefined) {
         diffs.push("ledger tick returned no ledgerInputs for the configured ledger");
       } else if (canonical(decisions.ledgerInputs) !== canonical(oracle)) {
         diffs.push(

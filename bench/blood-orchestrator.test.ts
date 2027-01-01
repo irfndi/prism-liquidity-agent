@@ -588,6 +588,11 @@ describe("blood orchestrator S3 read-only ledger inputs", () => {
     );
     expect(degraded?.lastHeartbeatAtMs).toBeNull();
     expect(
+      readOrchestratorLedgerInputs(
+        join(process.cwd(), "bench/fixtures/orchestrator-ledger-inputs-overflow.sqlite"),
+      ),
+    ).toBeNull();
+    expect(
       readOrchestratorLedgerInputs(join(process.cwd(), "bench/fixtures/missing.sqlite")),
     ).toBeNull();
     expect(orchestratorLedgerInputsEqual(inputs, null)).toBe(false);

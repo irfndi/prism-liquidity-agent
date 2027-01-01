@@ -84,6 +84,12 @@ pub fn read_inputs(path: str) -> Option<str> needs { std.sys.Fs } {
     let pending_close_positions = cell_i64(counts_rs, 0, 1) ?? { return .None }
     let closed_positions = cell_i64(counts_rs, 0, 2) ?? { return .None }
     let realized_pnl_usd_micro = cell_i64(counts_rs, 0, 3) ?? { return .None }
+    // The wire document carries JSON numbers, so a drifted total beyond the
+    // safe-integer range (|x| > 2^53 - 1) would fail the supervisor's schema
+    // and cost the whole tick response. Treat it as unavailable instead.
+    if realized_pnl_usd_micro < -9_007_199_254_740_991 || realized_pnl_usd_micro > 9_007_199_254_740_991 {
+        return .None
+    }
 
     let heartbeat_rs = db.query(HEARTBEAT_SQL) ?? { return .None }
     let last_heartbeat_at_ms: Option<i64> = if heartbeat_rs.rows.len() > 0 {

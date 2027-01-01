@@ -27,9 +27,13 @@ const HEARTBEAT_AT_MS = 1_700_000_123_456;
 // The degraded ledger stores a partial `cycle_health` record (timestamp only,
 // no budgetSkipped/rpc429s): `parseCycleHealth` rejects it, so both the
 // TypeScript oracle and Blood must report a null heartbeat for it.
+// The overflow ledger closes a position at $1e10 realized: the micro-dollar
+// total (1e16) is beyond the JSON safe-integer range, so both readers must
+// treat the whole document as unavailable (the tick still answers).
 const LEDGERS: ReadonlyArray<{
   readonly rel: string;
   readonly heartbeat: string;
+  readonly closedLiveRealizedUsd: number;
 }> = [
   {
     rel: "bench/fixtures/orchestrator-ledger-inputs.sqlite",
@@ -39,10 +43,21 @@ const LEDGERS: ReadonlyArray<{
       rpc429s: 0,
       scanCount: 42,
     }),
+    closedLiveRealizedUsd: 12.5,
   },
   {
     rel: "bench/fixtures/orchestrator-ledger-inputs-degraded.sqlite",
     heartbeat: JSON.stringify({ timestamp: HEARTBEAT_AT_MS }),
+    closedLiveRealizedUsd: 12.5,
+  },
+  {
+    rel: "bench/fixtures/orchestrator-ledger-inputs-overflow.sqlite",
+    heartbeat: JSON.stringify({
+      timestamp: HEARTBEAT_AT_MS,
+      budgetSkipped: 0,
+      rpc429s: 0,
+    }),
+    closedLiveRealizedUsd: 10_000_000_000,
   },
 ];
 
@@ -127,7 +142,11 @@ const POSITIONS: readonly FixturePosition[] = [
   },
 ];
 
-function buildLedgerFixture(ledgerPath: string, heartbeat: string): void {
+function buildLedgerFixture(
+  ledgerPath: string,
+  heartbeat: string,
+  closedLiveRealizedUsd: number,
+): void {
   for (const suffix of ["", "-wal", "-shm", "-journal"]) {
     const path = `${ledgerPath}${suffix}`;
     if (existsSync(path)) rmSync(path);
@@ -147,6 +166,10 @@ function buildLedgerFixture(ledgerPath: string, heartbeat: string): void {
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const position of POSITIONS) {
+      const realizedPnlUsd =
+        position.positionId === "orch-pos-closed-live-1"
+          ? closedLiveRealizedUsd
+          : position.realizedPnlUsd;
       insertPosition.run(
         position.positionId,
         position.poolAddress,
@@ -162,7 +185,7 @@ function buildLedgerFixture(ledgerPath: string, heartbeat: string): void {
         position.closedAt,
         position.paperExitedAt,
         position.pendingVerificationAt,
-        position.realizedPnlUsd,
+        realizedPnlUsd,
         null,
         null,
         "meteora",
@@ -188,15 +211,25 @@ function buildLedgerFixture(ledgerPath: string, heartbeat: string): void {
 
 const ledgers = LEDGERS.map((ledger) => {
   const ledgerPath = join(root, ledger.rel);
-  buildLedgerFixture(ledgerPath, ledger.heartbeat);
-  const expectedLedgerInputs = readOrchestratorLedgerInputs(ledgerPath);
-  if (expectedLedgerInputs === null) {
-    process.stderr.write(`failed to read the generated ledger fixture at ${ledgerPath}\n`);
-    process.exit(1);
-  }
+  buildLedgerFixture(ledgerPath, ledger.heartbeat, ledger.closedLiveRealizedUsd);
   process.stdout.write(`wrote ${ledgerPath}\n`);
-  return { ledgerFixture: ledger.rel, expectedLedgerInputs };
+  return {
+    ledgerFixture: ledger.rel,
+    expectedLedgerInputs: readOrchestratorLedgerInputs(ledgerPath),
+  };
 });
+if (ledgers[0]?.expectedLedgerInputs === null || ledgers[0]?.expectedLedgerInputs === undefined) {
+  process.stderr.write("the complete-heartbeat ledger fixture returned no oracle document\n");
+  process.exit(1);
+}
+if (ledgers[1]?.expectedLedgerInputs?.lastHeartbeatAtMs !== null) {
+  process.stderr.write("the degraded-heartbeat ledger fixture must report a null heartbeat\n");
+  process.exit(1);
+}
+if (ledgers[2]?.expectedLedgerInputs !== null) {
+  process.stderr.write("the overflow-realized ledger fixture must report no oracle document\n");
+  process.exit(1);
+}
 
 const fixture = {
   scanIntervalMs: 120_000,

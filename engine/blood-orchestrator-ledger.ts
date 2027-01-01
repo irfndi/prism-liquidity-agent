@@ -51,6 +51,9 @@ export function readOrchestratorLedgerInputs(dbPath: string): BloodOrchestratorL
     const version = db.query<VersionRow, []>("PRAGMA user_version").get();
     const counts = db.query<CountsRow, []>(COUNTS_SQL).get();
     if (version === null || counts === null) return null;
+    // Mirrors the Blood safe-integer bound: a drifted total the wire cannot
+    // carry exactly makes the whole document unavailable on both sides.
+    if (!Number.isSafeInteger(counts.realized_pnl_usd_micro)) return null;
     const heartbeat = db
       .query<HeartbeatRow, [string]>(HEARTBEAT_SQL)
       .get(CYCLE_HEALTH_METADATA_KEY);

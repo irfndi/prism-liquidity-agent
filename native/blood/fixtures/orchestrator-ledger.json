@@ -25,6 +25,10 @@
         "realizedPnlUsdMicro": 9250000,
         "lastHeartbeatAtMs": null
       }
+    },
+    {
+      "ledgerFixture": "bench/fixtures/orchestrator-ledger-inputs-overflow.sqlite",
+      "expectedLedgerInputs": null
     }
   ]
 }
