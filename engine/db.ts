@@ -25,6 +25,7 @@ import {
   evmCanaryPreMintGasMigration,
   evmCanaryTradeQueryIndexesMigration,
   evmCanaryTradesMigration,
+  ledgerReadIndexesMigration,
 } from "./db/tail-migrations.js";
 import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
 import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
@@ -465,4 +466,5 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   evmCanaryTradeQueryIndexesMigration,
   evmCanaryPreMintGasMigration,
   evmCanaryGasComponentsMigration,
+  ledgerReadIndexesMigration,
 ];

@@ -174,6 +174,21 @@ export function assertCompatibleDatabaseSchema(
   );
 }
 
+/**
+ * Index-usable half-open bounds for a metadata key prefix scan. SQLite's LIKE
+ * optimization only applies to a NOCASE index, so `key LIKE 'prefix%'` scans
+ * the whole BINARY primary-key index; `key >= lower AND key < upper` seeks it
+ * and returns the same rows for a lowercase prefix constant. The upper bound
+ * increments the prefix's last byte (`:` → `;`), so the range holds exactly
+ * the strings that start with `prefix`.
+ */
+export function metadataPrefixRange(prefix: string) {
+  const lastByte = prefix.charCodeAt(prefix.length - 1);
+  const lower = prefix;
+  const upper = `${prefix.slice(0, -1)}${String.fromCharCode(lastByte + 1)}`;
+  return { lower, upper } as const;
+}
+
 /** Chunked retention pruning: bounded transactions keep WAL/RAM flat on small hosts. */
 const RETENTION_DELETE_CHUNK_SIZE = 2000;
 /**

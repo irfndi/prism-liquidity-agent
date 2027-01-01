@@ -229,66 +229,68 @@ function enqueuePendingRow(
     input.estimatedUsd !== null && Number.isFinite(input.estimatedUsd) && input.estimatedUsd >= 0
       ? input.estimatedUsd
       : null;
-  return db.transaction((): FeeConversionPendingRecord => {
-    const existing = queryOne<FeeConversionPendingRow>(
-      db,
-      `SELECT * FROM fee_conversion_pending
+  return db
+    .transaction((): FeeConversionPendingRecord => {
+      const existing = queryOne<FeeConversionPendingRow>(
+        db,
+        `SELECT * FROM fee_conversion_pending
         WHERE position_id = ? AND pool_address = ? AND mint = ?
           AND status IN ('pending', 'partial')
         ORDER BY created_at ASC LIMIT 1`,
-      input.positionId,
-      input.poolAddress,
-      input.mint,
-    );
-    if (existing !== null) {
-      const mergedAmount = BigInt(existing.amount_atomic) + input.amountAtomic;
-      const existingUsd = existing.estimated_usd;
-      const mergedUsd =
-        existingUsd !== null && estimatedUsd !== null ? existingUsd + estimatedUsd : null;
-      // Newly claimed tokens revive the retry budget: the attempts spent on
-      // the previous (typically dust) amount must not terminalize the merged
-      // leg after only one or two tries (2026-12-31: 4 of 6 attempts burned on
-      // a 51-atomic dust row, then the merged $0.345 leg terminalized at 2).
-      runOne(
-        db,
-        `UPDATE fee_conversion_pending
+        input.positionId,
+        input.poolAddress,
+        input.mint,
+      );
+      if (existing !== null) {
+        const mergedAmount = BigInt(existing.amount_atomic) + input.amountAtomic;
+        const existingUsd = existing.estimated_usd;
+        const mergedUsd =
+          existingUsd !== null && estimatedUsd !== null ? existingUsd + estimatedUsd : null;
+        // Newly claimed tokens revive the retry budget: the attempts spent on
+        // the previous (typically dust) amount must not terminalize the merged
+        // leg after only one or two tries (2026-12-31: 4 of 6 attempts burned on
+        // a 51-atomic dust row, then the merged $0.345 leg terminalized at 2).
+        runOne(
+          db,
+          `UPDATE fee_conversion_pending
             SET amount_atomic = ?, estimated_usd = ?, last_error = ?, updated_at = ?,
                 attempts = 0, next_retry_at = ?
           WHERE id = ?`,
-        mergedAmount.toString(),
-        mergedUsd,
-        input.error,
-        nowMs,
-        nowMs + feeConversionRetryDelayMs(0),
-        existing.id,
-      );
-      const updated = getPendingRow(db, existing.id);
-      if (updated === null) throw new Error("fee_conversion_pending row vanished during upsert");
-      return rowToRecord(updated);
-    }
-    const id = randomUUID();
-    runOne(
-      db,
-      `INSERT INTO fee_conversion_pending (
+          mergedAmount.toString(),
+          mergedUsd,
+          input.error,
+          nowMs,
+          nowMs + feeConversionRetryDelayMs(0),
+          existing.id,
+        );
+        const updated = getPendingRow(db, existing.id);
+        if (updated === null) throw new Error("fee_conversion_pending row vanished during upsert");
+        return rowToRecord(updated);
+      }
+      const id = randomUUID();
+      runOne(
+        db,
+        `INSERT INTO fee_conversion_pending (
          id, position_id, pool_address, mint, amount_atomic, estimated_usd,
          attempts, max_attempts, last_error, status, created_at, updated_at, next_retry_at
        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?, ?)`,
-      id,
-      input.positionId,
-      input.poolAddress,
-      input.mint,
-      input.amountAtomic.toString(),
-      estimatedUsd,
-      FEE_CONVERSION_DEFAULT_MAX_ATTEMPTS,
-      input.error,
-      nowMs,
-      nowMs,
-      nowMs + feeConversionRetryDelayMs(0),
-    );
-    const inserted = getPendingRow(db, id);
-    if (inserted === null) throw new Error("fee_conversion_pending row missing after insert");
-    return rowToRecord(inserted);
-  })();
+        id,
+        input.positionId,
+        input.poolAddress,
+        input.mint,
+        input.amountAtomic.toString(),
+        estimatedUsd,
+        FEE_CONVERSION_DEFAULT_MAX_ATTEMPTS,
+        input.error,
+        nowMs,
+        nowMs,
+        nowMs + feeConversionRetryDelayMs(0),
+      );
+      const inserted = getPendingRow(db, id);
+      if (inserted === null) throw new Error("fee_conversion_pending row missing after insert");
+      return rowToRecord(inserted);
+    })
+    .immediate();
 }
 
 function applyFailedAttempt(
@@ -368,28 +370,30 @@ function recordPendingAttempt(
     readonly claimOwner?: string;
   },
 ): FeeConversionPendingRecord | null {
-  return db.transaction((): FeeConversionPendingRecord | null => {
-    const row = getPendingRow(db, input.id);
-    if (row === null) return null;
-    if (row.status !== "pending" && row.status !== "partial") return rowToRecord(row);
-    if (
-      input.claimOwner !== undefined &&
-      row.claim_owner !== null &&
-      row.claim_owner !== input.claimOwner
-    ) {
-      return rowToRecord(row);
-    }
-    if (input.outcome.kind === "failed") {
-      applyFailedAttempt(db, row, { nowMs: input.nowMs, error: input.outcome.error });
-    } else {
-      applyConvertedAttempt(db, row, {
-        nowMs: input.nowMs,
-        convertedAmountAtomic: input.outcome.convertedAmountAtomic,
-      });
-    }
-    const updated = getPendingRow(db, row.id);
-    return updated === null ? null : rowToRecord(updated);
-  })();
+  return db
+    .transaction((): FeeConversionPendingRecord | null => {
+      const row = getPendingRow(db, input.id);
+      if (row === null) return null;
+      if (row.status !== "pending" && row.status !== "partial") return rowToRecord(row);
+      if (
+        input.claimOwner !== undefined &&
+        row.claim_owner !== null &&
+        row.claim_owner !== input.claimOwner
+      ) {
+        return rowToRecord(row);
+      }
+      if (input.outcome.kind === "failed") {
+        applyFailedAttempt(db, row, { nowMs: input.nowMs, error: input.outcome.error });
+      } else {
+        applyConvertedAttempt(db, row, {
+          nowMs: input.nowMs,
+          convertedAmountAtomic: input.outcome.convertedAmountAtomic,
+        });
+      }
+      const updated = getPendingRow(db, row.id);
+      return updated === null ? null : rowToRecord(updated);
+    })
+    .immediate();
 }
 
 /**

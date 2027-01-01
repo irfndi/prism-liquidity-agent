@@ -383,7 +383,7 @@ export function createSettlementStore(
             // Finalization re-stamps observed labels when the initial close
             // raced ahead of snapshot capture (idempotent: first stamp wins).
             runPositionCloseHooks(db, input.positionId, input.finalizedAt);
-          })();
+          }).immediate();
         },
         catch: (error) =>
           error instanceof InvariantViolationError

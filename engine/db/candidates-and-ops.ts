@@ -13,6 +13,7 @@ import {
   type ContractErrorFactory,
   DbRow,
   PRICE_SCALE_MIGRATION_KEY,
+  metadataPrefixRange,
   queryAll,
   queryOne,
   runOne,
@@ -497,10 +498,12 @@ export function createCandidateOpsStore(
 
     getMetadataByPrefix: (prefix) =>
       tryDb(() => {
+        const { lower, upper } = metadataPrefixRange(prefix);
         const rows = queryAll<{ key: string; value: string }>(
           db,
-          "SELECT key, value FROM metadata WHERE key LIKE ?",
-          `${prefix}%`,
+          "SELECT key, value FROM metadata WHERE key >= ? AND key < ?",
+          lower,
+          upper,
         );
         return new Map(rows.map((row) => [row.key, row.value]));
       }),
