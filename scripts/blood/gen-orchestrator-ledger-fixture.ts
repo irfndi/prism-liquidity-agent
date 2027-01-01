@@ -20,11 +20,31 @@ import { createDatabase } from "../../engine/db.js";
 import { readOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-ledger.js";
 
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
-const LEDGER_FIXTURE_REL = "bench/fixtures/orchestrator-ledger-inputs.sqlite";
-const LEDGER_FIXTURE_PATH = join(root, LEDGER_FIXTURE_REL);
 const FIXTURE_PATH = join(root, "native/blood/fixtures/orchestrator-ledger.json");
 
 const HEARTBEAT_AT_MS = 1_700_000_123_456;
+
+// The degraded ledger stores a partial `cycle_health` record (timestamp only,
+// no budgetSkipped/rpc429s): `parseCycleHealth` rejects it, so both the
+// TypeScript oracle and Blood must report a null heartbeat for it.
+const LEDGERS: ReadonlyArray<{
+  readonly rel: string;
+  readonly heartbeat: string;
+}> = [
+  {
+    rel: "bench/fixtures/orchestrator-ledger-inputs.sqlite",
+    heartbeat: JSON.stringify({
+      timestamp: HEARTBEAT_AT_MS,
+      budgetSkipped: 0,
+      rpc429s: 0,
+      scanCount: 42,
+    }),
+  },
+  {
+    rel: "bench/fixtures/orchestrator-ledger-inputs-degraded.sqlite",
+    heartbeat: JSON.stringify({ timestamp: HEARTBEAT_AT_MS }),
+  },
+];
 
 interface FixturePosition {
   readonly positionId: string;
@@ -107,13 +127,12 @@ const POSITIONS: readonly FixturePosition[] = [
   },
 ];
 
-for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-  const path = `${LEDGER_FIXTURE_PATH}${suffix}`;
-  if (existsSync(path)) rmSync(path);
-}
-
-function buildLedgerFixture(): void {
-  const db = createDatabase(LEDGER_FIXTURE_PATH);
+function buildLedgerFixture(ledgerPath: string, heartbeat: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const path = `${ledgerPath}${suffix}`;
+    if (existsSync(path)) rmSync(path);
+  }
+  const db = createDatabase(ledgerPath);
   try {
     const hasVec = db
       .query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'vec_memory'")
@@ -154,16 +173,7 @@ function buildLedgerFixture(): void {
     const writeMetadata = db.prepare(
       "INSERT INTO metadata (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
     );
-    writeMetadata.run(
-      "cycle_health",
-      JSON.stringify({
-        timestamp: HEARTBEAT_AT_MS,
-        budgetSkipped: 0,
-        rpc429s: 0,
-        scanCount: 42,
-      }),
-      HEARTBEAT_AT_MS,
-    );
+    writeMetadata.run("cycle_health", heartbeat, HEARTBEAT_AT_MS);
     writeMetadata.run("unrelated_key", "ignored", 1_700_000_000_000);
     db.exec("UPDATE _migrations SET applied_at = 0");
     db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE; VACUUM;");
@@ -171,26 +181,29 @@ function buildLedgerFixture(): void {
     db.close();
   }
   for (const suffix of ["-wal", "-shm", "-journal"]) {
-    const path = `${LEDGER_FIXTURE_PATH}${suffix}`;
+    const path = `${ledgerPath}${suffix}`;
     if (existsSync(path)) rmSync(path);
   }
 }
 
-buildLedgerFixture();
-
-const expectedLedgerInputs = readOrchestratorLedgerInputs(LEDGER_FIXTURE_PATH);
-if (expectedLedgerInputs === null) {
-  process.stderr.write(`failed to read the generated ledger fixture at ${LEDGER_FIXTURE_PATH}\n`);
-  process.exit(1);
-}
+const ledgers = LEDGERS.map((ledger) => {
+  const ledgerPath = join(root, ledger.rel);
+  buildLedgerFixture(ledgerPath, ledger.heartbeat);
+  const expectedLedgerInputs = readOrchestratorLedgerInputs(ledgerPath);
+  if (expectedLedgerInputs === null) {
+    process.stderr.write(`failed to read the generated ledger fixture at ${ledgerPath}\n`);
+    process.exit(1);
+  }
+  process.stdout.write(`wrote ${ledgerPath}\n`);
+  return { ledgerFixture: ledger.rel, expectedLedgerInputs };
+});
 
 const fixture = {
   scanIntervalMs: 120_000,
   firstTickAtMs: 1_700_000_200_000,
   resumeSeq: 0,
   riskSubTickMs: 0,
-  ledgerFixture: LEDGER_FIXTURE_REL,
-  expectedLedgerInputs,
+  ledgers,
 };
 writeFileSync(FIXTURE_PATH, `${JSON.stringify(fixture, null, 2)}\n`);
-process.stdout.write(`wrote ${LEDGER_FIXTURE_PATH}\nwrote ${FIXTURE_PATH}\n`);
+process.stdout.write(`wrote ${FIXTURE_PATH}\n`);

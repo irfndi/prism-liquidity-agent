@@ -55,12 +55,12 @@ export function readOrchestratorLedgerInputs(dbPath: string): BloodOrchestratorL
       .query<HeartbeatRow, [string]>(HEARTBEAT_SQL)
       .get(CYCLE_HEALTH_METADATA_KEY);
     return {
-      schema_version: version.user_version,
-      active_positions: counts.active_positions,
-      pending_close_positions: counts.pending_close_positions,
-      closed_positions: counts.closed_positions,
-      realized_pnl_usd_micro: counts.realized_pnl_usd_micro,
-      last_heartbeat_at_ms: heartbeatTimestampMs(heartbeat?.value ?? null),
+      schemaVersion: version.user_version,
+      activePositions: counts.active_positions,
+      pendingClosePositions: counts.pending_close_positions,
+      closedPositions: counts.closed_positions,
+      realizedPnlUsdMicro: counts.realized_pnl_usd_micro,
+      lastHeartbeatAtMs: heartbeatTimestampMs(heartbeat?.value ?? null),
     };
   } catch {
     return null;
@@ -69,10 +69,19 @@ export function readOrchestratorLedgerInputs(dbPath: string): BloodOrchestratorL
   }
 }
 
+const HEARTBEAT_TIMESTAMP_MAX_MS = 1e15;
+
+// Mirrors the Blood `HEARTBEAT_SQL` predicate: a valid cycle_health record
+// (numeric timestamp / budgetSkipped / rpc429s) with a millisecond timestamp in
+// [0, 1e15); everything else is null on both sides.
 function heartbeatTimestampMs(raw: string | null): number | null {
   const health = parseCycleHealth(raw);
-  if (health === null || !Number.isFinite(health.timestamp)) return null;
-  return Math.trunc(health.timestamp);
+  if (health === null) return null;
+  const timestamp = health.timestamp;
+  if (!Number.isFinite(timestamp) || timestamp < 0 || timestamp >= HEARTBEAT_TIMESTAMP_MAX_MS) {
+    return null;
+  }
+  return Math.trunc(timestamp);
 }
 
 /** Canonical field-by-field comparison used by the shadow glue and parity. */
@@ -82,11 +91,11 @@ export function orchestratorLedgerInputsEqual(
 ): boolean {
   if (left === null || right === null) return left === right;
   return (
-    left.schema_version === right.schema_version &&
-    left.active_positions === right.active_positions &&
-    left.pending_close_positions === right.pending_close_positions &&
-    left.closed_positions === right.closed_positions &&
-    left.realized_pnl_usd_micro === right.realized_pnl_usd_micro &&
-    left.last_heartbeat_at_ms === right.last_heartbeat_at_ms
+    left.schemaVersion === right.schemaVersion &&
+    left.activePositions === right.activePositions &&
+    left.pendingClosePositions === right.pendingClosePositions &&
+    left.closedPositions === right.closedPositions &&
+    left.realizedPnlUsdMicro === right.realizedPnlUsdMicro &&
+    left.lastHeartbeatAtMs === right.lastHeartbeatAtMs
   );
 }

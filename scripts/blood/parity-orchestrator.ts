@@ -470,29 +470,34 @@ const ORCHESTRATOR_LEDGER_FIXTURE_PATH = join(
   "native/blood/fixtures/orchestrator-ledger.json",
 );
 
+interface OrchestratorLedgerEntry {
+  readonly ledgerFixture: string;
+  readonly expectedLedgerInputs: BloodOrchestratorLedgerInputs;
+}
+
 interface OrchestratorLedgerFixture {
   readonly scanIntervalMs: number;
   readonly firstTickAtMs: number;
   readonly resumeSeq: number;
   readonly riskSubTickMs: number;
-  readonly ledgerFixture: string;
-  readonly expectedLedgerInputs: BloodOrchestratorLedgerInputs;
+  readonly ledgers: readonly OrchestratorLedgerEntry[];
 }
 
 function fileDigest(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-// oxlint-disable-next-line complexity -- one parity driver covers the ledger read, the write-proof and the fail-open leg.
-async function orchestratorLedgerDiffs(bin: string): Promise<Diff[]> {
+// oxlint-disable-next-line complexity -- one parity driver covers the ledger read, the write-proof and the fail-open leg per ledger.
+async function orchestratorLedgerRunDiffs(
+  bin: string,
+  fixture: OrchestratorLedgerFixture,
+  entry: OrchestratorLedgerEntry,
+): Promise<Diff[]> {
   const diffs: Diff[] = [];
-  const fixture = JSON.parse(
-    readFileSync(ORCHESTRATOR_LEDGER_FIXTURE_PATH, "utf8"),
-  ) as OrchestratorLedgerFixture;
-  const ledgerPath = join(ROOT, fixture.ledgerFixture);
+  const ledgerPath = join(ROOT, entry.ledgerFixture);
   if (!existsSync(ledgerPath)) {
     diffs.push(
-      `orchestrator ledger fixture ${fixture.ledgerFixture} is missing — run bun run scripts/blood/gen-orchestrator-ledger-fixture.ts`,
+      `orchestrator ledger fixture ${entry.ledgerFixture} is missing — run bun run scripts/blood/gen-orchestrator-ledger-fixture.ts`,
     );
     return diffs;
   }
@@ -501,9 +506,9 @@ async function orchestratorLedgerDiffs(bin: string): Promise<Diff[]> {
     diffs.push("TS ledger oracle returned no document for the orchestrator ledger fixture");
     return diffs;
   }
-  if (canonical(oracle) !== canonical(fixture.expectedLedgerInputs)) {
+  if (canonical(oracle) !== canonical(entry.expectedLedgerInputs)) {
     diffs.push(
-      `orchestrator ledger fixture is stale — run bun run scripts/blood/gen-orchestrator-ledger-fixture.ts (oracle ${canonical(oracle)} !== fixture ${canonical(fixture.expectedLedgerInputs)})`,
+      `orchestrator ledger fixture ${entry.ledgerFixture} is stale — run bun run scripts/blood/gen-orchestrator-ledger-fixture.ts (oracle ${canonical(oracle)} !== fixture ${canonical(entry.expectedLedgerInputs)})`,
     );
   }
   const digestBefore = fileDigest(ledgerPath);
@@ -607,6 +612,18 @@ async function orchestratorLedgerDiffs(bin: string): Promise<Diff[]> {
     await missing.exited(3_000);
   } finally {
     missing.kill();
+  }
+  return diffs;
+}
+
+// oxlint-disable-next-line complexity -- one driver covers every generated ledger (complete + degraded heartbeat) plus the fail-open leg.
+async function orchestratorLedgerDiffs(bin: string): Promise<Diff[]> {
+  const diffs: Diff[] = [];
+  const fixture = JSON.parse(
+    readFileSync(ORCHESTRATOR_LEDGER_FIXTURE_PATH, "utf8"),
+  ) as OrchestratorLedgerFixture;
+  for (const entry of fixture.ledgers) {
+    diffs.push(...(await orchestratorLedgerRunDiffs(bin, fixture, entry)));
   }
   return diffs;
 }

@@ -92,13 +92,15 @@ const tickScheduleSchema = z.object({
   cyclesPerDayMicro: z.number().int().nonnegative(),
 });
 
+// The ledger read model mirrors the orchestrator-v1 camelCase convention (not
+// the snake_case kernel documents) so the wire contract stays one casing.
 const orchestratorLedgerInputsSchema = z.object({
-  schema_version: z.number().int(),
-  active_positions: z.number().int().nonnegative(),
-  pending_close_positions: z.number().int().nonnegative(),
-  closed_positions: z.number().int().nonnegative(),
-  realized_pnl_usd_micro: z.number().int(),
-  last_heartbeat_at_ms: z.number().int().nullable(),
+  schemaVersion: z.number().int().nonnegative(),
+  activePositions: z.number().int().nonnegative(),
+  pendingClosePositions: z.number().int().nonnegative(),
+  closedPositions: z.number().int().nonnegative(),
+  realizedPnlUsdMicro: z.number().int(),
+  lastHeartbeatAtMs: z.number().int().nonnegative().nullable(),
 });
 
 const tickSchedulerStateSchema = z.object({
@@ -216,6 +218,8 @@ export function buildSchedulerConfig(input: {
   readonly riskSubTickMs: number;
   readonly ledgerPath?: string | null | undefined;
 }): BloodOrchestratorSchedulerConfig {
+  // An empty path is normalized to absent here; Blood rejects an empty
+  // `ledgerPath` on the wire as `invalid_input`, so only this builder can send it.
   const ledgerPath =
     input.ledgerPath === undefined || input.ledgerPath === null || input.ledgerPath.length === 0
       ? undefined

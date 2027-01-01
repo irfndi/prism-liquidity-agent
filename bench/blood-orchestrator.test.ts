@@ -576,13 +576,17 @@ describe("blood orchestrator S3 read-only ledger inputs", () => {
   it("reads the generated ledger fixture through the read-only oracle", () => {
     const inputs = readOrchestratorLedgerInputs(ledgerFixture);
     expect(inputs).toEqual({
-      schema_version: expect.any(Number),
-      active_positions: 2,
-      pending_close_positions: 1,
-      closed_positions: 3,
-      realized_pnl_usd_micro: 9_250_000,
-      last_heartbeat_at_ms: 1_700_000_123_456,
+      schemaVersion: expect.any(Number),
+      activePositions: 2,
+      pendingClosePositions: 1,
+      closedPositions: 3,
+      realizedPnlUsdMicro: 9_250_000,
+      lastHeartbeatAtMs: 1_700_000_123_456,
     });
+    const degraded = readOrchestratorLedgerInputs(
+      join(process.cwd(), "bench/fixtures/orchestrator-ledger-inputs-degraded.sqlite"),
+    );
+    expect(degraded?.lastHeartbeatAtMs).toBeNull();
     expect(
       readOrchestratorLedgerInputs(join(process.cwd(), "bench/fixtures/missing.sqlite")),
     ).toBeNull();
@@ -641,6 +645,8 @@ describe("blood orchestrator S3 read-only ledger inputs", () => {
       },
     });
     expect(shadow.status().mismatches).toBe(0);
+    expect(shadow.status().ticks).toBe(1);
+    expect(shadow.status().rejectedPending).toBe(0);
     await stopBloodOrchestratorShadow();
   });
 
@@ -652,12 +658,12 @@ describe("blood orchestrator S3 read-only ledger inputs", () => {
           [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
           FAKE_ORCHESTRATOR_MODE: "ok",
           FAKE_LEDGER_INPUTS: JSON.stringify({
-            schema_version: 1,
-            active_positions: 99,
-            pending_close_positions: 0,
-            closed_positions: 0,
-            realized_pnl_usd_micro: 0,
-            last_heartbeat_at_ms: null,
+            schemaVersion: 1,
+            activePositions: 99,
+            pendingClosePositions: 0,
+            closedPositions: 0,
+            realizedPnlUsdMicro: 0,
+            lastHeartbeatAtMs: null,
           }),
         }),
         PRISM_BLOOD_SIDECAR_PASS_ENV: "FAKE_ORCHESTRATOR_MODE,FAKE_LEDGER_INPUTS",

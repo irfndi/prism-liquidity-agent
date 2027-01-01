@@ -28,12 +28,12 @@ namespace orchestrator_ledger
 
 @derive(std.Json)
 pub struct LedgerInputs {
-    pub schema_version: i64,
-    pub active_positions: i64,
-    pub pending_close_positions: i64,
-    pub closed_positions: i64,
-    pub realized_pnl_usd_micro: i64,
-    pub last_heartbeat_at_ms: Option<i64>,
+    pub schemaVersion: i64,
+    pub activePositions: i64,
+    pub pendingClosePositions: i64,
+    pub closedPositions: i64,
+    pub realizedPnlUsdMicro: i64,
+    pub lastHeartbeatAtMs: Option<i64>,
 }
 
 // The active / pending-close / closed predicates are the ones the existing
@@ -44,12 +44,18 @@ const COUNTS_SQL: str = "SELECT
   (SELECT COUNT(*) FROM positions WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL) AS closed_positions,
   CAST(ROUND(COALESCE((SELECT SUM(realized_pnl_usd) FROM positions WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL AND realized_pnl_usd IS NOT NULL AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308), 0) * 1000000, 0) AS INTEGER) AS realized_pnl_usd_micro"
 
-// `cycle_health.timestamp` only when the stored metadata value is valid JSON
-// and the timestamp is a JSON number (integer or real, truncated like the
-// TypeScript oracle); anything else is NULL (fail-open, matches
-// `parseCycleHealth`).
+// `cycle_health.timestamp` only when the stored metadata value passes the same
+// record validation as `parseCycleHealth`: valid JSON with numeric
+// `timestamp`, `budgetSkipped` and `rpc429s`, and a timestamp inside the
+// millisecond range `[0, 1e15)`. Anything else is NULL (fail-open, the oracle
+// returns null for the same rows).
 const HEARTBEAT_SQL: str = "SELECT CASE
-  WHEN json_valid(CAST(value AS TEXT)) AND json_type(CAST(value AS TEXT), '$.timestamp') IN ('integer', 'real')
+  WHEN json_valid(CAST(value AS TEXT))
+    AND json_type(CAST(value AS TEXT), '$.timestamp') IN ('integer', 'real')
+    AND json_type(CAST(value AS TEXT), '$.budgetSkipped') IN ('integer', 'real')
+    AND json_type(CAST(value AS TEXT), '$.rpc429s') IN ('integer', 'real')
+    AND CAST(json_extract(CAST(value AS TEXT), '$.timestamp') AS REAL) >= 0
+    AND CAST(json_extract(CAST(value AS TEXT), '$.timestamp') AS REAL) < 1000000000000000
   THEN CAST(json_extract(CAST(value AS TEXT), '$.timestamp') AS INTEGER)
   ELSE NULL END AS ts
 FROM metadata WHERE key = 'cycle_health'"
@@ -87,12 +93,12 @@ pub fn read_inputs(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 
     let doc = LedgerInputs {
-        schema_version: schema_version,
-        active_positions: active_positions,
-        pending_close_positions: pending_close_positions,
-        closed_positions: closed_positions,
-        realized_pnl_usd_micro: realized_pnl_usd_micro,
-        last_heartbeat_at_ms: last_heartbeat_at_ms,
+        schemaVersion: schema_version,
+        activePositions: active_positions,
+        pendingClosePositions: pending_close_positions,
+        closedPositions: closed_positions,
+        realizedPnlUsdMicro: realized_pnl_usd_micro,
+        lastHeartbeatAtMs: last_heartbeat_at_ms,
     }
     .Some(std.json.encode(doc))
 }

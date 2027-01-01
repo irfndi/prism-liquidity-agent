@@ -64,6 +64,7 @@ export interface BloodOrchestratorShadowStats {
   readonly circuitOpen: boolean;
   readonly restarts: number;
   readonly rejectedPending: number;
+  readonly oracleUnavailable: number;
 }
 
 const DISABLED_STATS: BloodOrchestratorShadowStats = {
@@ -77,6 +78,7 @@ const DISABLED_STATS: BloodOrchestratorShadowStats = {
   circuitOpen: false,
   restarts: 0,
   rejectedPending: 0,
+  oracleUnavailable: 0,
 };
 
 export function bloodOrchestratorShadowEnabled(
@@ -177,6 +179,7 @@ class BloodOrchestratorShadow {
   private chain: Promise<void> = Promise.resolve();
   private pendingTicks = 0;
   private mismatchCount = 0;
+  private oracleUnavailableCount = 0;
   private closing = false;
 
   constructor(options: BloodOrchestratorShadowOptions) {
@@ -460,7 +463,15 @@ class BloodOrchestratorShadow {
       return;
     }
     const oracle = readOrchestratorLedgerInputs(this.ledgerPath);
-    if (oracle === null) return;
+    if (oracle === null) {
+      if (blood !== undefined) {
+        this.oracleUnavailableCount += 1;
+        logger.warn("Blood orchestrator ledger oracle unavailable (Blood read succeeded)", {
+          oracleUnavailable: this.oracleUnavailableCount,
+        });
+      }
+      return;
+    }
     if (blood === undefined) {
       this.recordMismatch("Blood returned no ledger inputs for the configured ledger");
       return;
@@ -488,6 +499,11 @@ class BloodOrchestratorShadow {
   status(): BloodOrchestratorStatus {
     return this.supervisor.status();
   }
+
+  /** Count of ticks where Blood answered a ledger read the TS oracle could not repeat. */
+  oracleUnavailable(): number {
+    return this.oracleUnavailableCount;
+  }
 }
 
 let activeShadow: BloodOrchestratorShadow | null = null;
@@ -510,7 +526,7 @@ export function startBloodOrchestratorShadow(options: {
   if (modeResult.mode !== "shadow") return null;
   const riskSubTickMs = options.riskSubTickMs ?? 0;
   const resumeSeq = options.resumeSeq ?? 0;
-  const ledgerPath = options.ledgerPath ?? null;
+  const ledgerPath = options.ledgerPath ?? options.config?.ledgerPath ?? null;
   const supervisor = new BloodOrchestratorSupervisor({
     binary: options.binary,
     env,
@@ -590,5 +606,6 @@ export function bloodOrchestratorShadowStats(
     circuitOpen: status.circuitOpen,
     restarts: status.restarts,
     rejectedPending: status.rejectedPending,
+    oracleUnavailable: activeShadow.oracleUnavailable(),
   };
 }
