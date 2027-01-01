@@ -164,7 +164,7 @@ describe("adapter mint-authority batch prefetch", () => {
     vi.restoreAllMocks();
   });
 
-  it("prefetches 60 cold mints in one getMultipleAccountsInfo call and serves per-mint reads from cache", async () => {
+  it("prefetches 60 cold mints in <=10-account getMultipleAccountsInfo chunks and serves per-mint reads from cache", async () => {
     const mints = Array.from({ length: 60 }, () => Keypair.generate().publicKey);
     const spy = vi
       .spyOn(Connection.prototype, "getMultipleAccountsInfo")
@@ -184,8 +184,8 @@ describe("adapter mint-authority batch prefetch", () => {
       }).pipe(Effect.provide(adapterLayer())),
     );
 
-    expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.[0]).toHaveLength(60);
+    expect(spy).toHaveBeenCalledTimes(6);
+    expect(spy.mock.calls.map((call) => call[0]?.length)).toEqual([10, 10, 10, 10, 10, 10]);
   });
 
   it("records one batch failure for every mint so per-mint reads do not retry the RPC", async () => {
@@ -210,6 +210,6 @@ describe("adapter mint-authority batch prefetch", () => {
 
     expect(outcomes.every((outcome) => outcome._tag === "Failure")).toBe(true);
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.[0]).toHaveLength(60);
+    expect(spy.mock.calls[0]?.[0]).toHaveLength(10);
   });
 });

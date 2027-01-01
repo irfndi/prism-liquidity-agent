@@ -7,6 +7,7 @@ import {
   Transaction,
   type TransactionInstruction,
 } from "@solana/web3.js";
+import { createAdapterConnection } from "./chunked-connection.js";
 import * as Effect from "effect/Effect";
 import bs58 from "bs58";
 import { parseRpcPoolUrls, type AppConfig } from "../../config-service.js";
@@ -438,7 +439,7 @@ export function createAdapterRuntimeContext(
       queue: AttemptQueueClock,
       retainConnection = false,
     ): Connection {
-      return new Connection(endpoint.url, {
+      return createAdapterConnection(endpoint.url, {
         commitment: "confirmed",
         // With another leg available the pool's own 429 handler trips the
         // throttled endpoint's cooldown and rotates on the first refusal.
