@@ -64,7 +64,14 @@ export const STRATEGY_SCORECARD_POSITIONS_SQL = `SELECT
   (SELECT printf('%!.17g', COUNT(*))
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
-      AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS exit_sweep_events
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS exit_sweep_events,
+  (SELECT COALESCE(
+      NULLIF(json_extract(e.metadata, '$.exitReason'), ''),
+      NULLIF(json_extract(e.metadata, '$.reasoning'), ''),
+      NULLIF(json_extract(e.metadata, '$.reason'), ''))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at, e.rowid LIMIT 1) AS exit_reason
 FROM positions p
 WHERE p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL
 ORDER BY p.rowid ASC`;
@@ -93,6 +100,7 @@ export const strategyScorecardPositionRowSchema = z.object({
   quote_conversion_events: nullableText,
   periodic_claim_events: nullableText,
   exit_sweep_events: nullableText,
+  exit_reason: nullableText,
 });
 
 export const strategyScorecardLedgerDocSchema = z.object({

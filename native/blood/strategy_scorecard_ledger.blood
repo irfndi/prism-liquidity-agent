@@ -38,6 +38,7 @@ pub struct PositionRow {
     pub quote_conversion_events: Option<str>,
     pub periodic_claim_events: Option<str>,
     pub exit_sweep_events: Option<str>,
+    pub exit_reason: Option<str>,
 }
 
 @derive(std.Json)
@@ -99,7 +100,14 @@ const POSITIONS_SQL: str = "SELECT
   (SELECT printf('%!.17g', COUNT(*))
      FROM position_events e
     WHERE e.position_id = p.position_id AND e.event = 'CLAIM'
-      AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS exit_sweep_events
+      AND json_extract(e.metadata, '$.kind') = 'exit_sweep') AS exit_sweep_events,
+  (SELECT COALESCE(
+      NULLIF(json_extract(e.metadata, '$.exitReason'), ''),
+      NULLIF(json_extract(e.metadata, '$.reasoning'), ''),
+      NULLIF(json_extract(e.metadata, '$.reason'), ''))
+     FROM position_events e
+    WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+    ORDER BY e.created_at, e.rowid LIMIT 1) AS exit_reason
 FROM positions p
 WHERE p.closed_at IS NOT NULL OR p.paper_exited_at IS NOT NULL
 ORDER BY p.rowid ASC"
@@ -133,6 +141,7 @@ pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
         let p18 = row.vals.get_view(18) ?? { continue }
         let p19 = row.vals.get_view(19) ?? { continue }
         let p20 = row.vals.get_view(20) ?? { continue }
+        let p21 = row.vals.get_view(21) ?? { continue }
         positions.push(PositionRow {
             position_id: p0.as_str() ?? "",
             pool_address: p1.as_str(),
@@ -155,6 +164,7 @@ pub fn run_path(path: str) -> Option<str> needs { std.sys.Fs } {
             quote_conversion_events: p18.as_str(),
             periodic_claim_events: p19.as_str(),
             exit_sweep_events: p20.as_str(),
+            exit_reason: p21.as_str(),
         })
     }
 

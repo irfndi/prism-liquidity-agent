@@ -66,6 +66,7 @@ import {
   type EpochAttributionLedgerKernelDeps,
 } from "../engine/blood-epoch-attribution-ledger-kernel.js";
 import { readVenueScorecardReport, type VenueScorecardReport } from "../engine/venue-scorecard.js";
+import { evaluateVenueAllocation } from "../engine/venue-allocation.js";
 import { buildRwaReadinessReport, renderRwaReadinessReport } from "../engine/rwa-readiness.js";
 import {
   buildEvmShadowReportFromDb,
@@ -514,6 +515,7 @@ interface ScorecardRawRow {
   readonly quote_conversion_events: number | null;
   readonly periodic_claim_events: number | null;
   readonly exit_sweep_events: number | null;
+  readonly exit_reason: string | null;
 }
 
 function scorecardColumnExpr(
@@ -618,6 +620,16 @@ function buildScorecardPositionsSql(db: Database): string {
             AND json_extract(e.metadata, '$.kind') = 'exit_sweep')`,
     "0",
   );
+  const exitReasonExpr = scorecardEventExpr(
+    hasEvents,
+    `(SELECT COALESCE(
+              NULLIF(json_extract(e.metadata, '$.exitReason'), ''),
+              NULLIF(json_extract(e.metadata, '$.reasoning'), ''),
+              NULLIF(json_extract(e.metadata, '$.reason'), ''))
+          FROM position_events e
+          WHERE e.position_id = p.position_id AND e.event = 'EXIT'
+          ORDER BY e.created_at, e.rowid LIMIT 1)`,
+  );
   return `SELECT
         p.position_id AS position_id,
         p.pool_address AS pool_address,
@@ -639,7 +651,8 @@ function buildScorecardPositionsSql(db: Database): string {
         ${solConvExpr} AS sol_conversion_events,
         ${quoteConvExpr} AS quote_conversion_events,
         ${periodicClaimExpr} AS periodic_claim_events,
-        ${exitSweepExpr} AS exit_sweep_events
+        ${exitSweepExpr} AS exit_sweep_events,
+        ${exitReasonExpr} AS exit_reason
       FROM positions p
       WHERE ${closedWhere}
       ORDER BY p.rowid ASC`;
@@ -671,6 +684,7 @@ function loadScorecardPositionRows(db: Database): StrategyScorecardPositionDbRow
     quote_conversion_events: row.quote_conversion_events ?? 0,
     periodic_claim_events: row.periodic_claim_events ?? 0,
     exit_sweep_events: row.exit_sweep_events ?? 0,
+    exit_reason: row.exit_reason,
   }));
 }
 
@@ -713,6 +727,7 @@ function toScorecardPosition(row: StrategyScorecardPositionDbRow): StrategyScore
     openedAt: row.timestamp,
     closedAt: row.closed_at,
     tokenYSymbol: row.token_y_symbol,
+    exitReason: row.exit_reason,
   };
 }
 
@@ -849,6 +864,7 @@ interface ForensicsCommandOptions {
   /** `--strategy-scorecard [paperDbPath]`: a path, or `true` when the flag is bare. */
   readonly strategyScorecard?: string | true;
   readonly venueScorecard?: boolean;
+  readonly venueAllocation?: boolean;
   readonly dammDb?: string;
   /** v0.26.0-compatible alias: `--paper-drift --paper-db <path>`. */
   readonly paperDb?: string;
@@ -1007,6 +1023,7 @@ const EPOCH_ATTRIBUTION_UNSUPPORTED_FLAGS: ReadonlyArray<{
   { flag: "--reconcile", isPresent: (opts) => opts.reconcile === true },
   { flag: "--strategy-scorecard", isPresent: (opts) => opts.strategyScorecard !== undefined },
   { flag: "--venue-scorecard", isPresent: (opts) => opts.venueScorecard === true },
+  { flag: "--venue-allocation", isPresent: (opts) => opts.venueAllocation === true },
   { flag: "--damm-db", isPresent: (opts) => opts.dammDb !== undefined },
   { flag: "--paper-drift", isPresent: (opts) => opts.paperDrift !== undefined },
   { flag: "--paper-db", isPresent: (opts) => opts.paperDb !== undefined },
@@ -1186,6 +1203,7 @@ function venueScorecardConflictFlags(opts: ForensicsCommandOptions): string[] {
   const flagged = [
     { flag: "--reconcile", present: opts.reconcile === true },
     { flag: "--strategy-scorecard", present: opts.strategyScorecard !== undefined },
+    { flag: "--venue-allocation", present: opts.venueAllocation === true },
     { flag: "--paper-drift", present: opts.paperDrift !== undefined },
     { flag: "--paper-db", present: opts.paperDb !== undefined },
     { flag: "--epoch-attribution", present: opts.epochAttribution === true },
@@ -1208,31 +1226,64 @@ function runVenueScorecardCommand(opts: ForensicsCommandOptions, dbPath: string)
   );
 }
 
+function venueAllocationConflictFlags(opts: ForensicsCommandOptions, command: Command): string[] {
+  const flagged = [
+    { flag: "--reconcile", present: opts.reconcile === true },
+    { flag: "--strategy-scorecard", present: opts.strategyScorecard !== undefined },
+    { flag: "--venue-scorecard", present: opts.venueScorecard === true },
+    { flag: "--damm-db", present: opts.dammDb !== undefined },
+    { flag: "--paper-drift", present: opts.paperDrift !== undefined },
+    { flag: "--paper-db", present: opts.paperDb !== undefined },
+    { flag: "--live-db", present: opts.liveDb !== undefined },
+    { flag: "--epoch-attribution", present: opts.epochAttribution === true },
+    { flag: "--rwa-readiness", present: opts.rwaReadiness === true },
+    { flag: "--rwa-mints", present: opts.rwaMints !== undefined },
+    { flag: "--evm-shadow", present: opts.evmShadow === true },
+    { flag: "--chain", present: opts.chain !== undefined },
+    { flag: "--window", present: opts.window !== undefined },
+    { flag: "--all", present: opts.all === true },
+    { flag: "--out", present: opts.out !== undefined },
+    { flag: "--wallet", present: opts.wallet !== undefined },
+    { flag: "--top", present: command.getOptionValueSource("top") === "cli" },
+  ];
+  return flagged.filter((entry) => entry.present).map((entry) => entry.flag);
+}
+
+function runVenueAllocationCommand(
+  opts: ForensicsCommandOptions,
+  dbPath: string,
+  command: Command,
+): void {
+  const conflicts = venueAllocationConflictFlags(opts, command);
+  if (conflicts.length > 0) {
+    throw new Error(`--venue-allocation cannot be combined with ${conflicts.join(", ")}`);
+  }
+  const scorecard = readVenueScorecardReport(dbPath);
+  console.log(JSON.stringify(evaluateVenueAllocation(scorecard), null, 2));
+}
+
+function strategyScorecardConflictFlags(opts: ForensicsCommandOptions): string[] {
+  const flagged = [
+    { flag: "--venue-scorecard", present: opts.venueScorecard === true },
+    { flag: "--venue-allocation", present: opts.venueAllocation === true },
+    { flag: "--reconcile", present: opts.reconcile === true },
+    { flag: "--paper-drift", present: opts.paperDrift !== undefined },
+    { flag: "--rwa-readiness", present: opts.rwaReadiness === true },
+    { flag: "--rwa-mints", present: opts.rwaMints !== undefined },
+    { flag: "--evm-shadow", present: opts.evmShadow === true },
+    { flag: "--chain", present: opts.chain !== undefined },
+  ];
+  return flagged.filter((entry) => entry.present).map((entry) => entry.flag);
+}
+
 function runStrategyScorecardCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
   parsedWindow: number,
 ): void {
-  if (opts.venueScorecard === true) {
-    throw new Error("--strategy-scorecard cannot be combined with --venue-scorecard");
-  }
-  if (opts.reconcile === true) {
-    throw new Error("--strategy-scorecard cannot be combined with --reconcile");
-  }
-  if (opts.paperDrift !== undefined) {
-    throw new Error("--strategy-scorecard cannot be combined with --paper-drift");
-  }
-  if (opts.rwaReadiness === true) {
-    throw new Error("--strategy-scorecard cannot be combined with --rwa-readiness");
-  }
-  if (opts.rwaMints !== undefined) {
-    throw new Error("--strategy-scorecard cannot be combined with --rwa-mints");
-  }
-  if (opts.evmShadow === true) {
-    throw new Error("--strategy-scorecard cannot be combined with --evm-shadow");
-  }
-  if (opts.chain !== undefined) {
-    throw new Error("--strategy-scorecard cannot be combined with --chain");
+  const conflicts = strategyScorecardConflictFlags(opts);
+  if (conflicts.length > 0) {
+    throw new Error(`--strategy-scorecard cannot be combined with ${conflicts.join(", ")}`);
   }
   const { liveDbPath, paperDbPath } = resolveScorecardPaths(opts, dbPath);
   const report = readStrategyScorecardReport(liveDbPath, {
@@ -1255,6 +1306,7 @@ function rwaReadinessConflictFlags(opts: ForensicsCommandOptions, command: Comma
     { flag: "--reconcile", present: opts.reconcile === true },
     { flag: "--strategy-scorecard", present: opts.strategyScorecard !== undefined },
     { flag: "--venue-scorecard", present: opts.venueScorecard === true },
+    { flag: "--venue-allocation", present: opts.venueAllocation === true },
     { flag: "--damm-db", present: opts.dammDb !== undefined },
     { flag: "--paper-drift", present: opts.paperDrift !== undefined },
     { flag: "--paper-db", present: opts.paperDb !== undefined },
@@ -1302,6 +1354,7 @@ function evmShadowConflictFlags(opts: ForensicsCommandOptions, command: Command)
     { flag: "--reconcile", present: opts.reconcile === true },
     { flag: "--strategy-scorecard", present: opts.strategyScorecard !== undefined },
     { flag: "--venue-scorecard", present: opts.venueScorecard === true },
+    { flag: "--venue-allocation", present: opts.venueAllocation === true },
     { flag: "--damm-db", present: opts.dammDb !== undefined },
     { flag: "--paper-drift", present: opts.paperDrift !== undefined },
     { flag: "--paper-db", present: opts.paperDb !== undefined },
@@ -1378,6 +1431,10 @@ export const forensicsCommand = new Command("forensics")
     "Read-only side-by-side paper venue scorecard (DLMM Classic, DLMM Pro, Raydium CLMM, Orca Whirlpool, optional DAMM v2)",
   )
   .option(
+    "--venue-allocation",
+    "Read-only venue allocation framework: sample-size-aware venue assessment, promotion/demotion verdicts and the proposed default-off paper A/B policy (JSON)",
+  )
+  .option(
     "--damm-db <path>",
     "Offline ops/damm-recorder.ts SQLite capture for the --venue-scorecard DAMM v2 row",
   )
@@ -1431,6 +1488,10 @@ export const forensicsCommand = new Command("forensics")
       }
       if (opts.dammDb !== undefined && opts.venueScorecard !== true) {
         throw new Error("--damm-db requires --venue-scorecard");
+      }
+      if (opts.venueAllocation === true) {
+        runVenueAllocationCommand(opts, dbPath, command);
+        return;
       }
       if (opts.venueScorecard === true) {
         runVenueScorecardCommand(opts, dbPath);

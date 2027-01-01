@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   buildStrategyScorecardCohort,
+  type StrategyScorecardHoldExitRow,
   type StrategyScorecardPosition,
 } from "../engine/strategy-scorecard.js";
 import { readStrategyScorecardReport } from "../cli/forensics.js";
@@ -53,6 +54,12 @@ function bucketCloses(
   key: string,
 ): number {
   return rows.find((row) => row.key === key)?.closes ?? -1;
+}
+
+function crossTabCloses(
+  rows: ReadonlyArray<StrategyScorecardHoldExitRow> | undefined,
+): ReadonlyArray<readonly [string, string, number]> {
+  return (rows ?? []).map((cell) => [cell.holdBucket, cell.exitReason, cell.closes] as const);
 }
 
 function makeFixtureDb(dir: string, name: string): string {
@@ -98,6 +105,8 @@ function insertPosition(
     stage: string | null;
     kind?: string;
     paperExitedAt?: number;
+    exitReason?: string | null;
+    exitReasonKey?: "exitReason" | "reasoning";
   },
 ) {
   const db = new Database(path);
@@ -123,10 +132,15 @@ function insertPosition(
       `INSERT INTO position_events (position_id, event, metadata, created_at, value_usd, fees_usd)
        VALUES (?, 'ENTER', ?, ?, ?, NULL)`,
     ).run(row.id, JSON.stringify(enterMeta), row.closedAt - 1000, row.deposited);
+    const exitKind = row.kind ?? "normal";
+    const exitMeta =
+      row.exitReason != null && row.exitReason.length > 0
+        ? { kind: exitKind, [row.exitReasonKey ?? "exitReason"]: row.exitReason }
+        : { kind: exitKind };
     db.query(
       `INSERT INTO position_events (position_id, event, metadata, created_at, value_usd, fees_usd)
        VALUES (?, 'EXIT', ?, ?, ?, NULL)`,
-    ).run(row.id, JSON.stringify({ kind: row.kind ?? "normal" }), row.closedAt, row.realized);
+    ).run(row.id, JSON.stringify(exitMeta), row.closedAt, row.realized);
   } finally {
     db.close();
   }
@@ -221,6 +235,71 @@ describe("strategy scorecard pure cohorts", () => {
     expect(arm.get("claim_to_wallet")).toBe(1);
   });
 
+  it("cross-tabs hold duration against the EXIT reason tag", () => {
+    const minute = 60_000;
+    const hour = 60 * minute;
+    const report = buildStrategyScorecardCohort("live", [
+      position({
+        openedAt: 0,
+        closedAt: 5 * minute,
+        exitReason: "[tp-target] take profit",
+        realizedPnlUsd: 2,
+      }),
+      position({
+        openedAt: 0,
+        closedAt: 10 * minute,
+        exitReason: "[position-loss-cap] stop",
+        realizedPnlUsd: -1,
+      }),
+      position({ openedAt: 0, closedAt: 2 * hour, exitReason: "Trailing stop hit" }),
+      position({ openedAt: 0, closedAt: 2 * hour, exitReason: null }),
+      position({ openedAt: 0, closedAt: 20 * hour, exitReason: "   " }),
+      // quarantined closes never enter a cross-tab cell
+      position({
+        openedAt: 0,
+        closedAt: 2 * hour,
+        exitReason: "[tp-target] take profit",
+        provenanceKind: "tx_history_backfill",
+      }),
+    ]);
+
+    const cells = report.holdDurationByExitReason.map((cell) => [
+      cell.holdBucket,
+      cell.holdBucketLabel,
+      cell.exitReason,
+      cell.closes,
+    ]);
+    expect(cells).toEqual([
+      ["under-15m", "<15m", "position-loss-cap", 1],
+      ["under-15m", "<15m", "tp-target", 1],
+      ["1h-4h", "1h-4h", "trailing-stop", 1],
+      ["1h-4h", "1h-4h", "unknown", 1],
+      ["12h-plus", ">=12h", "unknown", 1],
+    ]);
+
+    const tpCell = report.holdDurationByExitReason.find((cell) => cell.exitReason === "tp-target");
+    expect(tpCell?.pricedCloses).toBe(1);
+    expect(tpCell?.netPnlUsd).toBe(2);
+    expect(tpCell?.winRatePct).toBe(100);
+
+    const unknownCells = report.holdDurationByExitReason.filter(
+      (cell) => cell.exitReason === "unknown",
+    );
+    expect(unknownCells.reduce((total, cell) => total + cell.closes, 0)).toBe(2);
+
+    const crossTabCloses = report.holdDurationByExitReason.reduce(
+      (total, cell) => total + cell.closes,
+      0,
+    );
+    expect(crossTabCloses).toBe(report.closedTrades);
+    for (const bucket of report.holdDurationBuckets) {
+      const crossTabClosesInBucket = report.holdDurationByExitReason
+        .filter((cell) => cell.holdBucket === bucket.key)
+        .reduce((total, cell) => total + cell.closes, 0);
+      expect(crossTabClosesInBucket).toBe(bucket.closes);
+    }
+  });
+
   it("slices closed cohorts by hold duration and quote token", () => {
     const minute = 60_000;
     const hour = 60 * minute;
@@ -272,6 +351,7 @@ describe("strategy scorecard ledger read", () => {
         overhead: 0.5,
         fees: 1,
         stage: "growth",
+        exitReason: "[tp-target] take profit",
       });
       insertEvent(livePath, "live-compound", "COMPOUND", { compoundedFeesUsd: 0.8 }, 1_000_001);
       insertPosition(livePath, {
@@ -298,6 +378,8 @@ describe("strategy scorecard ledger read", () => {
         overhead: 0,
         fees: 0.5,
         stage: null,
+        exitReason: "[tvl-drop] tvl fell",
+        exitReasonKey: "reasoning",
       });
       insertPosition(paperPath, {
         id: "paper-exited",
@@ -334,6 +416,14 @@ describe("strategy scorecard ledger read", () => {
       const paperCohort = report.paper!;
       expect(bucketCloses(paperCohort.holdDurationBuckets, "under-15m")).toBe(2);
       expect(bucketCloses(paperCohort.quoteTokenBuckets, "usdc")).toBe(2);
+      expect(crossTabCloses(report.live.holdDurationByExitReason)).toEqual([
+        ["under-15m", "tp-target", 1],
+        ["under-15m", "unknown", 1],
+      ]);
+      expect(crossTabCloses(paperCohort.holdDurationByExitReason)).toEqual([
+        ["under-15m", "tvl-drop", 1],
+        ["under-15m", "unknown", 1],
+      ]);
 
       if (bloodBinary !== null) {
         const kernelled = readStrategyScorecardReport(

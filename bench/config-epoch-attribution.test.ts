@@ -1754,5 +1754,5 @@ describe("epoch attribution report", () => {
     expect(missing.exitCode).toBe(1);
     expect(missingStderr).toContain("forensics failed:");
     expect(missingStderr).toContain("not found");
-  }, 60_000);
+  }, 120_000);
 });

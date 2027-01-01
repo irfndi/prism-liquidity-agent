@@ -47,7 +47,12 @@
 # pre-existing hot-window EXIT), and NormalBidAskFlip (unfilled below-spot bid
 # never chases/prematurely locks, sovereign phase-1 EXITs override active maker
 # Ask, Ask strictly above active bin, timeout forces taker EXIT, filled bid
-# OOR-above lock unblocked when enabled), each with the negative control that proves
+# OOR-above lock unblocked when enabled), and EvmCanaryLane (one 1-slot lane
+# over a non-empty operator allowlist, unknown-broadcast block until
+# reconcile, daily entry/loss/gas caps gating ENTER only, closes booked once
+# with the seat vacated, sovereign EXIT under a disabled switch, a cleared
+# allowlist, exhausted caps, an armed cooldown and a diverging paper shadow),
+# each with the negative control that proves
 # the model still detects the defect it was written for.
 # (Also called by scripts/verify.sh and CI.)
 #
@@ -446,6 +451,21 @@ run_must_fail EvmMicroCanary.tla EvmMicroCanaryUnlimitedApproveBuggy.cfg "buggy 
 run_must_fail EvmMicroCanary.tla EvmMicroCanarySkipPreflightBuggy.cfg "buggy EVM canary skipped preflight" PreflightBeforeSubmit
 run_must_fail EvmMicroCanary.tla EvmMicroCanaryNonceGapBuggy.cfg "buggy EVM canary nonce gap" NonceStrictlySequential
 run_must_fail EvmMicroCanary.tla EvmMicroCanaryExitBlockedBuggy.cfg "buggy EVM canary blocked exit" ExitNeverBlocked
+
+# EvmCanaryLane: the autonomous EVM micro-canary LANE policy above that
+# contract (Wave 9C-1) — one 1-slot lane over a non-empty operator allowlist,
+# unknown mint broadcasts blocking new opens until reconciled, daily
+# entry/loss/gas caps gating ENTER only, closes booked exactly once with the
+# seat vacated, and EXIT sovereignty under a disabled lane switch, a cleared
+# allowlist, exhausted caps, an armed cooldown and a diverging paper shadow.
+run_must_pass EvmCanaryLane.tla EvmCanaryLaneFixed.cfg "EvmCanaryLaneFixed (one slot, allowlist, pending block, daily caps, booked-once close, sovereign EXIT)"
+run_must_fail EvmCanaryLane.tla EvmCanaryLaneDoubleOpenBuggy.cfg "buggy EVM canary lane double open" AtMostOneOpen
+run_must_fail EvmCanaryLane.tla EvmCanaryLaneExitBlockedBuggy.cfg "buggy EVM canary lane exit blocked by paper shadow" ExitAlwaysAllowed
+run_must_fail EvmCanaryLane.tla EvmCanaryLanePendingOpenBuggy.cfg "buggy EVM canary lane opens while a broadcast is pending" UnknownMintBlocksOpen
+run_must_fail EvmCanaryLane.tla EvmCanaryLaneDisabledEntryBuggy.cfg "buggy EVM canary lane enters while disabled" NoOpenWhenDisabled
+run_must_fail EvmCanaryLane.tla EvmCanaryLaneLossCapBuggy.cfg "buggy EVM canary lane enters past the daily loss cap" LossCapBlocksEntryOnly
+run_must_fail EvmCanaryLane.tla EvmCanaryLaneRetainSlotBuggy.cfg "buggy EVM canary lane retains a closed seat" ClosedOnce
+run_must_fail EvmCanaryLane.tla EvmCanaryLaneAllowlistBuggy.cfg "buggy EVM canary lane enters without the allowlist" NoOpenWithoutPools
 
 # WaveRidingExit: the wave-riding exit state machine (#554), 1:1 with
 # engine/wave-riding-exit.ts and engine/cycle/wave-riding-exit-gate.ts. A fixed

@@ -45,6 +45,7 @@ const scorecardPositionRowSchema = z.object({
   quote_conversion_events: nullableText,
   periodic_claim_events: nullableText,
   exit_sweep_events: nullableText,
+  exit_reason: nullableText,
 });
 
 const scorecardLedgerDocSchema = z.object({
@@ -73,6 +74,7 @@ export interface StrategyScorecardPositionDbRow {
   readonly quote_conversion_events: number;
   readonly periodic_claim_events: number;
   readonly exit_sweep_events: number;
+  readonly exit_reason: string | null;
 }
 
 export interface StrategyScorecardLedgerRows {
@@ -141,6 +143,7 @@ function toPositionDbRow(row: ParsedPositionRow): StrategyScorecardPositionDbRow
     quote_conversion_events: parseCount(row.quote_conversion_events, invalid),
     periodic_claim_events: parseCount(row.periodic_claim_events, invalid),
     exit_sweep_events: parseCount(row.exit_sweep_events, invalid),
+    exit_reason: row.exit_reason,
   };
   return invalid.ok ? dbRow : null;
 }

@@ -284,10 +284,46 @@ async function measureBody(body: BodyInit | null | undefined): Promise<{
   readonly bytes: number;
   readonly text: string | null;
 }> {
-  if (body === null || body === undefined || !MEASURABLE_TAGS.has(objectTag(body))) {
+  if (body === null || body === undefined) {
+    return { bytes: 0, text: null };
+  }
+  const tag = objectTag(body);
+  if (!MEASURABLE_TAGS.has(tag)) {
     return { bytes: 0, text: null };
   }
   try {
+    // In-memory bodies (the RPC/JSON hot path) are measured directly: the
+    // Request+arrayBuffer probe copied the whole body through the WHATWG
+    // Request machinery on every call. UTF-8 bytes and the bounded decoded
+    // prefix stay identical.
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- BodyInit is a DOM union; measuring an in-memory body at the fetch boundary requires inspecting its runtime shape.
+    if (typeof body === "string") {
+      const bytes = encoder.encode(body);
+      return {
+        bytes: bytes.byteLength,
+        text: decoder.decode(bytes.subarray(0, MAX_RPC_PARSE_BYTES)),
+      };
+    }
+    if (body instanceof URLSearchParams) {
+      const bytes = encoder.encode(body.toString());
+      return {
+        bytes: bytes.byteLength,
+        text: decoder.decode(bytes.subarray(0, MAX_RPC_PARSE_BYTES)),
+      };
+    }
+    if (body instanceof Uint8Array) {
+      return {
+        bytes: body.byteLength,
+        text: decoder.decode(body.subarray(0, MAX_RPC_PARSE_BYTES)),
+      };
+    }
+    if (body instanceof ArrayBuffer) {
+      const view = new Uint8Array(body);
+      return {
+        bytes: view.byteLength,
+        text: decoder.decode(view.subarray(0, MAX_RPC_PARSE_BYTES)),
+      };
+    }
     const probe = new Request("http://wire-meter.invalid/", { method: "POST", body });
     const buffer = await probe.arrayBuffer();
     const bytes = new Uint8Array(buffer);

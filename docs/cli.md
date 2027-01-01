@@ -384,7 +384,17 @@ entry-overhead buckets (#590), the fee-realization arm observed in
 periodic claim / exit-sweep), hold duration (closed - opened: `<15m`, `15m-1h`,
 `1h-4h`, `4h-12h`, `>=12h`; missing or negative timestamps land in `unknown`)
 and the quote-leg token symbol (SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC,
-exotic, unknown). It is evidence only: no strategy knob or config
+exotic, unknown). The `holdDurationByExitReason` cross-tab pairs each hold
+bucket with the EXIT reason tag recorded on the EXIT event's `exitReason`
+(legacy `reasoning`/`reason`, first `[bracket]` tag; unrecorded closes land in
+`unknown`) so a future hold-duration exit policy can be evaluated against the
+existing closes. Mark-to-market snapshots 15m / 60m / 4h after entry are not
+reported: the ledger keeps no position-valuation history (positions carry only
+the latest `current_value_usd`/`highest_value_usd`, and `position_events` has
+no MARK rows), so a future policy cannot be scored on marks until a marks table
+records one row per open position per cadence (`position_id`, `marked_at`,
+`elapsed_ms` since entry, `mark_value_usd`, `mark_source`). It is evidence
+only: no strategy knob or config
 default changes. The live ledger is `--db` (or `--live-db`); the paper ledger
 is the optional `--strategy-scorecard <path>` value or the `--paper-db` alias.
 A bare `--strategy-scorecard` reads the live ledger only, and it cannot be
@@ -402,6 +412,14 @@ verdict. Unpriced metrics render `n/a` and are never `$0.00`. It is evidence
 only (no live strategy knob or default changes) and cannot be combined with
 `--reconcile`, `--strategy-scorecard`, `--paper-drift`, `--paper-db` or
 `--epoch-attribution`. `--damm-db` requires `--venue-scorecard`.
+
+`--venue-allocation` emits the read-only venue allocation plan as JSON over the
+`--venue-scorecard` cohorts: per-venue evidence grade, 95% Wilson win-rate
+interval, 95% Student-t mean-PnL interval, promotion/demotion verdict with
+explicit reasons, and the proposed default-off paper A/B arm weights
+(`docs/venue-allocation.md`). It is read-only, changes no strategy knob or
+default, accepts `--db` only, and cannot be combined with any other forensics
+mode.
 
 `--epoch-attribution` emits a read-only attribution report over the existing
 `deploy_epoch:` and `config_history:` metadata journals: deploy epochs plus
@@ -439,6 +457,7 @@ prism forensics --strategy-scorecard --db ./live.db --paper-db ./paper.db
 prism forensics --strategy-scorecard --json --db ./live.db
 prism forensics --venue-scorecard --db ./prism.db
 prism forensics --venue-scorecard --damm-db ./damm-recorder.db --json --db ./prism.db
+prism forensics --venue-allocation --db ./prism.db
 prism forensics --epoch-attribution --db ./prism.db
 prism forensics --epoch-attribution --json --db ./prism.db
 ```
