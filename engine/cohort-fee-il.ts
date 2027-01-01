@@ -34,7 +34,7 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 
 /** Minimum test-fold priced closes a veto must refuse before it can be called supported. */
-export const COHORT_VETO_MIN_TEST_CLOSES = 3;
+const COHORT_VETO_MIN_TEST_CLOSES = 3;
 
 interface FeeIlBucketDefinition {
   readonly key: string;
@@ -119,7 +119,7 @@ function liquidityLossOf(liquidityPnlUsd: number | null): number | null {
   return liquidityPnlUsd !== null && liquidityPnlUsd < 0 ? Math.abs(liquidityPnlUsd) : null;
 }
 
-export function decomposeFeeVsIl(row: CohortFeeIlRow): FeeIlDecomposition {
+function decomposeFeeVsIl(row: CohortFeeIlRow): FeeIlDecomposition {
   const netPnlUsd = finiteOrNull(row.realizedPnlUsd);
   const claimedFeesUsd = feesOrNull(row.cumulativeFeesClaimedUsd);
   const liquidityPnlUsd =

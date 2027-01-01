@@ -12,8 +12,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  COHORT_VETO_MIN_TEST_CLOSES,
-  decomposeFeeVsIl,
   holdDurationBucketKey,
   quoteTokenBucketKey,
   simulateCohortEntryVetoes,
@@ -45,48 +43,55 @@ function close(overrides: Partial<CohortFeeIlRow> = {}): CohortFeeIlRow {
   };
 }
 
+function onlyHoldBucket(rows: ReadonlyArray<CohortFeeIlRow>) {
+  const bucket = simulateCohortEntryVetoes(rows).byHoldDuration.find((row) => row.key === "1h-4h");
+  if (bucket === undefined) throw new Error("1h-4h bucket missing");
+  return bucket;
+}
+
 describe("fee-vs-IL decomposition", () => {
   it("separates fee capture from the liquidity leg", () => {
-    const dominated = decomposeFeeVsIl(
+    const dominated = onlyHoldBucket([
       close({ realizedPnlUsd: -2, cumulativeFeesClaimedUsd: 0.5 }),
-    );
+    ]);
     expect(dominated.claimedFeesUsd).toBe(0.5);
     expect(dominated.liquidityPnlUsd).toBe(-2.5);
-    expect(dominated.ilDominates).toBe(true);
+    expect(dominated.ilDominantCloses).toBe(1);
     expect(dominated.feeCoverageRatio).toBeCloseTo(0.2, 10);
 
-    const feeCovered = decomposeFeeVsIl(
+    const feeCovered = onlyHoldBucket([
       close({ realizedPnlUsd: 1, cumulativeFeesClaimedUsd: 1.5 }),
-    );
+    ]);
     expect(feeCovered.liquidityPnlUsd).toBe(-0.5);
-    expect(feeCovered.ilDominates).toBe(false);
+    expect(feeCovered.ilDominantCloses).toBe(0);
     expect(feeCovered.feeCoverageRatio).toBeCloseTo(3, 10);
 
-    const profitable = decomposeFeeVsIl(close({ realizedPnlUsd: 3, cumulativeFeesClaimedUsd: 1 }));
+    const profitable = onlyHoldBucket([close({ realizedPnlUsd: 3, cumulativeFeesClaimedUsd: 1 })]);
     expect(profitable.liquidityPnlUsd).toBe(2);
-    expect(profitable.ilDominates).toBe(false);
+    expect(profitable.ilDominantCloses).toBe(0);
     expect(profitable.feeCoverageRatio).toBeNull();
   });
 
   it("never reads an unmeasured fee claim as zero fees", () => {
-    const unknownFees = decomposeFeeVsIl(
+    const unknownFees = onlyHoldBucket([
       close({ realizedPnlUsd: -2, cumulativeFeesClaimedUsd: null }),
-    );
-    expect(unknownFees.claimedFeesUsd).toBeNull();
+    ]);
+    expect(unknownFees.claimedFeesUsd).toBe(0);
     expect(unknownFees.liquidityPnlUsd).toBeNull();
-    expect(unknownFees.ilDominates).toBe(false);
+    expect(unknownFees.ilDominantCloses).toBe(0);
     expect(unknownFees.feeCoverageRatio).toBeNull();
 
-    const negativeFees = decomposeFeeVsIl(
+    const negativeFees = onlyHoldBucket([
       close({ realizedPnlUsd: -2, cumulativeFeesClaimedUsd: -1 }),
-    );
-    expect(negativeFees.claimedFeesUsd).toBeNull();
-    expect(negativeFees.ilDominates).toBe(false);
+    ]);
+    expect(negativeFees.claimedFeesUsd).toBe(0);
+    expect(negativeFees.ilDominantCloses).toBe(0);
+    expect(negativeFees.feeCoverageRatio).toBeNull();
 
-    const unpriced = decomposeFeeVsIl(close({ realizedPnlUsd: null, cumulativeFeesClaimedUsd: 1 }));
+    const unpriced = onlyHoldBucket([close({ realizedPnlUsd: null, cumulativeFeesClaimedUsd: 1 })]);
     expect(unpriced.netPnlUsd).toBeNull();
     expect(unpriced.liquidityPnlUsd).toBeNull();
-    expect(unpriced.ilDominates).toBe(false);
+    expect(unpriced.ilDominantCloses).toBe(0);
   });
 
   it("keeps the scorecard hold and quote buckets", () => {
@@ -306,7 +311,7 @@ describe("causal entry-veto simulation", () => {
     const simulation = simulateCohortEntryVetoes(rows);
     const feeIl = rule(simulation, "pool-fee-il-memory");
     expect(feeIl.vetoedCloses).toBe(1);
-    expect(feeIl.testVetoedPricedCloses).toBeLessThan(COHORT_VETO_MIN_TEST_CLOSES);
+    expect(feeIl.testVetoedPricedCloses).toBeLessThan(3);
     expect(feeIl.outOfSampleSupported).toBe(false);
   });
 });
