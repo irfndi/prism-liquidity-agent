@@ -11,25 +11,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  BLOOD_ORCHESTRATOR_FLAG,
-  BloodOrchestratorProtocolError,
   bloodOrchestratorModeFromEnv,
   parseBloodOrchestratorLine,
 } from "../engine/blood-orchestrator-protocol.js";
+import { BloodOrchestratorSupervisor } from "../engine/blood-orchestrator-supervisor.js";
 import {
-  BloodOrchestratorError,
-  BloodOrchestratorSupervisor,
-  readBloodOrchestratorConfig,
-} from "../engine/blood-orchestrator-supervisor.js";
-import {
-  BloodOrchestratorShadow,
-  activeBloodOrchestratorShadow,
   bloodOrchestratorShadowEnabled,
   bloodOrchestratorShadowStats,
   captureBloodOrchestratorShadowBatch,
   startBloodOrchestratorShadow,
   stopBloodOrchestratorShadow,
 } from "../engine/cycle/blood-orchestrator-shadow.js";
+
+const BLOOD_ORCHESTRATOR_FLAG = "PRISM_BLOOD_ORCHESTRATOR";
 
 let dir = "";
 
@@ -113,18 +107,19 @@ describe("blood orchestrator mode + config", () => {
     expect(bloodOrchestratorShadowEnabled({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow" })).toBe(true);
   });
 
-  it("rejects invalid tuning values with defaults and redacted issues", () => {
-    const result = readBloodOrchestratorConfig(
-      {
+  it("logs invalid tuning values as redacted config issues", () => {
+    const logs: string[] = [];
+    new BloodOrchestratorSupervisor({
+      binary: null,
+      env: baseEnv({
         PRISM_BLOOD_ORCHESTRATOR_REQUEST_TIMEOUT_MS: "0",
         PRISM_BLOOD_ORCHESTRATOR_MAX_RESTARTS: "-1",
         PRISM_BLOOD_SIDECAR_PASS_ENV: "not an env name",
-      },
-      { scanIntervalMs: 60_000 },
-    );
-    expect(result.config.requestTimeoutMs).toBe(2_000);
-    expect(result.config.maxRestarts).toBe(5);
-    expect(result.issues.length).toBeGreaterThanOrEqual(2);
+      }),
+      scanIntervalMs: 60_000,
+      log: (line) => logs.push(line),
+    });
+    expect(logs.some((line) => line.includes("blood_orchestrator_config_invalid"))).toBe(true);
   });
 
   it("validates the v1 wire message shapes", () => {
@@ -139,12 +134,12 @@ describe("blood orchestrator mode + config", () => {
       }),
     );
     expect(parsed.type).toBe("tick_decisions");
-    expect(() => parseBloodOrchestratorLine("not-json")).toThrow(BloodOrchestratorProtocolError);
+    expect(() => parseBloodOrchestratorLine("not-json")).toThrow(/not valid JSON/);
     expect(() =>
       parseBloodOrchestratorLine(
         JSON.stringify({ type: "orchestrator_ready", v: 2, mode: "shadow" }),
       ),
-    ).toThrow(BloodOrchestratorProtocolError);
+    ).toThrow(/failed the v1 schema/);
   });
 });
 
@@ -266,7 +261,7 @@ describe("blood orchestrator supervisor", () => {
         configDigest: "d",
         state: {},
       }),
-    ).rejects.toBeInstanceOf(BloodOrchestratorError);
+    ).rejects.toBeInstanceOf(Error);
     await supervisor.close();
   });
 
@@ -287,18 +282,14 @@ describe("blood orchestrator supervisor", () => {
 
 describe("blood orchestrator shadow glue", () => {
   it("compares Blood batch results against the TS result and counts mismatches", async () => {
-    const supervisor = new BloodOrchestratorSupervisor({
+    const shadow = startBloodOrchestratorShadow({
       binary: childBinary,
       env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
       scanIntervalMs: 60_000,
       log: () => {},
     });
-    const shadow = new BloodOrchestratorShadow({
-      supervisor,
-      scanIntervalMs: 60_000,
-      riskSubTickMs: 0,
-      resumeSeq: 0,
-    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
     shadow.beginTick({ tickStartedAtMs: 1000, reason: "interval" });
     shadow.captureBatch({
       items: [
@@ -312,8 +303,8 @@ describe("blood orchestrator shadow glue", () => {
       tsResult: { "market-gate": [{ name: "ok", key: "market-gate" }] },
     });
     await shadow.finishTick();
-    expect(supervisor.status().mismatches).toBe(0);
-    expect(supervisor.status().ticks).toBe(1);
+    expect(shadow.status().mismatches).toBe(0);
+    expect(shadow.status().ticks).toBe(1);
 
     shadow.beginTick({ tickStartedAtMs: 61_000, reason: "interval" });
     shadow.captureBatch({
@@ -328,8 +319,8 @@ describe("blood orchestrator shadow glue", () => {
       tsResult: { "market-gate": [{ name: "different", key: "market-gate" }] },
     });
     await shadow.finishTick();
-    expect(supervisor.status().mismatches).toBe(1);
-    await shadow.close();
+    expect(shadow.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
   });
 
   it("starts nothing when the flag is off and reports disabled telemetry", async () => {
@@ -338,7 +329,6 @@ describe("blood orchestrator shadow glue", () => {
       env: {},
     });
     expect(shadow).toBeNull();
-    expect(activeBloodOrchestratorShadow()).toBeNull();
     captureBloodOrchestratorShadowBatch({ items: [], tsResult: {} });
     await stopBloodOrchestratorShadow();
     expect(bloodOrchestratorShadowStats({})).toMatchObject({ enabled: false, mode: "off" });

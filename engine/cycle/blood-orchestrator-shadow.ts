@@ -112,7 +112,7 @@ export interface BloodOrchestratorShadowOptions {
   readonly nowMs?: (() => number) | undefined;
 }
 
-export class BloodOrchestratorShadow {
+class BloodOrchestratorShadow {
   private readonly supervisor: BloodOrchestratorSupervisor;
   private readonly configDigest: string;
   private readonly stateVersion: number;
@@ -295,7 +295,7 @@ export function startBloodOrchestratorShadow(options: {
   return activeShadow;
 }
 
-export function activeBloodOrchestratorShadow(): BloodOrchestratorShadow | null {
+function activeBloodOrchestratorShadow(): BloodOrchestratorShadow | null {
   return activeShadow;
 }
 
