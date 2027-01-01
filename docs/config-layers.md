@@ -74,6 +74,14 @@ key still exists in `config.toml` (the existing tuning file) as an explicit
 override. What changes is the **default surface**: a new user starts from
 Tier 0 + formulas and only sees the rest when they ask for the research doc.
 
+One read-path exception is explicit in the registry: the env-only keys listed
+in `DIRECT_ENV_READ_CONFIG_KEYS` (`engine/config/fields.ts` — `BASE_RPC_URL`,
+`BSC_RPC_URL`, `EVM_PRIVATE_KEY`, and the boot-path selectors
+`PRISM_CONFIG_DIR`, `PRISM_DATA_DIR`, `PRISM_VEC0_PATH`) are read straight
+from `process.env` at point of use with no `AppConfig` field, and the layers
+refuse them anyway. They are known keys for typo detection, redaction and
+migration routing, never a layered value.
+
 ## 2. Tier 0 — the operator prism.toml
 
 The file is `prism.toml` at the profile config dir (`getPrismConfigDir()`,

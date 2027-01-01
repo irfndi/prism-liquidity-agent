@@ -7,7 +7,12 @@ import {
   findUnknownConfigTomlKeys,
   parseConfigTomlText,
 } from "../engine/config-toml.js";
-import { isRetiredConfigKey, KNOWN_CONFIG_KEYS } from "../engine/config/fields.js";
+import {
+  DIRECT_ENV_READ_CONFIG_KEYS,
+  isEnvOnlyConfigKey,
+  isRetiredConfigKey,
+  KNOWN_CONFIG_KEYS,
+} from "../engine/config/fields.js";
 import { LEGACY_CONFIG_KEY_MAP } from "../engine/config/parse.js";
 import { DEPRECATED_CONFIG_KEYS } from "../engine/config/warnings.js";
 import {
@@ -142,6 +147,34 @@ describe("config surface diet compatibility contract", () => {
     const known = new Set(KNOWN_CONFIG_KEYS);
     for (const [alias, target] of Object.entries(LEGACY_CONFIG_KEY_MAP)) {
       expect(known.has(target), `${alias} -> ${target}`).toBe(true);
+    }
+  });
+
+  it("registers the direct-env-read keys as known env-only non-retired keys", () => {
+    const known = new Set(KNOWN_CONFIG_KEYS);
+    const expected = [
+      "BASE_RPC_URL",
+      "BSC_RPC_URL",
+      "EVM_PRIVATE_KEY",
+      "PRISM_CONFIG_DIR",
+      "PRISM_DATA_DIR",
+      "PRISM_VEC0_PATH",
+    ];
+    expect([...DIRECT_ENV_READ_CONFIG_KEYS.keys()].sort()).toEqual(expected);
+    for (const key of expected) {
+      expect(known.has(key), key).toBe(true);
+      expect(isEnvOnlyConfigKey(key), key).toBe(true);
+      expect(isRetiredConfigKey(key), key).toBe(false);
+    }
+  });
+
+  it("keeps the direct-env-read keys off the layered AppConfig (no phantom value)", async () => {
+    vi.stubEnv("BASE_RPC_URL", "https://base-rpc.example.invalid");
+    vi.stubEnv("BSC_RPC_URL", "https://bsc-rpc.example.invalid");
+    vi.stubEnv("EVM_PRIVATE_KEY", `0x${"11".repeat(32)}`);
+    const cfg = await loadConfig();
+    for (const field of ["baseRpcUrl", "bscRpcUrl", "evmPrivateKey", "prismVec0Path"]) {
+      expect(field in cfg, field).toBe(false);
     }
   });
 });
