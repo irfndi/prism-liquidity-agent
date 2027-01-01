@@ -36,6 +36,7 @@
  */
 import { encodeFunctionData, maxUint128, parseAbi, type Address, type Hex } from "viem";
 import {
+  EVM_LIVE_DEFAULT_MAX_GAS_USD,
   EVM_MAX_UINT256,
   encodeErc20ApproveCalldata,
   executeGuardedEvmTransaction,
@@ -43,11 +44,9 @@ import {
   validateEvmLiveEntryGuard,
   validateEvmLiveExitGuard,
   type EvmErc20ApproveStep,
-  type EvmLiveChainKey,
   type EvmLiveEntryGuardResult,
   type EvmPendingNoncePort,
   type EvmSequentialNonceManager,
-  type EvmShadowDriftComparison,
   type EvmShadowDriftTolerance,
   type EvmSettlementTokenDescriptor,
   type EvmTradeSnapshot,
@@ -57,6 +56,23 @@ import { computeBelowSpotSingleSidedTicks, type BelowSpotTicks } from "./evm-clm
 import { evmSingleSidedQuoteMinimums } from "./evm-clmm-math.js";
 import { collectAmounts, increaseLiquidityAmounts, mintedTokenId } from "./evm-clmm-receipts.js";
 import { evmShadowFor } from "./evm-clmm-shadow.js";
+import {
+  describeFailure,
+  failure,
+  noBroadcastGasFailure,
+  planFailure,
+  readOnlyStep,
+  type EvmMicroCanaryApprovalOutcome,
+  type EvmMicroCanaryCloseAction,
+  type EvmMicroCanaryCloseResult,
+  type EvmMicroCanaryDryRunResult,
+  type EvmMicroCanaryDryRunSuccess,
+  type EvmMicroCanaryFailure,
+  type EvmMicroCanaryOpenResult,
+  type EvmMicroCanaryOpenSuccess,
+  type EvmMicroCanaryStage,
+  type PlanStep,
+} from "./evm-clmm-result.js";
 
 export {
   computeBelowSpotSingleSidedTicks,
@@ -116,252 +132,9 @@ function isEvmAddress(value: string): value is Address {
 // Settlement context, amounts and deadlines
 // ---------------------------------------------------------------------------
 
-function describeFailure(cause: unknown): string {
-  return cause instanceof Error ? cause.message : "non-Error thrown";
-}
-
 // ---------------------------------------------------------------------------
 // Result types
-// ---------------------------------------------------------------------------
-
-export type EvmMicroCanaryPlanStage =
-  | "input"
-  | "chain-read"
-  | "guard"
-  | "reads"
-  | "range"
-  | "funding"
-  | "approval-plan"
-  | "simulation";
-
-export type EvmMicroCanaryExecutionStage = "approval" | "mint" | "decrease" | "collect" | "burn";
-
-/** Every stage a dry-run plan or a live open/close can fail in. */
-export type EvmMicroCanaryStage = EvmMicroCanaryPlanStage | EvmMicroCanaryExecutionStage;
-
-/**
- * The one failure envelope every result uses.
- *
- * `gasPaidUsd` is null when nothing landed OR when a landed transaction's gas
- * could not be measured (for example a receipt that never became readable).
- * Null is never zero: the cost is still on chain — re-read the receipt for the
- * hash in `txHashes` once the node serves it to recover the real value.
- */
-export interface EvmMicroCanaryFailure {
-  readonly ok: false;
-  readonly stage: EvmMicroCanaryStage;
-  readonly reason: string;
-  /** Broadcast hashes in submission order; a replacement's hash when one mined. */
-  readonly txHashes: ReadonlyArray<string>;
-  /** Measured gas so far in USD; null when nothing landed or gas is unmeasured. */
-  readonly gasPaidUsd: number | null;
-  /**
-   * The mint transaction hash when one was broadcast, distinct from an
-   * approval hash also present in `txHashes`. Callers reconciling an ambiguous
-   * ENTER must recover this hash, never the last approval.
-   */
-  readonly mintTxHash: string | null;
-  /**
-   * A replacement transaction that consumed the awaited nonce and mined. It is
-   * NOT the mint (a different call): reconciliation must never treat it as the
-   * position's mint hash.
-   */
-  readonly replacementTxHash: string | null;
-  /**
-   * Cash decoded from a Collect event before a later close step failed. Null
-   * when no collect landed or the amounts are unmeasured.
-   */
-  readonly collected: { readonly amount0: string; readonly amount1: string } | null;
-  /**
-   * Machine-readable broadcast status, distinct from "never submitted":
-   * `false` when this attempt's outcome is settled (nothing reached the
-   * broadcast stage, or a broadcast/transaction was confirmed on chain), and
-   * `"unknown"` only when the guardrail could not tell whether the broadcast
-   * landed. A reconciliation loop must resync on `"unknown"`, never on `false`.
-   */
-  readonly submitted: false | "unknown";
-  /** The attempted nonce for an `"unknown"` broadcast; null otherwise. */
-  readonly attemptedNonce: number | null;
-}
-
-export interface EvmMicroCanarySettlementView {
-  readonly symbol: string;
-  readonly address: string;
-  readonly decimals: number;
-}
-
-export interface EvmMicroCanaryPoolView {
-  readonly token0: string;
-  readonly token1: string;
-  readonly fee: number;
-  readonly tickSpacing: number;
-}
-
-export interface EvmMicroCanaryApproveStepView {
-  readonly kind: "reset-zero" | "exact-approve";
-  readonly amountAtomic: string;
-}
-
-export interface EvmMicroCanaryGasView {
-  /** Approve-step gas priced in USD; null when deferred or the native price is unknown. */
-  readonly approvalUsd: number | null;
-  /** Mint gas priced in USD; null when deferred or the native price is unknown. */
-  readonly mintUsd: number | null;
-  /** approvalUsd + mintUsd; null unless both are known. */
-  readonly totalUsd: number | null;
-  /** Total gas in wei for the measurable steps; null when a step is deferred. */
-  readonly totalWei: string | null;
-  readonly nativeBalanceWei: string;
-  readonly mintSimulationDeferred: boolean;
-  /** True when an approval after a USDT zero-reset could not be simulated. */
-  readonly approvalSimulationDeferred: boolean;
-}
-
-export interface EvmMicroCanaryApprovalPlanView {
-  readonly requiredAtomic: string;
-  readonly zeroResetRequired: boolean;
-  readonly steps: ReadonlyArray<EvmMicroCanaryApproveStepView>;
-}
-
-export interface EvmMicroCanaryDryRunSuccess {
-  readonly ok: true;
-  readonly dryRun: true;
-  readonly chain: EvmLiveChainKey;
-  readonly chainId: number;
-  readonly poolAddress: string;
-  readonly pool: EvmMicroCanaryPoolView;
-  readonly settlementToken: EvmMicroCanarySettlementView;
-  readonly quoteIsToken0: boolean;
-  readonly ownerAddress: string;
-  readonly currentTick: number;
-  readonly sqrtPriceX96: string;
-  readonly ticks: BelowSpotTicks;
-  readonly sizeUsd: number;
-  readonly quoteAmountAtomic: string;
-  readonly quoteBalanceAtomic: string;
-  readonly allowanceAtomic: string;
-  /** What the executor WOULD submit; nothing has been signed. */
-  readonly approvalPlan: EvmMicroCanaryApprovalPlanView;
-  readonly gas: EvmMicroCanaryGasView;
-  readonly gasCapEvaluated: boolean;
-  readonly guard: {
-    readonly effectiveMaxSizeUsd: number;
-    readonly effectiveMaxOpenPositions: number;
-    readonly maxGasUsd: number;
-  };
-  readonly warnings: ReadonlyArray<string>;
-}
-
-export type EvmMicroCanaryDryRunResult = EvmMicroCanaryDryRunSuccess | EvmMicroCanaryFailure;
-
-export interface EvmMicroCanaryApprovalOutcome {
-  readonly kind: "reset-zero" | "exact-approve";
-  readonly txHash: string;
-  readonly gasPaidUsd: number;
-}
-
-export interface EvmMicroCanaryOpenSuccess {
-  readonly ok: true;
-  readonly chain: EvmLiveChainKey;
-  readonly chainId: number;
-  readonly poolAddress: string;
-  readonly pool: EvmMicroCanaryPoolView;
-  readonly settlementToken: EvmMicroCanarySettlementView;
-  readonly quoteIsToken0: boolean;
-  readonly ownerAddress: string;
-  readonly currentTick: number;
-  readonly ticks: BelowSpotTicks;
-  readonly quoteAmountAtomic: string;
-  readonly tokenId: string;
-  readonly mintTxHash: string;
-  /** What THIS attempt broadcast before the mint; empty on a recovered mint. */
-  readonly approvalOutcomes: ReadonlyArray<EvmMicroCanaryApprovalOutcome>;
-  readonly gasPaidUsd: number;
-  readonly shadow: EvmShadowDriftComparison | null;
-}
-
-export type EvmMicroCanaryOpenResult = EvmMicroCanaryOpenSuccess | EvmMicroCanaryFailure;
-
-export interface EvmMicroCanaryCloseAction {
-  readonly kind: "decrease" | "collect" | "burn";
-  readonly txHash: string;
-  readonly gasPaidUsd: number;
-}
-
-export interface EvmMicroCanaryCloseSuccess {
-  readonly ok: true;
-  readonly chain: EvmLiveChainKey;
-  readonly chainId: number;
-  readonly tokenId: string;
-  readonly recipientAddress: string;
-  /** Position state read before the close. */
-  readonly position: {
-    readonly liquidity: string;
-    readonly tokensOwed0: string;
-    readonly tokensOwed1: string;
-  };
-  readonly actions: ReadonlyArray<EvmMicroCanaryCloseAction>;
-  readonly gasPaidUsd: number;
-  /**
-   * Cash actually transferred to the recipient by this close, decoded from the
-   * NPM Collect (or DecreaseLiquidity) logs. Additive evidence for realized
-   * PnL: null when no matching log was emitted, never a fabricated zero.
-   */
-  readonly collected: { readonly amount0: string; readonly amount1: string } | null;
-  readonly shadow: EvmShadowDriftComparison | null;
-}
-
-export type EvmMicroCanaryCloseResult = EvmMicroCanaryCloseSuccess | EvmMicroCanaryFailure;
-
-type PlanStep<T> = { readonly ok: true; readonly value: T } | EvmMicroCanaryFailure;
-
-interface FailureDetails {
-  readonly txHashes?: ReadonlyArray<string> | undefined;
-  readonly gasPaidUsd?: number | null | undefined;
-  readonly mintTxHash?: string | null | undefined;
-  readonly replacementTxHash?: string | null | undefined;
-  readonly collected?: { readonly amount0: string; readonly amount1: string } | null | undefined;
-  readonly submitted?: false | "unknown" | undefined;
-  readonly attemptedNonce?: number | null | undefined;
-}
-
-/** Every failure goes through here, so the required fields can never be missing. */
-function failure(
-  stage: EvmMicroCanaryStage,
-  reason: string,
-  details: FailureDetails = {},
-): EvmMicroCanaryFailure {
-  return {
-    ok: false,
-    stage,
-    reason,
-    txHashes: details.txHashes ?? [],
-    gasPaidUsd: details.gasPaidUsd ?? null,
-    mintTxHash: details.mintTxHash ?? null,
-    replacementTxHash: details.replacementTxHash ?? null,
-    collected: details.collected ?? null,
-    submitted: details.submitted ?? false,
-    attemptedNonce: details.attemptedNonce ?? null,
-  };
-}
-
-function planFailure(stage: EvmMicroCanaryStage, reason: string): EvmMicroCanaryFailure {
-  return failure(stage, reason);
-}
-
-async function readOnlyStep<T>(
-  run: () => Promise<T>,
-  stage: EvmMicroCanaryPlanStage,
-): Promise<PlanStep<T>> {
-  try {
-    return { ok: true, value: await run() };
-  } catch (cause) {
-    return planFailure(stage, describeFailure(cause));
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Shared open plan (dry-run + live open use exactly this)
+// --------------------------exactly this)
 // ---------------------------------------------------------------------------
 
 interface OpenPlanInput {
@@ -1096,6 +869,12 @@ export interface EvmMicroCanaryOpenInput {
    * so `gasPaidUsd` can exceed this cap by that fee.
    */
   readonly maxGasUsd?: number | null | undefined;
+  /**
+   * Remaining ENTRY gas budget in USD (daily cap minus measured spend). When
+   * set, approvals and the mint are allocated from it; a step that would
+   * exceed the remainder is not sent.
+   */
+  readonly entryGasBudgetUsd?: number | null | undefined;
   readonly deadlineSeconds?: number | undefined;
   readonly port: EvmClmmLivePort;
   readonly nonceManager: EvmSequentialNonceManager;
@@ -1282,7 +1061,12 @@ function aggregateFailureGas(
   priorGasPaidUsd: number,
   outcome: GuardedStepFailure,
 ): number | null {
-  if (outcome.txHash === null) return priorHashes.length === 0 ? null : priorGasPaidUsd;
+  // An ambiguous broadcast may have landed: its gas is unknown.
+  if (outcome.submitted === "unknown") return null;
+  // A pre-broadcast rejection provably spent nothing at this step: the total is
+  // the prior spend, or 0 when nothing has landed at all. NULL is reserved for
+  // a broadcast that may have landed but whose gas is unmeasured.
+  if (outcome.txHash === null) return priorHashes.length === 0 ? 0 : priorGasPaidUsd;
   if (outcome.gasPaidUsd === null) return null;
   return priorGasPaidUsd + outcome.gasPaidUsd;
 }
@@ -1291,6 +1075,21 @@ interface ApprovalExecution {
   readonly approvals: ReadonlyArray<EvmMicroCanaryApprovalOutcome>;
   readonly txHashes: ReadonlyArray<string>;
   readonly gasPaidUsd: number;
+  /** Entry gas budget left after approvals; null = no budget configured. */
+  readonly remainingBudgetUsd: number | null;
+}
+
+function perTransactionGasCap(input: EvmMicroCanaryOpenInput): number {
+  const configured = input.maxGasUsd;
+  return configured === null || configured === undefined
+    ? EVM_LIVE_DEFAULT_MAX_GAS_USD
+    : configured;
+}
+
+/** Per-transaction cap bounded by both the ceiling and the remaining budget. */
+function allocateGasCap(input: EvmMicroCanaryOpenInput, remainingBudgetUsd: number | null): number {
+  const perTx = perTransactionGasCap(input);
+  return remainingBudgetUsd === null ? perTx : Math.min(perTx, remainingBudgetUsd);
 }
 
 async function executeApprovals(
@@ -1300,17 +1099,25 @@ async function executeApprovals(
   const approvals: EvmMicroCanaryApprovalOutcome[] = [];
   const txHashes: string[] = [];
   let gasPaidUsd = 0;
+  let remainingBudgetUsd = input.entryGasBudgetUsd ?? null;
   for (const [index, step] of plan.approveSteps.entries()) {
     const data = plan.approveCalldata[index];
     if (data === undefined) {
       return planFailure("approval-plan", "approval step calldata missing");
+    }
+    const stepCap = allocateGasCap(input, remainingBudgetUsd);
+    if (stepCap <= 0) {
+      return failure("approval", "entry gas budget exhausted before an approval", {
+        txHashes,
+        gasPaidUsd,
+      });
     }
     const outcome = await runGuardedStep({
       port: input.port,
       nonceManager: input.nonceManager,
       chainId: plan.context.contracts.chainId,
       nativePriceUsd: input.nativePriceUsd,
-      maxGasUsd: input.maxGasUsd,
+      maxGasUsd: stepCap,
       isExit: false,
       to: plan.context.settlementAddress,
       data,
@@ -1327,8 +1134,11 @@ async function executeApprovals(
     approvals.push({ kind: step.kind, txHash: outcome.txHash, gasPaidUsd: outcome.gasPaidUsd });
     txHashes.push(outcome.txHash);
     gasPaidUsd += outcome.gasPaidUsd;
+    if (remainingBudgetUsd !== null) {
+      remainingBudgetUsd = Math.max(0, remainingBudgetUsd - outcome.gasPaidUsd);
+    }
   }
-  return { ok: true, value: { approvals, txHashes, gasPaidUsd } };
+  return { ok: true, value: { approvals, txHashes, gasPaidUsd, remainingBudgetUsd } };
 }
 
 function ensureSigner(port: EvmClmmLivePort, ownerAddress: string): string | null {
@@ -1356,7 +1166,7 @@ function measureEntryGasGuard(
     estimatedGasUsd: totalUsd,
     configMaxSizeUsd: input.configMaxSizeUsd,
     configMaxOpenPositions: input.configMaxOpenPositions,
-    maxGasUsd: input.maxGasUsd ?? null,
+    maxGasUsd: input.entryGasBudgetUsd ?? input.maxGasUsd ?? null,
   });
   if (measured.ok) return null;
   return planFailure("guard", `${measured.reason}: ${measured.detail}`);
@@ -1596,7 +1406,7 @@ async function maybeRecoverPreviousMint(
  * already landed is recovered (never re-minted), and an unknown outcome fails
  * closed rather than risking a second position.
  */
-export async function openMicroCanaryPosition(
+async function openMicroCanaryPositionInner(
   input: EvmMicroCanaryOpenInput,
 ): Promise<EvmMicroCanaryOpenResult> {
   const request = validateOpenRequest(input);
@@ -1638,18 +1448,26 @@ export async function openMicroCanaryPosition(
   return executeOpen(input, plan.value);
 }
 
+// oxlint-disable-next-line complexity -- per-step gas allocation + mint recovery classification.
 async function executeOpen(
   input: EvmMicroCanaryOpenInput,
   plan: OpenPlan,
 ): Promise<EvmMicroCanaryOpenResult> {
   const approvals = await executeApprovals(input, plan);
   if (!approvals.ok) return approvals;
+  const mintCap = allocateGasCap(input, approvals.value.remainingBudgetUsd);
+  if (mintCap <= 0) {
+    return failure("mint", "entry gas budget exhausted before the mint", {
+      txHashes: approvals.value.txHashes,
+      gasPaidUsd: approvals.value.gasPaidUsd,
+    });
+  }
   const mint = await runGuardedStep({
     port: input.port,
     nonceManager: input.nonceManager,
     chainId: plan.context.contracts.chainId,
     nativePriceUsd: input.nativePriceUsd,
-    maxGasUsd: input.maxGasUsd,
+    maxGasUsd: mintCap,
     isExit: false,
     to: plan.context.contracts.nonfungiblePositionManager,
     data: plan.mintCalldata,
@@ -1895,7 +1713,7 @@ async function resolveCloseOwnership(
   return position;
 }
 
-export async function closeMicroCanaryPosition(
+async function closeMicroCanaryPositionInner(
   input: EvmMicroCanaryCloseInput,
 ): Promise<EvmMicroCanaryCloseResult> {
   const request = validateCloseRequest(input);
@@ -1995,4 +1813,20 @@ async function executeClose(
         : { amount0: collected.amount0.toString(), amount1: collected.amount1.toString() },
     shadow,
   };
+}
+
+/** Public ENTER entry point: settled no-broadcast failures report 0 gas. */
+export async function openMicroCanaryPosition(
+  input: EvmMicroCanaryOpenInput,
+): Promise<EvmMicroCanaryOpenResult> {
+  const result = await openMicroCanaryPositionInner(input);
+  return result.ok ? result : noBroadcastGasFailure(result);
+}
+
+/** Public EXIT entry point: settled no-broadcast failures report 0 gas. */
+export async function closeMicroCanaryPosition(
+  input: EvmMicroCanaryCloseInput,
+): Promise<EvmMicroCanaryCloseResult> {
+  const result = await closeMicroCanaryPositionInner(input);
+  return result.ok ? result : noBroadcastGasFailure(result);
 }

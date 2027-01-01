@@ -21,6 +21,7 @@ import {
 import { settlementJobsLastValidBlockHeightMigration } from "./db/tail-migrations.js";
 import { paperPositionsPeakEquityMigration } from "./db/tail-migrations.js";
 import {
+  evmCanaryGasComponentsMigration,
   evmCanaryPreMintGasMigration,
   evmCanaryTradeQueryIndexesMigration,
   evmCanaryTradesMigration,
@@ -463,4 +464,5 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   evmCanaryTradesMigration,
   evmCanaryTradeQueryIndexesMigration,
   evmCanaryPreMintGasMigration,
+  evmCanaryGasComponentsMigration,
 ];

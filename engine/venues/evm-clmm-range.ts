@@ -8,9 +8,10 @@
  * and validated against the full tick range, so a collapsed, crossing or
  * non-finite band fails closed instead of producing an unusable mint.
  *
- * Exits must mirror that geometry: the resting (all-quote) state is
- * `tick < tickLower` when the quote is token1 and `tick > tickUpper` when it is
- * token0; the ADVERSE (100% volatile base) side is the opposite edge.
+ * Exits must mirror that geometry: for quote=token1 the resting (all-quote)
+ * state is `tick >= tickUpper` and the ADVERSE (100% volatile base) side is
+ * `tick < tickLower`; for quote=token0 the resting state is `tick < tickLower`
+ * and the adverse side is `tick > tickUpper`.
  */
 
 export interface BelowSpotTicksInput {

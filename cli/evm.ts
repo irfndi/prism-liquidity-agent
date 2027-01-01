@@ -23,12 +23,12 @@ import {
   EVM_LIVE_SETTLEMENT_TOKENS,
   createSequentialNonceManager,
 } from "../engine/venues/evm-live-guardrails.js";
-import {
-  dryRunMicroCanaryOpen,
-  type EvmMicroCanaryDryRunInput,
-  type EvmMicroCanaryDryRunResult,
-  type EvmMicroCanaryDryRunSuccess,
-} from "../engine/venues/evm-clmm-live.js";
+import { dryRunMicroCanaryOpen } from "../engine/venues/evm-clmm-live.js";
+import type {
+  EvmMicroCanaryDryRunResult,
+  EvmMicroCanaryDryRunSuccess,
+} from "../engine/venues/evm-clmm-result.js";
+import type { EvmMicroCanaryDryRunInput } from "../engine/venues/evm-clmm-live.js";
 import { utcDayStartMs } from "../engine/venues/evm-canary-lane.js";
 import { EVM_CLMM_CONTRACTS, createViemEvmExecutionPort } from "../engine/venues/evm-viem-port.js";
 
@@ -72,6 +72,7 @@ type EvmErrorCode =
   | "not_found"
   | "not_pending"
   | "ambiguous_broadcast"
+  | "needs_force"
   | "position_exists"
   | "owner_unknown"
   | "ledger_unavailable"
@@ -654,6 +655,8 @@ interface EvmLaneStatusPayload {
     readonly open: ReadonlyArray<EvmLanePositionView>;
     readonly pending: ReadonlyArray<EvmLanePositionView>;
   };
+  /** Exits stay sovereign even when entries are paused/disabled. */
+  readonly exitState: "active" | "idle";
   readonly strandedPendingCount: number;
   readonly readiness: {
     readonly rpcConfigured: boolean;
@@ -820,6 +823,7 @@ function buildLaneStatus(config: AppConfig, nowMs: number): EvmLaneStatusPayload
       realizedLossUsd: caps.realizedLossUsdToday,
     },
     positions: { open, pending },
+    exitState: open.length + pending.length > 0 ? "active" : "idle",
     strandedPendingCount: pending.filter((position) => position.needsResolution).length,
     readiness: {
       rpcConfigured: rpc.url !== null,
@@ -851,9 +855,19 @@ function printLaneHuman(payload: EvmLaneStatusPayload): void {
   console.log(
     `EVM micro-canary lane (${payload.chain} chain id ${payload.chainId}, ${payload.protocol})`,
   );
+  const entryState = payload.paperTrading
+    ? "ENTRIES PAUSED (PAPER_TRADING=true)"
+    : payload.enabled
+      ? "ENTRIES ENABLED"
+      : "ENTRIES DISABLED";
   console.log(
-    `  State: ${payload.paperTrading ? "IDLE (PAPER_TRADING=true)" : payload.enabled ? "ENABLED" : "DISABLED (no new entries)"}`,
+    `  State: ${entryState} | EXITS ${payload.exitState === "active" ? "ACTIVE (sovereign)" : "idle"}`,
   );
+  if (payload.exitState === "active") {
+    console.log(
+      "  Exits: open positions still close on timebox / loss / adverse-side / external vanish",
+    );
+  }
   console.log(
     `  Pools (${payload.pools.length}): ${payload.pools.length === 0 ? "none — EVM_LIVE_POOLS is empty" : payload.pools.join(", ")}`,
   );
@@ -921,6 +935,10 @@ async function evmLaneStatus(options: EvmCommandOptions): Promise<void> {
   if (!payload.ok) process.exitCode = 1;
 }
 
+interface EvmLaneResolveOptions extends EvmCommandOptions {
+  readonly force?: boolean | undefined;
+}
+
 interface EvmLaneResolveResult {
   readonly ok: true;
   readonly tradeId: string;
@@ -937,7 +955,7 @@ interface EvmLaneResolveResult {
  * (the mint may have landed) — reconcile it on chain first.
  */
 // oxlint-disable-next-line complexity -- operator resolve: storage, ownership proof and refusal branches.
-async function evmLaneResolve(tradeIdRaw: string, options: EvmCommandOptions): Promise<void> {
+async function evmLaneResolve(tradeIdRaw: string, options: EvmLaneResolveOptions): Promise<void> {
   const json = options.json === true;
   const tradeId = tradeIdRaw.trim();
   if (tradeId.length === 0) {
@@ -1031,13 +1049,25 @@ async function evmLaneResolve(tradeIdRaw: string, options: EvmCommandOptions): P
       );
       process.exitCode = 1;
       return;
+    } else if (options.force !== true) {
+      // A missing hash is NOT proof that no mint ran: a lost submission
+      // response can land. Marking it failed would orphan a live position.
+      emitEvmError(
+        json,
+        "needs_force",
+        `trade ${tradeId} has no mint hash or tokenId. The mint may have landed; re-run with --force ONLY after reconciling the wallet/NPM on chain.`,
+      );
+      process.exitCode = 1;
+      return;
     } else {
-      reason = "no mint hash or tokenId was recorded; no position can exist for this attempt";
+      reason =
+        "operator FORCED resolution of a no-hash pending row. The mint may have landed: reconcile the signer wallet and the NPM positions on chain before relying on this ledger row.";
     }
     await Effect.runPromise(
       ledger.updateEvmCanaryTrade(tradeId, {
         status: "failed",
-        notes: `manually resolved: ${reason}`,
+        depositedUsd: 0,
+        notes: `manually resolved${options.force === true ? " (FORCED)" : ""}: ${reason}`,
       }),
     );
     const result: EvmLaneResolveResult = { ok: true, tradeId, status: "failed", reason };
@@ -1139,8 +1169,12 @@ export const evmCommand = new Command("evm")
         new Command("resolve")
           .description("Mark a pending row FAILED after proving no position exists (never signs)")
           .argument("<tradeId>", "Pending trade id")
+          .option(
+            "--force",
+            "Allow a no-hash pending row after on-chain reconciliation (loud note)",
+          )
           .option("--json", "Machine-readable JSON output")
-          .action(async (tradeId: string, options: EvmCommandOptions) => {
+          .action(async (tradeId: string, options: EvmLaneResolveOptions) => {
             await evmLaneResolve(tradeId, options);
           })
           .exitOverride(),

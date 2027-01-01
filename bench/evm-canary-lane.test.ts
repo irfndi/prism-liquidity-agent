@@ -19,17 +19,22 @@ import path from "path";
 import { fileURLToPath } from "url";
 import * as fc from "fast-check";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import { decodeFunctionData, encodeAbiParameters, parseAbi, type Address, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { drainEvmCanaryLaneFiber, runEvmCanaryLaneLoop } from "../engine/cycle/evm-canary-loop.js";
 import { createDatabase } from "../engine/db.js";
 import {
+  evmCanaryGasComponentsMigration,
   evmCanaryPreMintGasMigration,
   evmCanaryTradeQueryIndexesMigration,
   evmCanaryTradesMigration,
 } from "../engine/db/tail-migrations.js";
 import { parseEvmPoolAddressList } from "../engine/config/parse.js";
 import { EVM_LIVE_DEFAULTS } from "../engine/config/evm-live-defaults.js";
+import { loadEvmLiveSection } from "../engine/config/sections/evm-live.js";
+import type { ConfigLoadHelpers } from "../engine/config/load-helpers.js";
 import { evmCanaryCapsFromConfig } from "../engine/evm-canary-status.js";
 import {
   createEvmCanaryLedger,
@@ -59,6 +64,7 @@ import {
   evmBasePriceSettlement,
   evmClmmPositionValue,
 } from "../engine/venues/evm-clmm-position-value.js";
+import { evmOwnerStatusFromRevert } from "../engine/venues/evm-owner-status.js";
 import {
   computeBelowSpotSingleSidedTicks,
   type EvmClmmLivePort,
@@ -200,6 +206,8 @@ interface FakeState {
   l1FeeWei: bigint | null;
   /** Selectors whose receipt status is `reverted`. */
   revertSelectors: Set<string>;
+  /** Selectors whose pre-flight `eth_call` reverts (nothing is broadcast). */
+  preflightRevertSelectors: Set<string>;
   /** Selectors whose first receipt wait throws (node lag), then recovers. */
   unreadableOnceSelectors: Set<string>;
   /** Selectors whose broadcast throws (ambiguous submitted outcome). */
@@ -217,6 +225,8 @@ interface FakeState {
   sendDelayMs: number;
   /** Make the mint receipt wait throw a replacement (a different call mined). */
   replaceMintReceipt: boolean;
+  /** Selectors whose receipt omits the OP-stack L1 fee (gas unmeasurable). */
+  l1FeeNullSelectors: Set<string>;
 }
 
 interface FakePort {
@@ -264,7 +274,7 @@ function buildReceipt(state: FakeState, tx: EvmTransactionWithFees, txHash: stri
     transactionHash: txHash,
     gasUsed: state.gasPerTx,
     effectiveGasPriceWei: state.gasPriceWei,
-    l1FeeWei: state.l1FeeWei,
+    l1FeeWei: state.l1FeeNullSelectors.has(selector) ? null : state.l1FeeWei,
     logs,
     blockNumber: 1n,
   };
@@ -296,6 +306,7 @@ function createFakePort(overrides: Partial<FakeState> = {}): FakePort {
     gasPriceWei: GAS_PRICE_WEI,
     l1FeeWei: 0n,
     revertSelectors: new Set(),
+    preflightRevertSelectors: new Set(),
     unreadableOnceSelectors: new Set(),
     failSendSelectors: new Set(),
     poolReadFails: false,
@@ -308,12 +319,16 @@ function createFakePort(overrides: Partial<FakeState> = {}): FakePort {
     pendingNonce: 0,
     sendDelayMs: 0,
     replaceMintReceipt: false,
+    l1FeeNullSelectors: new Set(),
     ...overrides,
   };
   const port: EvmClmmLivePort = {
     signerAddress: state.signerAddress,
     getChainId: async () => state.chainId,
-    ethCall: async () => ({ ok: true, returnData: "0x" }),
+    ethCall: async (tx) =>
+      state.preflightRevertSelectors.has(selectorOf(tx.data))
+        ? { ok: false, revertReason: "execution reverted" }
+        : { ok: true, returnData: "0x" },
     estimateGas: async () => state.gasPerTx,
     getGasPriceWei: async () => state.gasPriceWei,
     sendTransaction: async (tx) => {
@@ -404,6 +419,7 @@ function createHarness(overrides: Partial<FakeState> = {}): Harness {
   evmCanaryTradesMigration.up(db);
   evmCanaryTradeQueryIndexesMigration.up(db);
   evmCanaryPreMintGasMigration.up(db);
+  evmCanaryGasComponentsMigration.up(db);
   const fake = createFakePort(overrides);
   const ledger = createEvmCanaryLedger(db);
   const nonceManager = createSequentialNonceManager({
@@ -557,6 +573,9 @@ function openPositionState(
       liveFeesUsd: null,
       liveNetPnlUsd: null,
       preMintGasUsd: null,
+      entryGasUsd: null,
+      closeGasUsd: null,
+      lastCloseAttemptAtMs: null,
       paperFillPriceUsd: null,
       paperGasUsd: null,
       paperFeesUsd: null,
@@ -772,6 +791,34 @@ describe("EVM canary lane open", () => {
     expect(retry.decision).toBe("open");
   });
 
+  it("records zero gas for a pre-broadcast failure so the day can retry", async () => {
+    harness.state.preflightRevertSelectors.add(APPROVE_SELECTOR);
+    const first = await tick(harness, NOW);
+    expect(first.decision).toBe("error");
+    const rows = await readTrades(harness);
+    expect(rows[0]?.status).toBe("failed");
+    expect(rows[0]?.liveGasUsd).toBe(0);
+    expect(rows[0]?.entryGasUsd).toBe(0);
+    harness.state.preflightRevertSelectors.clear();
+    const retry = await tick(harness, NOW + 60_000, testPolicy({ entryCooldownMs: 0 }));
+    expect(retry.decision).toBe("open");
+    expect(harness.state.sent.some((tx) => tx.selector === MINT_SELECTOR)).toBe(true);
+  });
+
+  it("keeps the lifetime gas unknown when the mint reverted without a priceable L1 fee", async () => {
+    const perTxGasUsd = (Number(GAS_PER_TX) * Number(GAS_PRICE_WEI) * NATIVE_PRICE_USD) / 1e18;
+    harness.state.revertSelectors.add(MINT_SELECTOR);
+    harness.state.l1FeeNullSelectors.add(MINT_SELECTOR);
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("error");
+    const row = (await readTrades(harness))[0];
+    expect(row?.status).toBe("failed");
+    expect(row?.liveGasUsd).toBeNull();
+    expect(row?.entryGasUsd).toBeNull();
+    // The approval subtotal is preserved separately, never reported as total.
+    expect(row?.preMintGasUsd).toBeCloseTo(perTxGasUsd, 9);
+  });
+
   it("recovers a landed mint from previousMintTxHash without minting twice", async () => {
     harness.state.unreadableOnceSelectors.add(MINT_SELECTOR);
     const first = await tick(harness, NOW);
@@ -818,6 +865,7 @@ describe("EVM canary lane open", () => {
     expect(recovery.decision).toBe("recover");
     const failedRow = await readRow(harness, "pending-reverted");
     expect(failedRow?.status).toBe("failed");
+    expect(failedRow?.depositedUsd).toBe(0);
     const resend = await tick(harness, NOW + 60_000, testPolicy({ entryCooldownMs: 0 }));
     expect(resend.decision).toBe("open");
     expect(harness.state.sent.some((tx) => tx.selector === MINT_SELECTOR)).toBe(true);
@@ -868,8 +916,9 @@ describe("EVM canary lane broadcast durability", () => {
     expect(first.decision).toBe("open");
     const pending = (await readTrades(harness))[0];
     expect(pending?.status).toBe("pending");
-    // Approval gas was persisted by onMintBroadcast before the receipt wait.
-    expect(pending?.liveGasUsd).toBeCloseTo(perTxGasUsd, 9);
+    // The lifetime total is unknown until the mint cost is known (NULL); the
+    // approval subtotal stays visible in pre_mint_gas_usd.
+    expect(pending?.liveGasUsd).toBeNull();
     expect(pending?.preMintGasUsd).toBeCloseTo(perTxGasUsd, 9);
     const second = await tick(harness, NOW + 60_000);
     expect(second.decision).toBe("recover");
@@ -979,6 +1028,35 @@ describe("EVM canary lane exit sovereignty", () => {
     expect(harness.state.sent).toHaveLength(0);
   });
 
+  it("resets the adverse streak when a position/slot read fails", async () => {
+    await seed(harness, baseTrade({ tradeId: "streak-reset" }));
+    setPriceTick(harness, TICKS.tickLower - 20);
+    const policy = testPolicy({ exitLossPct: 0.35 });
+    expect((await tick(harness, NOW, policy)).decision).toBe("hold");
+    harness.state.poolReadFails = true;
+    expect((await tick(harness, NOW + 60_000, policy)).decision).toBe("hold");
+    harness.state.poolReadFails = false;
+    expect((await tick(harness, NOW + 120_000, policy)).decision).toBe("hold");
+    const closes = await tick(harness, NOW + 180_000, policy);
+    expect(closes.decision).toBe("close");
+    if (closes.decision === "close") expect(closes.reason).toContain("adverse-range");
+  });
+
+  it("completes the economic close with NULL PnL when the burn fails and the market is unreadable", async () => {
+    await seed(harness, baseTrade({ tradeId: "burn-no-market", openedAtMs: NOW - 7_200_001 }));
+    harness.state.poolReadFails = true;
+    harness.state.revertSelectors.add(BURN_SELECTOR);
+    harness.state.collect0 = 0n;
+    harness.state.collect1 = 10_000_000n;
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("close");
+    const row = await readRow(harness, "burn-no-market");
+    expect(row?.status).toBe("closed");
+    expect(row?.liveNetPnlUsd).toBeNull();
+    expect(row?.notes).toContain("burn failed");
+    expect(row?.notes).toContain("token0=0,token1=10000000");
+  });
+
   it("does not report a close when the lifecycle write fails", async () => {
     await seed(harness, baseTrade({ tradeId: "write-fail", openedAtMs: NOW - 7_200_001 }));
     const real = harness.ledger;
@@ -1007,7 +1085,7 @@ describe("EVM canary lane exit sovereignty", () => {
         liveGasUsd: perTxGasUsd,
       }),
     );
-    harness.state.failSendSelectors.add(COLLECT_SELECTOR);
+    harness.state.preflightRevertSelectors.add(COLLECT_SELECTOR);
     const first = await tick(harness, NOW);
     expect(first.decision).toBe("error");
     const row = await readRow(harness, "close-gas");
@@ -1264,6 +1342,19 @@ describe("EVM canary lane daily caps", () => {
     expect(caps.gasUsdToday).toBeCloseTo(0.75, 9);
   });
 
+  it("counts only the close-day gas for a position opened the day before", () => {
+    const dayStart = utcDayStartMs(NOW);
+    const row: EvmCanaryTradeRecord = {
+      ...baseTradeRow("midnight", "closed", dayStart - 3_600_000, NOW - 1_000),
+      entryGasUsd: 0.2,
+      closeGasUsd: 0.1,
+      liveGasUsd: 0.3,
+      lastCloseAttemptAtMs: NOW - 1_000,
+    };
+    const caps = summarizeEvmCanaryDay([row], dayStart);
+    expect(caps.gasUsdToday).toBeCloseTo(0.1, 9);
+  });
+
   it("blocks ENTER on the daily entry cap but still exits", async () => {
     await seed(
       harness,
@@ -1328,6 +1419,27 @@ describe("EVM canary lane daily caps", () => {
     expect(harness.state.sent).toHaveLength(0);
   });
 
+  it("opens when the remaining budget exactly covers the projected gas ceiling", async () => {
+    await seed(
+      harness,
+      baseTrade({
+        tradeId: "gas-prior",
+        status: "closed",
+        openedAtMs: NOW - 7_200_000,
+        closedAtMs: NOW - 3_600_000,
+        liveGasUsd: 1.5,
+        liveNetPnlUsd: 1,
+      }),
+    );
+    const result = await tick(
+      harness,
+      NOW,
+      testPolicy({ maxDailyGasUsd: 2, maxGasUsd: 0.5, entryCooldownMs: 0 }),
+    );
+    expect(result.decision).toBe("open");
+    expect(harness.state.sent.some((tx) => tx.selector === MINT_SELECTOR)).toBe(true);
+  });
+
   it("blocks ENTER on the daily gas cap", async () => {
     await seed(
       harness,
@@ -1387,6 +1499,9 @@ function baseTradeRow(
     liveFeesUsd: null,
     liveNetPnlUsd: null,
     preMintGasUsd: null,
+    entryGasUsd: null,
+    closeGasUsd: null,
+    lastCloseAttemptAtMs: null,
     paperFillPriceUsd: null,
     paperGasUsd: null,
     paperFeesUsd: null,
@@ -1668,6 +1783,58 @@ describe("EVM canary status defaults", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Owner revert classification
+// ---------------------------------------------------------------------------
+
+describe("evmOwnerStatusFromRevert", () => {
+  it("recognizes the Base legacy string but not the same string on BSC", () => {
+    expect(
+      evmOwnerStatusFromRevert({
+        chain: "base",
+        errorName: null,
+        reason: "ERC721: owner query for nonexistent token",
+        raw: null,
+      }),
+    ).toBe("missing");
+    expect(
+      evmOwnerStatusFromRevert({
+        chain: "bsc",
+        errorName: null,
+        reason: "ERC721: owner query for nonexistent token",
+        raw: null,
+      }),
+    ).toBe("unknown");
+  });
+
+  it("recognizes the structured custom error and selector, and rejects unknown strings", () => {
+    expect(
+      evmOwnerStatusFromRevert({
+        chain: "bsc",
+        errorName: "ERC721NonexistentToken",
+        reason: null,
+        raw: null,
+      }),
+    ).toBe("missing");
+    expect(
+      evmOwnerStatusFromRevert({
+        chain: "base",
+        errorName: null,
+        reason: null,
+        raw: `0x7e273289${"00".repeat(32)}`,
+      }),
+    ).toBe("missing");
+    expect(
+      evmOwnerStatusFromRevert({
+        chain: "base",
+        errorName: null,
+        reason: "ERC721: invalid token ID",
+        raw: null,
+      }),
+    ).toBe("unknown");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Shutdown drain
 // ---------------------------------------------------------------------------
 
@@ -1708,6 +1875,87 @@ describe("EVM canary lane shutdown drain", () => {
     harness.state.sendDelayMs = 30;
     await drainWithInFlightTick();
     expect((await readRow(harness, "drain-close"))?.status).toBe("closed");
+  });
+
+  it("interrupts a fiber that outlives the grace window", async () => {
+    const fiber = Effect.runFork(Effect.sleep("1 hour"));
+    await Effect.runPromise(drainEvmCanaryLaneFiber(fiber, 10));
+    const finished = await Effect.runPromise(
+      Fiber.await(fiber).pipe(Effect.timeoutOption(100), Effect.map(Option.isSome)),
+    );
+    expect(finished).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Strict reload
+// ---------------------------------------------------------------------------
+
+interface WarnRejectCall {
+  readonly strict: boolean;
+  readonly name: string;
+  readonly raw: string;
+  readonly applied: string;
+}
+
+function evmLiveTestHelpers(calls: WarnRejectCall[]): ConfigLoadHelpers {
+  return {
+    registerConfigDefault: () => undefined,
+    validatedNumber: (name, _min, fallback) =>
+      Effect.succeed(
+        name === "EVM_LIVE_RANGE_LOWER_DROP_PCT"
+          ? 0.1
+          : name === "EVM_LIVE_RANGE_UPPER_DROP_PCT"
+            ? 0.2
+            : fallback,
+      ),
+    validatedBoolean: (_name, fallback) => Effect.succeed(fallback),
+    configKeyProvided: () => Effect.succeed(false),
+    validatedEnum: (_name, _allowed, fallback) => Effect.succeed(fallback),
+    validatedNonNegativeOrFallback: (_name, fallback) => Effect.succeed(fallback),
+    loadAgentProposalMode: () => Effect.die("unused in this test"),
+    dieIfNonFiniteNumberEnv: () => Effect.void,
+    dieIfNotIntegerEnv: () => Effect.void,
+    parsePublicKeyList: () => Effect.succeed([]),
+    parseCopySignalV2PubkeyList: () => Effect.succeed([]),
+    parseEvmAddressList: () => Effect.succeed([]),
+    parseCopySignalV2FeedId: () => Effect.succeed(""),
+    parseAutonomousTokenMode: () => Effect.die("unused in this test"),
+    loadWalletPrivateKey: () => Effect.succeed(""),
+    requireAgentInstanceId: () => Effect.succeed("primary"),
+    assertSolBidResearchPaperOnly: () => Effect.void,
+    assertHedgeShadowPaperOnly: () => Effect.void,
+    warnOrRejectConfigValue: (strict, name, raw, applied) => {
+      calls.push({ strict, name, raw, applied });
+    },
+    loadSystemOneSettings: () => Effect.die("unused in this test"),
+  };
+}
+
+describe("EVM live section strict reload", () => {
+  it("asks the reload path to reject an inverted range pair and keeps the defaults", async () => {
+    const calls: WarnRejectCall[] = [];
+    const saved = process.env.EVM_LIVE_POOLS;
+    delete process.env.EVM_LIVE_POOLS;
+    try {
+      const strict = await Effect.runPromise(loadEvmLiveSection(evmLiveTestHelpers(calls), true));
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        strict: true,
+        name: "EVM_LIVE_RANGE_UPPER_DROP_PCT",
+      });
+      expect(strict.fields.evmLiveRangeLowerDropPct).toBe(EVM_LIVE_DEFAULTS.rangeLowerDropPct);
+      expect(strict.fields.evmLiveRangeUpperDropPct).toBe(EVM_LIVE_DEFAULTS.rangeUpperDropPct);
+      const startupCalls: WarnRejectCall[] = [];
+      const startup = await Effect.runPromise(
+        loadEvmLiveSection(evmLiveTestHelpers(startupCalls), false),
+      );
+      expect(startupCalls[0]?.strict).toBe(false);
+      expect(startup.fields.evmLiveRangeLowerDropPct).toBe(EVM_LIVE_DEFAULTS.rangeLowerDropPct);
+    } finally {
+      if (saved === undefined) delete process.env.EVM_LIVE_POOLS;
+      else process.env.EVM_LIVE_POOLS = saved;
+    }
   });
 });
 
@@ -1759,6 +2007,7 @@ describe("prism evm lane status", () => {
       positions: { open: unknown[]; pending: unknown[] };
       readiness: { rpcConfigured: boolean; ledgerTablePresent: boolean };
       caps: { maxSizeUsd: number };
+      exitState: string;
     };
     expect(parsed.ok).toBe(true);
     expect(parsed.enabled).toBe(true);
@@ -1768,6 +2017,7 @@ describe("prism evm lane status", () => {
     expect(parsed.readiness.rpcConfigured).toBe(true);
     expect(parsed.readiness.ledgerTablePresent).toBe(true);
     expect(parsed.caps.maxSizeUsd).toBe(20);
+    expect(parsed.exitState).toBe("idle");
     fs.mkdirSync(path.dirname(ARTIFACT), { recursive: true });
     fs.writeFileSync(ARTIFACT, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 });
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1836,19 +2086,36 @@ describe("prism evm lane status", () => {
       // SAFETY: the CLI emits exactly this JSON envelope (asserted field by field).
       const beforeJson = JSON.parse(new TextDecoder().decode(before.stdout)) as {
         strandedPendingCount: number;
+        exitState: string;
         positions: { pending: Array<{ tradeId: string; needsResolution: boolean }> };
       };
+      expect(beforeJson.exitState).toBe("active");
       expect(beforeJson.strandedPendingCount).toBe(1);
       expect(beforeJson.positions.pending).toHaveLength(2);
       expect(beforeJson.positions.pending.filter((row) => row.needsResolution)).toHaveLength(1);
 
-      const resolved = spawn(["resolve", "stranded-1", "--json"]);
+      const refusedNoForce = spawn(["resolve", "stranded-1", "--json"]);
+      // SAFETY: the CLI emits exactly this JSON envelope (asserted field by field).
+      const refusedNoForceJson = JSON.parse(new TextDecoder().decode(refusedNoForce.stdout)) as {
+        ok: boolean;
+        error: { code: string };
+      };
+      expect(refusedNoForce.exitCode).toBe(1);
+      expect(refusedNoForceJson.ok).toBe(false);
+      expect(refusedNoForceJson.error.code).toBe("needs_force");
+
+      const resolved = spawn(["resolve", "stranded-1", "--force", "--json"]);
       // SAFETY: the CLI emits exactly this JSON envelope (asserted field by field).
       const resolvedJson = JSON.parse(new TextDecoder().decode(resolved.stdout)) as {
         ok: boolean;
         tradeId: string;
         status: string;
       };
+      if (resolved.exitCode !== 0) {
+        throw new Error(
+          `force resolve failed (${resolved.exitCode}): ${new TextDecoder().decode(resolved.stdout)} ${new TextDecoder().decode(resolved.stderr)}`,
+        );
+      }
       expect(resolved.exitCode).toBe(0);
       expect(resolvedJson).toMatchObject({ ok: true, tradeId: "stranded-1", status: "failed" });
 
@@ -1877,11 +2144,13 @@ describe("prism evm lane status", () => {
         const stranded = await Effect.runPromise(checkLedger.getEvmCanaryTrade("stranded-1"));
         const ambiguous = await Effect.runPromise(checkLedger.getEvmCanaryTrade("ambiguous-1"));
         expect(stranded?.status).toBe("failed");
+        expect(stranded?.notes).toContain("FORCED");
+        expect(stranded?.depositedUsd).toBe(0);
         expect(ambiguous?.status).toBe("pending");
         fs.mkdirSync(path.dirname(ARTIFACT), { recursive: true });
         fs.writeFileSync(
           path.join(__dirname, "tmp-e2e", "evm-canary-lane-resolve.json"),
-          `${JSON.stringify({ before: beforeJson, resolved: resolvedJson, refused: refusedJson, after: afterJson }, null, 2)}\n`,
+          `${JSON.stringify({ before: beforeJson, refusedNoForce: refusedNoForceJson, resolved: resolvedJson, refused: refusedJson, after: afterJson }, null, 2)}\n`,
           { mode: 0o600 },
         );
       } finally {

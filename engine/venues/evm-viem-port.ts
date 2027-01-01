@@ -44,6 +44,7 @@ import type {
   EvmTxExecutionPort,
 } from "./evm-live-guardrails.js";
 import { replacementRejection } from "./evm-tx-replacement.js";
+import { evmOwnerStatusFromRevert } from "./evm-owner-status.js";
 
 export interface EvmClmmContracts {
   readonly chainId: number;
@@ -207,24 +208,19 @@ const NPM_POSITIONS_ABI = parseAbi([
 ]);
 
 const NPM_OWNER_ABI = parseAbi(["function ownerOf(uint256 tokenId) view returns (address)"]);
-/** OpenZeppelin ERC-721 `ERC721NonexistentToken(uint256)` selector. */
-const ERC721_NONEXISTENT_TOKEN_SELECTOR = "0x7e273289";
 
 /** Classify an `ownerOf` failure structurally (decoded revert data only). */
 // oxlint-disable-next-line complexity -- structured error-chain walk (viem wraps reverts in causes).
-function ownerStatusFromError(cause: unknown): "missing" | "unknown" {
+function ownerStatusFromError(cause: unknown, chain: EvmLiveChainKey): "missing" | "unknown" {
   let current: Error | undefined = cause instanceof Error ? cause : undefined;
   for (let depth = 0; depth < 8 && current !== undefined; depth += 1) {
     if (current instanceof ContractFunctionRevertedError) {
-      if (current.data?.errorName === "ERC721NonexistentToken") return "missing";
-      const raw = current.raw ?? current.signature;
-      if (
-        raw !== undefined &&
-        raw.slice(0, 10).toLowerCase() === ERC721_NONEXISTENT_TOKEN_SELECTOR
-      ) {
-        return "missing";
-      }
-      return "unknown";
+      return evmOwnerStatusFromRevert({
+        chain,
+        errorName: current.data?.errorName ?? null,
+        reason: current.reason ?? null,
+        raw: current.raw ?? current.signature ?? null,
+      });
     }
     const next: unknown = current.cause;
     current = next instanceof Error ? next : undefined;
@@ -579,7 +575,7 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
         });
         return "owned";
       } catch (cause) {
-        return ownerStatusFromError(cause);
+        return ownerStatusFromError(cause, options.chain);
       }
     },
 

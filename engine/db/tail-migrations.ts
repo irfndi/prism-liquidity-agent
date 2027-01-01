@@ -259,3 +259,26 @@ export const evmCanaryPreMintGasMigration = {
     db.exec("ALTER TABLE evm_canary_trades ADD COLUMN pre_mint_gas_usd REAL");
   },
 } as const;
+
+/**
+ * Time-scoped gas components (v70): `entry_gas_usd` + `close_gas_usd` keep the
+ * UTC-day gas cap from re-charging entry gas when a position closes on a later
+ * day. `live_gas_usd` stays the lifetime total used for realized PnL. Legacy
+ * rows keep NULL components and the day read fails closed for them.
+ */
+export const evmCanaryGasComponentsMigration = {
+  version: 70,
+  name: "evm_canary_gas_components",
+  up: (db: Database) => {
+    if (!hasTable(db, "evm_canary_trades")) return;
+    if (!hasColumn(db, "evm_canary_trades", "entry_gas_usd")) {
+      db.exec("ALTER TABLE evm_canary_trades ADD COLUMN entry_gas_usd REAL");
+    }
+    if (!hasColumn(db, "evm_canary_trades", "close_gas_usd")) {
+      db.exec("ALTER TABLE evm_canary_trades ADD COLUMN close_gas_usd REAL");
+    }
+    if (!hasColumn(db, "evm_canary_trades", "last_close_attempt_at")) {
+      db.exec("ALTER TABLE evm_canary_trades ADD COLUMN last_close_attempt_at INTEGER");
+    }
+  },
+} as const;

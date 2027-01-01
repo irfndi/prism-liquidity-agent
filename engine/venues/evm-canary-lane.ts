@@ -31,9 +31,8 @@ import {
   closeMicroCanaryPosition,
   openMicroCanaryPosition,
   type EvmClmmLivePort,
-  type EvmMicroCanaryFailure,
-  type EvmMicroCanaryOpenResult,
 } from "./evm-clmm-live.js";
+import type { EvmMicroCanaryFailure, EvmMicroCanaryOpenResult } from "./evm-clmm-result.js";
 import {
   decideEvmCanaryAction,
   type EvmCanaryAction,
@@ -294,14 +293,17 @@ function observePosition(
     );
     const [position, slot0] = reads;
     if (!position.ok) {
+      resetStreak();
       return { kind: "read-failed", reason: position.error };
     }
     if (!slot0.ok) {
+      resetStreak();
       return { kind: "read-failed", reason: slot0.error };
     }
     const settlement = settlementFor(deps.policy.chain);
     const quoteIsToken0 = resolveQuoteSide(position.value, settlement.address);
     if (quoteIsToken0 === null) {
+      resetStreak();
       return {
         kind: "read-failed",
         reason: "position does not hold the configured settlement token",
@@ -420,6 +422,30 @@ function addMeasuredGas(base: number | null, extra: number | null): number | nul
   return base === null || extra === null ? null : base + extra;
 }
 
+/** Entry-side gas basis: v70 component, or the legacy lifetime total. */
+function entryGasBasis(trade: EvmCanaryTradeRecord): number | null {
+  return trade.entryGasUsd ?? trade.liveGasUsd;
+}
+
+/** Cumulative close-only gas; a prior unknown stays unknown, never reset to 0. */
+function cumulativeCloseGas(
+  trade: EvmCanaryTradeRecord,
+  attemptGasUsd: number | null,
+  txHashes: ReadonlyArray<string>,
+): number | null {
+  // `null` means either legacy (no components) or a poisoned prior attempt.
+  // A row without entry components is legacy: treat its close gas as 0.
+  const prior = trade.closeGasUsd ?? (trade.entryGasUsd === null ? 0 : null);
+  if (prior === null) return null;
+  if (attemptGasUsd !== null) return prior + attemptGasUsd;
+  return txHashes.length === 0 ? prior : null;
+}
+
+/** Lifetime total = entry basis + close-only gas (unknown if either leg is). */
+function lifetimeGas(trade: EvmCanaryTradeRecord, closeGasUsd: number | null): number | null {
+  return addMeasuredGas(entryGasBasis(trade), closeGasUsd);
+}
+
 /**
  * Total entry gas for a recovered mint: the approval gas persisted at broadcast
  * (v69 `pre_mint_gas_usd`) plus the recovered mint's gas, exactly once. A row
@@ -471,6 +497,10 @@ function executeOpen(
       });
     }
     const settlement = settlementFor(deps.policy.chain);
+    const remainingGasBudget =
+      state.caps.gasUsdToday === null
+        ? null
+        : Math.max(0, deps.policy.maxDailyGasUsd - state.caps.gasUsdToday);
     const market = yield* readMarket(deps, action.poolAddress);
     // Durable pre-broadcast intent: a row must exist BEFORE any transaction is
     // signed, otherwise a crash (or a failed post-mint write) could leave an
@@ -495,6 +525,8 @@ function executeOpen(
       liveGasUsd: null,
       liveFeesUsd: null,
       liveNetPnlUsd: null,
+      entryGasUsd: 0,
+      closeGasUsd: 0,
       paperFillPriceUsd: null,
       paperGasUsd: null,
       openTxHash: null,
@@ -522,6 +554,7 @@ function executeOpen(
         configMaxSizeUsd: deps.policy.maxSizeUsd,
         configMaxOpenPositions: EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
         maxGasUsd: deps.policy.maxGasUsd,
+        entryGasBudgetUsd: remainingGasBudget,
         port: deps.port,
         nonceManager: deps.nonceManager,
         onMintBroadcast: async (txHash, approvalGasUsd) => {
@@ -560,20 +593,20 @@ function executeOpen(
         // one keeps the planned size and names the unmeasured deposit.
         depositedUsd: classified.kind === "pending" ? action.sizeUsd : 0,
         openTxHash: classified.hash,
+        entryGasUsd: result.gasPaidUsd,
+        closeGasUsd: 0,
         notes:
           classified.kind === "pending"
             ? `${classified.notes} | deposit unmeasured (planned $${action.sizeUsd}); recovery pending`
             : classified.notes,
       };
-      // Keep the approval gas persisted by onMintBroadcast when the receipt
-      // gas is unmeasured; never overwrite a known spend with null.
-      const updated =
-        result.gasPaidUsd === null
-          ? yield* updateTrade(deps, tradeId, failurePatch)
-          : yield* updateTrade(deps, tradeId, {
-              ...failurePatch,
-              liveGasUsd: result.gasPaidUsd,
-            });
+      // The lifetime total is unknown when the mint cost is unknown (NULL);
+      // the approval subtotal stays visible in pre_mint_gas_usd, never as the
+      // trade's reported total.
+      const updated = yield* updateTrade(deps, tradeId, {
+        ...failurePatch,
+        liveGasUsd: result.gasPaidUsd,
+      });
       if (!updated.ok) {
         return baseResult(nowMs, "error", updated.error, state.caps, {
           ...state,
@@ -692,7 +725,11 @@ function executeRecover(
       const gasUsd = recoveryTotalGas(trade, revertedGas);
       const wrote = yield* updateTrade(deps, trade.tradeId, {
         status: "failed",
+        // A confirmed revert minted nothing: clear the planned deposit.
+        depositedUsd: 0,
         liveGasUsd: gasUsd,
+        entryGasUsd: gasUsd,
+        closeGasUsd: 0,
         openTxHash: action.previousMintTxHash,
         notes: `${trade.notes ?? ""} | previous mint reverted on chain; no position exists`.trim(),
       });
@@ -765,6 +802,8 @@ function executeRecover(
       depositedUsd,
       liveFillPriceUsd: entryPrice,
       liveGasUsd: gasUsd,
+      entryGasUsd: gasUsd,
+      closeGasUsd: 0,
       paperFillPriceUsd: entryPrice,
       paperGasUsd: gasUsd,
       openTxHash: result.mintTxHash,
@@ -844,6 +883,8 @@ function executeClose(
         closedAtMs: nowMs,
         liveNetPnlUsd: null,
         closeTxHash: null,
+        closeGasUsd: 0,
+        lastCloseAttemptAtMs: nowMs,
         notes: `external close: position ${trade.tokenId ?? "unknown"} no longer exists on chain; realized PnL unmeasured (NULL)`,
       });
       if (!wrote.ok) {
@@ -923,13 +964,10 @@ function executeClose(
     const result = closed.value;
     if (!result.ok) {
       // Gas spent by a failed attempt is real: add the measured attempt spend
-      // to the row (unknown poisons to NULL) so a retry cannot overstate PnL.
-      const totalGasUsd =
-        result.gasPaidUsd === null
-          ? result.txHashes.length === 0
-            ? trade.liveGasUsd
-            : null
-          : addMeasuredGas(trade.liveGasUsd, result.gasPaidUsd);
+      // to the CLOSE-only component (unknown poisons to NULL) so a retry cannot
+      // overstate PnL or re-charge entry gas on a later day.
+      const closeGasUsd = cumulativeCloseGas(trade, result.gasPaidUsd, result.txHashes);
+      const totalGasUsd = lifetimeGas(trade, closeGasUsd);
       const collectedNote =
         result.collected === null
           ? "unmeasured"
@@ -937,12 +975,17 @@ function executeClose(
       // A decrease+collect that landed followed by a burn failure already moved
       // the cash: book it now (economically closed) instead of losing it on a
       // retry that would collect zero.
-      if (result.stage === "burn" && result.collected !== null && market !== null) {
-        const realized = closeRealizedValue(deps, trade, market, result.collected, totalGasUsd);
+      if (result.stage === "burn" && result.collected !== null) {
+        const realized =
+          market === null
+            ? { realizedPnlUsd: null }
+            : closeRealizedValue(deps, trade, market, result.collected, totalGasUsd);
         const wrote = yield* updateTrade(deps, trade.tradeId, {
           status: "closed",
           closedAtMs: nowMs,
           liveGasUsd: totalGasUsd,
+          closeGasUsd,
+          lastCloseAttemptAtMs: nowMs,
           liveNetPnlUsd: realized.realizedPnlUsd,
           closeTxHash: result.txHashes.at(-1) ?? null,
           notes: `closed economically (${action.reason}); burn failed; collected=${collectedNote}; empty NFT ${trade.tokenId} remains for a manual burn`,
@@ -969,6 +1012,8 @@ function executeClose(
       }
       const wrote = yield* updateTrade(deps, trade.tradeId, {
         liveGasUsd: totalGasUsd,
+        closeGasUsd,
+        lastCloseAttemptAtMs: nowMs,
         notes:
           `${trade.notes ?? ""} | close (${action.reason}) failed at ${result.stage}: ${result.reason}; collected=${collectedNote}`.trim(),
       });
@@ -983,7 +1028,8 @@ function executeClose(
         gasUsd: totalGasUsd,
       });
     }
-    const totalGasUsd = addMeasuredGas(trade.liveGasUsd, result.gasPaidUsd);
+    const closeGasUsd = result.gasPaidUsd;
+    const totalGasUsd = lifetimeGas(trade, closeGasUsd);
     const realized =
       market === null || result.collected === null
         ? { realizedPnlUsd: null }
@@ -993,6 +1039,8 @@ function executeClose(
       status: "closed",
       closedAtMs: nowMs,
       liveGasUsd: totalGasUsd,
+      closeGasUsd,
+      lastCloseAttemptAtMs: nowMs,
       liveNetPnlUsd: realized.realizedPnlUsd,
       closeTxHash,
       notes: `closed (${action.reason}); collected=${result.collected === null ? "unmeasured" : `token0=${result.collected.amount0},token1=${result.collected.amount1}`}`,

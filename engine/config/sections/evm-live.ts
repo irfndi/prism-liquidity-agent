@@ -7,7 +7,6 @@ import {
 } from "../../venues/evm-live-guardrails.js";
 import { EVM_LIVE_DEFAULTS } from "../evm-live-defaults.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
-import { recordConfigWarning } from "../warnings.js";
 
 /** Lane cadence and hold-time floors; the scheduler also floors the interval. */
 const EVM_LIVE_SCAN_INTERVAL_MIN_MS = 60_000;
@@ -26,7 +25,7 @@ const EVM_LIVE_MAX_HOLD_MIN_MS = 600_000;
  * input the guardrails require (the chain does not price its own native asset);
  * 0 leaves the lane idle with an explicit reason rather than inventing a price.
  */
-export function loadEvmLiveSection(helpers: ConfigLoadHelpers) {
+export function loadEvmLiveSection(helpers: ConfigLoadHelpers, strictReload: boolean) {
   const { validatedBoolean, validatedEnum, validatedNumber, parseEvmAddressList } = helpers;
   return Effect.gen(function* () {
     const evmLiveEnabled = yield* validatedBoolean("EVM_LIVE_ENABLED", false);
@@ -120,7 +119,10 @@ export function loadEvmLiveSection(helpers: ConfigLoadHelpers) {
     // defaults with one warning instead of leaving an inert lane.
     const rangeOrdered = evmLiveRangeUpperDropPct < evmLiveRangeLowerDropPct;
     if (!rangeOrdered) {
-      recordConfigWarning(
+      // Startup: warn + restore defaults. Strict reload: reject the reload
+      // instead of silently applying an unrelated edit with a fallback pair.
+      helpers.warnOrRejectConfigValue(
+        strictReload,
         "EVM_LIVE_RANGE_UPPER_DROP_PCT",
         String(evmLiveRangeUpperDropPct),
         `${EVM_LIVE_DEFAULTS.rangeUpperDropPct} (must be below EVM_LIVE_RANGE_LOWER_DROP_PCT)`,

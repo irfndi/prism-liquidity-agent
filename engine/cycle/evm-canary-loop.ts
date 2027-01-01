@@ -70,9 +70,11 @@ export function drainEvmCanaryLaneFiber(
   graceMs: number = EVM_LANE_SHUTDOWN_GRACE_MS,
 ): Effect.Effect<void, never> {
   if (fiber === null) return Effect.void;
+  // Wait up to the grace window, but ALWAYS interrupt afterwards: `timeout`
+  // alone returns on expiry without guaranteeing the target is stopped.
   return Fiber.await(fiber).pipe(
-    Effect.timeout(graceMs),
-    Effect.flatMap(() => Fiber.interrupt(fiber)),
+    Effect.timeoutOption(graceMs),
+    Effect.ensuring(Fiber.interrupt(fiber)),
     Effect.asVoid,
     Effect.catchCause(() => Effect.void),
   );

@@ -1061,7 +1061,7 @@ const loadConfig = Effect.gen(function* () {
     strictReload,
     marketScan.bandInputs,
   );
-  const evmLive = yield* loadEvmLiveSection(configLoadHelpers);
+  const evmLive = yield* loadEvmLiveSection(configLoadHelpers, strictReload);
   // Unified paper-only config gate for all venue paper lanes: enabling a
   // paper-only lane outside PAPER_TRADING is refused at config load (same
   // contract as SOL_BID_RESEARCH_ENABLED / HEDGE_SHADOW_ENABLED), while

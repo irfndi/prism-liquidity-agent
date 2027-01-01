@@ -55,6 +55,12 @@ export interface EvmCanaryTradeRecord {
   readonly liveNetPnlUsd: number | null;
   /** Approval gas paid before a pending mint broadcast (v69). */
   readonly preMintGasUsd: number | null;
+  /** Entry-side gas only (v70); null for legacy rows. */
+  readonly entryGasUsd: number | null;
+  /** Cumulative close-attempt gas only (v70); 0 before any close attempt. */
+  readonly closeGasUsd: number | null;
+  /** UTC ms of the latest close attempt (v70), for day-scoped gas accounting. */
+  readonly lastCloseAttemptAtMs: number | null;
   readonly paperFillPriceUsd: number | null;
   readonly paperGasUsd: number | null;
   readonly paperFeesUsd: number | null;
@@ -82,6 +88,12 @@ export interface EvmCanaryTradeInsert {
   readonly liveNetPnlUsd: number | null;
   /** Approval gas paid before a pending mint broadcast (v69); NULL when unknown. */
   readonly preMintGasUsd?: number | null;
+  /** Entry-side gas only (v70); NULL when unknown/legacy. */
+  readonly entryGasUsd?: number | null;
+  /** Cumulative close-attempt gas only (v70); 0 before any close attempt. */
+  readonly closeGasUsd?: number | null;
+  /** UTC ms of the latest close attempt (v70). */
+  readonly lastCloseAttemptAtMs?: number | null;
   readonly paperFillPriceUsd: number | null;
   readonly paperGasUsd: number | null;
   /** Optional paper-shadow fee/PnL legs; unmeasured stays NULL, never a fake 0. */
@@ -103,6 +115,9 @@ export interface EvmCanaryTradePatch {
   readonly liveFeesUsd?: number | null;
   readonly liveNetPnlUsd?: number | null;
   readonly preMintGasUsd?: number | null;
+  readonly entryGasUsd?: number | null;
+  readonly closeGasUsd?: number | null;
+  readonly lastCloseAttemptAtMs?: number | null;
   readonly paperFillPriceUsd?: number | null;
   readonly paperGasUsd?: number | null;
   readonly openTxHash?: string | null;
@@ -159,15 +174,17 @@ export interface EvmCanaryLedger {
 
 const SELECT_COLUMNS = `SELECT trade_id, chain, chain_id, protocol, pool_address, token_id,
     settlement_symbol, status, opened_at, closed_at, deposited_usd, live_fill_price_usd,
-    live_gas_usd, live_fees_usd, live_net_pnl_usd, pre_mint_gas_usd, paper_fill_price_usd,
-    paper_gas_usd, paper_fees_usd, paper_net_pnl_usd, open_tx_hash, close_tx_hash, notes`;
+    live_gas_usd, live_fees_usd, live_net_pnl_usd, pre_mint_gas_usd, entry_gas_usd,
+    close_gas_usd, last_close_attempt_at, paper_fill_price_usd, paper_gas_usd, paper_fees_usd,
+    paper_net_pnl_usd, open_tx_hash, close_tx_hash, notes`;
 
 const INSERT_SQL = `INSERT INTO evm_canary_trades (
     trade_id, chain, chain_id, protocol, pool_address, token_id, settlement_symbol, status,
     opened_at, closed_at, deposited_usd, live_fill_price_usd, live_gas_usd, live_fees_usd,
-    live_net_pnl_usd, pre_mint_gas_usd, paper_fill_price_usd, paper_gas_usd, paper_fees_usd,
-    paper_net_pnl_usd, open_tx_hash, close_tx_hash, notes
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    live_net_pnl_usd, pre_mint_gas_usd, entry_gas_usd, close_gas_usd, last_close_attempt_at,
+    paper_fill_price_usd, paper_gas_usd, paper_fees_usd, paper_net_pnl_usd, open_tx_hash,
+    close_tx_hash, notes
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 const PATCH_COLUMNS: ReadonlyArray<readonly [keyof EvmCanaryTradePatch, string]> = [
   ["tokenId", "token_id"],
@@ -179,6 +196,9 @@ const PATCH_COLUMNS: ReadonlyArray<readonly [keyof EvmCanaryTradePatch, string]>
   ["liveFeesUsd", "live_fees_usd"],
   ["liveNetPnlUsd", "live_net_pnl_usd"],
   ["preMintGasUsd", "pre_mint_gas_usd"],
+  ["entryGasUsd", "entry_gas_usd"],
+  ["closeGasUsd", "close_gas_usd"],
+  ["lastCloseAttemptAtMs", "last_close_attempt_at"],
   ["paperFillPriceUsd", "paper_fill_price_usd"],
   ["paperGasUsd", "paper_gas_usd"],
   ["openTxHash", "open_tx_hash"],
@@ -246,6 +266,9 @@ function rowToTrade(row: DbRow): EvmCanaryTradeRecord | null {
     liveFeesUsd: nullableNumberColumn(row.live_fees_usd),
     liveNetPnlUsd: nullableNumberColumn(row.live_net_pnl_usd),
     preMintGasUsd: nullableNumberColumn(row.pre_mint_gas_usd),
+    entryGasUsd: nullableNumberColumn(row.entry_gas_usd),
+    closeGasUsd: nullableNumberColumn(row.close_gas_usd),
+    lastCloseAttemptAtMs: nullableNumberColumn(row.last_close_attempt_at),
     paperFillPriceUsd: nullableNumberColumn(row.paper_fill_price_usd),
     paperGasUsd: nullableNumberColumn(row.paper_gas_usd),
     paperFeesUsd: nullableNumberColumn(row.paper_fees_usd),
@@ -282,6 +305,9 @@ function insertTrade(db: Database, trade: EvmCanaryTradeInsert): void {
     trade.liveFeesUsd,
     trade.liveNetPnlUsd,
     trade.preMintGasUsd ?? null,
+    trade.entryGasUsd ?? null,
+    trade.closeGasUsd ?? null,
+    trade.lastCloseAttemptAtMs ?? null,
     trade.paperFillPriceUsd,
     trade.paperGasUsd,
     trade.paperFeesUsd ?? null,
@@ -427,20 +453,40 @@ function rowIsEntryAttemptToday(row: EvmCanaryTradeRecord, utcDayStartMs: number
 }
 
 /**
- * Gas contribution for one row: `undefined` = not counted (outside the day or
- * a pending unmeasured deposit), `null` = unknown (fails the ENTER projection
- * closed), otherwise measured USD. Any failed/closed/open row today with NULL
- * gas makes the day unknown — never 0.
+ * Gas contribution for one row, scoped to the UTC day:
+ *  - entry gas counts on the `opened_at` day;
+ *  - close-attempt gas counts on the latest close-attempt day (or the close
+ *    day for legacy rows), never re-charging entry gas on a later day.
+ * `undefined` = not counted (outside the day or a pending unmeasured deposit),
+ * `null` = unknown (fails the ENTER projection closed), otherwise measured USD.
+ * Legacy rows without components fall back to the lifetime total when they
+ * were opened today; a legacy close-day-only spend is unmeasurable (NULL).
  */
+// oxlint-disable-next-line complexity -- day-scoped entry/close/legacy gas branches.
 function rowGasContribution(
   row: EvmCanaryTradeRecord,
   utcDayStartMs: number,
 ): number | null | undefined {
-  const openedToday = row.openedAtMs >= utcDayStartMs;
-  const closedToday = row.closedAtMs !== null && row.closedAtMs >= utcDayStartMs;
-  if (!openedToday && !closedToday) return undefined;
   if (row.status === "pending") return undefined;
-  return row.liveGasUsd;
+  const entryToday = row.openedAtMs >= utcDayStartMs;
+  const closeAt = row.lastCloseAttemptAtMs ?? row.closedAtMs;
+  const closeToday = closeAt !== null && closeAt >= utcDayStartMs;
+  if (!entryToday && !closeToday) return undefined;
+  const legacy = row.entryGasUsd === null && row.closeGasUsd === null;
+  if (legacy) {
+    if (entryToday) return row.liveGasUsd;
+    return null;
+  }
+  let total = 0;
+  if (entryToday) {
+    if (row.entryGasUsd === null) return null;
+    total += row.entryGasUsd;
+  }
+  if (closeToday) {
+    if (row.closeGasUsd === null) return null;
+    total += row.closeGasUsd;
+  }
+  return total;
 }
 
 function rowIsClosedToday(row: EvmCanaryTradeRecord, utcDayStartMs: number): boolean {
