@@ -95,6 +95,7 @@ import { exitOrdering } from "./parity-exit-ordering.js";
 import { enterQuality } from "./parity-enter-quality.js";
 import { enterSkip } from "./parity-enter-skip.js";
 import { rebalanceLane } from "./parity-rebalance-lane.js";
+import { launchLane } from "./parity-launch-lane.js";
 import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
 import { orchestratorParityRuns } from "./parity-orchestrator.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
@@ -1790,6 +1791,7 @@ const FAMILIES = [
   enterQuality,
   enterSkip,
   rebalanceLane,
+  launchLane,
 ];
 
 function hasBlood(): boolean {

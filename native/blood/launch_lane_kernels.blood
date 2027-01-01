@@ -1,0 +1,231 @@
+// Launch-lane decision assembly kernels (orchestrator-v1 slice S4g).
+//
+// Two oracles must agree:
+// - TS oracle: `engine/blood-launch-lane.ts` (`evaluateLaunchLaneOracle`), the
+//   integer mirror of the ordered branch chain of `evaluateLaunchExit` and
+//   `maybeScaleInRunner` (`engine/cycle/live-exit-launch.ts`)
+// - this file
+//
+// The assembly takes the per-branch firing verdicts the live launch lane
+// already computed (each branch is its own live check plus the TypeScript host
+// float projection and audit row) and decides the lane: the launch exit chain
+// ends the lane before a runner scale-in branch is considered, and the ordered
+// firing-branch list feeds the audit trail.
+//
+//   launch-tp         launch equity take-profit EXIT
+//   timebox           launch time-box EXIT
+//   volume-decay      1h-fee volume-decay EXIT
+//   drawdown          peak-value drawdown EXIT
+//   fee-il            launch fee/IL floor EXIT
+//   stale-no-fee      stale out-of-range dust-fee EXIT
+//   scale-in-runner   runner dip-band scale-in REBALANCE
+//   scale-in-winner   winner top-up scale-in REBALANCE
+//
+// No floats, no clock, no state: pure integer decision assembly.
+namespace launch_lane_kernels
+
+@derive(std.Json)
+pub struct LaunchLaneInput {
+    pub launch_tp: bool,
+    pub timebox: bool,
+    pub volume_decay: bool,
+    pub drawdown: bool,
+    pub fee_il: bool,
+    pub stale_no_fee: bool,
+    pub scale_in_runner: bool,
+    pub scale_in_winner: bool,
+}
+
+@derive(std.Json)
+pub struct LaunchLaneExpected {
+    pub winner: Option<str>,
+    pub action: str,
+    pub fired: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct LaunchLaneCase {
+    pub name: str,
+    pub input: LaunchLaneInput,
+    pub expected: LaunchLaneExpected,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<LaunchLaneCase>,
+}
+
+/// Ordered launch-lane branch code: first firing branch ends the lane,
+/// 0 = the lane produced no decision.
+pub fn winner_code(input: LaunchLaneInput) -> u64 {
+    if input.launch_tp {
+        1
+    } else if input.timebox {
+        2
+    } else if input.volume_decay {
+        3
+    } else if input.drawdown {
+        4
+    } else if input.fee_il {
+        5
+    } else if input.stale_no_fee {
+        6
+    } else if input.scale_in_runner {
+        7
+    } else if input.scale_in_winner {
+        8
+    } else {
+        0
+    }
+}
+
+/// Tag for the winning branch code (empty for 0).
+fn tag_str(code: u64) -> str {
+    if code == 1 {
+        return "launch-tp"
+    }
+    if code == 2 {
+        return "timebox"
+    }
+    if code == 3 {
+        return "volume-decay"
+    }
+    if code == 4 {
+        return "drawdown"
+    }
+    if code == 5 {
+        return "fee-il"
+    }
+    if code == 6 {
+        return "stale-no-fee"
+    }
+    if code == 7 {
+        return "scale-in-runner"
+    }
+    if code == 8 {
+        return "scale-in-winner"
+    }
+    ""
+}
+
+/// Action the live decision carries for the winning branch code.
+pub fn action_str(code: u64) -> str {
+    if code >= 1 && code <= 6 {
+        return "EXIT"
+    }
+    if code == 7 || code == 8 {
+        return "REBALANCE"
+    }
+    "NONE"
+}
+
+fn push_tag(mut out: std.bytes.Bytes, tag: str) {
+    out.push_str("\"")
+    out.push_str(tag)
+    out.push_str("\"")
+}
+
+/// Verdict fields (no enclosing braces): the winning branch tag (or null), the
+/// EXIT/REBALANCE/NONE action and the ordered firing-branch list.
+pub fn verdict_fields(input: LaunchLaneInput) -> str {
+    let code = winner_code(input)
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"winner\":")
+    if code == 0 {
+        out.push_str("null")
+    } else {
+        push_tag(mut out, tag_str(code))
+    }
+    out.push_str(",\"action\":")
+    push_tag(mut out, action_str(code))
+    out.push_str(",\"fired\":[")
+    let count: i64 = 0
+    if input.launch_tp {
+        push_tag(mut out, "launch-tp")
+        count = count + 1
+    }
+    if input.timebox {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "timebox")
+        count = count + 1
+    }
+    if input.volume_decay {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "volume-decay")
+        count = count + 1
+    }
+    if input.drawdown {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "drawdown")
+        count = count + 1
+    }
+    if input.fee_il {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-il")
+        count = count + 1
+    }
+    if input.stale_no_fee {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "stale-no-fee")
+        count = count + 1
+    }
+    if input.scale_in_runner {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "scale-in-runner")
+        count = count + 1
+    }
+    if input.scale_in_winner {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "scale-in-winner")
+        count = count + 1
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let c = file.cases[i]
+        let fields = verdict_fields(c.input)
+        if fields.len() == 0 {
+            return .None
+        }
+        out.push_str("{\"name\":")
+        out.push_str(std.json.encode(c.name))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

@@ -71,6 +71,11 @@ import {
   type RebalanceLaneBranches,
   type RebalanceLaneVerdict,
 } from "../blood-rebalance-lane.js";
+import {
+  launchLaneWireInput,
+  type LaunchLaneBranches,
+  type LaunchLaneVerdict,
+} from "../blood-launch-lane.js";
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
@@ -180,6 +185,7 @@ const EXIT_ORDERING_KEY = "exit-ordering";
 const ENTER_QUALITY_KEY = "enter-quality";
 const ENTER_SKIP_KEY = "enter-skip";
 const REBALANCE_LANE_KEY = "rebalance-lane";
+const LAUNCH_LANE_KEY = "launch-lane";
 
 /** One live candidate-gate verdict observed for shadow comparison. */
 export interface BloodOrchestratorCandidateGateObservation {
@@ -218,6 +224,12 @@ export interface BloodOrchestratorEnterSkipObservation {
 export interface BloodOrchestratorRebalanceLaneObservation {
   readonly input: RebalanceLaneBranches;
   readonly tsVerdict: RebalanceLaneVerdict;
+}
+
+/** One live launch-lane verdict observed for shadow comparison. */
+export interface BloodOrchestratorLaunchLaneObservation {
+  readonly input: LaunchLaneBranches;
+  readonly tsVerdict: LaunchLaneVerdict;
 }
 
 interface CapturedTick {
@@ -430,6 +442,24 @@ class BloodOrchestratorShadow {
       tsVerdict: observation.tsVerdict,
     };
     const run = this.chain.then(() => this.dispatchRebalanceLane(snapshot));
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Queue one launch-lane verdict for shadow comparison: the Blood assembly
+   * answers from the same per-branch firing verdicts the live launch lane used
+   * and the assembled verdict is diffed against the observed TS verdict (never
+   * applied).
+   */
+  observeLaunchLane(observation: BloodOrchestratorLaunchLaneObservation): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    // Snapshot the branch map: the observation is compared on a later turn.
+    const snapshot: BloodOrchestratorLaunchLaneObservation = {
+      input: { ...observation.input },
+      tsVerdict: observation.tsVerdict,
+    };
+    const run = this.chain.then(() => this.dispatchLaunchLane(snapshot));
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -814,6 +844,38 @@ class BloodOrchestratorShadow {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one stateless round-trip plus the launch-lane diff.
+  private async dispatchLaunchLane(
+    observation: BloodOrchestratorLaunchLaneObservation,
+  ): Promise<void> {
+    if (this.closing) return;
+    try {
+      const verdicts = await this.supervisor.runLaunchLane([
+        { key: LAUNCH_LANE_KEY, input: launchLaneWireInput(observation.input) },
+      ]);
+      const result = verdicts.results[0];
+      if (result === undefined || result.key !== LAUNCH_LANE_KEY) {
+        this.recordMismatch("Blood launch-lane verdict missing or key mismatch");
+        return;
+      }
+      const ts = observation.tsVerdict;
+      if (
+        result.winner !== ts.winner ||
+        result.action !== ts.action ||
+        canonicalJson(result.fired) !== canonicalJson([...ts.fired])
+      ) {
+        this.recordMismatch(
+          `Blood launch-lane verdict differs from the TS verdict (winner ${String(result.winner)} vs ${String(ts.winner)}, action ${result.action} vs ${ts.action}, fired [${result.fired.join(",")}] vs [${ts.fired.join(",")}])`,
+        );
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logger.warn("Blood orchestrator shadow launch-lane eval failed (TS path authoritative)", {
+        error: detail,
+      });
+    }
+  }
+
   // oxlint-disable-next-line complexity -- configured-path, oracle-read and field parity for one ledger read.
   private compareLedgerInputs(blood: BloodOrchestratorLedgerInputs | undefined): void {
     if (this.ledgerPath === null) {
@@ -955,6 +1017,12 @@ export function observeBloodOrchestratorRebalanceLane(
   observation: BloodOrchestratorRebalanceLaneObservation,
 ): void {
   void activeShadow?.observeRebalanceLane(observation);
+}
+
+export function observeBloodOrchestratorLaunchLane(
+  observation: BloodOrchestratorLaunchLaneObservation,
+): void {
+  void activeShadow?.observeLaunchLane(observation);
 }
 
 export function observeBloodOrchestratorHeartbeat(input: {

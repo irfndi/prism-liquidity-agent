@@ -65,6 +65,12 @@ import {
   type RebalanceLaneBranches,
 } from "../engine/blood-rebalance-lane.js";
 import {
+  emptyLaunchLaneBranches,
+  evaluateLaunchLaneOracle,
+  launchLaneWireInput,
+  type LaunchLaneBranches,
+} from "../engine/blood-launch-lane.js";
+import {
   isHeartbeatStale,
   planOrchestratorSchedule,
   type OrchestratorScheduleInput,
@@ -264,6 +270,28 @@ function rebalanceLaneVerdict(input) {
   const [tag, , action] = fired[0];
   return { winner: tag, action, fired: fired.map(([branchTag]) => branchTag) };
 }
+function launchLaneVerdict(input) {
+  const branches = [
+    ["launch-tp", input.launch_tp, "EXIT"],
+    ["timebox", input.timebox, "EXIT"],
+    ["volume-decay", input.volume_decay, "EXIT"],
+    ["drawdown", input.drawdown, "EXIT"],
+    ["fee-il", input.fee_il, "EXIT"],
+    ["stale-no-fee", input.stale_no_fee, "EXIT"],
+    ["scale-in-runner", input.scale_in_runner, "REBALANCE"],
+    ["scale-in-winner", input.scale_in_winner, "REBALANCE"],
+  ];
+  const fired = branches.filter(([, fires]) => fires);
+  if (mode === "launch-mismatch" && fired.length > 1) {
+    // Still schema-valid (the winner is the first firing branch of the list),
+    // wrong on the answer.
+    const [tag, , action] = fired[fired.length - 1];
+    return { winner: tag, action, fired: [tag] };
+  }
+  if (fired.length === 0) return { winner: null, action: "NONE", fired: [] };
+  const [tag, , action] = fired[0];
+  return { winner: tag, action, fired: fired.map(([branchTag]) => branchTag) };
+}
 let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
@@ -370,6 +398,16 @@ rl.on("line", (line) => {
     }
     const results = msg.laneItems.map((item) => ({ key: item.key, ...rebalanceLaneVerdict(item.input) }));
     process.stdout.write(JSON.stringify({ type: "rebalance_lane_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
+    return;
+  }
+  if (msg.type === "launch_lane_inputs") {
+    if (mode === "launch-hang") return;
+    if (mode === "launch-abort") {
+      process.stdout.write(JSON.stringify({ type: "tick_aborted", v: 1, seq: msg.seq, reason: "invalid_input" }) + "\\n");
+      return;
+    }
+    const results = msg.launchItems.map((item) => ({ key: item.key, ...launchLaneVerdict(item.input) }));
+    process.stdout.write(JSON.stringify({ type: "launch_lane_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
     return;
   }
   if (msg.type === "shutdown") process.exit(0);
@@ -1520,6 +1558,165 @@ describe("blood orchestrator rebalance-lane decision assembly (S4f)", () => {
     await mismatching.observeRebalanceLane({
       input: contested,
       tsVerdict: evaluateRebalanceLaneOracle(contested),
+    });
+    expect(mismatching.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator launch-lane decision assembly (S4g)", () => {
+  const contested: LaunchLaneBranches = {
+    ...emptyLaunchLaneBranches(),
+    "launch-tp": true,
+    timebox: true,
+    "scale-in-runner": true,
+  };
+  const scaleIn: LaunchLaneBranches = {
+    ...emptyLaunchLaneBranches(),
+    "scale-in-runner": true,
+    "scale-in-winner": true,
+  };
+  const undecided: LaunchLaneBranches = emptyLaunchLaneBranches();
+
+  it("matches the TS oracle over the launch_lane_inputs round-trip", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    const verdicts = await supervisor.runLaunchLane([
+      { key: "contested", input: launchLaneWireInput(contested) },
+      { key: "scale-in", input: launchLaneWireInput(scaleIn) },
+      { key: "undecided", input: launchLaneWireInput(undecided) },
+    ]);
+    expect(verdicts.seq).toBe(1);
+    expect(verdicts.results[0]).toMatchObject({
+      key: "contested",
+      winner: "launch-tp",
+      action: "EXIT",
+      fired: ["launch-tp", "timebox", "scale-in-runner"],
+    });
+    expect(verdicts.results[1]).toMatchObject({
+      key: "scale-in",
+      winner: "scale-in-runner",
+      action: "REBALANCE",
+      fired: ["scale-in-runner", "scale-in-winner"],
+    });
+    expect(verdicts.results[2]).toMatchObject({
+      key: "undecided",
+      winner: null,
+      action: "NONE",
+      fired: [],
+    });
+    expect(verdicts.results[0]?.action).toBe(evaluateLaunchLaneOracle(contested).action);
+    expect(verdicts.results[2]?.action).toBe(evaluateLaunchLaneOracle(undecided).action);
+    await supervisor.close();
+  });
+
+  it("rejects an internally inconsistent launch-lane verdict frame", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "launch_lane_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "timebox",
+              action: "REBALANCE",
+              fired: ["timebox"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("rejects a verdict whose winning branch is out of the firing list order", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "launch_lane_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "scale-in-winner",
+              action: "REBALANCE",
+              fired: ["scale-in-winner", "scale-in-runner"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "launch_lane_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: null,
+              action: "NONE",
+              fired: ["timebox"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("fails closed when the launch-lane request aborts", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "launch-abort",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    await expect(
+      supervisor.runLaunchLane([{ key: "contested", input: launchLaneWireInput(contested) }]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await supervisor.close();
+  });
+
+  it("counts a shadow launch-lane verdict mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    await shadow.observeLaunchLane({
+      input: contested,
+      tsVerdict: evaluateLaunchLaneOracle(contested),
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+
+    const mismatching = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "launch-mismatch",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(mismatching).not.toBeNull();
+    if (mismatching === null) return;
+    await mismatching.observeLaunchLane({
+      input: contested,
+      tsVerdict: evaluateLaunchLaneOracle(contested),
     });
     expect(mismatching.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();

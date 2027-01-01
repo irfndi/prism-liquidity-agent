@@ -20,7 +20,13 @@ import {
   LAUNCH_STALE_NO_FEE_MAX_FEES_1H_USD,
   launchPositionExit,
 } from "../blood-launch-exit-kernels.js";
+import {
+  emptyLaunchLaneBranches,
+  evaluateLaunchLaneOracle,
+  launchLaneExitBranch,
+} from "../blood-launch-lane.js";
 import type { AgentDecision } from "../types.js";
+import { observeBloodOrchestratorLaunchLane } from "./blood-orchestrator-shadow.js";
 import { EMPTY_TOKEN_PRICES, MAX_TRACKED_POOL_STATE, logger } from "./cycle-support.js";
 import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
 import {
@@ -204,20 +210,40 @@ export function createLaunchExitHelpers(
     fees: LaunchFees1h,
   ): Effect.Effect<LifecycleExit | null, never> {
     if (pos.positionMode !== "launch") return Effect.succeed(null);
+    // The per-branch firing verdicts are handed to the Blood launch-lane
+    // assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the live
+    // launch exit chain and its short-circuit are unchanged.
+    const firedLaneBranches = emptyLaunchLaneBranches();
+    function observeLaunchLane(): void {
+      observeBloodOrchestratorLaunchLane({
+        input: firedLaneBranches,
+        tsVerdict: evaluateLaunchLaneOracle(firedLaneBranches),
+      });
+    }
     // Profits lock before the loss-side lifecycle rules below.
     const tpExit = evaluateLaunchTpExit(pos);
-    if (tpExit !== null) return Effect.succeed(tpExit);
+    if (tpExit !== null) {
+      firedLaneBranches["launch-tp"] = true;
+      observeLaunchLane();
+      return Effect.succeed(tpExit);
+    }
     // Stale marks disable only the drawdown input (peakValueUsd null);
     // timebox / volume-decay / fee-IL are mark-independent and still vote.
     return failOpenPromise(
       "cycle.launch-exit-evaluation-blood",
       async () => {
         const launchExitEval = await launchExitEvaluation(pos, fees);
-        if (!launchExitEval.exit) return null;
+        if (!launchExitEval.exit) {
+          observeLaunchLane();
+          return null;
+        }
         // The peak is NOT deleted here: the exit decision may still be
         // blocked downstream — the peak stays until the position actually
         // closes (see the launchPeakFees1h prune in the close path).
         const launchReason = launchExitEval.reason ?? "exit";
+        const laneBranch = launchLaneExitBranch(launchReason);
+        if (laneBranch !== null) firedLaneBranches[laneBranch] = true;
+        observeLaunchLane();
         return {
           reasoning: `[launch-${launchReason}] ${describeLaunchExitReason(launchReason, pos, fees)}`,
         };
@@ -399,8 +425,23 @@ export function createLaunchExitHelpers(
       return { dipOffset, leg, legUsd: await scaleInTopUpLegUsdKernel(leg, topUpUsd) };
     }
 
+    // The runner/winner scale-in branch verdicts are handed to the Blood
+    // launch-lane assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the
+    // live branch order is unchanged.
+    function observeScaleInLaneBranch(scale: boolean, winner: boolean): void {
+      const laneBranches = emptyLaunchLaneBranches();
+      if (scale) {
+        laneBranches[winner ? "scale-in-winner" : "scale-in-runner"] = true;
+      }
+      observeBloodOrchestratorLaunchLane({
+        input: laneBranches,
+        tsVerdict: evaluateLaunchLaneOracle(laneBranches),
+      });
+    }
+
     return Effect.gen(function* () {
       const { decision: scaleInDecision, winner } = pickScaleInDecision();
+      observeScaleInLaneBranch(scaleInDecision.scale, winner);
       if (scaleInDecision.scale && pos.positionPubKey !== null) {
         const topUpUsd = yield* failOpenPromise(
           "cycle.scale-in-topup-blood",

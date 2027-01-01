@@ -1,0 +1,5891 @@
+{
+  "cases": [
+    {
+      "name": "ll:none",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": null,
+        "action": "NONE",
+        "fired": []
+      }
+    },
+    {
+      "name": "ll:launch-tp",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown"
+        ]
+      }
+    },
+    {
+      "name": "ll:fee-il",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "fired": [
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+fee-il",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+fee-il",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+fee-il",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+fee-il",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+fee-il",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+fee-il",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+fee-il",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+fee-il",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+fee-il",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+fee-il",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+fee-il",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+fee-il",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+fee-il",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+fee-il",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+fee-il",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "ll:stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "stale-no-fee",
+        "action": "EXIT",
+        "fired": [
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "fired": [
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+fee-il+stale-no-fee",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee"
+        ]
+      }
+    },
+    {
+      "name": "ll:scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "scale-in-runner",
+        "action": "REBALANCE",
+        "fired": [
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "fired": [
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+fee-il+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "stale-no-fee",
+        "action": "EXIT",
+        "fired": [
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "fired": [
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-runner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": false
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner"
+        ]
+      }
+    },
+    {
+      "name": "ll:scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "scale-in-winner",
+        "action": "REBALANCE",
+        "fired": [
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "fired": [
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+fee-il+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "stale-no-fee",
+        "action": "EXIT",
+        "fired": [
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "fired": [
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": false,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "scale-in-runner",
+        "action": "REBALANCE",
+        "fired": [
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "fired": [
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+fee-il+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": false,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "stale-no-fee",
+        "action": "EXIT",
+        "fired": [
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": false,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "fired": [
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": false,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:drawdown+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "drawdown",
+        "action": "EXIT",
+        "fired": [
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+drawdown+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+drawdown+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+drawdown+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": false,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:volume-decay+drawdown+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "volume-decay",
+        "action": "EXIT",
+        "fired": [
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": false,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:timebox+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": false,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "timebox",
+        "action": "EXIT",
+        "fired": [
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    },
+    {
+      "name": "ll:launch-tp+timebox+volume-decay+drawdown+fee-il+stale-no-fee+scale-in-runner+scale-in-winner",
+      "input": {
+        "launch_tp": true,
+        "timebox": true,
+        "volume_decay": true,
+        "drawdown": true,
+        "fee_il": true,
+        "stale_no_fee": true,
+        "scale_in_runner": true,
+        "scale_in_winner": true
+      },
+      "expected": {
+        "winner": "launch-tp",
+        "action": "EXIT",
+        "fired": [
+          "launch-tp",
+          "timebox",
+          "volume-decay",
+          "drawdown",
+          "fee-il",
+          "stale-no-fee",
+          "scale-in-runner",
+          "scale-in-winner"
+        ]
+      }
+    }
+  ]
+}

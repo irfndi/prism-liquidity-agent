@@ -7421,3 +7421,56 @@ test "rebalance-lane resolves the tail branches" {
     assert rebalance_lane_kernels.winner_code(hold) == 9
     assert rebalance_lane_kernels.verdict_fields(hold) == "\"winner\":\"hold\",\"action\":\"HOLD\",\"fired\":[\"hold\"]"
 }
+
+// Launch-lane decision assembly (orchestrator-v1 slice S4g).
+
+priv fn launch_lane_mask(mask: u64) -> launch_lane_kernels.LaunchLaneInput {
+    launch_lane_kernels.LaunchLaneInput {
+        launch_tp: (mask & 1) != 0,
+        timebox: (mask & 2) != 0,
+        volume_decay: (mask & 4) != 0,
+        drawdown: (mask & 8) != 0,
+        fee_il: (mask & 16) != 0,
+        stale_no_fee: (mask & 32) != 0,
+        scale_in_runner: (mask & 64) != 0,
+        scale_in_winner: (mask & 128) != 0,
+    }
+}
+
+test "launch-lane yields no decision when no branch fires" {
+    let input = launch_lane_mask(0)
+    assert launch_lane_kernels.winner_code(input) == 0
+    assert launch_lane_kernels.verdict_fields(input) == "\"winner\":null,\"action\":\"NONE\",\"fired\":[]"
+}
+
+test "launch-lane keeps the live exit-chain precedence" {
+    let tp = launch_lane_mask(1 | 2 | 64)
+    assert launch_lane_kernels.winner_code(tp) == 1
+    assert launch_lane_kernels.verdict_fields(tp) == "\"winner\":\"launch-tp\",\"action\":\"EXIT\",\"fired\":[\"launch-tp\",\"timebox\",\"scale-in-runner\"]"
+    let timebox = launch_lane_mask(2 | 8 | 128)
+    assert launch_lane_kernels.winner_code(timebox) == 2
+    assert launch_lane_kernels.verdict_fields(timebox) == "\"winner\":\"timebox\",\"action\":\"EXIT\",\"fired\":[\"timebox\",\"drawdown\",\"scale-in-winner\"]"
+}
+
+test "launch-lane maps every launch exit branch to EXIT" {
+    let decay = launch_lane_mask(4 | 16)
+    assert launch_lane_kernels.action_str(launch_lane_kernels.winner_code(decay)) == "EXIT"
+    assert launch_lane_kernels.winner_code(decay) == 3
+    let drawdown = launch_lane_mask(8 | 32 | 64)
+    assert launch_lane_kernels.winner_code(drawdown) == 4
+    assert launch_lane_kernels.verdict_fields(drawdown) == "\"winner\":\"drawdown\",\"action\":\"EXIT\",\"fired\":[\"drawdown\",\"stale-no-fee\",\"scale-in-runner\"]"
+    let fee_il = launch_lane_mask(16 | 32)
+    assert launch_lane_kernels.winner_code(fee_il) == 5
+    let stale = launch_lane_mask(32 | 64 | 128)
+    assert launch_lane_kernels.winner_code(stale) == 6
+    assert launch_lane_kernels.verdict_fields(stale) == "\"winner\":\"stale-no-fee\",\"action\":\"EXIT\",\"fired\":[\"stale-no-fee\",\"scale-in-runner\",\"scale-in-winner\"]"
+}
+
+test "launch-lane resolves the scale-in tail" {
+    let runner = launch_lane_mask(64 | 128)
+    assert launch_lane_kernels.winner_code(runner) == 7
+    assert launch_lane_kernels.verdict_fields(runner) == "\"winner\":\"scale-in-runner\",\"action\":\"REBALANCE\",\"fired\":[\"scale-in-runner\",\"scale-in-winner\"]"
+    let winner = launch_lane_mask(128)
+    assert launch_lane_kernels.winner_code(winner) == 8
+    assert launch_lane_kernels.verdict_fields(winner) == "\"winner\":\"scale-in-winner\",\"action\":\"REBALANCE\",\"fired\":[\"scale-in-winner\"]"
+}
