@@ -430,6 +430,15 @@ const enterSkipVerdictSchema = z
         ? verdict.action === "PROCEED" && verdict.fired.length === 0
         : verdict.action === "SKIP" && verdict.fired[0] === verdict.winner,
     { message: "enter-skip verdict is internally inconsistent" },
+  )
+  // The firing list must be a strictly ascending precedence subset: a gate
+  // that outranks the winner earlier in the ladder is unreachable.
+  .refine(
+    (verdict) => {
+      const ranks = verdict.fired.map((gate) => ENTER_SKIP_GATE_TAGS.indexOf(gate));
+      return ranks.every((rank, index) => index === 0 || (ranks[index - 1] ?? -1) < rank);
+    },
+    { message: "enter-skip firing list is out of precedence order" },
   );
 
 const enterSkipVerdictsSchema = z.object({

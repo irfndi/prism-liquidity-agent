@@ -376,7 +376,12 @@ class BloodOrchestratorShadow {
    */
   observeEnterQuality(observation: BloodOrchestratorEnterQualityObservation): Promise<void> {
     if (this.closing) return Promise.resolve();
-    const run = this.chain.then(() => this.dispatchEnterQuality(observation));
+    // Snapshot the gate map: the observation is compared on a later turn.
+    const snapshot: BloodOrchestratorEnterQualityObservation = {
+      input: { ...observation.input },
+      tsVerdict: observation.tsVerdict,
+    };
+    const run = this.chain.then(() => this.dispatchEnterQuality(snapshot));
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -389,7 +394,12 @@ class BloodOrchestratorShadow {
    */
   observeEnterSkip(observation: BloodOrchestratorEnterSkipObservation): Promise<void> {
     if (this.closing) return Promise.resolve();
-    const run = this.chain.then(() => this.dispatchEnterSkip(observation));
+    // Snapshot the gate map: the observation is compared on a later turn.
+    const snapshot: BloodOrchestratorEnterSkipObservation = {
+      input: { ...observation.input },
+      tsVerdict: observation.tsVerdict,
+    };
+    const run = this.chain.then(() => this.dispatchEnterSkip(snapshot));
     this.chain = run.catch(() => undefined);
     return run;
   }
