@@ -131,6 +131,62 @@ export function evmAmount1Delta(
     : mulDiv(liquidity, sqrtUpper - sqrtLower, Q96);
 }
 
+export interface EvmBasePriceInput {
+  /** Base-token price in settlement units (USDC/USDT). */
+  readonly basePriceSettlement: number;
+  readonly settlementDecimals: number;
+  readonly baseDecimals: number;
+  readonly quoteIsToken0: boolean;
+}
+
+const MAX_SQRT_PRICE_X96 = (1n << 160n) - 1n;
+const Q96_NUMBER = 2 ** 96;
+const PRICE_DECIMALS_MAX = 36;
+
+function priceDecimalsValid(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0 && value <= PRICE_DECIMALS_MAX;
+}
+
+/** Raw token1/token0 price from the base price in settlement units. */
+function evmRawPriceFromBasePrice(input: EvmBasePriceInput): number | null {
+  if (!Number.isFinite(input.basePriceSettlement) || input.basePriceSettlement <= 0) return null;
+  if (!priceDecimalsValid(input.settlementDecimals) || !priceDecimalsValid(input.baseDecimals)) {
+    return null;
+  }
+  const human = input.quoteIsToken0 ? 1 / input.basePriceSettlement : input.basePriceSettlement;
+  const exponent = input.quoteIsToken0
+    ? input.baseDecimals - input.settlementDecimals
+    : input.settlementDecimals - input.baseDecimals;
+  const raw = human * 10 ** exponent;
+  return Number.isFinite(raw) && raw > 0 ? raw : null;
+}
+
+/**
+ * `sqrtPriceX96` for a base price in settlement units (the inverse of
+ * `evmBasePriceSettlement`), or null for an unusable price/decimals pair.
+ */
+export function evmSqrtPriceX96FromBasePrice(input: EvmBasePriceInput): bigint | null {
+  const raw = evmRawPriceFromBasePrice(input);
+  if (raw === null) return null;
+  const scaled = Math.round(Math.sqrt(raw) * Q96_NUMBER);
+  if (!Number.isFinite(scaled) || scaled <= 0) return null;
+  const sqrtPriceX96 = BigInt(scaled);
+  return sqrtPriceX96 > MAX_SQRT_PRICE_X96 ? null : sqrtPriceX96;
+}
+
+/**
+ * Active tick for a base price in settlement units (the floor of
+ * `log(1.0001)` over the raw token1/token0 price), or null when the price maps
+ * outside the canonical tick range.
+ */
+export function evmTickFromBasePrice(input: EvmBasePriceInput): number | null {
+  const raw = evmRawPriceFromBasePrice(input);
+  if (raw === null) return null;
+  const tick = Math.floor(Math.log(raw) / Math.log(1.0001));
+  if (!Number.isSafeInteger(tick) || tick < EVM_MIN_TICK || tick > EVM_MAX_TICK) return null;
+  return tick;
+}
+
 export interface EvmSingleSidedMinimums {
   readonly amount0Min: bigint;
   readonly amount1Min: bigint;
