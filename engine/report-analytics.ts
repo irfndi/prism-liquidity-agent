@@ -1775,24 +1775,23 @@ function buildStrategyTimeline(
   };
 }
 
-/**
- * Closed-position ledger read for the report card's calendar view: Blood
- * `report-ledger` primary, TypeScript DB fallback (same loader as the report).
- */
-export function readReportClosedPositionsPrimary(
-  db: DbApi,
-  dbPath: string | undefined,
-  deps: ReportLedgerKernelDeps = {},
-): Effect.Effect<ReadonlyArray<PositionRecord>, never> {
-  return Effect.gen(function* () {
-    const ledger = yield* loadReportLedger({ db, dbPath, ledgerKernelDeps: deps }, "", "primary");
-    return ledger.closedRaw;
-  });
+export interface ReportAnalyticsLedgerView {
+  readonly report: ReportAnalytics;
+  /** Raw closed ledger rows, unfiltered and in read order (the calendar card cohort). */
+  readonly closedPositions: ReadonlyArray<PositionRecord>;
+  /** Ledger-open rows (neither closed, paper-exited nor pending close). */
+  readonly openPositions: ReadonlyArray<PositionRecord>;
 }
 
-export function buildReportAnalytics(
+/**
+ * Build the analytics report together with the ledger rows it was computed
+ * from, so a caller that also needs the closed/open positions (the report
+ * cards) consumes this one Blood `report-ledger` read instead of issuing a
+ * second ledger read of its own.
+ */
+export function buildReportAnalyticsWithLedger(
   input: ReportAnalyticsInput,
-): Effect.Effect<ReportAnalytics, never> {
+): Effect.Effect<ReportAnalyticsLedgerView, never> {
   return Effect.gen(function* () {
     const requestedNow = input.nowMs;
     const nowMs =
@@ -1914,7 +1913,7 @@ export function buildReportAnalytics(
       input.meteoraHistoryOptions,
       input.includeMeteoraHistory === true,
     );
-    return {
+    const report: ReportAnalytics = {
       schemaVersion: HARNESS_ENVELOPE_SCHEMA_VERSION,
       generatedAtMs: nowMs,
       markouts: {
@@ -1969,5 +1968,12 @@ export function buildReportAnalytics(
       ),
       marketStage,
     };
+    return { report, closedPositions: ledger.closedRaw, openPositions: ledger.open };
   });
+}
+
+export function buildReportAnalytics(
+  input: ReportAnalyticsInput,
+): Effect.Effect<ReportAnalytics, never> {
+  return buildReportAnalyticsWithLedger(input).pipe(Effect.map((view) => view.report));
 }

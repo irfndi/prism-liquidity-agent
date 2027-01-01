@@ -685,7 +685,7 @@ export function createSwaps(
       const response = yield* Effect.tryPromise({
         try: () =>
           jupiterFetch(
-            `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(request.inputMint)}&outputMint=${encodeURIComponent(request.outputMint)}&amount=${request.amountAtomic.toString()}&slippageBps=${request.slippageBps}&asLegacyTransaction=false`,
+            `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(request.inputMint)}&outputMint=${encodeURIComponent(request.outputMint)}&amount=${request.amountAtomic.toString()}&slippageBps=${request.slippageBps}&asLegacyTransaction=false${request.onlyDirectRoutes === true ? "&onlyDirectRoutes=true" : ""}`,
             { headers: jupiterHeaders(), signal: AbortSignal.timeout(10_000) },
             request.jupiterLane === "advisory" ? "advisory" : "execution",
           ),

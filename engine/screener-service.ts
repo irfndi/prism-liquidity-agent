@@ -15,7 +15,8 @@ import {
   volumeAuthRequest,
 } from "./blood-entry-kernels.js";
 import { failOpenPromise } from "./promise-seam.js";
-import { volumeAuthFeeBandForPoolKernel } from "./blood-ops-market-guards-kernels.js";
+import { volumeAuthFeeBandForPoolsKernel } from "./blood-ops-market-guards-kernels.js";
+import type { PoolState } from "./types.js";
 import { VOLUME_AUTH_FEE_BAND_FAIL_CLOSED } from "./strategy-service.js";
 
 const logger = createLogger("screener");
@@ -50,6 +51,10 @@ function screenerConfigFromAppConfig(config: AppConfig): ScreenerConfig {
  */
 const MAX_BIN_UTILIZATION_CHECKS = 10;
 
+/** Pools per batched Blood round-trip in `screenPools`: keeps one NDJSON
+ *  request bounded while preserving most of the batching win. */
+const SCREENER_KERNEL_BATCH_SIZE = 100;
+
 function makeScreenerLayer(getConfig: () => ScreenerConfig) {
   return Layer.effect(
     ScreenerService,
@@ -81,14 +86,19 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                   return Effect.fail(err);
                 }),
               );
-            const screened: ScreenedPool[] = [];
+            type PrefilteredPool = {
+              readonly pool: DiscoveredPool;
+              readonly poolState: PoolState;
+              readonly discoveryFeeToTvlRatio: number;
+            };
+            const prefiltered: PrefilteredPool[] = [];
 
             for (const pool of pools) {
               const stage = yield* Effect.try({
                 try: () => {
                   if (pool.tvlUsd < screenerConfig.minTvlUsd) return null;
 
-                  const poolState = {
+                  const poolState: PoolState = {
                     address: pool.address,
                     tokenX: pool.tokenX,
                     tokenY: pool.tokenY,
@@ -117,64 +127,134 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                 catch: (error) => (error instanceof Error ? error : new Error(String(error))),
               }).pipe(Effect.catch(() => Effect.succeed(null)));
               if (stage === null) continue;
-              // Discovery data is Data-API-sourced, so these fees are measured
-              // and the fee-rate-band check legitimately runs.
-              const feeBand = yield* failOpenPromise(
-                "screener.volume-auth-fee-band-blood",
-                () => volumeAuthFeeBandForPoolKernel(stage.poolState),
-                () => null,
-              );
+              prefiltered.push({
+                pool,
+                poolState: stage.poolState,
+                discoveryFeeToTvlRatio: stage.discoveryFeeToTvlRatio,
+              });
+            }
+
+            if (prefiltered.length === 0) return [];
+
+            // Discovery data is Data-API-sourced, so these fees are measured
+            // and the fee-rate-band check legitimately runs. One batched
+            // round-trip covers every prefiltered pool (was one per pool).
+            const feeBands = yield* failOpenPromise(
+              "screener.volume-auth-fee-band-blood",
+              () => volumeAuthFeeBandForPoolsKernel(prefiltered.map((entry) => entry.poolState)),
+              () => null,
+            );
+            const preparedPools = prefiltered.map((entry, index) => {
+              const feeBand = feeBands?.[index] ?? null;
               const auth = strategy.checkVolumeAuthenticity(
-                stage.poolState,
+                entry.poolState,
                 true,
                 feeBand ?? VOLUME_AUTH_FEE_BAND_FAIL_CLOSED,
               );
               const candidate: ScreenedPool = {
-                address: pool.address,
-                tvlUsd: pool.tvlUsd,
-                volume24hUsd: pool.volume24hUsd,
-                fees24hUsd: pool.fees24hUsd,
-                apr: pool.apr,
-                feeIlRatio: stage.discoveryFeeToTvlRatio,
+                address: entry.pool.address,
+                tvlUsd: entry.pool.tvlUsd,
+                volume24hUsd: entry.pool.volume24hUsd,
+                fees24hUsd: entry.pool.fees24hUsd,
+                apr: entry.pool.apr,
+                feeIlRatio: entry.discoveryFeeToTvlRatio,
                 volumeAuth: auth.score,
                 binUtilization: 0,
-                tokenX: pool.tokenX,
-                tokenY: pool.tokenY,
+                tokenX: entry.pool.tokenX,
+                tokenY: entry.pool.tokenY,
               };
-              const prepared = {
-                poolAddress: pool.address,
+              return {
+                poolAddress: entry.pool.address,
                 authMilli: auth.scoreMilli ?? Math.round(auth.score * 1000),
                 candidate:
-                  pool.createdAtMs !== undefined
-                    ? { ...candidate, createdAtMs: pool.createdAtMs }
+                  entry.pool.createdAtMs !== undefined
+                    ? { ...candidate, createdAtMs: entry.pool.createdAtMs }
                     : candidate,
               };
-              const authReq = volumeAuthRequest("screener-volume-auth", [
-                {
-                  name: "screener",
-                  measured: true,
-                  authMilli: prepared.authMilli,
-                  floorMilli: volumeAuthFloorMilli(screenerConfig.volumeAuthThreshold),
-                },
-              ]);
+            });
+            const authFloorMilli = volumeAuthFloorMilli(screenerConfig.volumeAuthThreshold);
+            const authDecisions = new Map<number, { readonly passes: boolean }>();
+            for (
+              let chunkStart = 0;
+              chunkStart < preparedPools.length;
+              chunkStart += SCREENER_KERNEL_BATCH_SIZE
+            ) {
+              const chunkSize = Math.min(
+                SCREENER_KERNEL_BATCH_SIZE,
+                preparedPools.length - chunkStart,
+              );
+              const authReq = volumeAuthRequest(
+                "screener-volume-auth",
+                Array.from({ length: chunkSize }, (_, offset) => {
+                  const prepared = preparedPools[chunkStart + offset]!;
+                  return {
+                    name: String(chunkStart + offset),
+                    measured: true,
+                    authMilli: prepared.authMilli,
+                    floorMilli: authFloorMilli,
+                  };
+                }),
+              );
               const authResult = yield* failOpenPromise(
                 "screener.volume-auth-blood",
-                () => runBloodEntryBatch([authReq], { pool: prepared.poolAddress }),
+                () => runBloodEntryBatch([authReq], { pool: "screener:batch" }),
                 () => null,
               );
-              const authDecision =
-                authResult === null ? undefined : authReq.read(authResult)["screener"];
-              // Primary kernel unavailable or below the floor: fail closed.
-              if (authDecision === undefined || !authDecision.passes) continue;
-              screened.push(prepared.candidate);
+              if (authResult !== null) {
+                const decisions = authReq.read(authResult);
+                for (let offset = 0; offset < chunkSize; offset += 1) {
+                  const index = chunkStart + offset;
+                  const decision = decisions[String(index)];
+                  if (decision !== undefined) authDecisions.set(index, decision);
+                }
+                continue;
+              }
+              // Chunk-level failure: isolate each pool through the original
+              // single-pool dispatch so one bad request cannot drop the chunk.
+              for (let offset = 0; offset < chunkSize; offset += 1) {
+                const index = chunkStart + offset;
+                const prepared = preparedPools[index]!;
+                const singleReq = volumeAuthRequest("screener-volume-auth", [
+                  {
+                    name: "screener",
+                    measured: true,
+                    authMilli: prepared.authMilli,
+                    floorMilli: authFloorMilli,
+                  },
+                ]);
+                const singleResult = yield* failOpenPromise(
+                  "screener.volume-auth-blood",
+                  () => runBloodEntryBatch([singleReq], { pool: prepared.poolAddress }),
+                  () => null,
+                );
+                const decision =
+                  singleResult === null ? undefined : singleReq.read(singleResult)["screener"];
+                if (decision !== undefined) authDecisions.set(index, decision);
+              }
             }
+            const screened: ScreenedPool[] = [];
+            preparedPools.forEach((prepared, index) => {
+              const authDecision = authDecisions.get(index);
+              // Primary kernel unavailable or below the floor: fail closed.
+              if (authDecision === undefined || !authDecision.passes) return;
+              screened.push(prepared.candidate);
+            });
 
             const sorted = screened.sort((a, b) => b.feeIlRatio - a.feeIlRatio);
 
             // minBinUtilization filter: only applied where on-chain bin data
             // exists (see MAX_BIN_UTILIZATION_CHECKS). Fail-open otherwise.
             const enriched: ScreenedPool[] = [];
-            for (const candidate of sorted.slice(0, MAX_BIN_UTILIZATION_CHECKS)) {
+            const utilizationChecks: Array<{
+              readonly index: number;
+              readonly candidate: ScreenedPool;
+              readonly passthrough: boolean;
+              readonly utilization: number | null;
+              readonly counts: ReturnType<typeof binArrayUtilizationCounts>;
+            }> = [];
+            const binCandidates = sorted.slice(0, MAX_BIN_UTILIZATION_CHECKS);
+            for (let index = 0; index < binCandidates.length; index += 1) {
+              const candidate = binCandidates[index]!;
               const binArray = yield* adapter.getBinArray(candidate.address).pipe(
                 Effect.catch((err) => {
                   logger.warn("Bin data unavailable for candidate — skipping utilization gate", {
@@ -185,29 +265,80 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
                 }),
               );
               if (binArray === null || binArray.reservesKnown === false) {
-                enriched.push(candidate);
+                utilizationChecks.push({
+                  index,
+                  candidate,
+                  passthrough: true,
+                  utilization: null,
+                  counts: null,
+                });
                 continue;
               }
               const utilization = strategy.computeBinUtilization(binArray);
               const counts = binArrayUtilizationCounts(binArray);
+              utilizationChecks.push({ index, candidate, passthrough: false, utilization, counts });
+            }
+            // One batched round-trip covers every bin-utilization check
+            // (was one per candidate). A chunk-level failure falls back to the
+            // per-candidate dispatch so one bad response cannot drop the rest.
+            const pendingKernel = utilizationChecks.filter(
+              (check) => !check.passthrough && check.counts !== null,
+            );
+            const binThresholdBps = binUtilizationThresholdBps(screenerConfig.minBinUtilization);
+            const binDecisions = new Map<number, { readonly below: boolean }>();
+            if (pendingKernel.length > 0) {
+              const binReq = binUtilizationRequest(
+                "screener-bin-utilization",
+                pendingKernel.map((check) => ({
+                  name: String(check.index),
+                  binKnown: true,
+                  activeCount: check.counts!.activeCount,
+                  totalBins: check.counts!.totalBins,
+                  thresholdBps: binThresholdBps,
+                })),
+              );
+              const binResult = yield* failOpenPromise(
+                "screener.bin-utilization-blood",
+                () => runBloodEntryBatch([binReq], { pool: "screener:batch" }),
+                () => null,
+              );
+              if (binResult !== null) {
+                const decisions = binReq.read(binResult);
+                for (const check of pendingKernel) {
+                  const decision = decisions[String(check.index)];
+                  if (decision !== undefined) binDecisions.set(check.index, decision);
+                }
+              } else {
+                for (const check of pendingKernel) {
+                  const singleReq = binUtilizationRequest("screener-bin-utilization", [
+                    {
+                      name: "screener",
+                      binKnown: true,
+                      activeCount: check.counts!.activeCount,
+                      totalBins: check.counts!.totalBins,
+                      thresholdBps: binThresholdBps,
+                    },
+                  ]);
+                  const singleResult = yield* failOpenPromise(
+                    "screener.bin-utilization-blood",
+                    () => runBloodEntryBatch([singleReq], { pool: check.candidate.address }),
+                    () => null,
+                  );
+                  const decision =
+                    singleResult === null ? undefined : singleReq.read(singleResult)["screener"];
+                  if (decision !== undefined) binDecisions.set(check.index, decision);
+                }
+              }
+            }
+            for (const check of utilizationChecks) {
+              if (check.passthrough) {
+                enriched.push(check.candidate);
+                continue;
+              }
+              const utilization = check.utilization ?? 0;
               let belowMin: boolean;
-              if (counts !== null) {
-                const binReq = binUtilizationRequest("screener-bin-utilization", [
-                  {
-                    name: "screener",
-                    binKnown: true,
-                    activeCount: counts.activeCount,
-                    totalBins: counts.totalBins,
-                    thresholdBps: binUtilizationThresholdBps(screenerConfig.minBinUtilization),
-                  },
-                ]);
-                const binResult = yield* failOpenPromise(
-                  "screener.bin-utilization-blood",
-                  () => runBloodEntryBatch([binReq], { pool: candidate.address }),
-                  () => null,
-                );
-                const binDecision =
-                  binResult === null ? undefined : binReq.read(binResult)["screener"];
+              if (check.counts !== null) {
+                const binDecision = binDecisions.get(check.index);
                 // Primary kernel unavailable: fail closed (filter the candidate).
                 belowMin = binDecision === undefined ? true : binDecision.below;
               } else {
@@ -215,13 +346,13 @@ function makeScreenerLayer(getConfig: () => ScreenerConfig) {
               }
               if (belowMin) {
                 logger.info("Candidate filtered by bin utilization", {
-                  pool: candidate.address,
+                  pool: check.candidate.address,
                   utilization: utilization.toFixed(2),
                   minBinUtilization: screenerConfig.minBinUtilization,
                 });
                 continue;
               }
-              enriched.push({ ...candidate, binUtilization: utilization });
+              enriched.push({ ...check.candidate, binUtilization: utilization });
             }
             enriched.push(...sorted.slice(MAX_BIN_UTILIZATION_CHECKS));
 

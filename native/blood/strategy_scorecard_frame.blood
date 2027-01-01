@@ -28,6 +28,27 @@ pub struct ScorecardRow {
 }
 
 @derive(std.Json)
+pub struct HoldExitRow {
+    pub holdBucket: str,
+    pub holdBucketLabel: str,
+    pub exitReason: str,
+    pub closes: f64,
+    pub pricedCloses: f64,
+    pub wins: f64,
+    pub losses: f64,
+    pub winRatePct: Option<f64>,
+    pub netPnlUsd: Option<f64>,
+    pub expectancyUsd: Option<f64>,
+    pub profitFactor: Option<f64>,
+    pub totalDepositedUsd: f64,
+    pub claimedFeesUsd: f64,
+    pub grossFeeYieldOnDeployedPct: Option<f64>,
+    pub avgEntryOverheadUsd: Option<f64>,
+    pub overheadRatePct: Option<f64>,
+    pub netAfterCostPnlPct: Option<f64>,
+}
+
+@derive(std.Json)
 pub struct Cohort {
     pub cohort: str,
     pub closedTrades: f64,
@@ -40,6 +61,7 @@ pub struct Cohort {
     pub byFeeRealizationArm: Vec<ScorecardRow>,
     pub holdDurationBuckets: Vec<ScorecardRow>,
     pub quoteTokenBuckets: Vec<ScorecardRow>,
+    pub holdDurationByExitReason: Vec<HoldExitRow>,
 }
 
 @derive(std.Json)
@@ -202,6 +224,49 @@ fn row_line(row: ScorecardRow) -> str {
     line
 }
 
+fn hold_exit_line(row: HoldExitRow) -> str {
+    let line = cell_left(row.holdBucketLabel, 16)
+    line.push(cell_left(row.exitReason, 20))
+    line.push(cell_right(int_text(row.closes), 7))
+    line.push(cell_right(int_text(row.pricedCloses), 7))
+    line.push(cell_right(pct_pts(row.winRatePct), 7))
+    line.push(cell_right(usd_text(row.netPnlUsd), 11))
+    line.push(cell_right(usd_text(row.expectancyUsd), 10))
+    line.push(cell_right(ratio_text(row.profitFactor), 6))
+    line.push(cell_right(usd_text(row.avgEntryOverheadUsd), 9))
+    line.push(cell_right(pct_pts(row.overheadRatePct), 8))
+    line.push(cell_right(pct_pts(row.grossFeeYieldOnDeployedPct), 9))
+    line.push(cell_right(pct_pts(row.netAfterCostPnlPct), 8))
+    line
+}
+
+fn hold_exit_lines(mut out: str, rows: Vec<HoldExitRow>) {
+    push_line(mut out, "  BY HOLD DURATION x EXIT REASON")
+    let head = cell_left("BUCKET", 16)
+    head.push(cell_left("EXIT REASON", 20))
+    head.push(cell_right("CLOSES", 7))
+    head.push(cell_right("PRICED", 7))
+    head.push(cell_right("WIN", 7))
+    head.push(cell_right("NET", 11))
+    head.push(cell_right("EXPECT", 10))
+    head.push(cell_right("PF", 6))
+    head.push(cell_right("AVG OVH", 9))
+    head.push(cell_right("OVH%", 8))
+    head.push(cell_right("FEE YLD", 9))
+    head.push(cell_right("NET%", 8))
+    push_line(mut out, head)
+    let printed: u64 = 0
+    for i in 0..rows.len() {
+        if rows[i].closes > 0.0 {
+            push_line(mut out, hold_exit_line(rows[i]))
+            printed = printed + 1
+        }
+    }
+    if printed == 0 {
+        push_line(mut out, "  (no closed positions in this cohort)")
+    }
+}
+
 fn bucket_lines(mut out: str, title: str, rows: Vec<ScorecardRow>) {
     push_line(mut out, title)
     let head = cell_left("BUCKET", 16)
@@ -243,6 +308,7 @@ fn cohort_lines(mut out: str, c: Cohort, label: str) {
     bucket_lines(mut out, "  BY ENTRY OVERHEAD BURDEN", c.byOverheadBucket)
     bucket_lines(mut out, "  BY FEE REALIZATION ARM", c.byFeeRealizationArm)
     bucket_lines(mut out, "  BY HOLD DURATION", c.holdDurationBuckets)
+    hold_exit_lines(mut out, c.holdDurationByExitReason)
     bucket_lines(mut out, "  BY QUOTE TOKEN", c.quoteTokenBuckets)
     push_line(mut out, "")
 }

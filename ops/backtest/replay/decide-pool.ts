@@ -101,19 +101,17 @@ function metricsView(pool: QuantizedPoolContext["pool"]) {
 
 // ─── Replay verdict projections over the shared gates ───────────────────────
 
-export function evaluateReplayVolumeAuthExit(context: QuantizedPoolContext): ExitGateVerdict {
+export function evaluateReplayVolumeAuthExit(
+  context: QuantizedPoolContext,
+  kernels: ReplayKernels,
+): ExitGateVerdict {
   const { pool, policy, position } = context;
-  let fires = false;
-  if (
-    position !== null &&
-    pool.known.volumeMeasured &&
-    pool.volumeAuthMilli !== null &&
-    policy.volumeAuthThresholdMilli !== null
-  ) {
-    fires =
-      (milliToRate(pool.volumeAuthMilli) ?? Number.NaN) <
-      (milliToRate(policy.volumeAuthThresholdMilli) ?? Number.NaN);
-  }
+  const authMilli = pool.volumeAuthMilli;
+  const floorMilli = policy.volumeAuthThresholdMilli;
+  const fires =
+    position !== null && pool.known.volumeMeasured && authMilli !== null && floorMilli !== null
+      ? kernels.volumeAuthExitFires({ measured: true, authMilli, floorMilli })
+      : false;
   return evaluateVolumeAuthExit(context, { fires });
 }
 
@@ -322,7 +320,7 @@ function evaluateFeeDecayExit(
 function evaluateEconomicExitChain(context: QuantizedPoolContext, kernels: ReplayKernels) {
   const position = context.position;
   const prevBreach = position?.trailingBreachCount ?? 0;
-  const volumeAuth = evaluateReplayVolumeAuthExit(context);
+  const volumeAuth = evaluateReplayVolumeAuthExit(context, kernels);
   const feeDecay = volumeAuth.fires
     ? noExit("fee-decay", CONFIDENCE_EXIT_STRONG_PPM)
     : evaluateFeeDecayExit(context, kernels);

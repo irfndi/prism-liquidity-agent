@@ -1042,8 +1042,8 @@ const loadConfig = Effect.gen(function* () {
   const evmLive = yield* loadEvmLiveSection(configLoadHelpers);
   // Unified paper-only config gate for all venue paper lanes: enabling a
   // paper-only lane outside PAPER_TRADING is refused at config load (same
-  // contract as SOL_BID_RESEARCH_ENABLED / SUPPORT_RANGE_ENABLED /
-  // HEDGE_SHADOW_ENABLED), while runtime gates remain defense-in-depth.
+  // contract as SOL_BID_RESEARCH_ENABLED / HEDGE_SHADOW_ENABLED), while
+  // runtime gates remain defense-in-depth.
   for (const [envKey, enabled] of [
     ["RAYDIUM_PAPER_ENABLED", launchVenues.fields.raydiumPaperEnabled],
     ["ORCA_PAPER_ENABLED", launchVenues.fields.orcaPaperEnabled],

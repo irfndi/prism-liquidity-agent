@@ -5,7 +5,19 @@
  * - entry `marketStage` stamped on the ENTER event metadata (#574),
  * - ticket-size and entry-overhead burden buckets (#590),
  * - observed fee-realization arm derived from `position_events` (#594),
- * - hold duration (closed - opened) and the quote-leg token symbol.
+ * - hold duration (closed - opened) and the quote-leg token symbol,
+ * - hold-duration bucket × EXIT reason cross-tab (PRIS-235): the EXIT
+ *   event's recorded reason tag per hold bucket so a future hold-duration
+ *   exit policy can be counterfactually evaluated.
+ *
+ * Mark-to-market snapshots at 15m / 60m / 4h after entry are NOT reported:
+ * the ledger records no position-valuation history (positions carry only the
+ * latest `current_value_usd`/`highest_value_usd`, and `position_events` has
+ * ENTER / EXIT / EXIT_ATTEMPT / CLAIM / COMPOUND / REBALANCE rows, no MARK).
+ * A marks table would need one row per open position per cadence with
+ * `position_id`, `marked_at`, `elapsed_ms` (since entry), `mark_value_usd`
+ * and the valuation source (`mark_source`) so a future policy can be scored
+ * counterfactually without reconstructing bin math from pool snapshots.
  *
  * Diagnostic evidence only: nothing here feeds a live strategy knob, config
  * default or sizing decision. Quarantined non-economic closes are excluded
@@ -13,6 +25,7 @@
  */
 
 import { computeFeeEfficiency } from "./book-economics.js";
+import { exitReasonTag } from "./exit-reason.js";
 import {
   holdDurationBucketKey,
   quoteTokenBucketKey,
@@ -59,11 +72,11 @@ export interface StrategyScorecardPosition {
   readonly closedAt?: number | null | undefined;
   readonly tokenYSymbol?: string | null | undefined;
   readonly poolAddress?: string | null | undefined;
+  /** EXIT event `exitReason` (or legacy `reasoning`/`reason`); null = unrecorded. */
+  readonly exitReason?: string | null | undefined;
 }
 
-interface StrategyScorecardRow {
-  readonly key: string;
-  readonly label: string;
+interface StrategyScorecardMetrics {
   readonly closes: number;
   readonly pricedCloses: number;
   readonly wins: number;
@@ -80,6 +93,18 @@ interface StrategyScorecardRow {
   readonly netAfterCostPnlPct: number | null;
 }
 
+interface StrategyScorecardRow extends StrategyScorecardMetrics {
+  readonly key: string;
+  readonly label: string;
+}
+
+/** One hold-duration bucket × EXIT-reason cell (only non-empty cells are listed). */
+export interface StrategyScorecardHoldExitRow extends StrategyScorecardMetrics {
+  readonly holdBucket: string;
+  readonly holdBucketLabel: string;
+  readonly exitReason: string;
+}
+
 export interface StrategyScorecardCohortReport {
   readonly cohort: StrategyScorecardCohort;
   readonly closedTrades: number;
@@ -92,6 +117,7 @@ export interface StrategyScorecardCohortReport {
   readonly byFeeRealizationArm: ReadonlyArray<StrategyScorecardRow>;
   readonly holdDurationBuckets: ReadonlyArray<StrategyScorecardRow>;
   readonly quoteTokenBuckets: ReadonlyArray<StrategyScorecardRow>;
+  readonly holdDurationByExitReason: ReadonlyArray<StrategyScorecardHoldExitRow>;
   /**
    * Realized fee-vs-IL decomposition and the causal entry-veto counterfactual,
    * attached by the CLI reader; absent on a hand-built cohort.
@@ -166,7 +192,7 @@ const QUOTE_TOKEN_BUCKETS: ReadonlyArray<BucketDefinition> = [
 ];
 
 export const STRATEGY_SCORECARD_NOTE =
-  "diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket), the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order), hold duration (closed - opened; missing or negative timestamps land in unknown) and the quote-leg tokenY symbol (SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC, exotic, unknown)";
+  "diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket), the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order), hold duration (closed - opened; missing or negative timestamps land in unknown) and the quote-leg tokenY symbol (SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC, exotic, unknown); the hold-duration x EXIT-reason cross-tab pairs each hold bucket with the bracket tag on the EXIT event's recorded exitReason (unrecorded reasons land in unknown); mark-to-market snapshots 15m/60m/4h after entry are not reported because the ledger records no position valuation history";
 
 function normalizeStage(value: string | null | undefined): MarketStage {
   const normalized = value?.trim().toLowerCase();
@@ -213,6 +239,13 @@ function overheadBucketKey(row: StrategyScorecardPosition): string {
   if (rate <= 10) return "5-10pct";
   return "over-10pct";
 }
+
+/** EXIT-reason tag (first `[bracket]` tag, legacy prefixes mapped); unrecorded → unknown. */
+function normalizeExitReason(raw: string | null | undefined): string {
+  const tagged = exitReasonTag(raw).trim().toLowerCase();
+  return tagged.length > 0 ? tagged : "unknown";
+}
+
 
 /** Classify the observed fee-realization disposition for one closed position. */
 function classifyFeeRealizationArm(
@@ -291,15 +324,13 @@ function applyRow(acc: RowAccumulator, row: StrategyScorecardPosition): void {
   applyRealized(acc, finiteOrNull(row.realizedPnlUsd));
 }
 
-function toRow(definition: BucketDefinition, acc: RowAccumulator): StrategyScorecardRow {
+function toMetrics(acc: RowAccumulator): StrategyScorecardMetrics {
   const efficiency = computeFeeEfficiency({
     deployedCapitalUsd: acc.totalDepositedUsd,
     claimedFeesUsd: acc.claimedFeesUsd,
     netAfterCostPnlUsd: acc.pricedCloses > 0 ? acc.netPnlUsd : null,
   });
   return {
-    key: definition.key,
-    label: definition.label,
     closes: acc.closes,
     pricedCloses: acc.pricedCloses,
     wins: acc.wins,
@@ -319,6 +350,45 @@ function toRow(definition: BucketDefinition, acc: RowAccumulator): StrategyScore
         : null,
     netAfterCostPnlPct: efficiency.netAfterCostPnlPct,
   };
+}
+
+function toRow(definition: BucketDefinition, acc: RowAccumulator): StrategyScorecardRow {
+  return { key: definition.key, label: definition.label, ...toMetrics(acc) };
+}
+
+/**
+ * Cross-tab of hold-duration bucket × EXIT reason. Only buckets/reasons with
+ * closes are listed; rows order by the hold bucket order, then exit reason.
+ */
+function buildHoldExitCrossTab(
+  rows: ReadonlyArray<StrategyScorecardPosition>,
+): StrategyScorecardHoldExitRow[] {
+  const bucketOrder = new Map(HOLD_DURATION_BUCKETS.map((bucket, index) => [bucket.key, index]));
+  const bucketLabels = new Map(HOLD_DURATION_BUCKETS.map((bucket) => [bucket.key, bucket.label]));
+  const cells = new Map<string, { holdBucket: string; exitReason: string; acc: RowAccumulator }>();
+  for (const row of rows) {
+    const holdBucket = holdDurationBucketKey(row);
+    const exitReason = normalizeExitReason(row.exitReason);
+    const key = `${holdBucket}\u0000${exitReason}`;
+    let cell = cells.get(key);
+    if (cell === undefined) {
+      cell = { holdBucket, exitReason, acc: emptyAccumulator() };
+      cells.set(key, cell);
+    }
+    applyRow(cell.acc, row);
+  }
+  return [...cells.values()]
+    .sort(
+      (a, b) =>
+        (bucketOrder.get(a.holdBucket) ?? 99) - (bucketOrder.get(b.holdBucket) ?? 99) ||
+        a.exitReason.localeCompare(b.exitReason),
+    )
+    .map((cell) => ({
+      holdBucket: cell.holdBucket,
+      holdBucketLabel: bucketLabels.get(cell.holdBucket) ?? cell.holdBucket,
+      exitReason: cell.exitReason,
+      ...toMetrics(cell.acc),
+    }));
 }
 
 function summarizeBuckets(
@@ -386,5 +456,6 @@ export function buildStrategyScorecardCohort(
     ),
     holdDurationBuckets: summarizeBuckets(HOLD_DURATION_BUCKETS, rows, holdDurationBucketKey),
     quoteTokenBuckets: summarizeBuckets(QUOTE_TOKEN_BUCKETS, rows, quoteTokenBucketKey),
+    holdDurationByExitReason: buildHoldExitCrossTab(rows),
   };
 }

@@ -1,6 +1,6 @@
 Prism strategy scorecard (evidence only - no strategy knob or default changes)
 Live: /home/op/.prism/prism.db | Paper: none | Window: 30d
-diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket) and the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order)
+diagnostic evidence only: no strategy knob or default is derived; cohorts slice closed positions by ENTER marketStage, deposited-USD ticket size, measured entry-overhead burden (overhead / ticket), the fee-realization arm observed in position_events (precedence: COMPOUND -> auto_compound, fee_accumulation -> accumulate_sol/accumulate_quote, periodic CLAIM without disposition -> claim_to_wallet, exit_sweep only -> exit_sweep; a position mixing dispositions lands in the first arm in that order), hold duration (closed - opened; missing or negative timestamps land in unknown) and the quote-leg tokenY symbol (SOL/WSOL, USDC, stable-other USDT/PYUSD/EURC, exotic, unknown); the hold-duration x EXIT-reason cross-tab pairs each hold bucket with the bracket tag on the EXIT event's recorded exitReason (unrecorded reasons land in unknown); mark-to-market snapshots 15m/60m/4h after entry are not reported because the ledger records no position valuation history
 
 LIVE cohort - 0 closed (0 priced), 0 quarantined non-economic
   BY ENTRY MARKET STAGE
@@ -17,6 +17,9 @@ BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH
   (no closed positions in this cohort)
   BY HOLD DURATION
 BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
+  (no closed positions in this cohort)
+  BY HOLD DURATION x EXIT REASON
+BUCKET          EXIT REASON          CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
   (no closed positions in this cohort)
   BY QUOTE TOKEN
 BUCKET           CLOSES PRICED    WIN        NET    EXPECT    PF  AVG OVH    OVH%  FEE YLD    NET%
