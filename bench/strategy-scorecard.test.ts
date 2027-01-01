@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   buildStrategyScorecardCohort,
+  type StrategyScorecardHoldExitRow,
   type StrategyScorecardPosition,
 } from "../engine/strategy-scorecard.js";
 import { readStrategyScorecardReport } from "../cli/forensics.js";
@@ -53,6 +54,12 @@ function bucketCloses(
   key: string,
 ): number {
   return rows.find((row) => row.key === key)?.closes ?? -1;
+}
+
+function crossTabCloses(
+  rows: ReadonlyArray<StrategyScorecardHoldExitRow> | undefined,
+): ReadonlyArray<readonly [string, string, number]> {
+  return (rows ?? []).map((cell) => [cell.holdBucket, cell.exitReason, cell.closes] as const);
 }
 
 function makeFixtureDb(dir: string, name: string): string {
@@ -125,10 +132,11 @@ function insertPosition(
       `INSERT INTO position_events (position_id, event, metadata, created_at, value_usd, fees_usd)
        VALUES (?, 'ENTER', ?, ?, ?, NULL)`,
     ).run(row.id, JSON.stringify(enterMeta), row.closedAt - 1000, row.deposited);
-    const exitMeta: Record<string, string> = { kind: row.kind ?? "normal" };
-    if (row.exitReason != null && row.exitReason.length > 0) {
-      exitMeta[row.exitReasonKey ?? "exitReason"] = row.exitReason;
-    }
+    const exitKind = row.kind ?? "normal";
+    const exitMeta =
+      row.exitReason != null && row.exitReason.length > 0
+        ? { kind: exitKind, [row.exitReasonKey ?? "exitReason"]: row.exitReason }
+        : { kind: exitKind };
     db.query(
       `INSERT INTO position_events (position_id, event, metadata, created_at, value_usd, fees_usd)
        VALUES (?, 'EXIT', ?, ?, ?, NULL)`,
@@ -408,23 +416,11 @@ describe("strategy scorecard ledger read", () => {
       const paperCohort = report.paper!;
       expect(bucketCloses(paperCohort.holdDurationBuckets, "under-15m")).toBe(2);
       expect(bucketCloses(paperCohort.quoteTokenBuckets, "usdc")).toBe(2);
-      expect(
-        report.live.holdDurationByExitReason.map((cell) => [
-          cell.holdBucket,
-          cell.exitReason,
-          cell.closes,
-        ]),
-      ).toEqual([
+      expect(crossTabCloses(report.live.holdDurationByExitReason)).toEqual([
         ["under-15m", "tp-target", 1],
         ["under-15m", "unknown", 1],
       ]);
-      expect(
-        report.paper?.holdDurationByExitReason.map((cell) => [
-          cell.holdBucket,
-          cell.exitReason,
-          cell.closes,
-        ]),
-      ).toEqual([
+      expect(crossTabCloses(paperCohort.holdDurationByExitReason)).toEqual([
         ["under-15m", "tvl-drop", 1],
         ["under-15m", "unknown", 1],
       ]);
