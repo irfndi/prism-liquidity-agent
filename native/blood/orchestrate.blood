@@ -78,6 +78,12 @@ pub struct QualityItem {
 }
 
 @derive(std.Json)
+pub struct SkipItem {
+    pub key: str,
+    pub input: Option<enter_skip_kernels.EnterSkipInput>,
+}
+
+@derive(std.Json)
 pub struct Envelope {
     pub type: Option<str>,
     pub v: Option<i64>,
@@ -95,6 +101,7 @@ pub struct Envelope {
     pub ladderItems: Option<Vec<LadderItem>>,
     pub orderingItems: Option<Vec<OrderingItem>>,
     pub qualityItems: Option<Vec<QualityItem>>,
+    pub skipItems: Option<Vec<SkipItem>>,
     pub applied: Option<bool>,
     pub drainDeadlineMs: Option<i64>,
     pub ledgerPath: Option<str>,
@@ -766,6 +773,59 @@ fn handle_enter_quality(env: Envelope) -> str {
     text_out
 }
 
+// S4e: stateless capacity-style ENTER skip ladder decision assembly. The
+// supervisor sends the per-gate firing verdicts of the skip ladder and
+// receives the assembled decision (winning skip gate, SKIP/PROCEED action and
+// the ordered firing-gate list). No scheduler state is touched and `seq` is
+// echoed verbatim; a malformed item fails closed.
+fn handle_enter_skip(env: Envelope) -> str {
+    let seq = match env.seq {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    if seq < 0 {
+        return aborted_line(0, "invalid_input")
+    }
+    let items = match env.skipItems {
+        .Some(value) => value,
+        .None => return aborted_line(seq, "invalid_input"),
+    }
+    if items.len() == 0 {
+        return aborted_line(seq, "invalid_input")
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"enter_skip_verdicts\",\"v\":")
+    push_i64(mut out, PROTOCOL_VERSION)
+    out.push_str(",\"seq\":")
+    push_i64(mut out, seq)
+    out.push_str(",\"results\":[")
+    for i in 0..items.len() {
+        let item = items[i]
+        let input = match item.input {
+            .Some(value) => value,
+            .None => return aborted_line(seq, "invalid_input"),
+        }
+        let fields = enter_skip_kernels.verdict_fields(input)
+        if fields.len() == 0 {
+            return aborted_line(seq, "kernel_error")
+        }
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str("{\"key\":")
+        out.push_str(std.json.encode(item.key))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]}\n")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return aborted_line(seq, "kernel_error") }
+    text_out
+}
+
 fn handle_config(mut state: SchedulerState, env: Envelope) -> str {
     if state.configured {
         return aborted_line(0, "invalid_input")
@@ -876,6 +936,9 @@ pub fn handle_line(mut state: SchedulerState, line: str) -> str needs { std.sys.
     }
     if kind == "enter_quality_inputs" {
         return handle_enter_quality(env)
+    }
+    if kind == "enter_skip_inputs" {
+        return handle_enter_skip(env)
     }
     if kind == "tick_applied" {
         return handle_applied(mut state, env, false)

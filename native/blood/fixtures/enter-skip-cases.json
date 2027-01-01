@@ -1,0 +1,1283 @@
+{
+  "cases": [
+    {
+      "name": "es:none",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": null,
+        "action": "PROCEED",
+        "fired": []
+      }
+    },
+    {
+      "name": "es:sol-bid-band",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route"
+        ]
+      }
+    },
+    {
+      "name": "es:dynamic-fee",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "dynamic-fee",
+        "action": "SKIP",
+        "fired": [
+          "dynamic-fee"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+dynamic-fee",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "dynamic-fee"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+dynamic-fee",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "dynamic-fee"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+dynamic-fee",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "dynamic-fee"
+        ]
+      }
+    },
+    {
+      "name": "es:paper-quality",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "paper-quality",
+        "action": "SKIP",
+        "fired": [
+          "paper-quality"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+paper-quality",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "paper-quality"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+paper-quality",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "paper-quality"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+paper-quality",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "paper-quality"
+        ]
+      }
+    },
+    {
+      "name": "es:dynamic-fee+paper-quality",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "dynamic-fee",
+        "action": "SKIP",
+        "fired": [
+          "dynamic-fee",
+          "paper-quality"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+dynamic-fee+paper-quality",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "dynamic-fee",
+          "paper-quality"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+dynamic-fee+paper-quality",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "dynamic-fee",
+          "paper-quality"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+dynamic-fee+paper-quality",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "dynamic-fee",
+          "paper-quality"
+        ]
+      }
+    },
+    {
+      "name": "es:paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "paper-fee-il-memory",
+        "action": "SKIP",
+        "fired": [
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:dynamic-fee+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "dynamic-fee",
+        "action": "SKIP",
+        "fired": [
+          "dynamic-fee",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+dynamic-fee+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "dynamic-fee",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+dynamic-fee+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "dynamic-fee",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+dynamic-fee+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "dynamic-fee",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:paper-quality+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "paper-quality",
+        "action": "SKIP",
+        "fired": [
+          "paper-quality",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+paper-quality+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "paper-quality",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+paper-quality+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "paper-quality",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+paper-quality+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "paper-quality",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:dynamic-fee+paper-quality+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "dynamic-fee",
+        "action": "SKIP",
+        "fired": [
+          "dynamic-fee",
+          "paper-quality",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+dynamic-fee+paper-quality+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "dynamic-fee",
+          "paper-quality",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+dynamic-fee+paper-quality+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "dynamic-fee",
+          "paper-quality",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+dynamic-fee+paper-quality+paper-fee-il-memory",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": false
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "dynamic-fee",
+          "paper-quality",
+          "paper-fee-il-memory"
+        ]
+      }
+    },
+    {
+      "name": "es:bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "bin-crowding",
+        "action": "SKIP",
+        "fired": [
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:dynamic-fee+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "dynamic-fee",
+        "action": "SKIP",
+        "fired": [
+          "dynamic-fee",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+dynamic-fee+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "dynamic-fee",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+dynamic-fee+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "dynamic-fee",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+dynamic-fee+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "dynamic-fee",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:paper-quality+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "paper-quality",
+        "action": "SKIP",
+        "fired": [
+          "paper-quality",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+paper-quality+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "paper-quality",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+paper-quality+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "paper-quality",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+paper-quality+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "paper-quality",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:dynamic-fee+paper-quality+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "dynamic-fee",
+        "action": "SKIP",
+        "fired": [
+          "dynamic-fee",
+          "paper-quality",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+dynamic-fee+paper-quality+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "dynamic-fee",
+          "paper-quality",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+dynamic-fee+paper-quality+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "dynamic-fee",
+          "paper-quality",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+dynamic-fee+paper-quality+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": false,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "dynamic-fee",
+          "paper-quality",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "paper-fee-il-memory",
+        "action": "SKIP",
+        "fired": [
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:dynamic-fee+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "dynamic-fee",
+        "action": "SKIP",
+        "fired": [
+          "dynamic-fee",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+dynamic-fee+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "dynamic-fee",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+dynamic-fee+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "dynamic-fee",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+dynamic-fee+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": false,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "dynamic-fee",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:paper-quality+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "paper-quality",
+        "action": "SKIP",
+        "fired": [
+          "paper-quality",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+paper-quality+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "paper-quality",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+paper-quality+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "paper-quality",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+paper-quality+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": false,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "paper-quality",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:dynamic-fee+paper-quality+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "dynamic-fee",
+        "action": "SKIP",
+        "fired": [
+          "dynamic-fee",
+          "paper-quality",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+dynamic-fee+paper-quality+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": false,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "dynamic-fee",
+          "paper-quality",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sibling-route+dynamic-fee+paper-quality+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": false,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sibling-route",
+        "action": "SKIP",
+        "fired": [
+          "sibling-route",
+          "dynamic-fee",
+          "paper-quality",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    },
+    {
+      "name": "es:sol-bid-band+sibling-route+dynamic-fee+paper-quality+paper-fee-il-memory+bin-crowding",
+      "input": {
+        "sol_bid_band": true,
+        "sibling_route": true,
+        "dynamic_fee": true,
+        "paper_quality": true,
+        "paper_fee_il_memory": true,
+        "bin_crowding": true
+      },
+      "expected": {
+        "winner": "sol-bid-band",
+        "action": "SKIP",
+        "fired": [
+          "sol-bid-band",
+          "sibling-route",
+          "dynamic-fee",
+          "paper-quality",
+          "paper-fee-il-memory",
+          "bin-crowding"
+        ]
+      }
+    }
+  ]
+}

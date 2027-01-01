@@ -402,6 +402,52 @@ const enterQualityInputSchema = z.object({
   lvr: z.boolean(),
 });
 
+/** Capacity-style ENTER skip gate tags in live precedence order
+ *  (`runEnterQualityGates`). */
+export const ENTER_SKIP_GATE_TAGS = [
+  "sol-bid-band",
+  "sibling-route",
+  "dynamic-fee",
+  "paper-quality",
+  "paper-fee-il-memory",
+  "bin-crowding",
+] as const;
+
+const enterSkipGateSchema = z.enum(ENTER_SKIP_GATE_TAGS);
+
+// Same untrusted-child contract as the enter-quality verdict: a PROCEED
+// carries no winner/fired gates, a SKIP's first firing gate is its winner.
+const enterSkipVerdictSchema = z
+  .object({
+    key: z.string(),
+    winner: enterSkipGateSchema.nullable(),
+    action: z.enum(["SKIP", "PROCEED"]),
+    fired: z.array(enterSkipGateSchema),
+  })
+  .refine(
+    (verdict) =>
+      verdict.winner === null
+        ? verdict.action === "PROCEED" && verdict.fired.length === 0
+        : verdict.action === "SKIP" && verdict.fired[0] === verdict.winner,
+    { message: "enter-skip verdict is internally inconsistent" },
+  );
+
+const enterSkipVerdictsSchema = z.object({
+  type: z.literal("enter_skip_verdicts"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  results: z.array(enterSkipVerdictSchema),
+});
+
+const enterSkipInputSchema = z.object({
+  sol_bid_band: z.boolean(),
+  sibling_route: z.boolean(),
+  dynamic_fee: z.boolean(),
+  paper_quality: z.boolean(),
+  paper_fee_il_memory: z.boolean(),
+  bin_crowding: z.boolean(),
+});
+
 const tickAbortedSchema = z.object({
   type: z.literal("tick_aborted"),
   v: versionSchema,
@@ -416,6 +462,7 @@ const bloodOrchestratorMessageSchema = z.discriminatedUnion("type", [
   exitLadderVerdictsSchema,
   exitOrderingVerdictsSchema,
   enterQualityVerdictsSchema,
+  enterSkipVerdictsSchema,
   tickAbortedSchema,
 ]);
 
@@ -434,6 +481,8 @@ export type BloodOrchestratorExitOrderingInput = z.infer<typeof exitOrderingInpu
 export type BloodOrchestratorExitOrderingVerdicts = z.infer<typeof exitOrderingVerdictsSchema>;
 export type BloodOrchestratorEnterQualityInput = z.infer<typeof enterQualityInputSchema>;
 export type BloodOrchestratorEnterQualityVerdicts = z.infer<typeof enterQualityVerdictsSchema>;
+export type BloodOrchestratorEnterSkipInput = z.infer<typeof enterSkipInputSchema>;
+export type BloodOrchestratorEnterSkipVerdicts = z.infer<typeof enterSkipVerdictsSchema>;
 
 export interface BloodOrchestratorCandidateGateItem {
   readonly key: string;
@@ -450,6 +499,10 @@ export interface BloodOrchestratorExitOrderingItem {
 export interface BloodOrchestratorEnterQualityItem {
   readonly key: string;
   readonly input: BloodOrchestratorEnterQualityInput;
+}
+export interface BloodOrchestratorEnterSkipItem {
+  readonly key: string;
+  readonly input: BloodOrchestratorEnterSkipInput;
 }
 export type BloodOrchestratorLedgerInputs = z.infer<typeof orchestratorLedgerInputsSchema>;
 
@@ -503,6 +556,12 @@ export type BloodOrchestratorWireMessage =
       v: 1;
       seq: number;
       qualityItems: readonly BloodOrchestratorEnterQualityItem[];
+    }
+  | {
+      type: "enter_skip_inputs";
+      v: 1;
+      seq: number;
+      skipItems: readonly BloodOrchestratorEnterSkipItem[];
     }
   | { type: "shutdown"; v: 1; reason: string; drainDeadlineMs: number };
 

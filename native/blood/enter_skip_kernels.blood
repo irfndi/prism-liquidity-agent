@@ -1,0 +1,196 @@
+// Capacity-style ENTER skip ladder decision assembly kernels (orchestrator-v1
+// slice S4e).
+//
+// Two oracles must agree:
+// - TS oracle: `engine/blood-enter-skip.ts` (`evaluateEnterSkipOracle`), the
+//   integer mirror of the capacity-style ENTER skip ladder
+//   (`runEnterQualityGates` in `engine/cycle/live-enter-quality-gates.ts`)
+// - this file
+//
+// The assembly takes the per-gate firing verdicts the live ENTER tail already
+// computed (each gate is its own live check plus the TypeScript host float
+// projection and audit row) and decides the ladder: the first firing gate
+// skips the ENTER, the ordered firing-gate list feeds the audit trail.
+//
+//   sol-bid-band          infeasible below-market bid band (SOL deep-bid /
+//                         hot-window single-sided SOL bid)
+//   sibling-route         a cheaper-fee sibling dominates the pair route
+//   dynamic-fee           transient fee spike / dead fee regime
+//   paper-quality         default-off paper-only entry quality gate
+//   paper-fee-il-memory   default-off paper-only pool fee-vs-IL memory gate
+//   bin-crowding          incumbents already hold the bins this range occupies
+//
+// No floats, no clock, no state: pure integer decision assembly.
+namespace enter_skip_kernels
+
+@derive(std.Json)
+pub struct EnterSkipInput {
+    pub sol_bid_band: bool,
+    pub sibling_route: bool,
+    pub dynamic_fee: bool,
+    pub paper_quality: bool,
+    pub paper_fee_il_memory: bool,
+    pub bin_crowding: bool,
+}
+
+@derive(std.Json)
+pub struct EnterSkipExpected {
+    pub winner: Option<str>,
+    pub action: str,
+    pub fired: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct EnterSkipCase {
+    pub name: str,
+    pub input: EnterSkipInput,
+    pub expected: EnterSkipExpected,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<EnterSkipCase>,
+}
+
+/// Ordered enter-skip gate code: first firing gate skips the ENTER, 0 = PROCEED.
+pub fn winner_code(input: EnterSkipInput) -> u64 {
+    if input.sol_bid_band {
+        1
+    } else if input.sibling_route {
+        2
+    } else if input.dynamic_fee {
+        3
+    } else if input.paper_quality {
+        4
+    } else if input.paper_fee_il_memory {
+        5
+    } else if input.bin_crowding {
+        6
+    } else {
+        0
+    }
+}
+
+/// Audit tag for the winning gate code (empty for 0).
+fn tag_str(code: u64) -> str {
+    if code == 1 {
+        return "sol-bid-band"
+    }
+    if code == 2 {
+        return "sibling-route"
+    }
+    if code == 3 {
+        return "dynamic-fee"
+    }
+    if code == 4 {
+        return "paper-quality"
+    }
+    if code == 5 {
+        return "paper-fee-il-memory"
+    }
+    if code == 6 {
+        return "bin-crowding"
+    }
+    ""
+}
+
+fn push_tag(mut out: std.bytes.Bytes, tag: str) {
+    out.push_str("\"")
+    out.push_str(tag)
+    out.push_str("\"")
+}
+
+/// Verdict fields (no enclosing braces): the winning skip-gate tag (or null),
+/// the SKIP/PROCEED action and the ordered firing-gate list.
+pub fn verdict_fields(input: EnterSkipInput) -> str {
+    let code = winner_code(input)
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"winner\":")
+    if code == 0 {
+        out.push_str("null")
+    } else {
+        push_tag(mut out, tag_str(code))
+    }
+    out.push_str(",\"action\":")
+    if code == 0 {
+        out.push_str("\"PROCEED\"")
+    } else {
+        out.push_str("\"SKIP\"")
+    }
+    out.push_str(",\"fired\":[")
+    let count: i64 = 0
+    if input.sol_bid_band {
+        push_tag(mut out, "sol-bid-band")
+        count = count + 1
+    }
+    if input.sibling_route {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "sibling-route")
+        count = count + 1
+    }
+    if input.dynamic_fee {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "dynamic-fee")
+        count = count + 1
+    }
+    if input.paper_quality {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "paper-quality")
+        count = count + 1
+    }
+    if input.paper_fee_il_memory {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "paper-fee-il-memory")
+        count = count + 1
+    }
+    if input.bin_crowding {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "bin-crowding")
+        count = count + 1
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let c = file.cases[i]
+        let fields = verdict_fields(c.input)
+        if fields.len() == 0 {
+            return .None
+        }
+        out.push_str("{\"name\":")
+        out.push_str(std.json.encode(c.name))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

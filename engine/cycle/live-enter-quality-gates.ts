@@ -10,6 +10,12 @@ import { evaluatePaperEntryFeeIlMemoryGate } from "./paper-entry-fee-il-memory-g
 import type { CohortFeeIlRow } from "../cohort-fee-il.js";
 import { evaluatePaperEntryQualityGate } from "./paper-entry-quality-gate.js";
 import { createLogger } from "../logger.js";
+import {
+  emptyEnterSkipGates,
+  evaluateEnterSkipOracle,
+  type EnterSkipGate,
+} from "../blood-enter-skip.js";
+import { observeBloodOrchestratorEnterSkip } from "./blood-orchestrator-shadow.js";
 import { valueBinsUsd } from "../fee-capture.js";
 import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
@@ -113,11 +119,21 @@ export function runEnterQualityGates(
     // All three are capacity-style skips (audited + warning memory, no
     // entry-failure backoff, applied proposals retained for retry), and
     // all are ENTER-only by contract: EXIT never consults them.
+    // The per-gate firing verdicts are handed to the Blood enter-skip
+    // assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the live
+    // order and short-circuit are unchanged.
+    const firedSkipGates = emptyEnterSkipGates();
     function skipForQualityGate(
+      gate: EnterSkipGate,
       reason: string,
       memoryContent: string,
     ): Effect.Effect<{ done: boolean }, never> {
       return Effect.gen(function* () {
+        firedSkipGates[gate] = true;
+        observeBloodOrchestratorEnterSkip({
+          input: firedSkipGates,
+          tsVerdict: evaluateEnterSkipOracle(firedSkipGates),
+        });
         yield* rt.audit
           .recordDecision({
             timestamp: Date.now(),
@@ -237,6 +253,7 @@ export function runEnterQualityGates(
         if (planResult.ok) return null;
         const reason = `${planResult.reason} — ENTER skipped (requested below-market bid band is infeasible; refusing to fund the normal entry range)`;
         return yield* skipForQualityGate(
+          "sol-bid-band",
           reason,
           `Entry skipped for ${frame.poolAddress}: ${reason} — the approved bid band cannot be funded as specified.`,
         );
@@ -264,6 +281,7 @@ export function runEnterQualityGates(
         const legLabel = ladderSplit === null ? "" : ` ${blocker.label} leg`;
         const reason = `[bin-crowding]${legLabel} ${blocker.reason}`;
         return yield* skipForQualityGate(
+          "bin-crowding",
           reason,
           `Entry skipped for ${frame.poolAddress}: ${reason} (${binCrowdingMetricsSummary(blocker.metrics)}) — incumbents already hold the bins this range would occupy.`,
         );
@@ -298,6 +316,7 @@ export function runEnterQualityGates(
         }
         if (!frame.siblingGuard.skipEnter) return null;
         return yield* skipForQualityGate(
+          "sibling-route",
           frame.siblingGuard.reason,
           `Entry skipped for ${frame.poolAddress}: ${frame.siblingGuard.reason} (a cheaper-fee sibling dominates the pair route)`,
         );
@@ -310,6 +329,7 @@ export function runEnterQualityGates(
         if (!frame.dynamicFeeRegime.blockEnter) return null;
         const reason = `[dynamic-fee] ${frame.dynamicFeeRegime.enterBlockReason ?? frame.dynamicFeeRegime.reason}`;
         return yield* skipForQualityGate(
+          "dynamic-fee",
           reason,
           `Entry skipped for ${frame.poolAddress}: ${reason} — entry economics would ride a transient fee spike or a dead fee regime.`,
         );
@@ -327,6 +347,7 @@ export function runEnterQualityGates(
         });
         if (!verdict.blocked) return null;
         return yield* skipForQualityGate(
+          "paper-quality",
           verdict.reason,
           `Entry skipped for ${frame.poolAddress}: ${verdict.reason} — default-off paper-only entry quality gate.`,
         );
@@ -385,6 +406,7 @@ export function runEnterQualityGates(
         });
         if (!verdict.blocked) return null;
         return yield* skipForQualityGate(
+          "paper-fee-il-memory",
           verdict.reason,
           `Entry skipped for ${frame.poolAddress}: ${verdict.reason} — default-off paper-only pool fee-vs-IL memory gate.`,
         );
@@ -431,6 +453,10 @@ export function runEnterQualityGates(
     if (paperFeeIlMemoryGate) return paperFeeIlMemoryGate;
     const crowdingGate = yield* checkBinCrowdingEnter();
     if (crowdingGate) return crowdingGate;
+    observeBloodOrchestratorEnterSkip({
+      input: firedSkipGates,
+      tsVerdict: evaluateEnterSkipOracle(firedSkipGates),
+    });
     return { done: false };
   });
 }

@@ -30,6 +30,8 @@ import {
   type BloodOrchestratorExitLadderVerdicts,
   type BloodOrchestratorEnterQualityItem,
   type BloodOrchestratorEnterQualityVerdicts,
+  type BloodOrchestratorEnterSkipItem,
+  type BloodOrchestratorEnterSkipVerdicts,
   type BloodOrchestratorExitOrderingItem,
   type BloodOrchestratorExitOrderingVerdicts,
   type BloodOrchestratorMode,
@@ -277,7 +279,15 @@ export interface BloodOrchestratorSupervisorOptions {
   readonly nowMs?: (() => number) | undefined;
 }
 
-type PendingKind = "ready" | "tick" | "decision" | "ladder" | "ordering" | "quality" | "shutdown";
+type PendingKind =
+  | "ready"
+  | "tick"
+  | "decision"
+  | "ladder"
+  | "ordering"
+  | "quality"
+  | "skip"
+  | "shutdown";
 type PendingMessage =
   | { readonly kind: "ready"; readonly ready: BloodOrchestratorReady }
   | { readonly kind: "tick"; readonly decisions: BloodOrchestratorTickDecisions }
@@ -285,6 +295,7 @@ type PendingMessage =
   | { readonly kind: "ladder"; readonly verdicts: BloodOrchestratorExitLadderVerdicts }
   | { readonly kind: "ordering"; readonly verdicts: BloodOrchestratorExitOrderingVerdicts }
   | { readonly kind: "quality"; readonly verdicts: BloodOrchestratorEnterQualityVerdicts }
+  | { readonly kind: "skip"; readonly verdicts: BloodOrchestratorEnterSkipVerdicts }
   | { readonly kind: "shutdown"; readonly done: true };
 
 interface PendingRequest {
@@ -878,6 +889,15 @@ export class BloodOrchestratorSupervisor {
       }
       return;
     }
+    if (message.type === "enter_skip_verdicts") {
+      const pending = this.pending;
+      if (pending?.kind === "skip") {
+        this.pending = null;
+        clearTimeout(pending.timer);
+        pending.resolve({ kind: "skip", verdicts: message });
+      }
+      return;
+    }
     if (message.type === "tick_aborted") {
       this.abortCount += 1;
       const code = message.reason === "kernel_error" ? "kernel_error" : "invalid_input";
@@ -904,7 +924,7 @@ export class BloodOrchestratorSupervisor {
   }
 
   private waitFor(
-    kind: "tick" | "decision" | "ladder" | "ordering" | "quality",
+    kind: "tick" | "decision" | "ladder" | "ordering" | "quality" | "skip",
     seq: number,
   ): Promise<PendingMessage> {
     return new Promise((resolve, reject) => {
@@ -1261,6 +1281,63 @@ export class BloodOrchestratorSupervisor {
       this.failDecision(
         "protocol_error",
         `orchestrator returned ${verdicts.results.length} enter-quality verdicts for ${items.length} items`,
+        seq,
+        "protocol_error",
+      );
+    }
+    return verdicts;
+  }
+
+  /**
+   * Run one stateless capacity-style ENTER skip ladder decision assembly
+   * round-trip: send `enter_skip_inputs`, await `enter_skip_verdicts`,
+   * validate the seq echo and the result count. Throws `BloodOrchestratorError`
+   * on abort, timeout, crash, or protocol violation (fail closed; the TS path
+   * is untouched).
+   */
+  async runEnterSkip(
+    items: readonly BloodOrchestratorEnterSkipItem[],
+  ): Promise<BloodOrchestratorEnterSkipVerdicts> {
+    if (items.length === 0) {
+      throw new BloodOrchestratorError(
+        "invalid_input",
+        "enter-skip request must carry at least one item",
+      );
+    }
+    if (!this.ready) await this.start();
+    this.decisionSeq += 1;
+    const seq = this.decisionSeq;
+    const pendingResponse = this.waitFor("skip", seq);
+    try {
+      this.sendLine({
+        type: "enter_skip_inputs",
+        v: BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
+        seq,
+        skipItems: [...items],
+      });
+    } catch (error) {
+      this.failPending(
+        new BloodOrchestratorError("worker_crashed", "failed to send enter_skip_inputs", seq),
+      );
+      throw error;
+    }
+    const message = await pendingResponse;
+    if (message.kind !== "skip") {
+      throw new BloodOrchestratorError("protocol_error", "unexpected orchestrator response");
+    }
+    const verdicts = message.verdicts;
+    if (verdicts.seq !== seq) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator answered enter-skip seq ${verdicts.seq} for seq ${seq}`,
+        seq,
+        "protocol_error",
+      );
+    }
+    if (verdicts.results.length !== items.length) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator returned ${verdicts.results.length} enter-skip verdicts for ${items.length} items`,
         seq,
         "protocol_error",
       );
