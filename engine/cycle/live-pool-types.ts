@@ -3,6 +3,8 @@
  */
 
 import type { BloodEntryKernelDecisions } from "./blood-entry-decisions.js";
+import type { DeterministicExitGates } from "../blood-exit-ordering.js";
+import type { ExitLadderGates } from "../blood-exit-ladder.js";
 import type { OorSide } from "../entry-range-guard.js";
 import type { BonusStageVerdict } from "../bonus-stage.js";
 import type { DynamicFeeRegimeVerdict } from "./dynamic-fee-regime.js";
@@ -295,6 +297,7 @@ export interface LivePoolFrame {
     tpTargetLifecycle: LifecycleExit | null,
     ilDominance: IlDominanceSignal | null,
     suppressEconomicExit?: boolean,
+    gatesOut?: DeterministicExitGates,
   ) => Effect.Effect<AgentDecision | null, Error>;
   checkVolumeAuthExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
   economicExitMature: (pos: PositionRecord) => Effect.Effect<boolean, never>;
@@ -311,7 +314,10 @@ export interface LivePoolFrame {
     launchLifecycle: LifecycleExit | null,
     bonusActive: boolean,
   ) => Effect.Effect<AgentDecision | null, Error>;
-  firstEconomicExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, Error>;
+  firstEconomicExit: (
+    pos: PositionRecord,
+    gatesOut?: ExitLadderGates,
+  ) => Effect.Effect<AgentDecision | null, Error>;
   decidePositionExit: (
     pos: PositionRecord,
     faLifecycle: LifecycleExit | null,

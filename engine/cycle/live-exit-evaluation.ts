@@ -33,8 +33,18 @@ import {
   emptyExitLadderGates,
   evaluateExitLadderOracle,
   type ExitLadderGate,
+  type ExitLadderGates,
 } from "../blood-exit-ladder.js";
-import { observeBloodOrchestratorExitLadder } from "./blood-orchestrator-shadow.js";
+import {
+  emptyDeterministicExitGates,
+  evaluateExitOrderingOracle,
+  type DeterministicExitGates,
+  type ExitOrderingInput,
+} from "../blood-exit-ordering.js";
+import {
+  observeBloodOrchestratorExitLadder,
+  observeBloodOrchestratorExitOrdering,
+} from "./blood-orchestrator-shadow.js";
 import { parseJsonMetadata, parsePaperEnterRealityMeta } from "../paper-ledger.js";
 import { computeHodlValueUsd } from "../pnl.js";
 import { isHotWindowSolBidPosition } from "../hot-window-sol-bid.js";
@@ -641,7 +651,12 @@ export function createExitEvaluationHelpers(
     tpTargetLifecycle: LifecycleExit | null,
     ilDominance: IlDominanceSignal | null,
     suppressEconomicExit = false,
+    gatesOut?: DeterministicExitGates,
   ): Effect.Effect<AgentDecision | null, Error> {
+    // The gate map is handed to the Blood exit-ordering shadow (a no-op unless
+    // PRISM_BLOOD_ORCHESTRATOR=shadow); the live order and short-circuit are
+    // unchanged.
+    const firedGates = gatesOut ?? emptyDeterministicExitGates();
     function readTaCloses(): Effect.Effect<readonly number[], Error> {
       // A disabled gate needs no price-history read (TA_EXHAUSTION_ENABLED).
       if ((rt.config.taExhaustionEnabled ?? true) !== true && rt.config.taGateEnabled === false)
@@ -699,7 +714,10 @@ export function createExitEvaluationHelpers(
     return Effect.gen(function* () {
       const taCloses = yield* readTaCloses();
       const lifecycleExit = yield* checkLifecycleExit();
-      if (lifecycleExit) return lifecycleExit;
+      if (lifecycleExit) {
+        firedGates.lifecycle = true;
+        return lifecycleExit;
+      }
       // TA-exhaustion EXIT (#237): RSI(2) confluence over current_price
       // history. Profit-only: exits only when projected realized P&L (net
       // of modeled close costs) is known and non-negative; losing or
@@ -712,12 +730,19 @@ export function createExitEvaluationHelpers(
         return checkTaExhaustionExit(closes, pos);
       }
       const taExit = yield* taExhaustionExitIfAllowed(taCloses);
-      if (taExit) return taExit;
+      if (taExit) {
+        firedGates["ta-exhaustion"] = true;
+        return taExit;
+      }
       // Bear-lane TA profit-lock: extended top (BB %B ≥ 1 + Supertrend
       // down) closes only a position already in profit.
       const taLockExit = maybeTaProfitLockExit(taCloses, pos);
-      if (taLockExit) return taLockExit;
+      if (taLockExit) {
+        firedGates["ta-profit-lock"] = true;
+        return taLockExit;
+      }
       if (frame.w15Signals.depeg || frame.w15Signals.liquidityDrain) {
+        firedGates.w15 = true;
         return frame.conf1PositionExit(
           pos,
           buildW15ExitReasoning(frame.w15Signals.depeg, frame.w15Signals.liquidityDrain),
@@ -855,7 +880,10 @@ export function createExitEvaluationHelpers(
       }
 
       const ilExit = yield* checkIlDominanceExit();
-      if (ilExit) return ilExit;
+      if (ilExit) {
+        firedGates["il-dominance"] = true;
+        return ilExit;
+      }
       // Grouped to keep this generator's branch count under the
       // project's complexity ceiling (mirrors checkTvlDropExit /
       // checkIlDominanceExit being pulled into their own closures).
@@ -871,7 +899,10 @@ export function createExitEvaluationHelpers(
           // dust; only a fresh on-chain value mark stays authoritative.
           if (!frame.poolStateFresh && pos.valueMarkKnown !== true) return null;
           const lossCapExit = yield* frame.maybePositionLossCapExit(pos);
-          if (lossCapExit) return lossCapExit;
+          if (lossCapExit) {
+            firedGates["loss-cap"] = true;
+            return lossCapExit;
+          }
           // [tremor-exit] right after [position-loss-cap]: repeated flash-dump
           // tremors armed a bounce/re-break exit on the same mark basis.
           const tremorExit = yield* failOpenPromise(
@@ -879,11 +910,17 @@ export function createExitEvaluationHelpers(
             () => maybeTremorExit(pos),
             () => null,
           );
-          if (tremorExit) return tremorExit;
+          if (tremorExit) {
+            firedGates.tremor = true;
+            return tremorExit;
+          }
           // Market-cap thesis break (opt-in): a measured non-major-leg cap
           // collapse invalidates the entry thesis. Unknown/cached caps fail open.
           const thesisBreakExit = checkThesisBreakExit(pos);
-          if (thesisBreakExit) return thesisBreakExit;
+          if (thesisBreakExit) {
+            firedGates["thesis-break"] = true;
+            return thesisBreakExit;
+          }
           const dustExit = yield* failOpenPromise(
             "live-exit.dust-blood",
             () =>
@@ -896,6 +933,7 @@ export function createExitEvaluationHelpers(
           // Dust cleanup: a position whose REAL mark fell below the dust
           // threshold is dead capital — reclaim the slot for a real position.
           // Shadow mode records it; live mode closes it.
+          firedGates.dust = true;
           return frame.conf1PositionExit(
             pos,
             buildDustExitReasoning(pos.currentValueUsd, rt.config.dustExitUsd),
@@ -978,9 +1016,15 @@ export function createExitEvaluationHelpers(
       }
 
       const tvlExit = yield* checkTvlDropExit();
-      if (tvlExit) return tvlExit;
+      if (tvlExit) {
+        firedGates["tvl-drop"] = true;
+        return tvlExit;
+      }
       const ageExit = yield* checkAgeExit();
-      if (ageExit) return ageExit;
+      if (ageExit) {
+        firedGates.age = true;
+        return ageExit;
+      }
       return null;
     });
   }
@@ -1311,7 +1355,10 @@ export function createExitEvaluationHelpers(
   // runs in ladder order and the first firing one wins, exactly as the
   // short-circuit chain did. The per-gate firing verdicts are also handed to
   // the Blood exit-ladder shadow (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow).
-  function firstEconomicExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
+  function firstEconomicExit(
+    pos: PositionRecord,
+    gatesOut?: ExitLadderGates,
+  ): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
       const evaluators: Readonly<
         Record<ExitLadderGate, () => Effect.Effect<AgentDecision | null, Error>>
@@ -1325,7 +1372,7 @@ export function createExitEvaluationHelpers(
         "trailing-tp": () => frame.checkTrailingTpExit(pos),
         "trailing-stop": () => frame.checkTrailingStopExit(pos),
       };
-      const gates = emptyExitLadderGates();
+      const gates = gatesOut ?? emptyExitLadderGates();
       let decision: AgentDecision | null = null;
       for (const gate of EXIT_LADDER_GATES) {
         decision = yield* evaluators[gate]();
@@ -1355,10 +1402,41 @@ export function createExitEvaluationHelpers(
     bonusStage: BonusStageVerdict | null = null,
   ): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
+      // One shadow observation per position decision: the gate verdicts the
+      // live chain computed are handed to the Blood exit-ordering assembly (a
+      // no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow; TS stays authoritative).
+      const observeOrdering = (facts: {
+        readonly bonusForced: boolean;
+        readonly bonusActive: boolean;
+        readonly makerUnwindActive: boolean;
+        readonly scaleIn: boolean;
+        readonly deterministic: DeterministicExitGates;
+        readonly economic: ExitLadderGates;
+      }): void => {
+        const ordering: ExitOrderingInput = {
+          ...facts,
+          poolStateFresh: frame.poolStateFresh,
+        };
+        observeBloodOrchestratorExitOrdering({
+          input: ordering,
+          tsVerdict: evaluateExitOrderingOracle(ordering),
+        });
+      };
       const forcedReason = bonusStageExitReason(bonusStage);
-      if (forcedReason !== null) return frame.conf1PositionExit(pos, forcedReason);
+      if (forcedReason !== null) {
+        observeOrdering({
+          bonusForced: true,
+          bonusActive: false,
+          makerUnwindActive: false,
+          scaleIn: false,
+          deterministic: emptyDeterministicExitGates(),
+          economic: emptyExitLadderGates(),
+        });
+        return frame.conf1PositionExit(pos, forcedReason);
+      }
       const bonusActive = bonusStageIsActive(bonusStage);
       const scaleIn = yield* frame.maybeScaleInRunnerForDecision(pos, launchLifecycle, bonusActive);
+      const deterministicGates = emptyDeterministicExitGates();
       const deterministicExit = yield* frame.checkDeterministicExits(
         pos,
         faLifecycle,
@@ -1366,20 +1444,69 @@ export function createExitEvaluationHelpers(
         tpTargetLifecycle,
         bonusActive ? null : ilDominance,
         bonusActive,
+        deterministicGates,
       );
-      if (deterministicExit !== null) return deterministicExit;
-      if (bonusActive) return null;
+      if (deterministicExit !== null) {
+        observeOrdering({
+          bonusForced: false,
+          bonusActive,
+          makerUnwindActive: false,
+          scaleIn: scaleIn !== null,
+          deterministic: deterministicGates,
+          economic: emptyExitLadderGates(),
+        });
+        return deterministicExit;
+      }
+      if (bonusActive) {
+        observeOrdering({
+          bonusForced: false,
+          bonusActive: true,
+          makerUnwindActive: false,
+          scaleIn: scaleIn !== null,
+          deterministic: deterministicGates,
+          economic: emptyExitLadderGates(),
+        });
+        return null;
+      }
       // An ACTIVE maker-unwind window (opt-in normal lane) is a waiting Ask
       // band that earns no fees until it fills, so the fee-trend/economic and
       // trailing gates would kill it by construction. Capital protection
       // above (loss cap, tremor, IL dominance, W15, TVL, age) stayed armed;
       // the policy's own timeout/loss/downtrend stops run after this call.
-      if (makerUnwindWindowActive(pos)) return null;
+      if (makerUnwindWindowActive(pos)) {
+        observeOrdering({
+          bonusForced: false,
+          bonusActive: false,
+          makerUnwindActive: true,
+          scaleIn: scaleIn !== null,
+          deterministic: deterministicGates,
+          economic: emptyExitLadderGates(),
+        });
+        return null;
+      }
       // Volume/TVL/fee metrics derived from a cached pool state are not
       // current observations; only mark-verified exits stay armed.
-      const exitDecision = frame.poolStateFresh
-        ? yield* frame.firstEconomicExit(pos)
-        : ((yield* frame.checkTrailingTpExit(pos)) ?? (yield* frame.checkTrailingStopExit(pos)));
+      const economicGates = emptyExitLadderGates();
+      let exitDecision: AgentDecision | null = null;
+      if (frame.poolStateFresh) {
+        exitDecision = yield* frame.firstEconomicExit(pos, economicGates);
+      } else {
+        exitDecision = yield* frame.checkTrailingTpExit(pos);
+        if (exitDecision !== null) {
+          economicGates["trailing-tp"] = true;
+        } else {
+          exitDecision = yield* frame.checkTrailingStopExit(pos);
+          if (exitDecision !== null) economicGates["trailing-stop"] = true;
+        }
+      }
+      observeOrdering({
+        bonusForced: false,
+        bonusActive: false,
+        makerUnwindActive: false,
+        scaleIn: scaleIn !== null,
+        deterministic: deterministicGates,
+        economic: economicGates,
+      });
       return exitDecision ?? scaleIn;
     });
   }

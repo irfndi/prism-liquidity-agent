@@ -51,6 +51,11 @@ import {
   type ExitLadderInput,
   type ExitLadderVerdict,
 } from "../blood-exit-ladder.js";
+import {
+  exitOrderingWireInput,
+  type ExitOrderingInput,
+  type ExitOrderingVerdict,
+} from "../blood-exit-ordering.js";
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
@@ -156,6 +161,7 @@ interface ObservedAction {
 
 const CANDIDATE_GATE_KEY = "candidate-gate";
 const EXIT_LADDER_KEY = "exit-ladder";
+const EXIT_ORDERING_KEY = "exit-ordering";
 
 /** One live candidate-gate verdict observed for shadow comparison. */
 export interface BloodOrchestratorCandidateGateObservation {
@@ -170,6 +176,12 @@ export interface BloodOrchestratorCandidateGateObservation {
 export interface BloodOrchestratorExitLadderObservation {
   readonly input: ExitLadderInput;
   readonly tsVerdict: ExitLadderVerdict;
+}
+
+/** One live exit-ordering verdict observed for shadow comparison. */
+export interface BloodOrchestratorExitOrderingObservation {
+  readonly input: ExitOrderingInput;
+  readonly tsVerdict: ExitOrderingVerdict;
 }
 
 interface CapturedTick {
@@ -315,6 +327,19 @@ class BloodOrchestratorShadow {
   observeExitLadder(observation: BloodOrchestratorExitLadderObservation): Promise<void> {
     if (this.closing) return Promise.resolve();
     const run = this.chain.then(() => this.dispatchExitLadder(observation));
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Queue one exit-ordering verdict for shadow comparison: the Blood assembly
+   * answers from the same per-gate firing verdicts and decide flags the live
+   * exit chain used and the assembled decision is diffed against the observed
+   * TS verdict (never applied).
+   */
+  observeExitOrdering(observation: BloodOrchestratorExitOrderingObservation): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    const run = this.chain.then(() => this.dispatchExitOrdering(observation));
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -569,6 +594,40 @@ class BloodOrchestratorShadow {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one stateless round-trip plus the ordering diff.
+  private async dispatchExitOrdering(
+    observation: BloodOrchestratorExitOrderingObservation,
+  ): Promise<void> {
+    if (this.closing) return;
+    try {
+      const verdicts = await this.supervisor.runExitOrdering([
+        { key: EXIT_ORDERING_KEY, input: exitOrderingWireInput(observation.input) },
+      ]);
+      const result = verdicts.results[0];
+      if (result === undefined || result.key !== EXIT_ORDERING_KEY) {
+        this.recordMismatch("Blood exit-ordering verdict missing or key mismatch");
+        return;
+      }
+      const ts = observation.tsVerdict;
+      if (
+        result.winner !== ts.winner ||
+        result.action !== ts.action ||
+        result.confidence_ppm !== ts.confidencePpm ||
+        canonicalJson(result.deterministic_fired) !== canonicalJson([...ts.deterministicFired]) ||
+        canonicalJson(result.economic_fired) !== canonicalJson([...ts.economicFired])
+      ) {
+        this.recordMismatch(
+          `Blood exit-ordering verdict differs from the TS verdict (winner ${String(result.winner)} vs ${String(ts.winner)}, action ${result.action} vs ${ts.action}, confidence ${result.confidence_ppm} vs ${ts.confidencePpm}, deterministic [${result.deterministic_fired.join(",")}] vs [${ts.deterministicFired.join(",")}], economic [${result.economic_fired.join(",")}] vs [${ts.economicFired.join(",")}])`,
+        );
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logger.warn("Blood orchestrator shadow exit-ordering eval failed (TS path authoritative)", {
+        error: detail,
+      });
+    }
+  }
+
   // oxlint-disable-next-line complexity -- configured-path, oracle-read and field parity for one ledger read.
   private compareLedgerInputs(blood: BloodOrchestratorLedgerInputs | undefined): void {
     if (this.ledgerPath === null) {
@@ -686,6 +745,12 @@ export function observeBloodOrchestratorExitLadder(
   observation: BloodOrchestratorExitLadderObservation,
 ): void {
   void activeShadow?.observeExitLadder(observation);
+}
+
+export function observeBloodOrchestratorExitOrdering(
+  observation: BloodOrchestratorExitOrderingObservation,
+): void {
+  void activeShadow?.observeExitOrdering(observation);
 }
 
 export function observeBloodOrchestratorHeartbeat(input: {

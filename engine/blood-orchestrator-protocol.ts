@@ -200,6 +200,86 @@ const exitLadderVerdictsSchema = z.object({
   results: z.array(exitLadderVerdictSchema),
 });
 
+/** Deterministic capital-protection gate tags in live precedence order. */
+export const DETERMINISTIC_EXIT_GATE_TAGS = [
+  "lifecycle",
+  "ta-exhaustion",
+  "ta-profit-lock",
+  "w15",
+  "il-dominance",
+  "loss-cap",
+  "tremor",
+  "thesis-break",
+  "dust",
+  "tvl-drop",
+  "age",
+] as const;
+
+/** Outcome tags of the exit-ordering assembly: the bonus-stage stop and the
+ *  scale-in rebalance beside both exit ladders. */
+const EXIT_ORDERING_OUTCOME_TAGS = [
+  "bonus-stage",
+  ...DETERMINISTIC_EXIT_GATE_TAGS,
+  ...EXIT_LADDER_GATE_TAGS,
+  "scale-in",
+] as const;
+
+const deterministicExitGateSchema = z.enum(DETERMINISTIC_EXIT_GATE_TAGS);
+const exitOrderingOutcomeSchema = z.enum(EXIT_ORDERING_OUTCOME_TAGS);
+
+const exitOrderingVerdictSchema = z
+  .object({
+    key: z.string(),
+    winner: exitOrderingOutcomeSchema.nullable(),
+    action: z.enum(["EXIT", "REBALANCE", "HOLD"]),
+    confidence_ppm: z.number().int().min(0).max(1_000_000),
+    deterministic_fired: z.array(deterministicExitGateSchema),
+    economic_fired: z.array(exitLadderGateSchema),
+  })
+  .refine(
+    (verdict) =>
+      verdict.winner === null
+        ? verdict.action === "HOLD" && verdict.confidence_ppm === 0
+        : verdict.winner === "scale-in"
+          ? verdict.action === "REBALANCE" && verdict.confidence_ppm === 1_000_000
+          : verdict.action === "EXIT",
+    { message: "exit-ordering verdict is internally inconsistent" },
+  );
+
+const exitOrderingVerdictsSchema = z.object({
+  type: z.literal("exit_ordering_verdicts"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  results: z.array(exitOrderingVerdictSchema),
+});
+
+const exitOrderingInputSchema = z.object({
+  bonus_forced: z.boolean(),
+  bonus_active: z.boolean(),
+  maker_unwind_active: z.boolean(),
+  pool_state_fresh: z.boolean(),
+  scale_in: z.boolean(),
+  lifecycle: z.boolean(),
+  ta_exhaustion: z.boolean(),
+  ta_profit_lock: z.boolean(),
+  w15: z.boolean(),
+  il_dominance: z.boolean(),
+  loss_cap: z.boolean(),
+  tremor: z.boolean(),
+  thesis_break: z.boolean(),
+  dust: z.boolean(),
+  tvl_drop: z.boolean(),
+  age: z.boolean(),
+  wave_riding: z.boolean(),
+  volume_auth: z.boolean(),
+  fee_decay: z.boolean(),
+  fee_death: z.boolean(),
+  fee_il: z.boolean(),
+  yield_regression: z.boolean(),
+  trailing_tp: z.boolean(),
+  trailing_stop: z.boolean(),
+});
+
 const exitLadderInputSchema = z.object({
   wave_riding: z.boolean(),
   volume_auth: z.boolean(),
@@ -238,6 +318,7 @@ const bloodOrchestratorMessageSchema = z.discriminatedUnion("type", [
   tickDecisionsSchema,
   candidateGateVerdictsSchema,
   exitLadderVerdictsSchema,
+  exitOrderingVerdictsSchema,
   tickAbortedSchema,
 ]);
 
@@ -252,6 +333,8 @@ export type BloodOrchestratorCandidateGateInput = z.infer<typeof candidateGateIn
 export type BloodOrchestratorCandidateGateVerdicts = z.infer<typeof candidateGateVerdictsSchema>;
 export type BloodOrchestratorExitLadderInput = z.infer<typeof exitLadderInputSchema>;
 export type BloodOrchestratorExitLadderVerdicts = z.infer<typeof exitLadderVerdictsSchema>;
+export type BloodOrchestratorExitOrderingInput = z.infer<typeof exitOrderingInputSchema>;
+export type BloodOrchestratorExitOrderingVerdicts = z.infer<typeof exitOrderingVerdictsSchema>;
 
 export interface BloodOrchestratorCandidateGateItem {
   readonly key: string;
@@ -260,6 +343,10 @@ export interface BloodOrchestratorCandidateGateItem {
 export interface BloodOrchestratorExitLadderItem {
   readonly key: string;
   readonly input: BloodOrchestratorExitLadderInput;
+}
+export interface BloodOrchestratorExitOrderingItem {
+  readonly key: string;
+  readonly input: BloodOrchestratorExitOrderingInput;
 }
 export type BloodOrchestratorLedgerInputs = z.infer<typeof orchestratorLedgerInputsSchema>;
 
@@ -301,6 +388,12 @@ export type BloodOrchestratorWireMessage =
       v: 1;
       seq: number;
       ladderItems: readonly BloodOrchestratorExitLadderItem[];
+    }
+  | {
+      type: "exit_ordering_inputs";
+      v: 1;
+      seq: number;
+      orderingItems: readonly BloodOrchestratorExitOrderingItem[];
     }
   | { type: "shutdown"; v: 1; reason: string; drainDeadlineMs: number };
 

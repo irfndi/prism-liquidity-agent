@@ -41,6 +41,12 @@ import {
   type ExitLadderInput,
 } from "../engine/blood-exit-ladder.js";
 import {
+  emptyDeterministicExitGates,
+  evaluateExitOrderingOracle,
+  exitOrderingWireInput,
+  type ExitOrderingInput,
+} from "../engine/blood-exit-ordering.js";
+import {
   isHeartbeatStale,
   planOrchestratorSchedule,
   type OrchestratorScheduleInput,
@@ -117,6 +123,67 @@ function exitLadderVerdict(input) {
   const confidence = fired.length === 0 ? 0 : gates.find(([tag]) => tag === winner)[2];
   return { winner, action: winner === null ? "HOLD" : "EXIT", confidence_ppm: confidence, fired };
 }
+function exitOrderingVerdict(input) {
+  const det = [
+    ["lifecycle", input.lifecycle, 1000000],
+    ["ta-exhaustion", input.ta_exhaustion, 1000000],
+    ["ta-profit-lock", input.ta_profit_lock, 1000000],
+    ["w15", input.w15, 1000000],
+    ["il-dominance", input.il_dominance, 1000000],
+    ["loss-cap", input.loss_cap, 1000000],
+    ["tremor", input.tremor, 1000000],
+    ["thesis-break", input.thesis_break, 1000000],
+    ["dust", input.dust, 1000000],
+    ["tvl-drop", input.tvl_drop, 850000],
+    ["age", input.age, 1000000],
+  ];
+  const econ = [
+    ["wave-riding", input.wave_riding, 1000000],
+    ["volume-authenticity", input.volume_auth, 800000],
+    ["fee-decay", input.fee_decay, 800000],
+    ["fee-death", input.fee_death, 700000],
+    ["fee-il", input.fee_il, 750000],
+    ["yield-regression", input.yield_regression, 1000000],
+    ["trailing-tp", input.trailing_tp, 1000000],
+    ["trailing-stop", input.trailing_stop, 800000],
+  ];
+  const detFired = det.filter(([, fires]) => fires).map(([tag]) => tag);
+  const econFired = econ.filter(([, fires]) => fires).map(([tag]) => tag);
+  let winner = null;
+  let action = "HOLD";
+  let confidence = 0;
+  if (input.bonus_forced) {
+    winner = "bonus-stage";
+    action = "EXIT";
+    confidence = 1000000;
+  } else if (detFired.length > 0) {
+    winner = detFired[0];
+    action = "EXIT";
+    confidence = det.find(([tag]) => tag === winner)[2];
+  } else if (!input.bonus_active && !input.maker_unwind_active) {
+    const top = input.pool_state_fresh
+      ? (econFired[0] ?? null)
+      : input.trailing_tp
+        ? "trailing-tp"
+        : input.trailing_stop
+          ? "trailing-stop"
+          : null;
+    if (top !== null) {
+      winner = top;
+      action = "EXIT";
+      confidence = econ.find(([tag]) => tag === top)[2];
+    } else if (input.scale_in) {
+      winner = "scale-in";
+      action = "REBALANCE";
+      confidence = 1000000;
+    }
+  }
+  if (mode === "ordering-mismatch" && winner !== null && winner !== "scale-in") {
+    // Still schema-valid (HOLD carries no winner/confidence), wrong on the answer.
+    return { winner: null, action: "HOLD", confidence_ppm: 0, deterministic_fired: detFired, economic_fired: econFired };
+  }
+  return { winner, action, confidence_ppm: confidence, deterministic_fired: detFired, economic_fired: econFired };
+}
 let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
@@ -183,6 +250,16 @@ rl.on("line", (line) => {
     }
     const results = msg.ladderItems.map((item) => ({ key: item.key, ...exitLadderVerdict(item.input) }));
     process.stdout.write(JSON.stringify({ type: "exit_ladder_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
+    return;
+  }
+  if (msg.type === "exit_ordering_inputs") {
+    if (mode === "ordering-hang") return;
+    if (mode === "ordering-abort") {
+      process.stdout.write(JSON.stringify({ type: "tick_aborted", v: 1, seq: msg.seq, reason: "invalid_input" }) + "\\n");
+      return;
+    }
+    const results = msg.orderingItems.map((item) => ({ key: item.key, ...exitOrderingVerdict(item.input) }));
+    process.stdout.write(JSON.stringify({ type: "exit_ordering_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
     return;
   }
   if (msg.type === "shutdown") process.exit(0);
@@ -654,6 +731,173 @@ describe("blood orchestrator exit-ladder decision assembly (S4b)", () => {
     await mismatching.observeExitLadder({
       input: contested,
       tsVerdict: evaluateExitLadderOracle(contested),
+    });
+    expect(mismatching.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator exit-ordering decision assembly (S4c)", () => {
+  const deterministicLossCap: ExitOrderingInput = {
+    bonusForced: false,
+    bonusActive: false,
+    makerUnwindActive: false,
+    poolStateFresh: true,
+    scaleIn: true,
+    deterministic: { ...emptyDeterministicExitGates(), "loss-cap": true },
+    economic: { ...emptyExitLadderGates(), "wave-riding": true },
+  };
+  const tvlDrop: ExitOrderingInput = {
+    bonusForced: false,
+    bonusActive: false,
+    makerUnwindActive: false,
+    poolStateFresh: true,
+    scaleIn: false,
+    deterministic: { ...emptyDeterministicExitGates(), "tvl-drop": true },
+    economic: emptyExitLadderGates(),
+  };
+  const scaleInOnly: ExitOrderingInput = {
+    bonusForced: false,
+    bonusActive: false,
+    makerUnwindActive: false,
+    poolStateFresh: true,
+    scaleIn: true,
+    deterministic: emptyDeterministicExitGates(),
+    economic: emptyExitLadderGates(),
+  };
+  const hold: ExitOrderingInput = {
+    bonusForced: false,
+    bonusActive: false,
+    makerUnwindActive: false,
+    poolStateFresh: true,
+    scaleIn: false,
+    deterministic: emptyDeterministicExitGates(),
+    economic: emptyExitLadderGates(),
+  };
+
+  it("matches the TS oracle over the exit_ordering_inputs round-trip", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    const verdicts = await supervisor.runExitOrdering([
+      { key: "det-loss-cap", input: exitOrderingWireInput(deterministicLossCap) },
+      { key: "tvl-drop", input: exitOrderingWireInput(tvlDrop) },
+      { key: "scale-in", input: exitOrderingWireInput(scaleInOnly) },
+      { key: "hold", input: exitOrderingWireInput(hold) },
+    ]);
+    expect(verdicts.seq).toBe(1);
+    const deterministic = verdicts.results[0];
+    expect(deterministic).toMatchObject({
+      key: "det-loss-cap",
+      winner: "loss-cap",
+      action: "EXIT",
+      confidence_ppm: 1_000_000,
+      deterministic_fired: ["loss-cap"],
+      economic_fired: ["wave-riding"],
+    });
+    expect(verdicts.results[1]).toMatchObject({
+      key: "tvl-drop",
+      winner: "tvl-drop",
+      action: "EXIT",
+      confidence_ppm: 850_000,
+    });
+    expect(verdicts.results[2]).toMatchObject({
+      key: "scale-in",
+      winner: "scale-in",
+      action: "REBALANCE",
+      confidence_ppm: 1_000_000,
+    });
+    expect(verdicts.results[3]).toMatchObject({
+      key: "hold",
+      winner: null,
+      action: "HOLD",
+      confidence_ppm: 0,
+      deterministic_fired: [],
+      economic_fired: [],
+    });
+    expect(deterministic?.winner).toBe(evaluateExitOrderingOracle(deterministicLossCap).winner);
+    expect(verdicts.results[1]?.confidence_ppm).toBe(
+      evaluateExitOrderingOracle(tvlDrop).confidencePpm,
+    );
+    expect(verdicts.results[3]?.deterministic_fired).toEqual(
+      evaluateExitOrderingOracle(hold).deterministicFired,
+    );
+    await supervisor.close();
+  });
+
+  it("rejects an internally inconsistent exit-ordering verdict frame", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "exit_ordering_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "loss-cap",
+              action: "HOLD",
+              confidence_ppm: 0,
+              deterministic_fired: [],
+              economic_fired: [],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("fails closed when the exit-ordering request aborts", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "ordering-abort",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    await expect(
+      supervisor.runExitOrdering([
+        { key: "det-loss-cap", input: exitOrderingWireInput(deterministicLossCap) },
+      ]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await supervisor.close();
+  });
+
+  it("counts a shadow exit-ordering verdict mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    await shadow.observeExitOrdering({
+      input: deterministicLossCap,
+      tsVerdict: evaluateExitOrderingOracle(deterministicLossCap),
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+
+    const mismatching = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "ordering-mismatch",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(mismatching).not.toBeNull();
+    if (mismatching === null) return;
+    await mismatching.observeExitOrdering({
+      input: deterministicLossCap,
+      tsVerdict: evaluateExitOrderingOracle(deterministicLossCap),
     });
     expect(mismatching.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();
