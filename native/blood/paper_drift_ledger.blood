@@ -108,7 +108,7 @@ const EVENT_COSTS_SQL: str = "SELECT e.position_id AS position_id, e.event AS ev
    )
  ORDER BY e.created_at ASC, e.rowid ASC"
 
-const SETTLEMENT_JOBS_SQL: str = "SELECT position_id, status,
+const SETTLEMENT_JOBS_SQL: str = "SELECT COALESCE(position_id, '') AS position_id, status,
   CASE WHEN execution_cost_usd IS NULL THEN NULL ELSE printf('%!.17g', execution_cost_usd) END AS execution_cost_usd
 FROM settlement_jobs
 ORDER BY rowid ASC"

@@ -60,3 +60,46 @@ per-pool kill-switch reads, and partial covering indexes
 the per-cycle realized-PnL sums. Readers filtering a closed-ledger window
 should use `COALESCE(closed_at, paper_exited_at)` predicates so SQLite can
 match the expression index.
+
+## Schema integrity (migration v72)
+
+Deslop phase 2 (`docs/db-deslop-audit.md` finding 7) tightened the
+existing tables through SQLite's table-rebuild recipe. The schema version
+promise is unchanged — names and meanings stay — but three invariants are now
+enforced by the database, not by TypeScript.
+
+- **Foreign keys.** `settlement_jobs.position_id` and
+  `systemone_verdicts.position_id` are nullable `REFERENCES
+  positions(position_id) ON DELETE SET NULL` links, and every Prism connection
+  opens with `PRAGMA foreign_keys = ON`. Deleting a position never erases
+  settlement or verdict history; it clears the link instead. A legacy link
+  whose position row was already pruned before v72 is preserved in
+  `schema_orphan_references` (`table_name`, `row_id`, `column_name`,
+  `ref_value`, `reason`, `quarantined_at`) before the link is set to NULL.
+- **Attribution keys are not position ids.** Settlement jobs that exist
+  without a position row (orphan wallet sweeps and failed-entry rollbacks) used
+  to overload `position_id` with `orphan:…` / `rollback:…` strings. They now
+  live in `settlement_jobs.attribution_key` (`CHECK` the two namespaces), and
+  the row's `position_id` is NULL. Readers that classify synthetic groups read
+  `attribution_key`; `position_id` is always a real foreign key or NULL.
+- **NOT NULL keys.** `positions.position_id`, `settlement_jobs.id`, and
+  `systemone_budget_reservations.request_id` are `TEXT PRIMARY KEY NOT NULL`.
+  The reservation key is the one referenced by a `NOT IN` arm, so a NULL there
+  would have silently zeroed the daily verdict count. The remaining
+  `TEXT PRIMARY KEY` tables gain `NOT NULL` as each is rebuilt in a later
+  slice; rows with a NULL key that predate v72 are quarantined in
+  `schema_orphan_references`, never dropped silently.
+- **One close fact.** `positions.closed_at` is the canonical close timestamp;
+  `positions.paper_exited_at` is the legacy paper-lane marker and stays for
+  compatibility (the paper close path stamps both, so a mutual-exclusion
+  `CHECK` is deliberately not added). Every reader derives the close time as
+  `COALESCE(closed_at, paper_exited_at)`, which is what the expression indexes
+  are built on, and the `positions_closed_fact` view exposes that one derived
+  fact (`position_id`, `pool_address`, `close_ts`, `close_source`) for new
+  readers. The column is not dropped.
+- **Still staged.** Enum value domains (`audit.action`, `position_events.event`,
+  `positions.position_mode` / `venue` / `position_kind`) are not `CHECK`ed in
+  SQL yet: their full live value set must be audited against the TypeScript
+  unions first (the `PositionEventRow` union still omits `PNL_UNSCORED`, which
+  is already written to the ledger — reconciling those domains is part of the
+  enum slice).

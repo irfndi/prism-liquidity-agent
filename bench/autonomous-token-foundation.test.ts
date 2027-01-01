@@ -8,6 +8,7 @@ import { ConfigLive, ConfigService } from "../engine/config-service.js";
 import { createDatabase } from "../engine/db.js";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
+import { makePosition } from "./helpers.js";
 import type {
   ExecutionOperationRecord,
   SafetyPauseRecord,
@@ -349,6 +350,14 @@ describe("DbService autonomous token records", () => {
         const db = yield* DbService;
         yield* db.saveTokenCandidate(candidate);
         yield* db.saveExecutionOperation(operation);
+        // Settlement jobs are foreign-keyed to their position row (v72).
+        yield* db.savePosition(
+          makePosition({
+            positionId: "position-1",
+            poolAddress: "pool-1",
+            positionPubKey: "position-1",
+          }),
+        );
         yield* db.saveSettlementJob(settlement);
         yield* db.saveSafetyPause(pause);
         return {

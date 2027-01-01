@@ -37,7 +37,8 @@ export interface SyntheticSettlementSummary {
 }
 
 interface SyntheticSettlementJobInput {
-  readonly positionId: string;
+  readonly positionId: string | null;
+  readonly attributionKey?: string | null | undefined;
   readonly status: string;
   readonly outputUsd: number | null;
   readonly executionCostUsd: number | null;
@@ -71,6 +72,21 @@ function accumulateBreakdown(
   };
 }
 
+/**
+ * The synthetic attribution key for a settlement job, reading the dedicated
+ * `attributionKey` column first and falling back to a legacy-shaped
+ * `positionId` that still carries an `orphan:` / `rollback:` namespace.
+ */
+export function syntheticAttributionKeyOf(job: {
+  readonly attributionKey?: string | null | undefined;
+  readonly positionId: string | null;
+}): string | null {
+  if (job.attributionKey != null) return job.attributionKey;
+  const key = job.positionId;
+  if (key === null) return null;
+  return key.startsWith("rollback:") || key.startsWith("orphan:") ? key : null;
+}
+
 /** Pure aggregation over synthetic settlement jobs (rollback + orphan groups). */
 export function summarizeSyntheticSettlements(
   jobs: ReadonlyArray<SyntheticSettlementJobInput>,
@@ -79,9 +95,11 @@ export function summarizeSyntheticSettlements(
   let rollback = emptyBreakdown();
   let orphan = emptyBreakdown();
   for (const job of jobs) {
-    if (job.positionId.startsWith("rollback:")) {
+    const key = syntheticAttributionKeyOf(job);
+    if (key === null) continue;
+    if (key.startsWith("rollback:")) {
       rollback = accumulateBreakdown(rollback, job);
-    } else if (job.positionId.startsWith("orphan:")) {
+    } else if (key.startsWith("orphan:")) {
       orphan = accumulateBreakdown(orphan, job);
     }
   }
@@ -119,6 +137,12 @@ interface SettlementJobDbRow {
   readonly status: string;
   readonly output_usd: number | null;
   readonly execution_cost_usd: number | null;
+}
+
+function hasColumn(db: Database, table: string, column: string): boolean {
+  // SAFETY: PRAGMA table_info rows always carry a `name` TEXT column.
+  const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return rows.some((row) => row.name === column);
 }
 
 interface OperationDbRow {
@@ -161,14 +185,19 @@ function readSyntheticSettlementSummaryFromDb(
       ? 0
       : Math.max(1, Math.trunc(options.windowDays ?? 30)) * 24 * 60 * 60 * 1000;
   const cutoff = windowMs > 0 ? now - windowMs : 0;
+  // Synthetic attribution keys live in `attribution_key` since v72; a
+  // pre-v72 database still carries them in `position_id`.
+  const keyColumn = hasColumn(db, "settlement_jobs", "attribution_key")
+    ? "attribution_key"
+    : "position_id";
   // SAFETY: the SELECT projects exactly SettlementJobDbRow's columns with SQLite REAL/TEXT affinities.
   const jobRows = db
     .query(
-      `SELECT position_id, status, output_usd, execution_cost_usd
+      `SELECT ${keyColumn} AS position_id, status, output_usd, execution_cost_usd
          FROM settlement_jobs
-        WHERE (position_id LIKE 'rollback:%' OR position_id LIKE 'orphan:%')
+        WHERE (${keyColumn} LIKE 'rollback:%' OR ${keyColumn} LIKE 'orphan:%')
           AND (? = 0 OR created_at >= ?)
-        ORDER BY created_at, position_id`,
+        ORDER BY created_at, ${keyColumn}`,
     )
     .all(cutoff, cutoff) as SettlementJobDbRow[];
   const jobs: SyntheticSettlementJobInput[] = jobRows.map((row) => ({

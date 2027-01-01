@@ -4,7 +4,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
 import { settlementJobsForReceipts } from "../engine/cycle/execution-context.js";
-import { asOwner } from "./helpers.js";
+import { asOwner, makePosition } from "./helpers.js";
 
 function job(overrides: Partial<SettlementJobRecord> = {}): SettlementJobRecord {
   return {
@@ -41,6 +41,13 @@ describe("settlement job deterministic identity", () => {
       >(
         Effect.gen(function* () {
           const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({
+              positionId: "pos-1",
+              poolAddress: "PoolId11111111111111111111111111111111111111",
+              positionPubKey: "pos-1",
+            }),
+          );
           const original = job();
           yield* db.saveSettlementJob(original);
           const created = yield* db.createSettlementJob!(job({ status: "retryable", attempts: 3 }));

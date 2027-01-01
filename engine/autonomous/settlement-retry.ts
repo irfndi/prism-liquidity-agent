@@ -11,6 +11,7 @@ import type { AdapterApi, DbApi } from "../services.js";
 import type { AutonomousTokenMode, SettlementJobRecord } from "../types.js";
 import { nextSettlementRetryAt } from "./safety-pauses.js";
 import { settlementRetryStateKernel } from "../blood-ops-market-guards-kernels.js";
+import { syntheticAttributionKeyOf } from "../synthetic-settlements.js";
 
 const logger = createLogger("autonomous-runtime");
 
@@ -558,8 +559,7 @@ export function dustSettlementRecord(
   // to finalize): a real position's sweep job (EXIT residues/rewards)
   // must not be dust-confirmed, because finalizing its group would book
   // a full PnL loss while the tokens still sit in the wallet.
-  const syntheticSettlementGroup =
-    job.positionId.startsWith("orphan:") || job.positionId.startsWith("rollback:");
+  const syntheticSettlementGroup = syntheticAttributionKeyOf(job) !== null;
   if (settlementDustUsd > 0 && syntheticSettlementGroup && inputPriceUsd <= 0) {
     return {
       ...job,

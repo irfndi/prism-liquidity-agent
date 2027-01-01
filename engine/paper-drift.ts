@@ -362,7 +362,7 @@ interface SettlementJobCostSummary {
 }
 
 interface SettlementJobCostRow {
-  readonly position_id: string;
+  readonly position_id: string | null;
   readonly status: string;
   readonly execution_cost_usd: number | null;
 }
@@ -372,7 +372,9 @@ function settlementJobCostsFromRows(
 ): Map<string, SettlementJobCostSummary> {
   const map = new Map<string, SettlementJobCostSummary>();
   for (const row of rows) {
-    if (row.position_id.startsWith("rollback:") || row.position_id.startsWith("orphan:")) continue;
+    // NULL/empty: synthetic attribution key or a pruned position link — the
+    // job has no live position row, so its cost is not attributed here.
+    if (row.position_id === null || row.position_id.length === 0) continue;
     const current = map.get(row.position_id) ?? {
       total: 0,
       confirmed: 0,
@@ -401,7 +403,9 @@ function readSettlementJobCosts(db: Database): Map<string, SettlementJobCostSumm
   const costExpr = columnExpr(db, "settlement_jobs", "execution_cost_usd");
   // SAFETY: the SELECT projects position_id/status from the existing settlement_jobs table.
   const rows = db
-    .query(`SELECT position_id, status, ${costExpr} AS execution_cost_usd FROM settlement_jobs`)
+    .query(
+      `SELECT COALESCE(position_id, '') AS position_id, status, ${costExpr} AS execution_cost_usd FROM settlement_jobs`,
+    )
     .all() as SettlementJobCostRow[];
   return settlementJobCostsFromRows(rows);
 }

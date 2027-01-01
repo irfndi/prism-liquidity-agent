@@ -240,6 +240,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
       const cycle1 = await Effect.runPromise(
         Effect.gen(function* () {
           const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+          );
           yield* db.saveSettlementJob(
             job({
               id: terminalId,
@@ -317,6 +320,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
       const cycle2 = await Effect.runPromise(
         Effect.gen(function* () {
           const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+          );
           const before = yield* db.listSettlementJobs(WALLET, AGENT);
           const swept = yield* sweepOrphanSettlementPlans({
             adapter: makeSweepAdapter(holdingMap()),
@@ -349,6 +355,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+        );
         const signed = job({
           id: "signed-terminal",
           status: "terminal",
@@ -401,6 +410,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+        );
         const statuses = ["confirmed", "pending", "prepared", "retryable"] as const;
         const outcomes: boolean[] = [];
         for (const status of statuses) {
@@ -432,6 +444,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+        );
         // Another worker already confirmed the row in SQLite.
         yield* db.saveSettlementJob(
           job({
@@ -491,6 +506,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+        );
         yield* db.saveSettlementJob(job({ id, status: "pending", attempts: 0 }));
         yield* db.claimSettlementJob!({
           id,
@@ -538,6 +556,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+        );
         const newJob = job({
           id,
           status: "pending",
@@ -572,6 +593,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
       const phase = await Effect.runPromise(
         Effect.gen(function* () {
           const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+          );
           yield* db.savePosition(recoveryPosition());
           yield* seedExitEvent(db);
           yield* db.saveSettlementJob(
@@ -665,6 +689,9 @@ describe("orphan settlement revival persistence (real SQLite)", () => {
       const phase = await Effect.runPromise(
         Effect.gen(function* () {
           const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({ positionId: "pos-1", poolAddress: "pool-1", positionPubKey: "pos-1" }),
+          );
           yield* db.savePosition(recoveryPosition());
           yield* seedExitEvent(db);
           // First chunk already confirmed and finalized before the remainder died.

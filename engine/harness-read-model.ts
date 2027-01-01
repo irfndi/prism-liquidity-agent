@@ -285,7 +285,7 @@ interface HarnessOperationJson {
 
 interface HarnessSettlementJobJson {
   readonly id: string;
-  readonly positionId: string;
+  readonly positionId: string | null;
   readonly status: SettlementJobStatus;
   readonly poolAddress: string;
   readonly tokenMint: string;
@@ -963,9 +963,17 @@ function readSettlementSummary(
 ): Effect.Effect<HarnessSettlementSummary, never> {
   return Effect.gen(function* () {
     const pending = rows.filter((row) => row.status !== "confirmed" && row.status !== "terminal");
-    const positionIds = [...new Set(pending.map((row) => row.positionId))];
+    const positionIds = [
+      ...new Set(
+        pending
+          .map((row) => row.positionId)
+          .filter((positionId): positionId is string => positionId !== null),
+      ),
+    ];
     let pendingNotionalUsd = 0;
-    let pendingUnpricedCount = 0;
+    // A pending job with no position link (synthetic attribution or pruned
+    // parent) has unknown notional, never $0.
+    let pendingUnpricedCount = pending.filter((row) => row.positionId === null).length;
     for (const positionId of positionIds) {
       const pos = yield* db.getPosition(positionId).pipe(Effect.catch(() => Effect.succeed(null)));
       // Only an OPEN row prices the sweep; a closed/paper-exited row's 0 mark

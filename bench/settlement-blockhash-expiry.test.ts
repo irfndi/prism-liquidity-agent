@@ -12,7 +12,7 @@ import {
 import type { SettlementJobRecord } from "../engine/types.js";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
 import { SOL_MINT } from "../engine/constants.js";
-import { asOwner, makeAdapter, makeDb } from "./helpers.js";
+import { asOwner, makeAdapter, makeDb, makePosition } from "./helpers.js";
 
 function settlementJob(overrides: Partial<SettlementJobRecord> = {}): SettlementJobRecord {
   return {
@@ -88,6 +88,9 @@ async function withDb<T>(fn: (db: DbApi) => Effect.Effect<T, Error, never>): Pro
     asOwner<Effect.Effect<T, Error, never>>(
       Effect.gen(function* () {
         const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({ positionId: "position-1", positionPubKey: "position-1" }),
+        );
         return yield* fn(db);
       }).pipe(Effect.provide(DbLive(":memory:"))),
     ),

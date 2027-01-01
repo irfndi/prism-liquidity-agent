@@ -113,7 +113,18 @@ export interface SettlementJobRecord {
   readonly id: string;
   readonly walletAddress: string;
   readonly agentInstanceId: string;
-  readonly positionId: string;
+  /**
+   * Foreign-key link to `positions.position_id` (nullable). NULL means the
+   * parent position row was pruned (the link is kept in
+   * `schema_orphan_references`) or the job is synthetic (see
+   * `attributionKey`).
+   */
+  readonly positionId: string | null;
+  /**
+   * Synthetic attribution namespace (`orphan:…` / `rollback:…`) for settlement
+   * jobs that have no position row. NULL for position-backed jobs.
+   */
+  readonly attributionKey?: string | null | undefined;
   readonly poolAddress: string;
   readonly tokenMint: string;
   readonly amountAtomic: string;

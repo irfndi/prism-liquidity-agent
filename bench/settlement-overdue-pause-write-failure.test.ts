@@ -22,6 +22,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { program } from "../engine/program.js";
 import { AuditService, DbService, type DecisionRecord } from "../engine/services.js";
+import { makePosition } from "./helpers.js";
 import { SOL_MINT } from "../engine/constants.js";
 import type { SafetyPauseRecord, SettlementJobRecord } from "../engine/types.js";
 import {
@@ -180,7 +181,13 @@ async function runPauseCase(input: {
   const test = Effect.gen(function* () {
     const db = yield* DbService;
     const now = Date.now();
-    if (input.seedStuckJob) yield* db.saveSettlementJob(stuckSettlementJob(now));
+    if (input.seedStuckJob) {
+      // Settlement jobs are foreign-keyed to their position row (v72).
+      yield* db.savePosition(
+        makePosition({ positionId: "position-598", positionPubKey: "position-598" }),
+      );
+      yield* db.saveSettlementJob(stuckSettlementJob(now));
+    }
     if (input.seedArmedPause) {
       yield* db.saveSafetyPause({
         walletAddress: WALLET,

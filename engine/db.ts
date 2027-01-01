@@ -26,6 +26,7 @@ import {
   evmCanaryTradeQueryIndexesMigration,
   evmCanaryTradesMigration,
   ledgerReadIndexesMigration,
+  schemaIntegrityRebuildMigration,
 } from "./db/tail-migrations.js";
 import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
 import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
@@ -288,6 +289,10 @@ export function createDatabase(dbPath = "./prism.db"): Database {
   const vecLoaded = tryLoadVecExtension(db);
   snapshotBeforePendingMigrations(db, dbPath, MAX_SUPPORTED_DB_MIGRATION_VERSION);
   runMigrations(db, MIGRATIONS);
+  // Referential integrity is connection-local in SQLite: the foreign keys the
+  // schema declares are only enforced when this pragma is on. Enabled AFTER
+  // migrations so the table-rebuild recipe can run without FK interference.
+  db.exec("PRAGMA foreign_keys = ON;");
   verifyVecMemoryTable(db, vecLoaded);
   ensureVecMemoryKeysReady(db);
   // WAL creates -wal/-shm lazily; repeat the 0600 pass after migrations/writes.
@@ -467,4 +472,5 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   evmCanaryPreMintGasMigration,
   evmCanaryGasComponentsMigration,
   ledgerReadIndexesMigration,
+  schemaIntegrityRebuildMigration,
 ];

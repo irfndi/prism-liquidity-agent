@@ -19,6 +19,7 @@ import {
   queryOne,
   runOne,
   serializeJson,
+  type SqlValue,
 } from "./context.js";
 import { runPositionCloseHooks } from "./close-hooks.js";
 
@@ -241,12 +242,28 @@ function lastValidBlockHeightField(row: DbRow): LastValidBlockHeightFields {
   return { lastValidBlockHeight: Number(row.last_valid_block_height) };
 }
 
+function nullableNumber(value: SqlValue | null | undefined): number | null {
+  return value == null ? null : Number(value);
+}
+
+interface SettlementJobAttribution {
+  readonly positionId: string | null;
+  readonly attributionKey: string | null;
+}
+
+function settlementJobAttribution(row: DbRow): SettlementJobAttribution {
+  return {
+    positionId: row.position_id == null ? null : String(row.position_id),
+    attributionKey: row.attribution_key == null ? null : String(row.attribution_key),
+  };
+}
+
 function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): SettlementJobRecord {
   return {
     id: String(row.id),
     walletAddress: String(row.wallet_address),
     agentInstanceId: String(row.agent_instance_id),
-    positionId: String(row.position_id),
+    ...settlementJobAttribution(row),
     poolAddress: String(row.pool_address),
     tokenMint: String(row.token_mint),
     amountAtomic: String(row.amount_atomic),
@@ -260,10 +277,10 @@ function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): Se
     confirmedOutputAtomic:
       // SAFETY: The value is intentionally opaque at this boundary and is validated by the enclosing parser or schema before domain use.
       row.confirmed_output_atomic == null ? null : String(row.confirmed_output_atomic as unknown),
-    outputUsd: row.output_usd == null ? null : Number(row.output_usd),
-    executionCostUsd: row.execution_cost_usd == null ? null : Number(row.execution_cost_usd),
-    finalizedAt: row.finalized_at == null ? null : Number(row.finalized_at),
-    realizedPnlUsd: row.realized_pnl_usd == null ? null : Number(row.realized_pnl_usd),
+    outputUsd: nullableNumber(row.output_usd),
+    executionCostUsd: nullableNumber(row.execution_cost_usd),
+    finalizedAt: nullableNumber(row.finalized_at),
+    realizedPnlUsd: nullableNumber(row.realized_pnl_usd),
     ...(row.chunk_remainder_atomic != null
       ? { chunkRemainderAtomic: String(row.chunk_remainder_atomic) }
       : undefined),
@@ -274,6 +291,30 @@ function rowToSettlementJob(row: DbRow, contractError: ContractErrorFactory): Se
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
+}
+
+/** Synthetic attribution namespaces: a settlement job with one of these keys
+ * has no `positions` row, so it is stored in `attribution_key`, never in the
+ * `position_id` foreign key. */
+const SYNTHETIC_ATTRIBUTION_PREFIXES = ["orphan:", "rollback:"] as const;
+
+function syntheticAttributionKey(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  return SYNTHETIC_ATTRIBUTION_PREFIXES.some((prefix) => value.startsWith(prefix)) ? value : null;
+}
+
+interface SettlementJobLink {
+  readonly positionId: string | null;
+  readonly attributionKey: string | null;
+}
+
+function settlementJobLink(job: SettlementJobRecord): SettlementJobLink {
+  if (job.attributionKey != null) {
+    return { positionId: null, attributionKey: job.attributionKey };
+  }
+  const synthetic = syntheticAttributionKey(job.positionId);
+  if (synthetic !== null) return { positionId: null, attributionKey: synthetic };
+  return { positionId: job.positionId, attributionKey: null };
 }
 
 type SettlementStore = Pick<
@@ -452,21 +493,24 @@ export function createSettlementStore(
       // typed failure so callers' Effect.catch handles it — sync defects
       // bypass typed catches (e.g. the settlement persist warn).
       Effect.try({
-        try: () =>
-          runOne(
+        try: () => {
+          const link = settlementJobLink(job);
+          return runOne(
             db,
             `INSERT INTO settlement_jobs (
-                id, wallet_address, agent_instance_id, position_id, pool_address,
+                id, wallet_address, agent_instance_id, position_id, attribution_key,
+                pool_address,
                 token_mint, amount_atomic, destination_asset, status, attempts,
                 next_retry_at, tx_signature, last_valid_block_height,
                 confirmed_output_atomic, output_usd,
                 execution_cost_usd, finalized_at, realized_pnl_usd,
                 chunk_remainder_atomic, expires_at, error, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET
                 wallet_address = excluded.wallet_address,
                 agent_instance_id = excluded.agent_instance_id,
                 position_id = excluded.position_id,
+                attribution_key = excluded.attribution_key,
                 pool_address = excluded.pool_address,
                 token_mint = excluded.token_mint,
                 amount_atomic = excluded.amount_atomic,
@@ -521,7 +565,8 @@ export function createSettlementStore(
             job.id,
             job.walletAddress,
             job.agentInstanceId,
-            job.positionId,
+            link.positionId,
+            link.attributionKey,
             job.poolAddress,
             job.tokenMint,
             job.amountAtomic,
@@ -541,48 +586,55 @@ export function createSettlementStore(
             job.error,
             job.createdAt,
             job.updatedAt,
-          ),
+          );
+        },
         // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
         catch: (error) => error as Error,
       }),
 
     createSettlementJob: (job) =>
       Effect.try({
-        try: () =>
-          runOne(
-            db,
-            `INSERT OR IGNORE INTO settlement_jobs (
-                id, wallet_address, agent_instance_id, position_id, pool_address,
+        try: () => {
+          const link = settlementJobLink(job);
+          return (
+            runOne(
+              db,
+              `INSERT OR IGNORE INTO settlement_jobs (
+                id, wallet_address, agent_instance_id, position_id, attribution_key,
+                pool_address,
                 token_mint, amount_atomic, destination_asset, status, attempts,
                 next_retry_at, tx_signature, last_valid_block_height,
                 confirmed_output_atomic, output_usd,
                 execution_cost_usd, finalized_at, realized_pnl_usd,
                 chunk_remainder_atomic, expires_at, error, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            job.id,
-            job.walletAddress,
-            job.agentInstanceId,
-            job.positionId,
-            job.poolAddress,
-            job.tokenMint,
-            job.amountAtomic,
-            job.destinationAsset,
-            job.status,
-            job.attempts,
-            job.nextRetryAt,
-            job.txSignature,
-            job.lastValidBlockHeight ?? null,
-            job.confirmedOutputAtomic ?? null,
-            job.outputUsd ?? null,
-            job.executionCostUsd ?? null,
-            job.finalizedAt ?? null,
-            job.realizedPnlUsd ?? null,
-            job.chunkRemainderAtomic ?? null,
-            job.expiresAt,
-            job.error,
-            job.createdAt,
-            job.updatedAt,
-          ) > 0,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              job.id,
+              job.walletAddress,
+              job.agentInstanceId,
+              link.positionId,
+              link.attributionKey,
+              job.poolAddress,
+              job.tokenMint,
+              job.amountAtomic,
+              job.destinationAsset,
+              job.status,
+              job.attempts,
+              job.nextRetryAt,
+              job.txSignature,
+              job.lastValidBlockHeight ?? null,
+              job.confirmedOutputAtomic ?? null,
+              job.outputUsd ?? null,
+              job.executionCostUsd ?? null,
+              job.finalizedAt ?? null,
+              job.realizedPnlUsd ?? null,
+              job.chunkRemainderAtomic ?? null,
+              job.expiresAt,
+              job.error,
+              job.createdAt,
+              job.updatedAt,
+            ) > 0
+          );
+        },
         // SAFETY: This branch normalizes the caught cause to the Error contract before propagation.
         catch: (error) => error as Error,
       }),
@@ -599,7 +651,8 @@ export function createSettlementStore(
           runOne(
             db,
             `UPDATE settlement_jobs
-                SET position_id = ?, pool_address = ?, amount_atomic = ?, status = ?,
+                SET position_id = ?, attribution_key = ?, pool_address = ?, amount_atomic = ?,
+                    status = ?,
                     attempts = ?, next_retry_at = ?, expires_at = ?, error = ?,
                     created_at = ?, updated_at = ?,
                     finalized_at = NULL, realized_pnl_usd = NULL,
@@ -608,7 +661,8 @@ export function createSettlementStore(
                 AND status = 'terminal'
                 AND tx_signature IS NULL
                 AND confirmed_output_atomic IS NULL`,
-            job.positionId,
+            settlementJobLink(job).positionId,
+            settlementJobLink(job).attributionKey,
             job.poolAddress,
             job.amountAtomic,
             job.status,
