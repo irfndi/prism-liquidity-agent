@@ -12,7 +12,10 @@ import {
 import { AdapterService, ScreenerService } from "../engine/services.js";
 import { StrategyLive } from "../engine/strategy-service.js";
 import { ScreenerLive } from "../engine/screener-service.js";
-import { volumeAuthFeeBandForPoolsKernel } from "../engine/blood-ops-market-guards-kernels.js";
+import {
+  volumeAuthFeeBandForPoolKernel,
+  volumeAuthFeeBandForPoolsKernel,
+} from "../engine/blood-ops-market-guards-kernels.js";
 
 function makeConfig(): AppConfig {
   return {
@@ -253,5 +256,79 @@ describe("screener kernel batching", () => {
     expect(results[1]).toBeNull();
     expect(results[2]).not.toBeNull();
     expect(results[0]).toEqual(results[2]);
+    expect(results[0]).toEqual(await volumeAuthFeeBandForPoolKernel(feePool("A", 100_000)));
+    expect(results[2]).toEqual(await volumeAuthFeeBandForPoolKernel(feePool("C", 100_000)));
+  }, 120_000);
+
+  it("isolates a chunk-level fee-band failure to single-pool dispatch", async () => {
+    interface OpsRow {
+      readonly name: string;
+      readonly has_config: boolean;
+      readonly base_bps: number;
+      readonly dynamic_bps: number;
+      readonly measured: boolean;
+      readonly fee_bps: number;
+    }
+    let calls = 0;
+    const ceilingFor = (row: OpsRow) =>
+      row.has_config ? Math.max(200, row.base_bps + row.dynamic_bps + 100) : 200;
+    const worker = {
+      restarts: 0,
+      requestBatch: async (
+        items: ReadonlyArray<{ readonly family: string; readonly args: unknown }>,
+      ) => {
+        calls += 1;
+        return items.map((item) => {
+          const args = item.args as {
+            readonly volume_auth_fee_ceiling?: ReadonlyArray<OpsRow>;
+            readonly volume_auth_fee_outlier?: ReadonlyArray<OpsRow>;
+          };
+          if ((args.volume_auth_fee_ceiling?.length ?? 0) > 1) {
+            throw new Error("simulated malformed chunk response");
+          }
+          const rows = [];
+          for (const row of args.volume_auth_fee_ceiling ?? []) {
+            rows.push({
+              family: "volume_auth_fee_ceiling",
+              name: row.name,
+              ceiling_bps: ceilingFor(row),
+            });
+          }
+          for (const row of args.volume_auth_fee_outlier ?? []) {
+            rows.push({
+              family: "volume_auth_fee_outlier",
+              name: row.name,
+              outlier: row.measured && (row.fee_bps < 2 || ceilingFor(row) < row.fee_bps),
+            });
+          }
+          return { family: item.family, ok: true, result: JSON.stringify(rows) };
+        });
+      },
+    };
+    // SAFETY: The fee-band helper only calls `requestBatch`/`restarts` on the
+    // injected worker; the fake returns the same rows the shim does.
+    const fakeWorker = worker as never;
+    const pools = ["A", "B", "C"].map((address) => ({
+      address,
+      tokenX: "TokenX",
+      tokenY: "TokenY",
+      tokenXSymbol: "X",
+      tokenYSymbol: "Y",
+      tvlUsd: 500_000,
+      volume24hUsd: 100_000,
+      fees24hUsd: 1_000,
+      apr: 100,
+      activeBinId: 1,
+      binStep: 20,
+      currentPrice: 1,
+      timestamp: 1_700_000_000_000,
+      baseFeePct: 0.3,
+      dynamicFeePct: 0.1,
+    }));
+    const results = await volumeAuthFeeBandForPoolsKernel(pools as never, { worker: fakeWorker });
+    expect(results).toHaveLength(3);
+    expect(results.every((verdict) => verdict !== null)).toBe(true);
+    expect(results[0]).toEqual(results[2]);
+    expect(calls).toBeGreaterThan(1);
   }, 120_000);
 });

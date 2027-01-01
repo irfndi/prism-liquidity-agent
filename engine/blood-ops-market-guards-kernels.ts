@@ -426,6 +426,31 @@ export async function settlementRetryStateKernel(
 }
 
 /**
+ * Shared per-pool projection into the fee-band kernel input. Returns null
+ * when the pool is outside the documented contract (unmeasured volume or an
+ * operand outside the integer grid) so both the single-pool and batched
+ * helpers apply the identical fail-closed `null` policy.
+ */
+function volumeAuthFeeRateInputForPool(pool: PoolState): VolumeAuthFeeRateKernelInput | null {
+  if (!(pool.volume24hUsd > 0)) return null;
+  const facts = volumeAuthFeeRateBandFacts(pool);
+  if (
+    !safeNonNegInt(facts.feeRateBps) ||
+    !safeNonNegInt(facts.baseBps) ||
+    !safeNonNegInt(facts.dynamicBps)
+  ) {
+    return null;
+  }
+  return {
+    measured: true,
+    feeBps: facts.feeRateBps,
+    hasConfig: facts.hasConfig,
+    baseBps: facts.baseBps,
+    dynamicBps: facts.dynamicBps,
+  };
+}
+
+/**
  * Fee-rate band verdict for one pool (measured fees only). Returns null when
  * the kernel is unavailable or the projected inputs are out of the integer
  * grid; callers apply the fail-closed band verdict.
@@ -434,82 +459,82 @@ export async function volumeAuthFeeBandForPoolKernel(
   pool: PoolState,
   deps: OpsMarketGuardKernelDeps = {},
 ): Promise<VolumeAuthFeeRateKernelVerdict | null> {
-  if (!(pool.volume24hUsd > 0)) return null;
-  const facts = volumeAuthFeeRateBandFacts(pool);
-  return volumeAuthFeeRateKernel(
-    {
-      measured: true,
-      feeBps: facts.feeRateBps,
-      hasConfig: facts.hasConfig,
-      baseBps: facts.baseBps,
-      dynamicBps: facts.dynamicBps,
-    },
-    deps,
-  );
+  const input = volumeAuthFeeRateInputForPool(pool);
+  if (input === null) return null;
+  return volumeAuthFeeRateKernel(input, deps);
 }
+
+/** Pools per `ops-market-guards` round-trip: bounded so one huge discovery
+ *  page cannot produce an oversized NDJSON document. */
+const FEE_BAND_BATCH_SIZE = 100;
 
 /**
  * Batched twin of `volumeAuthFeeBandForPoolKernel`: evaluates every pool's
- * fee-rate band in ONE `ops-market-guards` round-trip and returns one verdict
- * (or the per-pool fail-closed `null`) in input order. Rows carry a unique
- * index-derived name so the kernel's opaque name echo maps each result back
- * to its pool; an out-of-grid pool is never sent and stays `null` exactly
- * like the single-pool helper.
+ * fee-rate band in chunked `ops-market-guards` round-trips and returns one
+ * verdict (or the per-pool fail-closed `null`) in input order. Rows carry a
+ * unique index-derived name so the kernel's opaque name echo maps each result
+ * back to its pool. A chunk-level failure (worker error, malformed response,
+ * missing row) re-runs that chunk's pools through the single-pool kernel so
+ * one bad pool or row never drops healthy pools' verdicts.
  */
 export async function volumeAuthFeeBandForPoolsKernel(
   pools: ReadonlyArray<PoolState>,
   deps: OpsMarketGuardKernelDeps = {},
 ): Promise<ReadonlyArray<VolumeAuthFeeRateKernelVerdict | null>> {
   const results: Array<VolumeAuthFeeRateKernelVerdict | null> = pools.map(() => null);
-  const ceiling: Array<Record<string, unknown>> = [];
-  const outlier: Array<Record<string, unknown>> = [];
-  const names: Array<{ readonly index: number; readonly name: string }> = [];
+  const eligible: Array<{ readonly index: number; readonly input: VolumeAuthFeeRateKernelInput }> =
+    [];
   pools.forEach((pool, index) => {
-    if (!(pool.volume24hUsd > 0)) return;
-    const facts = volumeAuthFeeRateBandFacts(pool);
-    if (
-      !safeNonNegInt(facts.feeRateBps) ||
-      !safeNonNegInt(facts.baseBps) ||
-      !safeNonNegInt(facts.dynamicBps)
-    ) {
-      return;
-    }
-    const name = `fee-band-${index}`;
-    names.push({ index, name });
-    ceiling.push({
-      name,
-      has_config: facts.hasConfig,
-      base_bps: facts.baseBps,
-      dynamic_bps: facts.dynamicBps,
-      expected_ceiling_bps: 0,
-    });
-    outlier.push({
-      name,
-      measured: true,
-      fee_bps: facts.feeRateBps,
-      has_config: facts.hasConfig,
-      base_bps: facts.baseBps,
-      dynamic_bps: facts.dynamicBps,
-      expected_outlier: false,
-    });
+    const input = volumeAuthFeeRateInputForPool(pool);
+    if (input !== null) eligible.push({ index, input });
   });
-  if (names.length === 0) return results;
-  const rows = await dispatch(
-    { ...emptyDoc(), volume_auth_fee_ceiling: ceiling, volume_auth_fee_outlier: outlier },
-    deps,
-  );
-  if (rows === null) return results;
-  const ceilingByName = new Map<string, number>();
-  const outlierByName = new Map<string, boolean>();
-  for (const row of rows) {
-    if (row.family === "volume_auth_fee_ceiling") ceilingByName.set(row.name, row.ceiling_bps);
-    else if (row.family === "volume_auth_fee_outlier") outlierByName.set(row.name, row.outlier);
-  }
-  for (const entry of names) {
-    const ceilingBps = ceilingByName.get(entry.name);
-    const outlierFlag = outlierByName.get(entry.name);
-    if (ceilingBps !== undefined && outlierFlag !== undefined) {
-      results[entry.index] = { ceilingBps, outlier: outlierFlag };
+  for (let start = 0; start < eligible.length; start += FEE_BAND_BATCH_SIZE) {
+    const chunk = eligible.slice(start, start + FEE_BAND_BATCH_SIZE).map((entry) => ({
+      ...entry,
+      name: `fee-band-${entry.index}`,
+    }));
+    const ceiling = chunk.map((entry) => ({
+      name: entry.name,
+      has_config: entry.input.hasConfig,
+      base_bps: entry.input.baseBps,
+      dynamic_bps: entry.input.dynamicBps,
+      expected_ceiling_bps: 0,
+    }));
+    const outlier = chunk.map((entry) => ({
+      name: entry.name,
+      measured: entry.input.measured,
+      fee_bps: entry.input.feeBps,
+      has_config: entry.input.hasConfig,
+      base_bps: entry.input.baseBps,
+      dynamic_bps: entry.input.dynamicBps,
+      expected_outlier: false,
+    }));
+    const rows = await dispatch(
+      { ...emptyDoc(), volume_auth_fee_ceiling: ceiling, volume_auth_fee_outlier: outlier },
+      deps,
+    );
+    if (rows === null) {
+      for (const entry of chunk) {
+        results[entry.index] = await volumeAuthFeeRateKernel(entry.input, deps);
+      }
+      continue;
+    }
+    const ceilingByName = new Map<string, number>();
+    const outlierByName = new Map<string, boolean>();
+    for (const row of rows) {
+      if (row.family === "volume_auth_fee_ceiling") ceilingByName.set(row.name, row.ceiling_bps);
+      else if (row.family === "volume_auth_fee_outlier") outlierByName.set(row.name, row.outlier);
+    }
+    for (const entry of chunk) {
+      const ceilingBps = ceilingByName.get(entry.name);
+      const outlierFlag = outlierByName.get(entry.name);
+      if (ceilingBps !== undefined && outlierFlag !== undefined) {
+        results[entry.index] = { ceilingBps, outlier: outlierFlag };
+      } else {
+        // A row missing from an otherwise valid combined response: isolate
+        // the pool through the single-pool path rather than dropping it.
+        results[entry.index] = await volumeAuthFeeRateKernel(entry.input, deps);
+      }
     }
   }
   return results;
