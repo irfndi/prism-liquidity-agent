@@ -119,6 +119,14 @@ export interface SwapRequest {
    */
   readonly forMeasurementOnly?: boolean;
   /**
+   * Opt-in single-hop routing (default false = Jupiter's normal routing).
+   *
+   * When true the quote request asks Jupiter for direct routes only, so the
+   * entry prep swap pays one pool fee instead of N hops of fee + price
+   * impact. Additive and caller-opt-in: no default request changes.
+   */
+  readonly onlyDirectRoutes?: boolean;
+  /**
    * Bounded post-close exit/orphan settlement unwind ceiling in basis points.
    *
    * Set ONLY by the autonomous settlement execution path after the standard

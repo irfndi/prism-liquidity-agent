@@ -19,7 +19,19 @@ export interface EntryPrepApi {
   readonly prepareEntryTokens: (
     poolAddress: string,
     positionSizeUsd: number,
-    opts?: { readonly onlySide?: EntrySingleSidedSide },
+    opts?: {
+      readonly onlySide?: EntrySingleSidedSide;
+      /**
+       * Opt-in single-hop Jupiter routes for the SOL-funded prep swaps
+       * (default false = existing multi-hop routing unchanged).
+       */
+      readonly onlyDirectRoutes?: boolean;
+      /**
+       * Opt-in prep-swap input buffer in bps (default 100 = existing 1%).
+       * Lower values reduce the over-swap dust; 0 asks for the exact deficit.
+       */
+      readonly prepBufferBps?: number;
+    },
   ) => Effect.Effect<EntryPreparationOutcome | undefined, EntryPrepError>;
 }
 

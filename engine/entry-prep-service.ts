@@ -64,14 +64,36 @@ export function computeRequiredAtomic(halfUsd: number, price: number, decimals: 
   return (usdScaled * 10n ** BigInt(decimals)) / priceScaled;
 }
 
+/** Shipped prep-swap input buffer: 100 bps = 1% over-buy for slippage. */
+const DEFAULT_PREP_BUFFER_BPS = 100;
+/** Ceiling on an opt-in prep buffer so a bad value cannot over-buy wildly. */
+const MAX_PREP_BUFFER_BPS = 500;
+
+/** Clamp an opt-in prep buffer (defaults to the shipped 1%, bounds 0..500 bps). */
+function sanitizePrepBufferBps(bufferBps: number | undefined): number {
+  if (bufferBps == null || !Number.isFinite(bufferBps) || bufferBps < 0) {
+    return DEFAULT_PREP_BUFFER_BPS;
+  }
+  return Math.min(MAX_PREP_BUFFER_BPS, Math.floor(bufferBps));
+}
+
 /** Computes the buffered USDC input needed to acquire a token amount. */
-export function computeUsdcInputAtomic(amount: bigint, decimals: number, price: number): bigint {
+export function computeUsdcInputAtomic(
+  amount: bigint,
+  decimals: number,
+  price: number,
+  bufferBps: number = DEFAULT_PREP_BUFFER_BPS,
+): bigint {
   if (!isValidDecimals(decimals)) return 0n;
   // Scale the floating price to a fixed-point integer without converting `amount` to Number.
   const priceScaled = numberToScaledBigInt(price);
   if (priceScaled === 0n) return 0n;
-  const numerator = amount * priceScaled * 10n ** BigInt(USDC_DECIMALS) * 101n; // 1% buffer as 101/100
-  const denominator = 10n ** BigInt(decimals) * 100n * 10n ** BigInt(FIXED_POINT_SCALE);
+  const numerator =
+    amount *
+    priceScaled *
+    10n ** BigInt(USDC_DECIMALS) *
+    BigInt(10_000 + sanitizePrepBufferBps(bufferBps));
+  const denominator = 10n ** BigInt(decimals) * 10_000n * 10n ** BigInt(FIXED_POINT_SCALE);
   const quotient = numerator / denominator;
   const remainder = numerator % denominator;
   return remainder === 0n ? quotient : quotient + 1n;
@@ -84,6 +106,7 @@ function computeSwapInputAtomic(
   outputPriceUsd: number,
   inputDecimals: number,
   inputPriceUsd: number,
+  bufferBps: number = DEFAULT_PREP_BUFFER_BPS,
 ): bigint {
   if (
     !isValidDecimals(outputDecimals) ||
@@ -96,8 +119,12 @@ function computeSwapInputAtomic(
   const outputPriceScaled = numberToScaledBigInt(outputPriceUsd);
   const inputPriceScaled = numberToScaledBigInt(inputPriceUsd);
   if (outputPriceScaled <= 0n || inputPriceScaled <= 0n) return 0n;
-  const numerator = outputAmount * outputPriceScaled * 10n ** BigInt(inputDecimals) * 101n;
-  const denominator = 10n ** BigInt(outputDecimals) * inputPriceScaled * 100n;
+  const numerator =
+    outputAmount *
+    outputPriceScaled *
+    10n ** BigInt(inputDecimals) *
+    BigInt(10_000 + sanitizePrepBufferBps(bufferBps));
+  const denominator = 10n ** BigInt(outputDecimals) * inputPriceScaled * 10_000n;
   const quotient = numerator / denominator;
   return numerator % denominator === 0n ? quotient : quotient + 1n;
 }
@@ -786,13 +813,15 @@ export const EntryPrepLive = Layer.effect(
     }
 
     const api: EntryPrepApi = {
-      prepareEntryTokens: (poolAddress, positionSizeUsd, opts) =>
-        Effect.gen(function* () {
+      prepareEntryTokens: (poolAddress, positionSizeUsd, opts) => {
+        const onlySide = opts?.onlySide;
+        const prepBufferBps = opts?.prepBufferBps;
+        const onlyDirectRoutes = opts?.onlyDirectRoutes === true;
+        return Effect.gen(function* () {
           const solFunded = solFundedFromMode(config.autonomousTokenMode);
           // Forced single-sided dip band: only the deposited leg is funded
           // (below-market bands deposit quote Y; acquiring the other half is
           // a wasted swap).
-          const onlySide = opts?.onlySide;
           if (shouldSkipPrep(config.autoSwapEntry, solFunded)) {
             return;
           }
@@ -961,6 +990,7 @@ export const EntryPrepLive = Layer.effect(
                   deficit.price,
                   9,
                   solPrice,
+                  prepBufferBps,
                 ),
               }));
               if (requests.some(({ amountAtomic }) => amountAtomic <= 0n)) {
@@ -999,6 +1029,7 @@ export const EntryPrepLive = Layer.effect(
                       outputMint: deficit.mint,
                       amountAtomic,
                       slippageBps: Math.min(config.maxSwapSlippageBps ?? 50, 50),
+                      ...(onlyDirectRoutes ? { onlyDirectRoutes: true } : undefined),
                     })
                     .pipe(
                       Effect.mapError((err) =>
@@ -1192,7 +1223,13 @@ export const EntryPrepLive = Layer.effect(
               const spendableUsdc = spendableAfterClaim(usdcBalance, usdcClaimed);
               const totalUsdcInputAtomic = deficits.reduce(
                 (sum, deficit) =>
-                  sum + computeUsdcInputAtomic(deficit.amount, deficit.decimals, deficit.price),
+                  sum +
+                  computeUsdcInputAtomic(
+                    deficit.amount,
+                    deficit.decimals,
+                    deficit.price,
+                    prepBufferBps,
+                  ),
                 0n,
               );
               const requiredUsdcPoolLeg =
@@ -1229,6 +1266,7 @@ export const EntryPrepLive = Layer.effect(
                     deficit.amount,
                     deficit.decimals,
                     deficit.price,
+                    prepBufferBps,
                   );
                   if (usdcInputAtomic <= 0n) {
                     return Effect.fail(
@@ -1275,6 +1313,7 @@ export const EntryPrepLive = Layer.effect(
                   deficit.amount,
                   deficit.decimals,
                   deficit.price,
+                  prepBufferBps,
                 );
                 yield* failOnTinyUsdcInput(usdcInputAtomic, deficit.mint);
                 const quoteData = preflightedQuotes.get(deficit.mint);
@@ -1410,7 +1449,8 @@ export const EntryPrepLive = Layer.effect(
           }
 
           return yield* runUsdcPhase();
-        }),
+        });
+      },
     };
 
     return api;
