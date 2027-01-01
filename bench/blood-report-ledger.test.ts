@@ -24,7 +24,10 @@ import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
-import { buildReportAnalytics } from "../engine/report-analytics.js";
+import {
+  buildReportAnalytics,
+  buildReportAnalyticsWithLedger,
+} from "../engine/report-analytics.js";
 import {
   readReportLatestSnapshotsKernel,
   readReportLedgerKernel,
@@ -217,6 +220,53 @@ describe.skipIf(bloodBinary === null)("report ledger read (Blood primary)", () =
       const ts = await reportJson(dbPath);
       const blood = await reportJson(dbPath, { kernelPath: bloodBinary });
       expect(blood).toBe(ts);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes the report's ledger rows from that same read for the cards", async () => {
+    if (bloodBinary === null) return;
+    const dir = mkdtempSync(join(tmpdir(), "blood-report-ledger-view-"));
+    try {
+      const dbPath = seededLedgerCopy(dir);
+      // Count kernel invocations so a duplicate full ledger read cannot hide
+      // behind the identical fixture rows.
+      const callLog = join(dir, "kernel-calls.log");
+      const countingKernel = join(dir, "counting-kernel");
+      writeFileSync(
+        countingKernel,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${callLog}"\nexec "${bloodBinary}" "$@"\n`,
+      );
+      chmodSync(countingKernel, 0o755);
+      const view = await Effect.runPromise(
+        Effect.provide(
+          Effect.gen(function* () {
+            const db = yield* DbService;
+            return yield* buildReportAnalyticsWithLedger({
+              db,
+              dbPath,
+              walletAddress: WALLET,
+              agentInstanceId: AGENT,
+              nowMs: NOW,
+              ledgerKernelDeps: { binary: countingKernel },
+            });
+          }),
+          DbLive(dbPath),
+        ),
+      );
+      const doc = readReportLedgerKernel(dbPath, WALLET, AGENT, { binary: bloodBinary });
+      expect(view.closedPositions).toEqual(doc?.closedPositions);
+      expect(view.openPositions).toEqual(doc?.openPositions);
+      expect(JSON.stringify(view.report)).toBe(
+        await reportJson(dbPath, { kernelPath: bloodBinary }),
+      );
+      // One base `report-ledger` read (the `snapshots`/`latest` lookups share
+      // the binary but are not full ledger reads).
+      const baseReads = readFileSync(callLog, "utf8")
+        .split("\n")
+        .filter((line) => line.startsWith(`report-ledger `) && line.split(" ")[3] === WALLET);
+      expect(baseReads).toHaveLength(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
