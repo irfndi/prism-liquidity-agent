@@ -61,7 +61,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, "..", "cli", "index.ts");
 const ARTIFACT_DIR = path.join(__dirname, "tmp-e2e");
 const POOL = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
+// Relative to the real clock: the CLI report computes month-to-date from
+// `Date.now()`, so a fixed fixture date falls outside the period after a month
+// boundary and the LP-score coverage assertions go to zero.
+const NOW = Date.now();
+const NOW_MONTH_START = Date.UTC(new Date(NOW).getUTCFullYear(), new Date(NOW).getUTCMonth(), 1);
+
+/** Keep a seeded close inside the current UTC month (the report's LP period). */
+function closedAtWithinMonth(offsetMs: number): number {
+  return Math.max(NOW_MONTH_START, NOW - offsetMs);
+}
 
 const HELIUS_SECRET = ["example", "helius", "secret", "placeholder"].join("-");
 const RPC_SECRET = ["example", "rpc", "secret", "placeholder"].join("-");
@@ -200,7 +209,7 @@ async function seedGoldenLedger(dbPath: string): Promise<void> {
           currentValueUsd: 100,
           entryPriceUsd: 150,
           timestamp: NOW - 8 * 3_600_000,
-          closedAt: NOW - 4 * 3_600_000,
+          closedAt: closedAtWithinMonth(4 * 3_600_000),
           realizedPnlUsd: 30,
           realizedPnlSol: 0.1,
           entrySolPriceUsd: 100,
@@ -218,7 +227,7 @@ async function seedGoldenLedger(dbPath: string): Promise<void> {
           currentValueUsd: 100,
           entryPriceUsd: 150,
           timestamp: NOW - 7 * 3_600_000,
-          closedAt: NOW - 3 * 3_600_000,
+          closedAt: closedAtWithinMonth(3 * 3_600_000),
           realizedPnlUsd: -10,
           realizedPnlSol: -0.04,
           entrySolPriceUsd: 100,
@@ -236,7 +245,7 @@ async function seedGoldenLedger(dbPath: string): Promise<void> {
           currentValueUsd: 100,
           entryPriceUsd: 150,
           timestamp: NOW - 6 * 3_600_000,
-          closedAt: NOW - 2 * 3_600_000,
+          closedAt: closedAtWithinMonth(2 * 3_600_000),
           realizedPnlUsd: 20,
           realizedPnlSol: 0.07,
           entrySolPriceUsd: 100,
@@ -1167,7 +1176,7 @@ describe("additive report contract validation", () => {
             entryPriceUsd: 150,
             entrySolPriceUsd: 100,
             timestamp: NOW - 2 * 3_600_000,
-            closedAt: NOW - 3_600_000,
+            closedAt: closedAtWithinMonth(3_600_000),
             realizedPnlUsd: 5,
             realizedPnlSol: 0.05,
             cumulativeFeesClaimedUsd: 1,
