@@ -50,6 +50,7 @@ describe("overhead breakdown (PRIS-234)", () => {
     );
   });
 
+  // oxlint-disable-next-line complexity -- assertion matrix over the rent components.
   it("prices extra bins, bin arrays, bitmap extensions, ATAs and wSOL wrap", () => {
     const solPriceUsd = 30;
     const breakdown = breakdownPerTradeOverhead({
