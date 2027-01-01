@@ -36,8 +36,8 @@ function row(
     promotionReady: null,
     wins: 0,
     pnlStdDevUsd: null,
-    firstClosedAtMs: null,
-    lastClosedAtMs: null,
+    firstPricedClosedAtMs: null,
+    lastPricedClosedAtMs: null,
     ...overrides,
   };
 }
@@ -78,8 +78,8 @@ const RAYDIUM_THIN = row({
   avgHoldMin: 227.62874102564103,
   promotionReady: false,
   pnlStdDevUsd: 1.786447904643837,
-  firstClosedAtMs: START,
-  lastClosedAtMs: START + 0.98 * DAY_MS,
+  firstPricedClosedAtMs: START,
+  lastPricedClosedAtMs: START + 0.98 * DAY_MS,
 });
 
 const CLASSIC_NEGATIVE = row({
@@ -96,8 +96,8 @@ const CLASSIC_NEGATIVE = row({
   avgHoldMin: 246.29290864197532,
   promotionReady: false,
   pnlStdDevUsd: 16.25369559504434,
-  firstClosedAtMs: START,
-  lastClosedAtMs: START + 4.76 * DAY_MS,
+  firstPricedClosedAtMs: START,
+  lastPricedClosedAtMs: START + 4.76 * DAY_MS,
 });
 
 const PROMOTABLE = row({
@@ -114,8 +114,8 @@ const PROMOTABLE = row({
   avgHoldMin: 120,
   promotionReady: true,
   pnlStdDevUsd: 3,
-  firstClosedAtMs: START,
-  lastClosedAtMs: START + 10 * DAY_MS,
+  firstPricedClosedAtMs: START,
+  lastPricedClosedAtMs: START + 10 * DAY_MS,
 });
 
 const ORCA_THIN = row({
@@ -132,8 +132,8 @@ const ORCA_THIN = row({
   avgHoldMin: 220.31146960784312,
   promotionReady: false,
   pnlStdDevUsd: 1.5905882562550229,
-  firstClosedAtMs: START,
-  lastClosedAtMs: START + 0.75 * DAY_MS,
+  firstPricedClosedAtMs: START,
+  lastPricedClosedAtMs: START + 0.75 * DAY_MS,
 });
 
 describe("venue allocation framework", () => {
@@ -153,7 +153,69 @@ describe("venue allocation framework", () => {
     expect(venue.meanPnlUsd).toBeCloseTo(0.4178, 3);
     expect(venue.meanPnlCiUsd?.lower).toBeLessThan(0);
     expect(venue.meanPnlCiUsd?.upper).toBeGreaterThan(0);
-    expect(venue.closesToPositiveMeanCi).toBe(58);
+    expect(venue.closesToPositiveMeanCi).toBe(61);
+  });
+
+  it("does not promote or demote when the 50-close t interval includes zero", () => {
+    const mean = 2.005 / Math.sqrt(50);
+    const base = {
+      venue: "raydium-clmm-paper" as const,
+      label: "Boundary Venue",
+      closes: 50,
+      priced: 50,
+      wins: 40,
+      winRatePct: 80,
+      grossFeesUsd: 5,
+      profitFactor: 1.8,
+      maxDrawdownPct: 2,
+      avgHoldMin: 60,
+      promotionReady: false,
+      pnlStdDevUsd: 1,
+      firstPricedClosedAtMs: START,
+      lastPricedClosedAtMs: START + 10 * DAY_MS,
+    };
+    const positive = row({ ...base, netPnlUsd: mean * 50 });
+    const negative = row({ ...base, netPnlUsd: -mean * 50 });
+    expect(venueOf(evaluateVenueAllocation(reportOf([positive])), positive.venue).decision).toBe(
+      "hold",
+    );
+    expect(venueOf(evaluateVenueAllocation(reportOf([negative])), negative.venue).decision).toBe(
+      "hold",
+    );
+  });
+
+  it("blocks promotion when the priced-close window is under seven days", () => {
+    const short = row({
+      ...PROMOTABLE,
+      firstPricedClosedAtMs: START,
+      lastPricedClosedAtMs: START + 6 * DAY_MS,
+    });
+    const venue = venueOf(evaluateVenueAllocation(reportOf([short])), short.venue);
+    expect(venue.decision).toBe("hold");
+    expect(venue.reasons.join(" ")).toContain("observation window");
+  });
+
+  it("keeps the offline DAMM v2 row out of the allocation arms", () => {
+    const damm = row({
+      venue: "meteora-damm-v2",
+      label: "Meteora DAMM v2",
+      closes: 30,
+      priced: 30,
+      wins: 20,
+      winRatePct: (20 / 30) * 100,
+      netPnlUsd: 9,
+      grossFeesUsd: 4,
+      profitFactor: 1.8,
+      maxDrawdownPct: 2,
+      avgHoldMin: 30,
+      promotionReady: false,
+      pnlStdDevUsd: 2,
+      firstPricedClosedAtMs: START,
+      lastPricedClosedAtMs: START + 10 * DAY_MS,
+    });
+    const plan = evaluateVenueAllocation(reportOf([RAYDIUM_THIN, damm]));
+    expect(plan.arms.controlWeights.map((share) => share.venue)).toEqual([RAYDIUM_THIN.venue]);
+    expect(plan.arms.treatmentWeights.map((share) => share.venue)).toEqual([RAYDIUM_THIN.venue]);
   });
 
   it("demotes a statistically negative venue once the verdict floor is met", () => {
@@ -208,8 +270,8 @@ describe("venue allocation framework", () => {
       avgHoldMin: 60,
       promotionReady: false,
       pnlStdDevUsd: 2,
-      firstClosedAtMs: START,
-      lastClosedAtMs: START + 5 * DAY_MS,
+      firstPricedClosedAtMs: START,
+      lastPricedClosedAtMs: START + 5 * DAY_MS,
     });
     const plan = evaluateVenueAllocation(reportOf([held]));
     const venue = venueOf(plan, held.venue);
@@ -248,8 +310,8 @@ describe("venue allocation framework", () => {
       const raydium = scorecard.venues.find((venue) => venue.venue === "raydium-clmm-paper");
       expect(raydium?.wins).toBe(2);
       expect(raydium?.pnlStdDevUsd).toBeCloseTo(1.2583, 3);
-      expect(raydium?.firstClosedAtMs).toBe(61_000);
-      expect(raydium?.lastClosedAtMs).toBe(181_000);
+      expect(raydium?.firstPricedClosedAtMs).toBe(61_000);
+      expect(raydium?.lastPricedClosedAtMs).toBe(181_000);
       const plan = evaluateVenueAllocation(scorecard);
       const assessed = venueOf(plan, "raydium-clmm-paper");
       expect(assessed.decision).toBe("insufficient-evidence");

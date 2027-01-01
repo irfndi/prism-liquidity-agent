@@ -15,7 +15,7 @@ The framework lives in two modules:
 
 The evidence comes from `engine/venue-scorecard.ts`
 (`prism forensics --venue-scorecard`, plus the additional `wins`,
-`pnlStdDevUsd`, `firstClosedAtMs` and `lastClosedAtMs` fields it now carries).
+`pnlStdDevUsd`, `firstPricedClosedAtMs` and `lastPricedClosedAtMs` fields it now carries).
 Run the framework with `prism forensics --venue-allocation --db <ledger>`
 (JSON output, no text frame).
 
@@ -49,18 +49,18 @@ is `null` when the mean is not positive.
 
 Policy defaults (`engine/venue-allocation-policy.ts`):
 
-| Gate                          | Threshold                                     |
-| ----------------------------- | --------------------------------------------- |
-| Verdict floor                 | >= 20 priced closes for any verdict           |
-| Promotion: priced closes      | >= 50                                         |
-| Promotion: unpriced share     | <= 5% of closes                               |
-| Promotion: observation window | >= 7 days between first and last priced close |
-| Promotion: net PnL            | > 0                                           |
-| Promotion: profit factor      | >= 1.2 (or unbounded with no losses)          |
-| Promotion: max drawdown       | <= 20% of deposited                           |
-| Promotion: mean PnL CI        | 95% lower bound > 0                           |
-| Demotion: mean PnL CI         | 95% upper bound < 0                           |
-| Demotion: hard risk stop      | max drawdown > 25% of deposited               |
+| Gate                          | Threshold                                                                       |
+| ----------------------------- | ------------------------------------------------------------------------------- |
+| Verdict floor                 | >= 20 priced closes for any verdict                                             |
+| Promotion: priced closes      | >= 50                                                                           |
+| Promotion: unpriced share     | <= 5% of closes                                                                 |
+| Promotion: observation window | >= 7 days between first and last priced close (unpriced closes never extend it) |
+| Promotion: net PnL            | > 0                                                                             |
+| Promotion: profit factor      | >= 1.2 (or unbounded with no losses)                                            |
+| Promotion: max drawdown       | <= 20% of deposited                                                             |
+| Promotion: mean PnL CI        | 95% lower bound > 0                                                             |
+| Demotion: mean PnL CI         | 95% upper bound < 0                                                             |
+| Demotion: hard risk stop      | max drawdown > 25% of deposited                                                 |
 
 Decision order: below the verdict floor is `insufficient-evidence`; otherwise
 all promotion gates pass is `promote`; otherwise any demotion gate fires is
@@ -72,9 +72,10 @@ all promotion gates pass is `promote`; otherwise any demotion gate fires is
 Nothing in the live or paper runtime reads it, and the evaluator only describes
 what the arms would be if it were enabled:
 
-- **Control arm:** equal weight across the paper venues.
+- **Control arm:** equal weight across the four paper venues.
 - **Treatment arm:** equal weight across `promote` venues only; every other
-  venue gets 0%.
+  venue gets 0%. An offline DAMM v2 recorder row is evidence only and never
+  enters either arm.
 
 Until at least one venue is promoted, the treatment arm equals the control arm
 (`treatmentIsNoOp: true`), so enabling the policy early would not move
@@ -103,7 +104,7 @@ Read-out limits:
   floor. It needs 3 more priced closes before a demotion verdict can be issued.
 - Raydium is +$0.42/close across 13 closes, but the 95% interval spans zero and
   its observation window is one day. It cannot be called either way; the
-  evaluator estimates 58 more priced closes for the lower bound to clear zero at
+  evaluator estimates 61 more priced closes for the lower bound to clear zero at
   the observed mean and dispersion.
 - No venue can be promoted today: all four fail at least one promotion gate,
   and none has cleared the 7-day observation window.

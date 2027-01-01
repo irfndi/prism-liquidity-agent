@@ -64,6 +64,14 @@ interface VenueAllocationPlan {
 
 const Z_95 = 1.959964;
 
+/** Paper venues the allocation arms can route between (the offline DAMM v2 recorder is evidence only). */
+const ALLOCATED_VENUES: ReadonlySet<VenueId> = new Set<VenueId>([
+  "meteora-dlmm-classic",
+  "meteora-dlmm-pro-paper",
+  "raydium-clmm-paper",
+  "orca-whirlpool-paper",
+]);
+
 const T_95_TABLE: ReadonlyArray<number> = [
   12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.16, 2.145,
   2.131, 2.12, 2.11, 2.101, 2.093, 2.086, 2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048,
@@ -72,11 +80,15 @@ const T_95_TABLE: ReadonlyArray<number> = [
 
 function tCritical95(df: number): number {
   if (df < 1) return Number.NaN;
-  if (df <= T_95_TABLE.length) return T_95_TABLE[df - 1] ?? 1.96;
-  if (df <= 40) return 2.021;
-  if (df <= 60) return 2.0;
-  if (df <= 120) return 1.98;
-  return 1.96;
+  if (df <= T_95_TABLE.length) return T_95_TABLE[df - 1] ?? 2.0423;
+  // Conservative bucket bounds: each value is the critical value at the
+  // bucket's smallest df, so the interval is never narrower than the exact
+  // Student-t interval for any df in the bucket (upper bounds verified:
+  // df 31-40 <= 2.0423, 41-60 <= 2.0211, 61-120 <= 2.0003, >120 < 1.98).
+  if (df <= 40) return 2.0423;
+  if (df <= 60) return 2.0211;
+  if (df <= 120) return 2.0003;
+  return 1.98;
 }
 
 function wilsonIntervalPct(wins: number, priced: number): NumericInterval | null {
@@ -106,8 +118,8 @@ function evidenceGradeOf(priced: number, policy: VenueAllocationPolicy): VenueEv
 }
 
 function observationDaysOf(row: VenueScorecardReportRow): number | null {
-  if (row.firstClosedAtMs === null || row.lastClosedAtMs === null) return null;
-  const spanMs = row.lastClosedAtMs - row.firstClosedAtMs;
+  if (row.firstPricedClosedAtMs === null || row.lastPricedClosedAtMs === null) return null;
+  const spanMs = row.lastPricedClosedAtMs - row.firstPricedClosedAtMs;
   if (!Number.isFinite(spanMs) || spanMs < 0) return null;
   return spanMs / 86_400_000;
 }
@@ -220,7 +232,7 @@ function decideVenue(input: DecisionInput): DecisionOutcome {
   }
   const demotionReasons = demotionReasonsOf(input);
   if (demotionReasons.length > 0) return { decision: "demote", reasons: demotionReasons };
-  return { decision: "hold", reasons: ["no promotion or demotion threshold met"] };
+  return { decision: "hold", reasons: promotionFailuresOf(input) };
 }
 
 function closesToPositiveMeanCi(
@@ -228,10 +240,15 @@ function closesToPositiveMeanCi(
   meanPnlUsd: number | null,
 ): number | null {
   if (meanPnlUsd === null || meanPnlUsd <= 0) return null;
-  if (row.pnlStdDevUsd === null || row.pnlStdDevUsd <= 0) return null;
-  if (row.priced <= 0) return null;
-  const needed = Math.ceil(((Z_95 * row.pnlStdDevUsd) / meanPnlUsd) ** 2);
-  return Math.max(0, needed - row.priced);
+  if (row.pnlStdDevUsd === null || row.priced < 2) return null;
+  if (row.pnlStdDevUsd === 0) return 0;
+  let needed = row.priced;
+  while (needed < row.priced + 10_000) {
+    const margin = tCritical95(needed - 1) * (row.pnlStdDevUsd / Math.sqrt(needed));
+    if (meanPnlUsd > margin) return needed - row.priced;
+    needed += 1;
+  }
+  return null;
 }
 
 function equalWeights(
@@ -256,7 +273,7 @@ function equalWeights(
 }
 
 const VENUE_ALLOCATION_NOTE =
-  "read-only evidence only: this plan changes no strategy knob, sizing rule or server config; the proposed policy is default-off and its paper A/B arms are inert until a venue clears every promotion threshold; wilsonWinRatePct is the 95% Wilson score interval over priced closes; meanPnlCiUsd is the 95% Student-t interval over the priced closes' realized PnL using their sample standard deviation; unpriced closes never fill a missing value; closesToPositiveMeanCi is an approximation for an already-positive mean and is null otherwise";
+  "read-only evidence only: this plan changes no strategy knob, sizing rule or server config; the proposed policy is default-off and its paper A/B arms are inert until a venue clears every promotion threshold; arms cover the four paper books only (an offline DAMM v2 recorder row is evidence, never allocated); wilsonWinRatePct is the 95% Wilson score interval over priced closes; meanPnlCiUsd is the 95% Student-t interval over the priced closes' realized PnL using their sample standard deviation; observationDays spans the first to last priced close and unpriced closes never extend it or fill a missing value; closesToPositiveMeanCi solves the same Student-t bound and is null when the mean is not positive";
 
 /**
  * Evaluate every venue in a venue scorecard report against the proposed
@@ -303,12 +320,16 @@ export function evaluateVenueAllocation(
     };
   });
 
-  const allVenues = assessments.map((assessment) => assessment.venue);
+  const allVenues = assessments
+    .map((assessment) => assessment.venue)
+    .filter((venue) => ALLOCATED_VENUES.has(venue));
   const allVenueSet = new Set<VenueId>(allVenues);
   const controlWeights = equalWeights(allVenues, allVenueSet);
   const promoted = new Set<VenueId>(
     assessments
-      .filter((assessment) => assessment.decision === "promote")
+      .filter(
+        (assessment) => assessment.decision === "promote" && ALLOCATED_VENUES.has(assessment.venue),
+      )
       .map((assessment) => assessment.venue),
   );
   const treatmentIsNoOp = promoted.size === 0;
