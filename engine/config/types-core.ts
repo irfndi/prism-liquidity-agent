@@ -72,6 +72,20 @@ export interface AppConfigCore {
   /** DLMM client cache TTL per pool (ms). Defaults to 300000 (5 min). */
   readonly dlmmCacheTtlMs?: number;
   readonly paperTrading: boolean;
+  /**
+   * Opt-in paper-only ENTRY veto from the pool's realized fee-vs-IL history
+   * (`PAPER_ENTRY_FEE_IL_MEMORY_ENABLED`, default false): skip the paper ENTER
+   * when a prior close on this pool claimed fees and still lost more to the
+   * non-fee leg than those fees returned. Strictly paper-only.
+   */
+  readonly paperEntryFeeIlMemoryEnabled?: boolean;
+  /**
+   * Opt-in paper-only ENTRY veto from the pool's aggregate realized fee-vs-IL
+   * coverage (`PAPER_ENTRY_FEE_IL_COVERAGE_ENABLED`, default false): skip the
+   * paper ENTER when the pool's prior decomposed closes together captured less
+   * in fees than the non-fee leg lost. Strictly paper-only.
+   */
+  readonly paperEntryFeeIlCoverageEnabled?: boolean;
   /** Count HTTP/RPC wire bytes in cycle logs. Default true; `0` disables. */
   readonly wireMeterEnabled?: boolean;
   /**

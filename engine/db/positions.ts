@@ -121,6 +121,7 @@ type PositionStore = Pick<
   | "getPaperExitedPositions"
   | "getClosedPnlObservations"
   | "getClosedPositions"
+  | "getPoolClosedFeeIlHistory"
   | "getClosedPositionsSince"
   | "getRecentClosedRealizations"
   | "getDailyRealizedPnlSum"
@@ -460,6 +461,42 @@ export function createPositionStore(db: Database): PositionStore {
           return rows.map(rowToPosition);
         },
         catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }),
+
+    getPoolClosedFeeIlHistory: (poolAddress, options) =>
+      tryDb(() => {
+        const rawLimit = options?.limit ?? 200;
+        const limit = Number.isFinite(rawLimit)
+          ? Math.min(500, Math.max(1, Math.floor(rawLimit)))
+          : 200;
+        const beforeClosedAtMs = options?.beforeClosedAtMs;
+        const hasBefore = beforeClosedAtMs !== undefined && Number.isFinite(beforeClosedAtMs);
+        const params: Array<string | number> = [poolAddress];
+        if (hasBefore) params.push(beforeClosedAtMs);
+        const rows = queryAll<DbRow>(
+          db,
+          `SELECT position_id, pool_address, realized_pnl_usd, cumulative_fees_claimed_usd,
+                  timestamp, COALESCE(closed_at, paper_exited_at) AS closed_at
+               FROM positions INDEXED BY idx_positions_pool_closed_expr
+               WHERE pool_address = ?
+                 AND COALESCE(closed_at, paper_exited_at) IS NOT NULL
+                 ${hasBefore ? "AND COALESCE(closed_at, paper_exited_at) < ?" : ""}
+               ORDER BY COALESCE(closed_at, paper_exited_at) DESC, timestamp DESC, rowid DESC
+               LIMIT ?`,
+          ...params,
+          limit,
+        );
+        return rows.map((row) => ({
+          positionId: String(row.position_id),
+          poolAddress: String(row.pool_address ?? ""),
+          openedAt: Number(row.timestamp ?? 0),
+          closedAt: Number(row.closed_at ?? 0),
+          realizedPnlUsd: row.realized_pnl_usd == null ? null : Number(row.realized_pnl_usd),
+          cumulativeFeesClaimedUsd:
+            row.cumulative_fees_claimed_usd == null
+              ? null
+              : Number(row.cumulative_fees_claimed_usd),
+        }));
       }),
 
     getClosedPositionsSince: (sinceMs: number) =>

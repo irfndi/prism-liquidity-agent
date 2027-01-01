@@ -207,6 +207,14 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
       3_600_000,
     );
     const paperTrading = yield* validatedBoolean("PAPER_TRADING", true);
+    const paperEntryFeeIlMemoryEnabled = yield* validatedBoolean(
+      "PAPER_ENTRY_FEE_IL_MEMORY_ENABLED",
+      false,
+    );
+    const paperEntryFeeIlCoverageEnabled = yield* validatedBoolean(
+      "PAPER_ENTRY_FEE_IL_COVERAGE_ENABLED",
+      false,
+    );
     const wireMeterEnabled = yield* validatedBoolean("PRISM_WIRE_METER", true);
     const configHotReloadEnabled = yield* validatedBoolean("CONFIG_HOT_RELOAD_ENABLED", false);
     const capitalTier = yield* validatedEnum("CAPITAL_TIER", CAPITAL_TIER_VALUES, "manual");
@@ -520,6 +528,8 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         rpcPoolStrategy,
         dlmmCacheTtlMs,
         paperTrading,
+        paperEntryFeeIlMemoryEnabled,
+        paperEntryFeeIlCoverageEnabled,
         wireMeterEnabled,
         configHotReloadEnabled,
         capitalTier,

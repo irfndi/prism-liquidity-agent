@@ -83,3 +83,34 @@ A useful paper A/B arms one rule at a time (as a default-off paper-only gate)
 and compares its scorecard cohort against the control, with
 `outOfSampleSupported` on the simulated ledger as the precondition for arming
 it at all.
+
+## Default-off paper gate (PRIS-251)
+
+`engine/cycle/paper-entry-fee-il-memory-gate.ts` is the paper-only ENTRY
+switch that arms the two pool rules as audited skips through the shared
+`skipForQualityGate` path (audited, capacity-style, applied proposal retained):
+
+| Config key | Default | Rule |
+| --- | --- | --- |
+| `PAPER_ENTRY_FEE_IL_MEMORY_ENABLED` | off | pool already produced a close that claimed fees and lost more to the non-fee leg than those fees returned (`pool-fee-il-memory`) |
+| `PAPER_ENTRY_FEE_IL_COVERAGE_ENABLED` | off | the pool's prior decomposed closes together captured less in fees than the non-fee leg lost (`pool-fee-il-coverage`) |
+
+Both flags are default-off, never fire when `PAPER_TRADING !== true`, and the
+startup paper-only guard disarms them on live. The causal rule is the
+simulator's, shared through `evaluatePoolFeeIlHistoryVeto`
+(`engine/cohort-fee-il.ts`): only closes on the same pool that closed
+strictly before the entry time (and in valid order) are read, and an unknown
+pool, entry time or fee claim fails open. When both flags are armed and both
+rules trip, the memory rule is reported. The gate reads the pool's closed
+cohort through `getPoolClosedFeeIlHistory` (`idx_positions_pool_closed_expr`,
+bounded to the 200 newest pre-entry closes) and falls back to the full
+`getClosedPositions` read on legacy layers; either read fails open.
+
+Evidence: the operator's month-to-date ledger carried fees $36.45 against
+liquidity PnL −$36.94 (coverage 0.99, `docs/lp-score-diagnostic.md`), and
+`prism forensics --strategy-scorecard --json` reports both rules'
+counterfactual (`vetoSimulation.rules`, `outOfSampleSupported`) on whatever
+ledger it reads. Nothing is armed by this module: a paper A/B arms one flag at
+a time (control vs armed canary) and compares the scorecard cohort (win rate,
+expectancy, profit factor, `byHoldDuration`, `byQuoteToken`) over the same
+window, with `outOfSampleSupported` as the precondition for promotion.

@@ -438,6 +438,8 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "HARVEST_MAX_COST_PCT",
       "HARVEST_TX_COST_USD_EST",
       "PAPER_BOOK_RETENTION_DAYS",
+      "PAPER_ENTRY_FEE_IL_COVERAGE_ENABLED",
+      "PAPER_ENTRY_FEE_IL_MEMORY_ENABLED",
       "PAPER_EXIT_SHORTFALL_BPS",
       "PAPER_MODE_EXIT_LIVE",
       "PAPER_PORTFOLIO_USD",
@@ -634,6 +636,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
 ];
 
 const PAPER_ONLY_PATTERNS: readonly RegExp[] = [
+  /^PAPER_ENTRY_FEE_IL_/,
   /^SOL_BID_RESEARCH_/,
   /^BONUS_STAGE_/,
   /^HEDGE_SHADOW_/,
@@ -725,6 +728,13 @@ const RESEARCH_LANE_AUDITS: readonly ResearchLaneAudit[] = [
     classification: "ACTIVE-TRIAL",
     evidence:
       "Default-off paper-only launch/runner ENTER gate (Issue #554 Track 1 M0); fail-closed on unknown inputs, no live/paper PnL cohort yet.",
+  },
+  {
+    lane: "Pool fee-vs-IL memory ENTRY veto",
+    patterns: [/^PAPER_ENTRY_FEE_IL_/],
+    classification: "ACTIVE-TRIAL",
+    evidence:
+      "Default-off paper-only ENTRY veto from a pool's realized fee-vs-IL history (PRIS-239 simulator rules `pool-fee-il-memory` / `pool-fee-il-coverage`); causal, unknown fails open, no live/paper PnL cohort yet.",
   },
   {
     lane: "OOR-above profit-lock net floor",
