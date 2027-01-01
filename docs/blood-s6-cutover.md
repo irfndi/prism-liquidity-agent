@@ -119,10 +119,13 @@ Every gate is checkable from the canary counters, the ledger or the CI gates; no
 gate is a judgement call.
 
 **G1 — Soak duration.** 24 h continuous at `PRISM_BLOOD_ORCHESTRATOR=primary` on
-`prism-canary-paper.service` (window start 2027-01-01T10:55:35Z, mark
-2027-01-02T10:55:35Z), with `NRestarts == 0` on the unit and `restarts == 0` on both
-the orchestrator and the kernel worker for the whole window. Any restart resets the
-window.
+`prism-canary-paper.service` (the window in progress starts 2027-01-01T10:55:35Z,
+mark 2027-01-02T10:55:35Z), with `NRestarts == 0` on the unit and `restarts == 0` on
+both the orchestrator and the kernel worker for the whole window. Any restart resets
+the window. **The qualifying window starts only after the build that exposes the
+per-assembly counters is deployed** (G3): adding counters needs a new build and a
+service restart, so the 2027-01-01T10:55:35Z window cannot itself satisfy G3 and the
+24 h clock restarts with that deploy.
 
 **G2 — Zero-mismatch window.** Over the full 24 h: `bloodOrchestrator.mismatches == 0`,
 `fallbacks == 0`, `aborts == 0`, `rejectedPending == 0`, `oracleUnavailable == 0`,
@@ -153,21 +156,31 @@ not a blocker for the S4a–S4h / glue retirements.
 amended for exactly the retired module list (S5's canary-paper exception currently
 covers only `PRISM_BLOOD_ORCHESTRATOR=primary`; it does not authorize deletions).
 
-**G7 — Pre-merge verification.** The Blood parity suite, the Lean and TLA+ proofs
-and the probe, each named because none of them runs the others:
+**G7 — Pre-merge verification.** Each check named because none of them runs the
+others, and because the CI `blood-parity` gate is deliberately non-blocking (every
+step of `.github/workflows/blood-parity.yml` is `continue-on-error`, so a green job
+conclusion does **not** prove its steps passed):
 
-- `bun run verify:blood` with `BLOOD_PARITY_REQUIRED=1` (fixture parity + negative
-  controls; without a Blood toolchain it prints `SKIP` and exits 0, so the gate
-  requires a non-skipped run — CI's `blood-parity` job is that proof);
-- `bun run verify:lean` **and** `bun run verify:tla` (or `bun run verify`), which
-  `verify:blood` and `check:pr` do not run;
-- `bun run blood:probe --json` OK for every kernel family affected — note the probe
-  covers the kernel families only (55 names in `engine/blood-kernel-probe.ts`); the
-  eight S4 assembly names are **not** probed, so the assembly gate is the soak
+- **Parity:** a successful, **non-skipped** parity step result — the CI step
+  "TS <-> Blood parity over the fixture tables" concluded `success`, or a local
+  `BLOOD_PARITY_REQUIRED=1 bun run verify:blood` run that did not print `SKIP`
+  (without a Blood toolchain the script prints `SKIP` and exits 0). `verify:blood`
+  checks fixture freshness and compares Blood output against the registered
+  fixtures; it does **not** run negative controls, so a recorded negative-control
+  result is required separately — make the new leg wrong and show the gate fails.
+- **Blood law tests:** `blood check .`, `blood test .` and `blood lint .` in
+  `native/blood` must succeed from the CI step "Blood kernels check + test + lint"
+  own result (that step is also `continue-on-error`).
+- **Proofs:** `bun run verify:lean` **and** `bun run verify:tla` (or
+  `bun run verify`) — `verify:blood` and `check:pr` do not run them.
+- **Probe:** `bun run blood:probe --json` OK for every kernel family affected — the
+  probe covers the kernel families only (55 names in `engine/blood-kernel-probe.ts`);
+  the eight S4 assembly names are **not** probed, so the assembly gate is the soak
   counters (G3) plus the fixture parity, and an assembly probe is an open item
-  (§7 item 4);
-- `bun run check:pr`, `bun run docs:audit`, `bun run format:check` green; a
-  changeset; a record-and-replay cycle capture diffed TS vs Blood byte-identical.
+  (§7 item 2).
+- **Repo gates:** `bun run check:pr`, `bun run docs:audit`, `bun run format:check`
+  green; a changeset; a record-and-replay cycle capture diffed TS vs Blood
+  byte-identical.
 
 ## 4. What would be deleted, per module
 
@@ -201,9 +214,12 @@ retained TS oracle + tests are excluded from the deletion.
 - **Module rollback (S6):** the TS oracle and its `bench/blood-*.test.ts` fixtures stay
   in the tree, but retaining the oracle does not reconnect it. Where S6 removed the
   TS precedence body, the rollback is `git revert` of the S6 commit — one squash
-  revert restores the TS precedence body without touching data — and the PR body
-  must say so. Where S6 preserved the flag-only path, the flip above remains the
-  first rollback.
+  revert restores the TS precedence body without touching data — **followed by
+  rebuild, deploy and restart** (`bun run build` to regenerate the bundle the
+  canary runs, redeploy `dist`, `systemctl --user daemon-reload` + restart): a
+  revert of the source alone leaves the running canary executing the S6 bundle. The
+  PR body must say so. Where S6 preserved the flag-only path, the flip above remains
+  the first rollback.
 - **Ledger safety:** TS is the only ledger writer at every step, so no rollback path
   needs a data repair.
 
@@ -225,9 +241,14 @@ A TS cycle module may be deleted **only** when all of the following are true:
    on Blood reading the ledger.
 5. **Owner / Captain approval is recorded** (G6) and `AGENTS.md` is amended for
    the exact deletion list.
-6. **The PR is verified** (G7): `bun run check:pr`, `bun run verify:blood`,
-   `bun run blood:probe --json`, `bun run docs:audit`, `bun run format:check`
-   green; the change is a changeset-bearing PR; the rollback path is in the PR body.
+6. **The PR is verified — all of G7** (§3 G7, every bullet: non-skipped parity
+   step or local `BLOOD_PARITY_REQUIRED=1` run plus a recorded negative control,
+   `blood check .` / `blood test .` / `blood lint .` from their own CI step result,
+   `bun run verify:lean` + `bun run verify:tla` (or `bun run verify`),
+   `bun run blood:probe --json`, `bun run check:pr`, `bun run docs:audit`,
+   `bun run format:check`, the record-and-replay diff). The change is a
+   changeset-bearing PR and the rollback path (with its rebuild/deploy/restart
+   steps) is in the PR body.
 
 Until all six hold, **nothing in `engine/cycle/` is deleted** — the S5 exception
 keeps TS as the fallback and the cross-check.
@@ -235,9 +256,12 @@ keeps TS as the fallback and the cross-check.
 ## 7. Open items for the S6 approval decision
 
 1. Per-assembly decision counters (G3): add the 8 assembly labels to the
-   `bloodOrchestrator` status before the soak window closes. The aggregate
-   `primaryDecisions` (which also counts schedule plans) plus the kernel family
-   map cannot attest that each assembly ran, so no aggregate fallback is offered.
+   `bloodOrchestrator` status. The aggregate `primaryDecisions` (which also counts
+   schedule plans) plus the kernel family map cannot attest that each assembly
+   ran, so no aggregate fallback is offered. Adding counters needs a new build and
+   a restart of the canary, and G1 resets the window on a restart — so the
+   qualifying 24 h window starts after that instrumented build is deployed, not at
+   the 2027-01-01T10:55:35Z start.
 2. Assembly probe coverage: `bun run blood:probe` accepts only the kernel families
    in `engine/blood-kernel-probe.ts`; the eight S4 assembly names are rejected as
    unknown, so an assembly probe (or a named check that covers them) is needed
