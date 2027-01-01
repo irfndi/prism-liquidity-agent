@@ -668,8 +668,6 @@ These already exist in `docs/environment.md` as "profile-selected" or
 | lane | driver keys (example) | owner | review date |
 | --- | --- | --- | --- |
 | SOL deep-bid research | `SOL_BID_RESEARCH_ENABLED`, `SOL_BID_RESEARCH_DEPTH_PCT`, `SOL_BID_RESEARCH_EXIT_SWAP_COST_PCT` | @irfandi | 2027-03-31 |
-| Support-anchored range | `SUPPORT_RANGE_ENABLED` and its five shape keys | @irfandi | 2027-03-31 |
-| Bid-ask flip toolkit | `BIDASK_FLIP_ENABLED`, `BIDASK_FLIP_*` | @irfandi | 2027-03-31 |
 | Bonus-stage hold | `BONUS_STAGE_ENABLED`, `BONUS_STAGE_*` | @irfandi | 2027-03-31 |
 | Hedge shadow | `HEDGE_SHADOW_ENABLED`, `HEDGE_SHADOW_*` | @irfandi | 2027-03-31 |
 | TA exhaustion / momentum gates | `TA_*`, `ENTRY_MOMENTUM_*`, `WEIGHTED_ENTRY_SCORE_THRESHOLD` | @irfandi | 2027-06-25 |
@@ -677,6 +675,11 @@ These already exist in `docs/environment.md` as "profile-selected" or
 | Holder-cluster / bin-crowding screens | `HOLDER_CLUSTER_*`, `BIN_CROWDING_*` | @irfandi | 2027-06-25 |
 | Per-venue paper lanes | `RAYDIUM_PAPER_*`, `ORCA_PAPER_*`, `DLMM_PRO_PAPER_*` | @irfandi | 2027-03-31 |
 | System One stress/shadow switches | `SYSTEMONE_*` | @irfandi | 2027-06-25 |
+
+Retired lanes are no longer research lanes: the support-anchored range and
+bid-ask flip toolkits were retired after paper evidence (`#1320`), their keys
+live in `RETIRED_CONFIG_KEYS`, and the retired-lane register is
+`docs/config-surface-diet.md`.
 
 The rest of the 534 Tier 2 keys are advanced tuning, covered by the
 same registry rule: hidden from the default doc, still settable in
@@ -706,18 +709,19 @@ the GoPlus cache TTL are Tier 2; `LADDER_ENABLED`/`MAX_POSITIONS_PER_POOL`/
 `MAX_CONSECUTIVE_EXECUTION_FAILURES`, `DEXSCREENER_ENABLED`,
 `GECKO_TERMINAL_ENABLED`.
 
-### 5.2 Tier 1 keys governed by the formulas (52)
+### 5.2 Tier 1 keys governed by the formulas (51)
 
 - **Sizing (9)**: `MAX_ENTRY_SIZE_USD`, `MIN_ENTRY_SIZE_PCT`,
   `ENTRY_SIZE_FLOOR_USD`, `CAPITAL_OVERHEAD_MULTIPLE`,
   `CAPITAL_PREP_SLIPPAGE_PCT`, `ENTRY_SIZE_WALLET_FRACTION`,
   `ENTRY_SIZE_TVL_FRACTION`, `ENTRY_SIZING_MODE`, `CAPITAL_TIER`.
-- **Timing, maturity and cooldowns (18)**: `MIN_YIELD_EXIT_AGE_MS`,
+- **Timing, maturity and cooldowns (17)**: `MIN_YIELD_EXIT_AGE_MS`,
   `MIN_REBALANCE_INTERVAL_MS`, `REBALANCE_GRACE_FLOOR_MS`, `OOR_COOLDOWN_MS`,
   `REPEAT_OOR_COOLDOWN_MS`, `FEE_DENSITY_COOLDOWNS`,
   `FEE_DENSITY_COOLDOWN_MIN_MS`, `FEE_DENSITY_HIGH_PCT`,
   `FEE_DENSITY_LOW_PCT`, `MIN_REENTRY_COOLDOWN_MS`,
-  `HOT_WINDOW_REENTRY_BLOCK_MS`, `BIDASK_FLIP_COOLDOWN_MS`,
+  `HOT_WINDOW_REENTRY_BLOCK_MS` (`BIDASK_FLIP_COOLDOWN_MS` retired with the
+  bid-ask flip lane),
   `REDISTRIBUTION_MIN_INTERVAL_MS`, `POOL_PNL_KILL_SWITCH_COOLDOWN_MS`,
   `POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS`, `LOSS_CAP_COOLDOWN_MS`,
   `RUG_TOKEN_BLOCK_MS`, `TOKEN_FAILURE_BLOCK_MS`.

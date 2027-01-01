@@ -12,19 +12,36 @@ import { LEGACY_CONFIG_KEY_MAP } from "../engine/config/parse.js";
 const ROOT = process.cwd();
 const PROFILE_DIR = join(ROOT, "profiles");
 
-const RETIRED_PROBES = [
+const RETIRED_KEYS = [
+  "BIDASK_FLIP_COOLDOWN_MS",
   "BIDASK_FLIP_ENABLED",
-  "SUPPORT_RANGE_ENABLED",
+  "BIDASK_FLIP_GAP_BINS",
+  "BIDASK_FLIP_HALF_WIDTH_BINS",
+  "BIDASK_FLIP_MAX_DRAWDOWN_24H_PCT",
+  "BIDASK_FLIP_MIN_FEE_DENSITY",
   "IDLE_REDEPLOY_ENABLED",
+  "IDLE_REDEPLOY_MAX_SIZE_PCT",
+  "IDLE_REDEPLOY_MAX_SIZE_USD",
+  "IDLE_REDEPLOY_THRESHOLD_USD",
+  "PYTH_API_KEY",
+  "PYTH_BASE_URL",
   "PYTH_ENABLED",
+  "PYTH_MAX_STALENESS_MS",
+  "SUPPORT_RANGE_ATH_EXTREME_PROXIMITY",
+  "SUPPORT_RANGE_DEFAULT_LOWER_PCT",
+  "SUPPORT_RANGE_ENABLED",
+  "SUPPORT_RANGE_EXTENDED_LOWER_PCT",
+  "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
+  "SUPPORT_RANGE_MAX_HOLD_MS",
+  "SUPPORT_RANGE_UPPER_PCT",
 ];
 
 describe("config surface diet compatibility contract", () => {
-  it("keeps retired keys off the known surface", () => {
+  it("keeps every retired key off the known surface", () => {
     const known = new Set(KNOWN_CONFIG_KEYS);
-    for (const key of RETIRED_PROBES) {
-      expect(isRetiredConfigKey(key)).toBe(true);
-      expect(known.has(key)).toBe(false);
+    for (const key of RETIRED_KEYS) {
+      expect(isRetiredConfigKey(key), key).toBe(true);
+      expect(known.has(key), key).toBe(false);
     }
   });
 
@@ -46,9 +63,9 @@ describe("config surface diet compatibility contract", () => {
   });
 
   it("reports a retired key as retired, not unknown, and never as a typo", () => {
-    const retiredKeys = new Map([...RETIRED_PROBES].map((key) => [key, "true"]));
+    const retiredKeys = new Map([...RETIRED_KEYS].map((key) => [key, "true"]));
     expect(findUnknownConfigTomlKeys(retiredKeys)).toEqual([]);
-    expect(findRetiredConfigTomlKeys(retiredKeys)).toEqual([...RETIRED_PROBES].sort());
+    expect(findRetiredConfigTomlKeys(retiredKeys)).toEqual([...RETIRED_KEYS].sort());
   });
 
   it("keeps every legacy migration alias pointing at a known key", () => {
