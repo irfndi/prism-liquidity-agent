@@ -1084,6 +1084,7 @@ describe("Companion v1 API and SSE", () => {
           {
             id: "settlement-credential",
             positionId: "paper-normal-2",
+            attributionKey: null,
             status: "pending",
             poolAddress: "PoolNormal2222222222222222222222222222222",
             tokenMint: "Mint111",

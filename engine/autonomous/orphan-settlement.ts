@@ -5,6 +5,7 @@ import type { AdapterApi, DbApi } from "../services.js";
 import type { SettlementJobRecord } from "../types.js";
 import { nextSettlementRetryAt } from "./safety-pauses.js";
 import { atomicUsd } from "./settlement-retry.js";
+import { syntheticAttributionKeyOf } from "../synthetic-settlements.js";
 
 const logger = createLogger("autonomous-runtime");
 
@@ -241,10 +242,11 @@ function reviveOrphanJob(
     error: null,
     updatedAt: now,
   };
-  return terminal.positionId.startsWith("orphan:") && attribution !== null
+  return syntheticAttributionKeyOf(terminal)?.startsWith("orphan:") === true && attribution !== null
     ? {
         ...revived,
         positionId: attribution.positionId,
+        attributionKey: null,
         poolAddress: attribution.poolAddress,
       }
     : revived;
@@ -265,7 +267,8 @@ function newOrphanJob(input: {
     id,
     walletAddress: input.walletAddress,
     agentInstanceId: input.agentInstanceId,
-    positionId: input.attribution?.positionId ?? `orphan:${id}`,
+    positionId: input.attribution?.positionId ?? null,
+    attributionKey: input.attribution ? null : `orphan:${id}`,
     poolAddress: input.attribution?.poolAddress ?? "",
     tokenMint: input.mint,
     amountAtomic: input.holding.amountAtomic.toString(),

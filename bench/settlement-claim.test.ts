@@ -14,7 +14,7 @@ import { DbLive } from "../engine/db-service.js";
 import { DbService, type AdapterApi, type DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
-import { makeAdapter, asOwner } from "./helpers.js";
+import { makeAdapter, makePosition, asOwner } from "./helpers.js";
 
 const WALLET = "WalletClaim111111111111111111111111111111111";
 const AGENT = "primary";
@@ -53,6 +53,14 @@ async function withDb<T>(fn: (db: DbApi) => Effect.Effect<T, Error, never>): Pro
     asOwner<Effect.Effect<T, Error, never>>(
       Effect.gen(function* () {
         const db = yield* DbService;
+        // Settlement jobs are foreign-keyed to their position row (v72).
+        yield* db.savePosition(
+          makePosition({
+            positionId: "pos-claim-1",
+            poolAddress: "PoolClaim111111111111111111111111111111111",
+            positionPubKey: "pos-claim-1",
+          }),
+        );
         return yield* fn(db);
       }).pipe(Effect.provide(DbLive(":memory:"))),
     ),

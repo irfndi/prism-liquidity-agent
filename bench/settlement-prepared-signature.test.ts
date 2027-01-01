@@ -6,7 +6,7 @@ import { TxUnresolvedError } from "../engine/errors.js";
 import { DbService, type AdapterApi, type DbApi } from "../engine/services.js";
 import type { SettlementJobRecord } from "../engine/types.js";
 import { processSettlementJobs } from "../engine/autonomous-runtime.js";
-import { asOwner, makeAdapter } from "./helpers.js";
+import { asOwner, makeAdapter, makePosition } from "./helpers.js";
 
 const WALLET = "WalletPrepSig111111111111111111111111111111111";
 const MEME_MINT = "MemePrepSigMint111111111111111111111111111111";
@@ -44,6 +44,13 @@ async function withDb<T>(fn: (db: DbApi) => Effect.Effect<T, Error, never>): Pro
     asOwner<Effect.Effect<T, Error, never>>(
       Effect.gen(function* () {
         const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({
+            positionId: "pos-prep-sig",
+            poolAddress: "PoolPrepSig111111111111111111111111111111111",
+            positionPubKey: "pos-prep-sig",
+          }),
+        );
         return yield* fn(db);
       }).pipe(Effect.provide(DbLive(":memory:"))),
     ),

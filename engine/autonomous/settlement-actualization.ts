@@ -998,7 +998,13 @@ function finalizeSettlementGroups(
   processed: ReadonlyArray<SettlementJobRecord>,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
-    const byPosition = Map.groupBy(processed, (job) => job.positionId);
+    const byPosition = new Map<string, SettlementJobRecord[]>();
+    for (const job of processed) {
+      if (job.positionId === null) continue;
+      const group = byPosition.get(job.positionId);
+      if (group === undefined) byPosition.set(job.positionId, [job]);
+      else group.push(job);
+    }
     for (const [positionId, jobs] of byPosition) {
       yield* finalizeOneSettlementGroup(input, positionId, jobs);
     }

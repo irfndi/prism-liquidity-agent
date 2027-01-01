@@ -299,6 +299,661 @@ export const evmCanaryGasComponentsMigration = {
  * - `idx_settlement_jobs_ledger_list` orders the wallet ledger by `created_at`
  *   without a temp B-tree.
  */
+/**
+ * Schema-integrity rebuild (v72, docs/db-deslop-audit.md finding 7).
+ *
+ * SQLite cannot add a `FOREIGN KEY`, `CHECK`, or `NOT NULL` to an existing
+ * table, so the affected tables are rebuilt with the SQLite-prescribed recipe
+ * (create new, copy, drop old, rename, recreate every index). The rebuilds
+ * stay additive in meaning:
+ *
+ * - `positions`: `position_id` becomes an explicit `NOT NULL` primary key
+ *   (SQLite's `TEXT PRIMARY KEY` did not imply it). The duplicate close fact
+ *   (`closed_at` / `paper_exited_at`) is NOT tightened here — the paper close
+ *   path writes both — so the canonical derived close timestamp is exposed by
+ *   the `positions_closed_fact` view (`COALESCE(closed_at, paper_exited_at)`)
+ *   and documented as an invariant; the column is not dropped.
+ * - `settlement_jobs`: `position_id` becomes a nullable
+ *   `REFERENCES positions(position_id) ON DELETE SET NULL` link (history is
+ *   never cascaded away). The table previously overloaded that column with
+ *   synthetic attribution keys (`orphan:…` / `rollback:…`) that have no
+ *   position row; they move to the new `attribution_key` column, and real
+ *   position ids whose row was already pruned are quarantined in
+ *   `schema_orphan_references` before `position_id` is cleared.
+ * - `systemone_verdicts`: `position_id` gains the same nullable
+ *   `ON DELETE SET NULL` foreign key; pruned references are quarantined first.
+ * - `systemone_budget_reservations`: `request_id` becomes `NOT NULL` so the
+ *   `NOT IN` read arm can never be zeroed by a NULL key.
+ *
+ * Orphan references are never deleted silently: the original key is kept in
+ * `schema_orphan_references` with the reason. The migration is guarded per
+ * table/column so a partially migrated or legacy database is left intact, and
+ * it verifies `PRAGMA foreign_key_check` before returning.
+ */
+
+const POSITIONS_TARGET_COLUMNS = [
+  "position_id",
+  "pool_address",
+  "position_pubkey",
+  "deposited_usd",
+  "current_value_usd",
+  "token_x_symbol",
+  "token_y_symbol",
+  "active_bin_id",
+  "lower_bin_id",
+  "upper_bin_id",
+  "timestamp",
+  "out_of_range_since",
+  "oor_cycle_count",
+  "last_fee_claim_at",
+  "trailing_stop_threshold",
+  "highest_value_usd",
+  "last_rebalance_at",
+  "paper_exited_at",
+  "entry_signal_timestamp",
+  "entry_signal_snapshot_id",
+  "entry_price_usd",
+  "entry_amount_x_usd",
+  "entry_amount_y_usd",
+  "cumulative_fees_claimed_usd",
+  "cumulative_rewards_claimed_usd",
+  "closed_at",
+  "realized_pnl_usd",
+  "position_mode",
+  "tp_ladder_json",
+  "invalidation_stop_price",
+  "launch_runner",
+  "launch_runner_steps",
+  "launch_runner_anchor_price",
+  "valuation_anchor_price_usd",
+  "valuation_anchor_bin_id",
+  "valuation_anchor_value_usd",
+  "entry_overhead_usd",
+  "close_pending_verification_at",
+  "entry_sol_price_usd",
+  "realized_pnl_sol",
+  "settlement_close_sol_proceeds_usd",
+  "valuation_anchor_quote_price_usd",
+  "settlement_direct_leg_proceeds_usd",
+  "entry_distribution",
+  "redistribution_anchor_bin_id",
+  "venue",
+  "position_kind",
+  "nft_mint",
+  "nft_token_account",
+  "lp_mint",
+  "lower_tick",
+  "upper_tick",
+  "tick_spacing",
+  "liquidity_atomic",
+  "locked_liquidity_atomic",
+  "exit_blocked_reason",
+  "token_x_mint",
+  "token_y_mint",
+  "settlement_direct_leg_atomics_json",
+  "cumulative_fees_claimed_sol",
+  "cumulative_rewards_claimed_sol",
+  "entry_mcap_usd",
+  "chain_id",
+] as const;
+
+const POSITIONS_DEFAULT_COLUMNS = new Set([
+  "cumulative_fees_claimed_usd",
+  "cumulative_rewards_claimed_usd",
+  "venue",
+  "chain_id",
+]);
+
+const SETTLEMENT_JOB_TARGET_COLUMNS = [
+  "id",
+  "wallet_address",
+  "agent_instance_id",
+  "position_id",
+  "attribution_key",
+  "pool_address",
+  "token_mint",
+  "amount_atomic",
+  "destination_asset",
+  "status",
+  "attempts",
+  "next_retry_at",
+  "tx_signature",
+  "expires_at",
+  "error",
+  "created_at",
+  "updated_at",
+  "confirmed_output_atomic",
+  "output_usd",
+  "execution_cost_usd",
+  "finalized_at",
+  "realized_pnl_usd",
+  "chunk_remainder_atomic",
+  "claim_owner",
+  "claim_expires_at",
+  "last_valid_block_height",
+] as const;
+
+const REQUIRED_TEXT_JOB_COLUMNS = new Set([
+  "id",
+  "wallet_address",
+  "agent_instance_id",
+  "pool_address",
+  "token_mint",
+  "amount_atomic",
+  "destination_asset",
+  "status",
+]);
+
+const REQUIRED_INT_JOB_COLUMNS = new Set(["attempts", "expires_at", "created_at", "updated_at"]);
+
+function sqliteColumns(db: Database, table: string): Set<string> {
+  // SAFETY: PRAGMA table_info rows always carry a `name` TEXT column.
+  const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return new Set(rows.map((row) => row.name));
+}
+
+function sqliteColumnIsNotNull(db: Database, table: string, column: string): boolean {
+  // SAFETY: PRAGMA table_info rows always carry `name` and `notnull` fields.
+  const rows = db.query(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+    notnull: number;
+  }>;
+  return rows.some((row) => row.name === column && row.notnull === 1);
+}
+
+function sqliteHasForeignKey(db: Database, table: string): boolean {
+  // SAFETY: PRAGMA foreign_key_list returns one row per declared foreign key.
+  const rows = db.query(`PRAGMA foreign_key_list(${table})`).all() as unknown[];
+  return rows.length > 0;
+}
+
+function quarantineOrphanReference(
+  db: Database,
+  table: string,
+  rowId: string,
+  column: string,
+  refValue: string,
+  reason: string,
+): void {
+  db.query(
+    `INSERT OR IGNORE INTO schema_orphan_references
+       (table_name, row_id, column_name, ref_value, reason, quarantined_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(table, rowId, column, refValue, reason, Date.now());
+}
+
+interface CopyPlan {
+  readonly columns: string[];
+  readonly expressions: string[];
+}
+
+/** Build an INSERT ... SELECT plan over the columns that actually exist. */
+function buildCopyPlan(
+  existing: Set<string>,
+  target: readonly string[],
+  missingExpressions: Readonly<Record<string, string>>,
+  defaultColumns: Set<string>,
+): CopyPlan {
+  const columns: string[] = [];
+  const expressions: string[] = [];
+  for (const column of target) {
+    if (existing.has(column)) {
+      columns.push(column);
+      expressions.push(column);
+      continue;
+    }
+    if (defaultColumns.has(column)) continue;
+    columns.push(column);
+    expressions.push(missingExpressions[column] ?? "NULL");
+  }
+  return { columns, expressions };
+}
+
+function rebuildPositionsTable(db: Database): void {
+  if (!hasTable(db, "positions") || !hasColumn(db, "positions", "position_id")) return;
+  if (sqliteColumnIsNotNull(db, "positions", "position_id")) return;
+
+  // SAFETY: SELECT rowid projects the integer row identity of each positions row.
+  const nullKeys = db
+    .query("SELECT rowid AS rowid FROM positions WHERE position_id IS NULL OR position_id = ''")
+    .all() as Array<{ rowid: number }>;
+  for (const row of nullKeys) {
+    quarantineOrphanReference(
+      db,
+      "positions",
+      `rowid:${row.rowid}`,
+      "position_id",
+      "",
+      "null_primary_key",
+    );
+  }
+  db.exec("DELETE FROM positions WHERE position_id IS NULL OR position_id = ''");
+
+  db.exec(`
+    CREATE TABLE positions_new (
+      position_id TEXT PRIMARY KEY NOT NULL,
+      pool_address TEXT NOT NULL,
+      position_pubkey TEXT,
+      deposited_usd REAL,
+      current_value_usd REAL,
+      token_x_symbol TEXT,
+      token_y_symbol TEXT,
+      active_bin_id INTEGER,
+      lower_bin_id INTEGER,
+      upper_bin_id INTEGER,
+      timestamp INTEGER,
+      out_of_range_since INTEGER,
+      oor_cycle_count INTEGER DEFAULT 0,
+      last_fee_claim_at INTEGER DEFAULT 0,
+      trailing_stop_threshold REAL,
+      highest_value_usd REAL,
+      last_rebalance_at INTEGER DEFAULT 0,
+      paper_exited_at INTEGER,
+      entry_signal_timestamp INTEGER,
+      entry_signal_snapshot_id INTEGER,
+      entry_price_usd REAL,
+      entry_amount_x_usd REAL,
+      entry_amount_y_usd REAL,
+      cumulative_fees_claimed_usd REAL NOT NULL DEFAULT 0,
+      cumulative_rewards_claimed_usd REAL NOT NULL DEFAULT 0,
+      closed_at INTEGER,
+      realized_pnl_usd REAL,
+      position_mode TEXT,
+      tp_ladder_json TEXT,
+      invalidation_stop_price REAL,
+      launch_runner INTEGER,
+      launch_runner_steps INTEGER,
+      launch_runner_anchor_price REAL,
+      valuation_anchor_price_usd REAL,
+      valuation_anchor_bin_id INTEGER,
+      valuation_anchor_value_usd REAL,
+      entry_overhead_usd REAL,
+      close_pending_verification_at INTEGER,
+      entry_sol_price_usd REAL,
+      realized_pnl_sol REAL,
+      settlement_close_sol_proceeds_usd REAL,
+      valuation_anchor_quote_price_usd REAL,
+      settlement_direct_leg_proceeds_usd REAL,
+      entry_distribution TEXT,
+      redistribution_anchor_bin_id INTEGER,
+      venue TEXT NOT NULL DEFAULT 'meteora-dlmm',
+      position_kind TEXT,
+      nft_mint TEXT,
+      nft_token_account TEXT,
+      lp_mint TEXT,
+      lower_tick INTEGER,
+      upper_tick INTEGER,
+      tick_spacing INTEGER,
+      liquidity_atomic TEXT,
+      locked_liquidity_atomic TEXT,
+      exit_blocked_reason TEXT,
+      token_x_mint TEXT,
+      token_y_mint TEXT,
+      settlement_direct_leg_atomics_json TEXT,
+      cumulative_fees_claimed_sol REAL,
+      cumulative_rewards_claimed_sol REAL,
+      entry_mcap_usd REAL,
+      chain_id TEXT NOT NULL DEFAULT 'solana'
+    );
+  `);
+  const plan = buildCopyPlan(
+    sqliteColumns(db, "positions"),
+    POSITIONS_TARGET_COLUMNS,
+    { pool_address: "''" },
+    POSITIONS_DEFAULT_COLUMNS,
+  );
+  db.exec(`
+    INSERT INTO positions_new (${plan.columns.join(", ")})
+    SELECT ${plan.expressions.join(", ")}
+    FROM positions;
+  `);
+  // additive-guard: allow — SQLite-prescribed table-rebuild recipe (copy, drop, rename)
+  db.exec(`
+    DROP TABLE positions;
+    ALTER TABLE positions_new RENAME TO positions;
+  `);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_positions_pool ON positions(pool_address);
+    CREATE INDEX IF NOT EXISTS idx_positions_closed_at ON positions(closed_at);
+    CREATE INDEX IF NOT EXISTS idx_positions_entry_overhead_ts
+      ON positions(timestamp DESC)
+      WHERE entry_overhead_usd > 0;
+    CREATE INDEX IF NOT EXISTS idx_positions_closed_expr
+      ON positions(COALESCE(closed_at, paper_exited_at), timestamp);
+    CREATE INDEX IF NOT EXISTS idx_positions_pool_closed_expr
+      ON positions(pool_address, COALESCE(closed_at, paper_exited_at), timestamp);
+    CREATE INDEX IF NOT EXISTS idx_positions_closed_realized_usd
+      ON positions(realized_pnl_usd, position_pubkey)
+      WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
+        AND realized_pnl_usd IS NOT NULL
+        AND realized_pnl_usd > -1e308 AND realized_pnl_usd < 1e308;
+    CREATE INDEX IF NOT EXISTS idx_positions_closed_realized_sol
+      ON positions(realized_pnl_sol)
+      WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL
+        AND realized_pnl_sol IS NOT NULL
+        AND realized_pnl_sol > -1e308 AND realized_pnl_sol < 1e308;
+  `);
+}
+
+function ensurePositionsClosedFactView(db: Database): void {
+  const required = ["position_id", "pool_address", "closed_at", "paper_exited_at"];
+  if (!hasTable(db, "positions") || !required.every((column) => hasColumn(db, "positions", column)))
+    return;
+  db.exec(`
+    CREATE VIEW IF NOT EXISTS positions_closed_fact AS
+    SELECT position_id,
+           pool_address,
+           COALESCE(closed_at, paper_exited_at) AS close_ts,
+           CASE
+             WHEN closed_at IS NOT NULL AND paper_exited_at IS NOT NULL THEN 'both'
+             WHEN closed_at IS NOT NULL THEN 'closed_at'
+             WHEN paper_exited_at IS NOT NULL THEN 'paper_exited_at'
+             ELSE NULL
+           END AS close_source
+      FROM positions
+     WHERE COALESCE(closed_at, paper_exited_at) IS NOT NULL;
+  `);
+}
+
+function rebuildBudgetReservationsTable(db: Database): void {
+  if (!hasTable(db, "systemone_budget_reservations")) return;
+  if (!hasColumn(db, "systemone_budget_reservations", "request_id")) return;
+  if (sqliteColumnIsNotNull(db, "systemone_budget_reservations", "request_id")) return;
+
+  // SAFETY: SELECT projects the rowid and reserved_at_ms columns of the table.
+  const nullKeys = db
+    .query(
+      "SELECT rowid AS rowid, reserved_at_ms AS reserved FROM systemone_budget_reservations WHERE request_id IS NULL OR request_id = ''",
+    )
+    .all() as Array<{ rowid: number; reserved: number }>;
+  for (const row of nullKeys) {
+    quarantineOrphanReference(
+      db,
+      "systemone_budget_reservations",
+      `reserved:${row.reserved}:rowid:${row.rowid}`,
+      "request_id",
+      "",
+      "null_primary_key",
+    );
+  }
+  db.exec("DELETE FROM systemone_budget_reservations WHERE request_id IS NULL OR request_id = ''");
+  // additive-guard: allow — SQLite-prescribed table-rebuild recipe (copy, drop, rename)
+  db.exec(`
+    CREATE TABLE systemone_budget_reservations_new (
+      request_id TEXT PRIMARY KEY NOT NULL,
+      reserved_at_ms INTEGER NOT NULL,
+      estimated_cost_usd REAL,
+      logged_at INTEGER NOT NULL
+    );
+    INSERT INTO systemone_budget_reservations_new
+      (request_id, reserved_at_ms, estimated_cost_usd, logged_at)
+    SELECT request_id, reserved_at_ms, estimated_cost_usd, logged_at
+    FROM systemone_budget_reservations;
+    DROP TABLE systemone_budget_reservations;
+    ALTER TABLE systemone_budget_reservations_new RENAME TO systemone_budget_reservations;
+    CREATE INDEX IF NOT EXISTS idx_systemone_budget_reservations_reserved
+      ON systemone_budget_reservations(reserved_at_ms);
+  `);
+}
+
+function rebuildSystemOneVerdictsTable(db: Database): void {
+  if (!hasTable(db, "positions") || !hasTable(db, "systemone_verdicts")) return;
+  if (!hasColumn(db, "systemone_verdicts", "position_id")) return;
+  if (sqliteHasForeignKey(db, "systemone_verdicts")) return;
+
+  // SAFETY: SELECT projects the integer id and TEXT position_id of each verdict row.
+  const orphanVerdicts = db
+    .query(
+      `SELECT v.id AS id, v.position_id AS pos
+         FROM systemone_verdicts v
+        WHERE v.position_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.position_id = v.position_id)`,
+    )
+    .all() as Array<{ id: number; pos: string }>;
+  for (const row of orphanVerdicts) {
+    quarantineOrphanReference(
+      db,
+      "systemone_verdicts",
+      String(row.id),
+      "position_id",
+      row.pos,
+      "position_row_missing",
+    );
+  }
+  // SAFETY: sqlite_sequence has at most one row per AUTOINCREMENT table with an integer seq.
+  const seqRow = db
+    .query("SELECT seq FROM sqlite_sequence WHERE name = 'systemone_verdicts'")
+    .get() as { seq: number } | null;
+  // additive-guard: allow — SQLite-prescribed table-rebuild recipe (copy, drop, rename)
+  db.exec(`
+    CREATE TABLE systemone_verdicts_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      timestamp INTEGER NOT NULL,
+      budget_reserved_at_ms INTEGER,
+      request_id TEXT,
+      cycle_id TEXT,
+      pool_address TEXT NOT NULL,
+      position_id TEXT REFERENCES positions(position_id) ON DELETE SET NULL,
+      ladder_pair_id TEXT,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      contract_version TEXT NOT NULL,
+      stats_source TEXT,
+      fees_measured INTEGER NOT NULL DEFAULT 0,
+      from_cache INTEGER NOT NULL DEFAULT 0,
+      cache_age_ms INTEGER,
+      judgments_json TEXT,
+      failure TEXT,
+      estimated_cost_usd REAL,
+      halve_applied INTEGER NOT NULL DEFAULT 0,
+      stress_score REAL,
+      threshold REAL,
+      provider_attempted INTEGER NOT NULL DEFAULT 1,
+      observed_drain_risk INTEGER,
+      observed_wash_manipulation INTEGER,
+      observed_spike_exhaustion INTEGER,
+      observed_labels_at INTEGER,
+      observed_labels_source TEXT
+    );
+    INSERT INTO systemone_verdicts_new (
+      id, timestamp, budget_reserved_at_ms, request_id, cycle_id, pool_address,
+      position_id, ladder_pair_id, provider, model, contract_version, stats_source,
+      fees_measured, from_cache, cache_age_ms, judgments_json, failure,
+      estimated_cost_usd, halve_applied, stress_score, threshold, provider_attempted,
+      observed_drain_risk, observed_wash_manipulation, observed_spike_exhaustion,
+      observed_labels_at, observed_labels_source
+    )
+    SELECT
+      v.id, v.timestamp, v.budget_reserved_at_ms, v.request_id, v.cycle_id, v.pool_address,
+      CASE WHEN EXISTS (SELECT 1 FROM positions p WHERE p.position_id = v.position_id)
+           THEN v.position_id ELSE NULL END,
+      v.ladder_pair_id, v.provider, v.model, v.contract_version, v.stats_source,
+      v.fees_measured, v.from_cache, v.cache_age_ms, v.judgments_json, v.failure,
+      v.estimated_cost_usd, v.halve_applied, v.stress_score, v.threshold, v.provider_attempted,
+      v.observed_drain_risk, v.observed_wash_manipulation, v.observed_spike_exhaustion,
+      v.observed_labels_at, v.observed_labels_source
+    FROM systemone_verdicts v;
+    DROP TABLE systemone_verdicts;
+    ALTER TABLE systemone_verdicts_new RENAME TO systemone_verdicts;
+    CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_pool_time
+      ON systemone_verdicts(pool_address, timestamp);
+    CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_position
+      ON systemone_verdicts(position_id);
+    CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_timestamp
+      ON systemone_verdicts(timestamp);
+    CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_request
+      ON systemone_verdicts(request_id);
+    CREATE INDEX IF NOT EXISTS idx_systemone_verdicts_effective_ts
+      ON systemone_verdicts(COALESCE(budget_reserved_at_ms, timestamp));
+  `);
+  if (seqRow !== null) {
+    db.query("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'systemone_verdicts'").run(
+      seqRow.seq,
+    );
+  }
+}
+
+function settlementJobCopyPlan(existing: Set<string>): CopyPlan {
+  const columns: string[] = [];
+  const expressions: string[] = [];
+  for (const column of SETTLEMENT_JOB_TARGET_COLUMNS) {
+    if (column === "position_id") {
+      columns.push(column);
+      expressions.push(
+        `CASE WHEN (j.position_id LIKE 'orphan:%' OR j.position_id LIKE 'rollback:%') OR NOT EXISTS (SELECT 1 FROM positions p WHERE p.position_id = j.position_id) THEN NULL ELSE j.position_id END`,
+      );
+    } else if (column === "attribution_key") {
+      columns.push(column);
+      expressions.push(
+        `CASE WHEN j.position_id LIKE 'orphan:%' OR j.position_id LIKE 'rollback:%' THEN j.position_id ELSE NULL END`,
+      );
+    } else if (existing.has(column)) {
+      columns.push(column);
+      expressions.push(`j.${column}`);
+    } else {
+      columns.push(column);
+      expressions.push(missingJobColumnExpression(column));
+    }
+  }
+  return { columns, expressions };
+}
+
+function missingJobColumnExpression(column: string): string {
+  if (REQUIRED_TEXT_JOB_COLUMNS.has(column)) return "''";
+  if (REQUIRED_INT_JOB_COLUMNS.has(column)) return "0";
+  return "NULL";
+}
+
+function rebuildSettlementJobsTable(db: Database): void {
+  if (!hasTable(db, "positions") || !hasTable(db, "settlement_jobs")) return;
+  if (!hasColumn(db, "settlement_jobs", "position_id")) return;
+  if (sqliteColumns(db, "settlement_jobs").has("attribution_key")) return;
+
+  // SAFETY: SELECT rowid projects the integer row identity of each settlement job.
+  const nullIds = db
+    .query("SELECT rowid AS rowid FROM settlement_jobs WHERE id IS NULL OR id = ''")
+    .all() as Array<{ rowid: number }>;
+  for (const row of nullIds) {
+    quarantineOrphanReference(
+      db,
+      "settlement_jobs",
+      `rowid:${row.rowid}`,
+      "id",
+      "",
+      "null_primary_key",
+    );
+  }
+  db.exec("DELETE FROM settlement_jobs WHERE id IS NULL OR id = ''");
+
+  // SAFETY: SELECT projects the TEXT id and position_id of each settlement job.
+  const orphanJobs = db
+    .query(
+      `SELECT j.id AS id, j.position_id AS pos
+         FROM settlement_jobs j
+        WHERE j.position_id IS NOT NULL
+          AND j.position_id NOT LIKE 'orphan:%'
+          AND j.position_id NOT LIKE 'rollback:%'
+          AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.position_id = j.position_id)`,
+    )
+    .all() as Array<{ id: string; pos: string }>;
+  for (const row of orphanJobs) {
+    quarantineOrphanReference(
+      db,
+      "settlement_jobs",
+      row.id,
+      "position_id",
+      row.pos,
+      "position_row_missing",
+    );
+  }
+  // additive-guard: allow — SQLite-prescribed table-rebuild recipe (copy, drop, rename)
+  db.exec(`
+    CREATE TABLE settlement_jobs_new (
+      id TEXT PRIMARY KEY NOT NULL,
+      wallet_address TEXT NOT NULL,
+      agent_instance_id TEXT NOT NULL,
+      position_id TEXT REFERENCES positions(position_id) ON DELETE SET NULL,
+      attribution_key TEXT CHECK (
+        attribution_key IS NULL
+        OR (length(attribution_key) > 0
+            AND (attribution_key LIKE 'orphan:%' OR attribution_key LIKE 'rollback:%'))
+      ),
+      pool_address TEXT NOT NULL,
+      token_mint TEXT NOT NULL,
+      amount_atomic TEXT NOT NULL,
+      destination_asset TEXT NOT NULL CHECK (destination_asset = 'SOL'),
+      status TEXT NOT NULL CHECK (
+        status IN ('pending', 'prepared', 'submitted', 'confirmed', 'retryable', 'terminal')
+      ),
+      attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+      next_retry_at INTEGER,
+      tx_signature TEXT,
+      expires_at INTEGER NOT NULL,
+      error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      confirmed_output_atomic TEXT,
+      output_usd REAL,
+      execution_cost_usd REAL,
+      finalized_at INTEGER,
+      realized_pnl_usd REAL,
+      chunk_remainder_atomic TEXT,
+      claim_owner TEXT,
+      claim_expires_at INTEGER,
+      last_valid_block_height INTEGER,
+      CHECK (position_id IS NULL OR attribution_key IS NULL)
+    );
+  `);
+  const plan = settlementJobCopyPlan(sqliteColumns(db, "settlement_jobs"));
+  // additive-guard: allow — SQLite-prescribed table-rebuild recipe (copy, drop, rename)
+  db.exec(`
+    INSERT INTO settlement_jobs_new (${plan.columns.join(", ")})
+    SELECT ${plan.expressions.join(", ")}
+    FROM settlement_jobs j;
+    DROP TABLE settlement_jobs;
+    ALTER TABLE settlement_jobs_new RENAME TO settlement_jobs;
+    CREATE INDEX IF NOT EXISTS idx_settlement_jobs_pending
+      ON settlement_jobs(wallet_address, agent_instance_id, status, next_retry_at);
+    CREATE INDEX IF NOT EXISTS idx_settlement_jobs_ledger_list
+      ON settlement_jobs(wallet_address, agent_instance_id, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_settlement_jobs_position
+      ON settlement_jobs(position_id);
+    CREATE INDEX IF NOT EXISTS idx_settlement_jobs_attribution
+      ON settlement_jobs(attribution_key, created_at)
+      WHERE attribution_key IS NOT NULL;
+  `);
+}
+
+export const schemaIntegrityRebuildMigration = {
+  version: 72,
+  name: "schema_integrity_rebuild",
+  up: (db: Database) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS schema_orphan_references (
+        table_name TEXT NOT NULL,
+        row_id TEXT NOT NULL,
+        column_name TEXT NOT NULL,
+        ref_value TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        quarantined_at INTEGER NOT NULL,
+        PRIMARY KEY (table_name, row_id, column_name, ref_value)
+      );
+    `);
+    rebuildPositionsTable(db);
+    ensurePositionsClosedFactView(db);
+    rebuildBudgetReservationsTable(db);
+    rebuildSystemOneVerdictsTable(db);
+    rebuildSettlementJobsTable(db);
+    // SAFETY: PRAGMA foreign_key_check returns one row per offending (table, rowid, parent).
+    const violations = db.query("PRAGMA foreign_key_check").all() as unknown[];
+    if (violations.length > 0) {
+      throw new Error(
+        `schema_integrity_rebuild left ${violations.length} foreign key violation(s)`,
+      );
+    }
+  },
+} as const;
+
 export const ledgerReadIndexesMigration = {
   version: 71,
   name: "ledger_read_indexes",

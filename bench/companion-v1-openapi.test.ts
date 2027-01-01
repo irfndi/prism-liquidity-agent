@@ -301,6 +301,7 @@ function readModel(): HarnessReadModel {
         {
           id: "settlement-pending",
           positionId: "paper-open-1",
+          attributionKey: null,
           status: "pending",
           poolAddress: POOL_A,
           tokenMint: "Mint111",
@@ -316,6 +317,7 @@ function readModel(): HarnessReadModel {
         {
           id: "settlement-confirmed",
           positionId: "paper-open-1",
+          attributionKey: null,
           status: "confirmed",
           poolAddress: POOL_A,
           tokenMint: "Mint111",
@@ -331,6 +333,7 @@ function readModel(): HarnessReadModel {
         {
           id: "settlement-terminal",
           positionId: "paper-open-1",
+          attributionKey: null,
           status: "terminal",
           poolAddress: POOL_A,
           tokenMint: "Mint111",

@@ -3010,7 +3010,8 @@ describe("issue #166 settlement recovery", () => {
       nextRetryAt: 10_000,
       expiresAt: 3_610_000,
       error: null,
-      positionId: expect.stringMatching(/^orphan:/),
+      positionId: null,
+      attributionKey: expect.stringMatching(/^orphan:/),
     });
   });
 
@@ -3506,7 +3507,8 @@ describe("issue #166 settlement recovery", () => {
       status: "pending",
       attempts: 0,
       txSignature: null,
-      positionId: expect.stringMatching(/^orphan:/),
+      positionId: null,
+      attributionKey: expect.stringMatching(/^orphan:/),
     });
   });
 

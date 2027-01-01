@@ -9,6 +9,7 @@ import { fileURLToPath } from "url";
 import { DbLive } from "../engine/db-service.js";
 import { DbService } from "../engine/services.js";
 import { REALIZED_PNL_HALT_OVERRIDE_METADATA_KEY } from "../engine/pnl-halt.js";
+import { makePosition } from "./helpers.js";
 
 const CLI = join(fileURLToPath(new URL("..", import.meta.url)), "cli", "index.ts");
 
@@ -103,6 +104,17 @@ async function seedAutonomousState(
         createdAt: 3_000,
         updatedAt: 3_000,
       });
+      // Settlement jobs are foreign-keyed to their position row (v72).
+      for (const positionId of [
+        "position-1",
+        "position-2",
+        "position-settlement-5",
+        "position-settlement-6",
+      ]) {
+        yield* db.savePosition(
+          makePosition({ positionId, poolAddress: "pool-1", positionPubKey: positionId }),
+        );
+      }
       yield* db.saveSettlementJob({
         id: "settlement-1",
         walletAddress,

@@ -46,7 +46,7 @@ export const PAPER_DRIFT_EVENT_COSTS_SQL = `SELECT e.position_id AS position_id,
    )
  ORDER BY e.created_at ASC, e.rowid ASC`;
 
-export const PAPER_DRIFT_SETTLEMENT_JOBS_SQL = `SELECT position_id, status,
+export const PAPER_DRIFT_SETTLEMENT_JOBS_SQL = `SELECT COALESCE(position_id, '') AS position_id, status,
   CASE WHEN execution_cost_usd IS NULL THEN NULL ELSE printf('%!.17g', execution_cost_usd) END AS execution_cost_usd
 FROM settlement_jobs
 ORDER BY rowid ASC`;

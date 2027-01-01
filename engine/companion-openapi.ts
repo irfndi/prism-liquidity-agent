@@ -200,6 +200,7 @@ const settlementJobSchema = {
   required: [
     "id",
     "positionId",
+    "attributionKey",
     "status",
     "attempts",
     "nextRetryAt",
@@ -209,7 +210,8 @@ const settlementJobSchema = {
   ],
   properties: {
     id: { type: "string" },
-    positionId: { type: "string" },
+    positionId: nullableString,
+    attributionKey: nullableString,
     status: {
       type: "string",
       enum: ["pending", "prepared", "submitted", "confirmed", "retryable", "terminal"],

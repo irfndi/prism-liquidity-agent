@@ -46,6 +46,13 @@ async function run<T>(
     asOwner<Effect.Effect<T, Error, never>>(
       Effect.gen(function* () {
         const db = yield* DbService;
+        yield* db.savePosition(
+          makePosition({
+            positionId: POSITION_ID,
+            poolAddress: "PoolState1111111111111111111111111111111111",
+            positionPubKey: POSITION_ID,
+          }),
+        );
         return yield* fn(db);
       }).pipe(Effect.provide(DbLive(":memory:"))),
     ),
