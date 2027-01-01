@@ -10,11 +10,12 @@ No key is removed by it; the code side of this PR only deletes stale
 retired-lane references and adds a regression test for the compatibility
 contract.
 
-## Current surface (2027-01-01, `origin/main` @ `ca7463312`)
+## Current surface (2027-01-01, phase 3)
 
 | Measure | Count | Evidence |
 | --- | ---: | --- |
-| Known config keys (`KNOWN_CONFIG_KEYS`, `engine/config/fields.ts`) | 624 | `bun -e 'import {KNOWN_CONFIG_KEYS} from "./engine/config/fields.ts"; console.log(KNOWN_CONFIG_KEYS.length)'` |
+| Known config keys (`KNOWN_CONFIG_KEYS`, `engine/config/fields.ts`) | 637 | `bun -e 'import {KNOWN_CONFIG_KEYS} from "./engine/config/fields.ts"; console.log(KNOWN_CONFIG_KEYS.length)'` |
+| Direct-env-read keys (`DIRECT_ENV_READ_CONFIG_KEYS`) | 6 | `BASE_RPC_URL`, `BSC_RPC_URL`, `EVM_PRIVATE_KEY`, `PRISM_CONFIG_DIR`, `PRISM_DATA_DIR`, `PRISM_VEC0_PATH` (no `AppConfig` field, read from `process.env`) |
 | Retired keys (`RETIRED_CONFIG_KEYS`) | 21 | bidask-flip 6, support-range 7, idle-redeploy 4, Pyth 4 |
 | Known ∩ retired | 0 | `bench/config-surface-diet.test.ts` |
 | Shipped profiles (`profiles/*.toml`) | 5 | every key is in `KNOWN_CONFIG_KEYS`; 0 retired, 0 unknown |
@@ -40,8 +41,13 @@ finds **no** key whose effective value reaches zero non-config code:
   fields from them inside `engine/config-service.ts`.
 - `BASE_RPC_URL`, `BSC_RPC_URL`, `EVM_PRIVATE_KEY` are in
   `KNOWN_CONFIG_KEYS` but have no loader read site: the EVM modules read them
-  straight from `process.env`. They work, but the registry promises a layered
-  value that does not exist.
+  straight from `process.env`. They work, and since phase 3 the registry says
+  so: `DIRECT_ENV_READ_CONFIG_KEYS` (`engine/config/fields.ts`) is the
+  explicit env-only direct-read contract for these three plus the boot-path
+  selectors `PRISM_CONFIG_DIR`, `PRISM_DATA_DIR` and `PRISM_VEC0_PATH`.
+  `docs/environment.md` names the same set, and `bun run docs:audit` gates
+  that every direct-env-read key is documented as a `process.env` read — no
+  layered `AppConfig` claim survives.
 
 Reproduce:
 
@@ -110,6 +116,21 @@ pin a near-default value would start following the derivation.
      legacy `*_CYCLES` duals. The values are unchanged — nothing is retired.
    - left alone: the duplicate raw-env read in `engine/market-gate.ts` (needs
      the gate owner; it is a risk-gate file) and every retirement in step 4.
+5. **Shipped (phase 3, no behaviour change):** the read path of the six
+   direct-env-read env-only keys is now stated in the registry
+   (`DIRECT_ENV_READ_CONFIG_KEYS`, `engine/config/fields.ts`): `BASE_RPC_URL`,
+   `BSC_RPC_URL`, `EVM_PRIVATE_KEY`, `PRISM_CONFIG_DIR`, `PRISM_DATA_DIR`,
+   `PRISM_VEC0_PATH`. They stay in `KNOWN_CONFIG_KEYS`/`ENV_ONLY_KEYS` (typo
+   detection, redaction, migration routing), are refused from
+   `config.toml`/profiles/DB as before, and carry no `AppConfig` field.
+   `scripts/docs-audit.ts` now rejects any doc that stops naming them as
+   `process.env` reads, and `bench/config-surface-diet.test.ts` locks the set
+   and the no-phantom-field property. No key was retired in this phase: a
+   fresh dead-key trace still finds zero provably inert keys, the six
+   deprecated aliases are still honored by live read sites, and every T1 pin
+   still overrides its derivation — so step 4 retirements stay gated on the
+   lane owners' call and, when taken, move keys to `RETIRED_CONFIG_KEYS`
+   (never delete them).
 4. **Needs a lane owner's call:** retire the `*_CYCLES` legacy overrides and
    the T1-governed pins listed above, one cohort at a time, each moved to
    `RETIRED_CONFIG_KEYS` so old profiles still load. The `*_CYCLES` keys now
@@ -137,8 +158,9 @@ pin a near-default value would start following the derivation.
 - All five shipped profiles (`profiles/*.toml`) contain only known keys, so
   any retirement must leave them loading unchanged — asserted by
   `bench/config-surface-diet.test.ts`.
-- `engine/config/fields.ts`, `engine/config/types-core.ts`,
-  `engine/config/research-registry.ts`, and
-  `engine/config/sections/launch-venues.ts` are owned by another active
-  thread; this diet documents the changes it would make there instead of
-  editing them.
+- The EVM lane PR #1352 merged, so `engine/config/fields.ts`,
+  `engine/config/types-core.ts`, `engine/config/research-registry.ts` and
+  `engine/config/sections/launch-venues.ts` are no longer contended; phase 3
+  edits `engine/config/fields.ts` directly (alphabetical `KNOWN_CONFIG_KEYS`
+  preserved). `engine/market-gate.ts` stays untouched until its owner drops
+  the duplicate raw-env alias read.

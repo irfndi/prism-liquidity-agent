@@ -29,6 +29,9 @@
  *     engine/config/fields.ts) is documented as env-only in
  *     docs/environment.md or the Tier 2 research doc (refused from
  *     config.toml/profiles/DB)
+ *   - every direct-env-read config key (DIRECT_ENV_READ_CONFIG_KEYS in
+ *     engine/config/fields.ts) is documented in docs/environment.md as a
+ *     process.env read, so the registry never implies a layered value
  *   - the Tier 2 research/experimental flags (KNOWN_CONFIG_KEYS minus Tier 0
  *     and Tier 1) are covered by the research registry with complete metadata
  *     (owner, paper_only, expires_on within 180 days, review cadence, doc
@@ -47,6 +50,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { DIRECT_ENV_READ_CONFIG_KEYS } from "../engine/config/fields.js";
 import { expandTier0Preset, TIER0_ENV_KEYS } from "../engine/config/tier0.js";
 import { TIER0_PRESET_NAMES } from "../engine/config/presets.js";
 import { TIER1_ENV_KEYS, TIER2_RESEARCH_ENV_KEYS } from "../engine/config/tiers.js";
@@ -982,6 +986,30 @@ function envOnlyDocViolations(): Violation[] {
   return violations;
 }
 
+/**
+ * Direct-env-read keys (`DIRECT_ENV_READ_CONFIG_KEYS` in
+ * engine/config/fields.ts) are read straight from process.env with no layered
+ * AppConfig value. docs/environment.md must present each as a process.env read
+ * instead of implying a layered consumer.
+ */
+function directEnvReadDocViolations(): Violation[] {
+  if (!existsSync("docs/environment.md")) return [];
+  const lines = readFileSync("docs/environment.md", "utf8").split("\n");
+  const violations: Violation[] = [];
+  for (const name of DIRECT_ENV_READ_CONFIG_KEYS.keys()) {
+    const documented = lines.some((line) => hasWordToken(line, name) && /process\.env/i.test(line));
+    if (!documented) {
+      violations.push({
+        doc: "docs/environment.md",
+        claim: name,
+        reason:
+          "direct-env-read key (engine/config/fields.ts) not documented as a process.env read in docs/environment.md",
+      });
+    }
+  }
+  return violations;
+}
+
 function migrationDocViolations(): Violation[] {
   if (!existsSync("docs/environment.md")) return [];
   const text = readFileSync("docs/environment.md", "utf8");
@@ -1833,6 +1861,7 @@ function checkDocs(entries: DocEntry[]): Violation[] {
     ...configCompletenessViolations(),
     ...tier2ResearchViolations(),
     ...envOnlyDocViolations(),
+    ...directEnvReadDocViolations(),
     ...migrationDocViolations(),
     ...bloodCountViolations(),
     ...licenseViolations(),

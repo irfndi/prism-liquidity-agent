@@ -8,9 +8,13 @@
  * the migration planner, the typo suggester, and the SIGHUP reloader all read
  * one source of truth instead of drifting copies.
  *
- * `KNOWN_CONFIG_KEYS` is still mechanically kept in sync with the loader call
- * sites (sorted, duplicate-free: the registry test enforces both). When you add
- * an env read, add the key here in sorted position.
+ * `KNOWN_CONFIG_KEYS` is the union of two read paths: every key read by the
+ * layered loader in `config-service.ts` / `config/sections/`, plus the
+ * env-only keys in `DIRECT_ENV_READ_CONFIG_KEYS` that consumers read straight
+ * from `process.env` with no `AppConfig` field. The list is sorted and
+ * duplicate-free (the registry test enforces both); add a key here in sorted
+ * position, and register it in `DIRECT_ENV_READ_CONFIG_KEYS` when its value is
+ * not read through the loader.
  */
 
 export const KNOWN_CONFIG_KEYS: readonly string[] = [
@@ -713,6 +717,40 @@ const ENV_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
 export function isEnvOnlyConfigKey(key: string): boolean {
   return isSecretConfigKey(key) || isUrlConfigKey(key) || ENV_ONLY_CONFIG_KEYS.has(key);
 }
+
+/**
+ * Env-only keys whose value consumers read straight from `process.env` at
+ * point of use instead of through the layered loader: there is no `AppConfig`
+ * field and no layer precedence chain behind them (the layers already refuse
+ * them via `isEnvOnlyConfigKey`). They stay on the known surface so typo
+ * detection, secret redaction, migration routing and the profile loader keep
+ * treating them as known keys — and this map is the single honest statement of
+ * their read path: a key read directly must be listed here, every other known
+ * key is read by the layered loader.
+ */
+export const DIRECT_ENV_READ_CONFIG_KEYS: ReadonlyMap<string, string> = new Map([
+  [
+    "BASE_RPC_URL",
+    "Base (EIP-155 8453) read-only JSON-RPC endpoint, read from process.env by the EVM chain/keystore readers and the EVM CLI",
+  ],
+  [
+    "BSC_RPC_URL",
+    "BNB Smart Chain (EIP-155 56) read-only JSON-RPC endpoint, read from process.env by the EVM chain/keystore readers and the EVM CLI",
+  ],
+  [
+    "EVM_PRIVATE_KEY",
+    "optional EVM signer secret, read from process.env by the local keystore loader and the EVM CLI (keystore fallback when unset)",
+  ],
+  [
+    "PRISM_CONFIG_DIR",
+    "profile config dir, read from process.env before any config layer is admissible (engine/paths.ts and the CLI)",
+  ],
+  [
+    "PRISM_DATA_DIR",
+    "profile data dir, read from process.env before any config layer is admissible (engine/backup.ts and the CLI)",
+  ],
+  ["PRISM_VEC0_PATH", "sqlite-vec extension path, read from process.env by engine/db.ts"],
+]);
 
 /** Config keys RETIRED from the surface, mapped to why they went. A retired
  *  key is deliberately NOT "unknown": a profile or a previously signed pack
