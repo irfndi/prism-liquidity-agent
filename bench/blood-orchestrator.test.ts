@@ -53,6 +53,12 @@ import {
   type EnterQualityGates,
 } from "../engine/blood-enter-quality.js";
 import {
+  emptyEnterSkipGates,
+  enterSkipWireInput,
+  evaluateEnterSkipOracle,
+  type EnterSkipGates,
+} from "../engine/blood-enter-skip.js";
+import {
   isHeartbeatStale,
   planOrchestratorSchedule,
   type OrchestratorScheduleInput,
@@ -211,6 +217,24 @@ function enterQualityVerdict(input) {
   const winner = fired.length === 0 ? null : fired[0];
   return { winner, action: winner === null ? "PASS" : "REJECT", fired };
 }
+function enterSkipVerdict(input) {
+  const gates = [
+    ["sol-bid-band", input.sol_bid_band],
+    ["sibling-route", input.sibling_route],
+    ["dynamic-fee", input.dynamic_fee],
+    ["paper-quality", input.paper_quality],
+    ["paper-fee-il-memory", input.paper_fee_il_memory],
+    ["bin-crowding", input.bin_crowding],
+  ];
+  const fired = gates.filter(([, fires]) => fires).map(([tag]) => tag);
+  if (mode === "skip-mismatch" && fired.length > 1) {
+    // Still schema-valid (first firing gate is the winner), wrong on the answer.
+    const last = fired[fired.length - 1];
+    return { winner: last, action: "SKIP", fired: [last] };
+  }
+  const winner = fired.length === 0 ? null : fired[0];
+  return { winner, action: winner === null ? "PROCEED" : "SKIP", fired };
+}
 let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
@@ -297,6 +321,16 @@ rl.on("line", (line) => {
     }
     const results = msg.qualityItems.map((item) => ({ key: item.key, ...enterQualityVerdict(item.input) }));
     process.stdout.write(JSON.stringify({ type: "enter_quality_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
+    return;
+  }
+  if (msg.type === "enter_skip_inputs") {
+    if (mode === "skip-hang") return;
+    if (mode === "skip-abort") {
+      process.stdout.write(JSON.stringify({ type: "tick_aborted", v: 1, seq: msg.seq, reason: "invalid_input" }) + "\\n");
+      return;
+    }
+    const results = msg.skipItems.map((item) => ({ key: item.key, ...enterSkipVerdict(item.input) }));
+    process.stdout.write(JSON.stringify({ type: "enter_skip_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
     return;
   }
   if (msg.type === "shutdown") process.exit(0);
@@ -1133,6 +1167,161 @@ describe("blood orchestrator enter-quality decision assembly (S4d)", () => {
     await mismatching.observeEnterQuality({
       input: runnerDriftContest,
       tsVerdict: evaluateEnterQualityOracle(runnerDriftContest),
+    });
+    expect(mismatching.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator enter-skip decision assembly (S4e)", () => {
+  const solBandContest: EnterSkipGates = {
+    ...emptyEnterSkipGates(),
+    "sol-bid-band": true,
+    "dynamic-fee": true,
+    "bin-crowding": true,
+  };
+  const crowdingOnly: EnterSkipGates = { ...emptyEnterSkipGates(), "bin-crowding": true };
+  const proceed: EnterSkipGates = emptyEnterSkipGates();
+
+  it("matches the TS oracle over the enter_skip_inputs round-trip", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    const verdicts = await supervisor.runEnterSkip([
+      { key: "sol-band", input: enterSkipWireInput(solBandContest) },
+      { key: "crowding", input: enterSkipWireInput(crowdingOnly) },
+      { key: "proceed", input: enterSkipWireInput(proceed) },
+    ]);
+    expect(verdicts.seq).toBe(1);
+    expect(verdicts.results[0]).toMatchObject({
+      key: "sol-band",
+      winner: "sol-bid-band",
+      action: "SKIP",
+      fired: ["sol-bid-band", "dynamic-fee", "bin-crowding"],
+    });
+    expect(verdicts.results[1]).toMatchObject({
+      key: "crowding",
+      winner: "bin-crowding",
+      action: "SKIP",
+      fired: ["bin-crowding"],
+    });
+    expect(verdicts.results[2]).toMatchObject({
+      key: "proceed",
+      winner: null,
+      action: "PROCEED",
+      fired: [],
+    });
+    expect(verdicts.results[0]?.winner).toBe(evaluateEnterSkipOracle(solBandContest).winner);
+    expect(verdicts.results[2]?.action).toBe(evaluateEnterSkipOracle(proceed).action);
+    await supervisor.close();
+  });
+
+  it("rejects an internally inconsistent enter-skip verdict frame", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "enter_skip_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "bin-crowding",
+              action: "PROCEED",
+              fired: [],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("rejects a verdict whose action or firing list contradicts its winner", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "enter_skip_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "dynamic-fee",
+              action: "SKIP",
+              fired: ["bin-crowding"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "enter_skip_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: null,
+              action: "PROCEED",
+              fired: ["dynamic-fee"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("fails closed when the enter-skip request aborts", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "skip-abort",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    await expect(
+      supervisor.runEnterSkip([{ key: "sol-band", input: enterSkipWireInput(solBandContest) }]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await supervisor.close();
+  });
+
+  it("counts a shadow enter-skip verdict mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    await shadow.observeEnterSkip({
+      input: solBandContest,
+      tsVerdict: evaluateEnterSkipOracle(solBandContest),
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+
+    const mismatching = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "skip-mismatch",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(mismatching).not.toBeNull();
+    if (mismatching === null) return;
+    await mismatching.observeEnterSkip({
+      input: solBandContest,
+      tsVerdict: evaluateEnterSkipOracle(solBandContest),
     });
     expect(mismatching.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();

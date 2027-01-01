@@ -61,6 +61,11 @@ import {
   type EnterQualityGates,
   type EnterQualityVerdict,
 } from "../blood-enter-quality.js";
+import {
+  enterSkipWireInput,
+  type EnterSkipGates,
+  type EnterSkipVerdict,
+} from "../blood-enter-skip.js";
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
@@ -168,6 +173,7 @@ const CANDIDATE_GATE_KEY = "candidate-gate";
 const EXIT_LADDER_KEY = "exit-ladder";
 const EXIT_ORDERING_KEY = "exit-ordering";
 const ENTER_QUALITY_KEY = "enter-quality";
+const ENTER_SKIP_KEY = "enter-skip";
 
 /** One live candidate-gate verdict observed for shadow comparison. */
 export interface BloodOrchestratorCandidateGateObservation {
@@ -194,6 +200,12 @@ export interface BloodOrchestratorExitOrderingObservation {
 export interface BloodOrchestratorEnterQualityObservation {
   readonly input: EnterQualityGates;
   readonly tsVerdict: EnterQualityVerdict;
+}
+
+/** One live enter-skip ladder verdict observed for shadow comparison. */
+export interface BloodOrchestratorEnterSkipObservation {
+  readonly input: EnterSkipGates;
+  readonly tsVerdict: EnterSkipVerdict;
 }
 
 interface CapturedTick {
@@ -364,7 +376,30 @@ class BloodOrchestratorShadow {
    */
   observeEnterQuality(observation: BloodOrchestratorEnterQualityObservation): Promise<void> {
     if (this.closing) return Promise.resolve();
-    const run = this.chain.then(() => this.dispatchEnterQuality(observation));
+    // Snapshot the gate map: the observation is compared on a later turn.
+    const snapshot: BloodOrchestratorEnterQualityObservation = {
+      input: { ...observation.input },
+      tsVerdict: observation.tsVerdict,
+    };
+    const run = this.chain.then(() => this.dispatchEnterQuality(snapshot));
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Queue one enter-skip ladder verdict for shadow comparison: the Blood
+   * assembly answers from the same per-gate firing verdicts the live
+   * capacity-style ENTER skip ladder used and the assembled verdict is diffed
+   * against the observed TS verdict (never applied).
+   */
+  observeEnterSkip(observation: BloodOrchestratorEnterSkipObservation): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    // Snapshot the gate map: the observation is compared on a later turn.
+    const snapshot: BloodOrchestratorEnterSkipObservation = {
+      input: { ...observation.input },
+      tsVerdict: observation.tsVerdict,
+    };
+    const run = this.chain.then(() => this.dispatchEnterSkip(snapshot));
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -685,6 +720,38 @@ class BloodOrchestratorShadow {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one stateless round-trip plus the enter-skip diff.
+  private async dispatchEnterSkip(
+    observation: BloodOrchestratorEnterSkipObservation,
+  ): Promise<void> {
+    if (this.closing) return;
+    try {
+      const verdicts = await this.supervisor.runEnterSkip([
+        { key: ENTER_SKIP_KEY, input: enterSkipWireInput(observation.input) },
+      ]);
+      const result = verdicts.results[0];
+      if (result === undefined || result.key !== ENTER_SKIP_KEY) {
+        this.recordMismatch("Blood enter-skip verdict missing or key mismatch");
+        return;
+      }
+      const ts = observation.tsVerdict;
+      if (
+        result.winner !== ts.winner ||
+        result.action !== ts.action ||
+        canonicalJson(result.fired) !== canonicalJson([...ts.fired])
+      ) {
+        this.recordMismatch(
+          `Blood enter-skip verdict differs from the TS verdict (winner ${String(result.winner)} vs ${String(ts.winner)}, action ${result.action} vs ${ts.action}, fired [${result.fired.join(",")}] vs [${ts.fired.join(",")}])`,
+        );
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logger.warn("Blood orchestrator shadow enter-skip eval failed (TS path authoritative)", {
+        error: detail,
+      });
+    }
+  }
+
   // oxlint-disable-next-line complexity -- configured-path, oracle-read and field parity for one ledger read.
   private compareLedgerInputs(blood: BloodOrchestratorLedgerInputs | undefined): void {
     if (this.ledgerPath === null) {
@@ -814,6 +881,12 @@ export function observeBloodOrchestratorEnterQuality(
   observation: BloodOrchestratorEnterQualityObservation,
 ): void {
   void activeShadow?.observeEnterQuality(observation);
+}
+
+export function observeBloodOrchestratorEnterSkip(
+  observation: BloodOrchestratorEnterSkipObservation,
+): void {
+  void activeShadow?.observeEnterSkip(observation);
 }
 
 export function observeBloodOrchestratorHeartbeat(input: {

@@ -7328,3 +7328,45 @@ test "enter-quality resolves the tail gates" {
     assert enter_quality_kernels.winner_code(lvr) == 9
     assert enter_quality_kernels.verdict_fields(lvr) == "\"winner\":\"lvr-gate\",\"action\":\"REJECT\",\"fired\":[\"lvr-gate\"]"
 }
+
+// Capacity-style ENTER skip ladder decision assembly (orchestrator-v1 slice S4e).
+
+priv fn enter_skip_mask(mask: u64) -> enter_skip_kernels.EnterSkipInput {
+    enter_skip_kernels.EnterSkipInput {
+        sol_bid_band: (mask & 1) != 0,
+        sibling_route: (mask & 2) != 0,
+        dynamic_fee: (mask & 4) != 0,
+        paper_quality: (mask & 8) != 0,
+        paper_fee_il_memory: (mask & 16) != 0,
+        bin_crowding: (mask & 32) != 0,
+    }
+}
+
+test "enter-skip proceeds when no gate fires" {
+    let input = enter_skip_mask(0)
+    assert enter_skip_kernels.winner_code(input) == 0
+    assert enter_skip_kernels.verdict_fields(input) == "\"winner\":null,\"action\":\"PROCEED\",\"fired\":[]"
+}
+
+test "enter-skip keeps the live skip-ladder precedence" {
+    let contested = enter_skip_mask(1 | 4 | 32)
+    assert enter_skip_kernels.winner_code(contested) == 1
+    assert enter_skip_kernels.verdict_fields(contested) == "\"winner\":\"sol-bid-band\",\"action\":\"SKIP\",\"fired\":[\"sol-bid-band\",\"dynamic-fee\",\"bin-crowding\"]"
+    let sibling = enter_skip_mask(2 | 8 | 16)
+    assert enter_skip_kernels.winner_code(sibling) == 2
+    assert enter_skip_kernels.verdict_fields(sibling) == "\"winner\":\"sibling-route\",\"action\":\"SKIP\",\"fired\":[\"sibling-route\",\"paper-quality\",\"paper-fee-il-memory\"]"
+}
+
+test "enter-skip reports the ordered firing list" {
+    let input = enter_skip_mask(8 | 16 | 32)
+    assert enter_skip_kernels.verdict_fields(input) == "\"winner\":\"paper-quality\",\"action\":\"SKIP\",\"fired\":[\"paper-quality\",\"paper-fee-il-memory\",\"bin-crowding\"]"
+}
+
+test "enter-skip resolves the tail gates" {
+    let memory = enter_skip_mask(16 | 32)
+    assert enter_skip_kernels.winner_code(memory) == 5
+    assert enter_skip_kernels.verdict_fields(memory) == "\"winner\":\"paper-fee-il-memory\",\"action\":\"SKIP\",\"fired\":[\"paper-fee-il-memory\",\"bin-crowding\"]"
+    let crowding = enter_skip_mask(32)
+    assert enter_skip_kernels.winner_code(crowding) == 6
+    assert enter_skip_kernels.verdict_fields(crowding) == "\"winner\":\"bin-crowding\",\"action\":\"SKIP\",\"fired\":[\"bin-crowding\"]"
+}
