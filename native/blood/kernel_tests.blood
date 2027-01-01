@@ -7042,3 +7042,95 @@ test "quote-allowlist blank allowlist entries never match" {
     assert !quote_allowlist_kernels.allowed_of(c)
     assert quote_allowlist_kernels.verdict_code(c) == 2
 }
+
+// Candidate-gate decision assembly (orchestrator-v1 slice S4a).
+
+fn candidate_gate_healthy() -> candidate_gate_kernels.CandidateGateInput {
+    candidate_gate_kernels.CandidateGateInput {
+        fee_il_known: true,
+        fee_il_ratio_ppm: .Some(2_000_000),
+        min_fee_il_ratio_ppm: .Some(1_000_000),
+        volume_auth_known: true,
+        volume_auth_milli: .Some(900),
+        min_volume_auth_milli: .Some(850),
+        bin_util_known: true,
+        bin_util_active: .Some(600),
+        bin_util_total: .Some(1_000),
+        bin_util_threshold_bps: 4_000,
+        tvl_micro: .Some(60_000_000_000),
+        candidate_tvl_floor_micro: .Some(20_000_000_000),
+    }
+}
+
+test "candidate-gate assembly passes a healthy pool" {
+    let input = candidate_gate_healthy()
+    assert candidate_gate_kernels.fee_il_passes(input)
+    assert candidate_gate_kernels.volume_auth_passes(input)
+    assert candidate_gate_kernels.bin_utilization_passes(input)
+    assert candidate_gate_kernels.tvl_passes(input)
+    assert candidate_gate_kernels.verdict_fields(input) == "\"fee_il_passes\":true,\"volume_auth_passes\":true,\"bin_utilization_passes\":true,\"tvl_passes\":true,\"passed\":true,\"failures\":[]"
+}
+
+test "candidate-gate assembly keeps the production failure order" {
+    let input = candidate_gate_kernels.CandidateGateInput {
+        fee_il_known: true,
+        fee_il_ratio_ppm: .Some(1_000_000),
+        min_fee_il_ratio_ppm: .Some(1_000_000),
+        volume_auth_known: true,
+        volume_auth_milli: .Some(100),
+        min_volume_auth_milli: .Some(850),
+        bin_util_known: true,
+        bin_util_active: .Some(10),
+        bin_util_total: .Some(1_000),
+        bin_util_threshold_bps: 4_000,
+        tvl_micro: .Some(1_000_000),
+        candidate_tvl_floor_micro: .Some(20_000_000_000),
+    }
+    assert candidate_gate_kernels.verdict_fields(input) == "\"fee_il_passes\":false,\"volume_auth_passes\":false,\"bin_utilization_passes\":false,\"tvl_passes\":false,\"passed\":false,\"failures\":[\"feeIlRatio\",\"volumeAuthenticity\",\"binUtilization\",\"tvlUsd\"]"
+}
+
+test "candidate-gate assembly skips the fee/IL leg when fees are unmeasured" {
+    let input = candidate_gate_kernels.CandidateGateInput {
+        fee_il_known: false,
+        fee_il_ratio_ppm: .Some(1_000),
+        min_fee_il_ratio_ppm: .Some(1_000_000),
+        volume_auth_known: true,
+        volume_auth_milli: .Some(900),
+        min_volume_auth_milli: .Some(850),
+        bin_util_known: true,
+        bin_util_active: .Some(600),
+        bin_util_total: .Some(1_000),
+        bin_util_threshold_bps: 4_000,
+        tvl_micro: .Some(60_000_000_000),
+        candidate_tvl_floor_micro: .Some(20_000_000_000),
+    }
+    assert !candidate_gate_kernels.fee_il_passes(input)
+    assert candidate_gate_kernels.verdict_fields(input) == "\"fee_il_passes\":false,\"volume_auth_passes\":true,\"bin_utilization_passes\":true,\"tvl_passes\":true,\"passed\":true,\"failures\":[]"
+}
+
+test "candidate-gate legs match the standalone leg kernels" {
+    let input = candidate_gate_healthy()
+    assert candidate_gate_kernels.volume_auth_passes(input) == volume_auth_kernels.volume_auth_meets_floor(true, 900, 850)
+    assert candidate_gate_kernels.bin_utilization_passes(input) == bin_utilization_kernels.bin_util_above(true, 600, 1_000, 4_000)
+    assert candidate_gate_kernels.tvl_passes(input) == tvl_threshold_kernels.above_threshold(60_000_000_000, 20_000_000_000)
+    let floor = volume_auth_kernels.volume_auth_meets_floor(true, 850, 850)
+    let edge = candidate_gate_kernels.CandidateGateInput {
+        fee_il_known: true,
+        fee_il_ratio_ppm: .Some(1_500_000),
+        min_fee_il_ratio_ppm: .Some(1_000_000),
+        volume_auth_known: true,
+        volume_auth_milli: .Some(850),
+        min_volume_auth_milli: .Some(850),
+        bin_util_known: true,
+        bin_util_active: .Some(400),
+        bin_util_total: .Some(1_000),
+        bin_util_threshold_bps: 4_000,
+        tvl_micro: .Some(20_000_000_000),
+        candidate_tvl_floor_micro: .Some(20_000_000_000),
+    }
+    assert candidate_gate_kernels.volume_auth_passes(edge) == floor
+    assert candidate_gate_kernels.fee_il_passes(edge) == false
+    assert candidate_gate_kernels.bin_utilization_passes(edge) == false
+    assert candidate_gate_kernels.tvl_passes(edge) == false
+    assert candidate_gate_kernels.verdict_fields(edge) == "\"fee_il_passes\":false,\"volume_auth_passes\":true,\"bin_utilization_passes\":false,\"tvl_passes\":false,\"passed\":false,\"failures\":[\"feeIlRatio\",\"binUtilization\",\"tvlUsd\"]"
+}

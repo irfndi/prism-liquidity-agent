@@ -1,0 +1,2788 @@
+{
+  "cases": [
+    {
+      "name": "fee-il-min-600000-ratio--1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 899999,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-min-600000-ratio-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900000,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-min-600000-ratio-1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "fee-il-min-1000000-ratio--1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1499999,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-min-1000000-ratio-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-min-1000000-ratio-1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500001,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "fee-il-min-2500000-ratio--1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 3749999,
+        "min_fee_il_ratio_ppm": 2500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-min-2500000-ratio-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 3750000,
+        "min_fee_il_ratio_ppm": 2500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-min-2500000-ratio-1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 3750001,
+        "min_fee_il_ratio_ppm": 2500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "fee-il-unknown-ratio",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-unknown-ratio-unmeasured",
+      "input": {
+        "fee_il_known": false,
+        "fee_il_ratio_ppm": 100000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "fee-il-missing-floor",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": null,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-unmeasured-missing-floor",
+      "input": {
+        "fee_il_known": false,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": null,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "fee-il-zero-ratio",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 0,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "volume-floor-0-delta-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 0,
+        "min_volume_auth_milli": 0,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "volume-floor-0-delta-1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 1,
+        "min_volume_auth_milli": 0,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "volume-floor-700-delta--1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 699,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "volume-floor-700-delta-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 700,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "volume-floor-700-delta-1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 701,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "volume-floor-850-delta--1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 849,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "volume-floor-850-delta-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 850,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "volume-floor-850-delta-1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 851,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "volume-floor-1000-delta--1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 999,
+        "min_volume_auth_milli": 1000,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "volume-floor-1000-delta-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 1000,
+        "min_volume_auth_milli": 1000,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "volume-unknown-provenance",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": false,
+        "volume_auth_milli": 950,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "volume-unknown-provenance-null",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": false,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "volume-null-milli",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "volume-missing-floor",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": null,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "volume-floor-out-of-range",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 1000,
+        "min_volume_auth_milli": 1001,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "bin-at-threshold",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 400,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "bin-one-above-threshold",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 401,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "bin-one-below-threshold",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 399,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "bin-empty",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 0,
+        "bin_util_total": 0,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "bin-zero-total-stocked",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 1,
+        "bin_util_total": 0,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "bin-full",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 1000,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "bin-unknown-provenance",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": false,
+        "bin_util_active": 900,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "bin-null-active",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": null,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "bin-null-total",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": null,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "bin-odd-ratio-above",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 401,
+        "bin_util_total": 1001,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "bin-odd-ratio-below",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 400,
+        "bin_util_total": 1001,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "tvl-floor-delta--1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 19999999999,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "tvl-floor-delta-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "tvl-floor-delta-1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000001,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "tvl-unknown",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": null,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "tvl-missing-floor",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": null
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "tvl-zero",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 0,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "tvl-floor-zero-above",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 1,
+        "candidate_tvl_floor_micro": 0
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "tvl-floor-zero-at",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 0,
+        "candidate_tvl_floor_micro": 0
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "all-legs-pass",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "all-legs-fail",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 100,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 10,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 1000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "all-legs-unknown-provenance",
+      "input": {
+        "fee_il_known": false,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": false,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": false,
+        "bin_util_active": null,
+        "bin_util_total": null,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": null,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "volume-and-tvl-fail",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2000000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 500,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 1000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "fee-il-and-bin-fail",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1400000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 300,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "unmeasured-fee-skips-its-leg",
+      "input": {
+        "fee_il_known": false,
+        "fee_il_ratio_ppm": 1000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 60000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "sample-0",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 899999,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 899,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": null,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 15000000000,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-1",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 60,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 25000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "sample-2",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900000,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 901,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 410,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 19999999999,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-3",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2250000,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": false,
+        "volume_auth_milli": 849,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 10000000001,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "sample-4",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500001,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 699,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 380,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 19999999999,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-5",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 899,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": null,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 10000000000,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-6",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 699,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 1500,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 25000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "sample-7",
+      "input": {
+        "fee_il_known": false,
+        "fee_il_ratio_ppm": 2250001,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 699,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 1500,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 15000000000,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "sample-8",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900000,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 851,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 60,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 15000000000,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "sample-9",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2250000,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 851,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 1000,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-10",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500001,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 380,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-11",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 899999,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": null,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 25000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-12",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 60,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 10000000001,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "sample-13",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 851,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 15000000000,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "sample-14",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": false,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 400,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 10000000001,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-15",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 700,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 15000000000,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio"
+        ]
+      }
+    },
+    {
+      "name": "sample-16",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 850,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 40,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 15000000000,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-17",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900000,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 850,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 600,
+        "bin_util_total": null,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-18",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500001,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": false,
+        "volume_auth_milli": 701,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 40,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-19",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": false,
+        "volume_auth_milli": 701,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 950,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-20",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 851,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 60,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-21",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 1025,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000001,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "sample-22",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2250001,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 701,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": null,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-23",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 899,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 60,
+        "bin_util_total": null,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-24",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900000,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 899,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": null,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 25000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-25",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2250000,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 849,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 1500,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 25000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "sample-26",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2250001,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 700,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 1025,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 10000000001,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": true,
+        "failures": []
+      }
+    },
+    {
+      "name": "sample-27",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2250001,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": null,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000001,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-28",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": false,
+        "bin_util_active": 950,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": null,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-29",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500001,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": false,
+        "volume_auth_milli": 900,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 38,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-30",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 700,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 410,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 19999999999,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-31",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 60,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000001,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity"
+        ]
+      }
+    },
+    {
+      "name": "sample-32",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2250001,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": false,
+        "volume_auth_milli": 700,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 400,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 10000000001,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-33",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 899999,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 700,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 950,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 25000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-34",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 701,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 38,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 10000000000,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-35",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500000,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": null,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-36",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 899999,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": false,
+        "volume_auth_milli": 701,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 1500,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": null,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-37",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 849,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 60,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-38",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1500001,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 701,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 1000,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 19999999999,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-39",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": false,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 950,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 25000000000,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-40",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": null,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 60,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-41",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 899999,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": false,
+        "volume_auth_milli": 850,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 950,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 20000000001,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-42",
+      "input": {
+        "fee_il_known": false,
+        "fee_il_ratio_ppm": 2250001,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": false,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 1025,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 19999999999,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": true,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-43",
+      "input": {
+        "fee_il_known": false,
+        "fee_il_ratio_ppm": 899999,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 850,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 40,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 10000000001,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": true,
+        "passed": false,
+        "failures": [
+          "binUtilization"
+        ]
+      }
+    },
+    {
+      "name": "sample-44",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 1499999,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 700,
+        "bin_util_known": true,
+        "bin_util_active": 380,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-45",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 2249999,
+        "min_fee_il_ratio_ppm": 1500000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 899,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 950,
+        "bin_util_total": 2500,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 9999999999,
+        "candidate_tvl_floor_micro": 10000000000
+      },
+      "expected": {
+        "fee_il_passes": false,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "feeIlRatio",
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-46",
+      "input": {
+        "fee_il_known": false,
+        "fee_il_ratio_ppm": 1500001,
+        "min_fee_il_ratio_ppm": 1000000,
+        "volume_auth_known": true,
+        "volume_auth_milli": 850,
+        "min_volume_auth_milli": 850,
+        "bin_util_known": true,
+        "bin_util_active": 40,
+        "bin_util_total": 100,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 19999999999,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": true,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    },
+    {
+      "name": "sample-47",
+      "input": {
+        "fee_il_known": true,
+        "fee_il_ratio_ppm": 900001,
+        "min_fee_il_ratio_ppm": 600000,
+        "volume_auth_known": false,
+        "volume_auth_milli": null,
+        "min_volume_auth_milli": 900,
+        "bin_util_known": true,
+        "bin_util_active": 380,
+        "bin_util_total": 1000,
+        "bin_util_threshold_bps": 4000,
+        "tvl_micro": 19999999999,
+        "candidate_tvl_floor_micro": 20000000000
+      },
+      "expected": {
+        "fee_il_passes": true,
+        "volume_auth_passes": false,
+        "bin_utilization_passes": false,
+        "tvl_passes": false,
+        "passed": false,
+        "failures": [
+          "volumeAuthenticity",
+          "binUtilization",
+          "tvlUsd"
+        ]
+      }
+    }
+  ]
+}

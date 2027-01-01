@@ -71,6 +71,8 @@ import {
   SOL_BID_RESEARCH_DEFAULT_DEPTH_PCT,
 } from "../sol-bid-research.js";
 import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
+import { observeBloodOrchestratorCandidateGate } from "./blood-orchestrator-shadow.js";
+import { candidateGateInputFromContext } from "../blood-candidate-gates.js";
 import {
   evaluateFeeIlCandidateLegKernel,
   evaluateFeeIlEnterBlockedKernel,
@@ -1694,6 +1696,13 @@ export function createEntryGateHelpers(
       // the edge-quantized pool context (#889 Slice 1); live keeps only the
       // audit-row vocabulary and the would-be-confidence suffix.
       const verdict = evaluateEnterCandidateVerdict(frame.quantized, candidateKernel);
+      observeBloodOrchestratorCandidateGate({
+        input: candidateGateInputFromContext(frame.quantized),
+        tsVerdict: {
+          passed: verdict.failures.length === 0,
+          failures: verdict.failures.map((failure) => failure.leg),
+        },
+      });
       if (!verdict.passed) {
         const detail =
           verdict.tag === "[weighted-score]"

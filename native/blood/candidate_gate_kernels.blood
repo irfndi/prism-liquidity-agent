@@ -1,0 +1,214 @@
+// Candidate-gate decision assembly kernels (orchestrator-v1 slice S4a).
+//
+// Three oracles must agree:
+// - TS oracle: `engine/blood-candidate-gates.ts` (`evaluateCandidateGateOracle`),
+//   the integer mirror of `evaluateCandidateGates`'s quantized branch in
+//   `engine/strategy-service.ts`
+// - Lean twin: `candidate_gates` in `native/lean/PrismFormal/Kernels.lean`
+// - this file
+//
+// The assembly takes the quantized integer operands the TypeScript decision core
+// carries on `QuantizedPoolContext` and decides the four hard ENTER candidate
+// legs plus the ordered failing-leg list:
+//
+//   feeIlRatio          ratio_ppm * 2 > min_ratio_ppm * 3  (x1.5, provenance-conditional)
+//   volumeAuthenticity  measured && milli >= floor_milli   (inclusive, fail-closed)
+//   binUtilization      known && active * 10000 > threshold_bps * total (fail-closed)
+//   tvlUsd              tvl_micro > candidate floor micro  (strict, fail-closed)
+//
+// No floats, no clock, no state: pure integer decision assembly.
+namespace candidate_gate_kernels
+
+const BPS: i64 = 10_000
+
+@derive(std.Json)
+pub struct CandidateGateInput {
+    /// pool.known.feesMeasured: an unmeasured/modeled ratio gets no vote.
+    pub fee_il_known: bool,
+    pub fee_il_ratio_ppm: Option<i64>,
+    pub min_fee_il_ratio_ppm: Option<i64>,
+    /// pool.known.volumeMeasured: unknown provenance fails closed.
+    pub volume_auth_known: bool,
+    pub volume_auth_milli: Option<i64>,
+    pub min_volume_auth_milli: Option<i64>,
+    /// pool.known.binUtilization: unknown provenance fails closed.
+    pub bin_util_known: bool,
+    pub bin_util_active: Option<i64>,
+    pub bin_util_total: Option<i64>,
+    pub bin_util_threshold_bps: i64,
+    pub tvl_micro: Option<i64>,
+    pub candidate_tvl_floor_micro: Option<i64>,
+}
+
+@derive(std.Json)
+pub struct CandidateGateExpected {
+    pub fee_il_passes: bool,
+    pub volume_auth_passes: bool,
+    pub bin_utilization_passes: bool,
+    pub tvl_passes: bool,
+    pub passed: bool,
+    pub failures: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct CandidateGateCase {
+    pub name: str,
+    pub input: CandidateGateInput,
+    pub expected: CandidateGateExpected,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<CandidateGateCase>,
+}
+
+/// Fee/IL candidate leg (x1.5): strict cross-multiply over ppm operands. An
+/// absent ratio or floor never passes (the caller decides whether the failure
+/// is emitted: an unmeasured ratio gets no vote).
+pub fn fee_il_passes(input: CandidateGateInput) -> bool {
+    let ratio = match input.fee_il_ratio_ppm {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let floor = match input.min_fee_il_ratio_ppm {
+        .Some(value) => value,
+        .None => return false,
+    }
+    ratio * 2 > floor * 3
+}
+
+/// Volume-authenticity candidate leg: measured AND at or above the inclusive
+/// milli floor (Lean `candidate_gates` volume leg).
+pub fn volume_auth_passes(input: CandidateGateInput) -> bool {
+    let auth = match input.volume_auth_milli {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let floor = match input.min_volume_auth_milli {
+        .Some(value) => value,
+        .None => return false,
+    }
+    input.volume_auth_known && auth >= floor
+}
+
+/// Bin-utilization candidate leg: known AND strictly above the bps threshold
+/// (Lean `candidate_gates` bin leg).
+pub fn bin_utilization_passes(input: CandidateGateInput) -> bool {
+    let active = match input.bin_util_active {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let total = match input.bin_util_total {
+        .Some(value) => value,
+        .None => return false,
+    }
+    input.bin_util_known && total > 0 && active * BPS > input.bin_util_threshold_bps * total
+}
+
+/// TVL candidate leg: strictly above the once-quantized lane floor micro-USD.
+pub fn tvl_passes(input: CandidateGateInput) -> bool {
+    let tvl = match input.tvl_micro {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let floor = match input.candidate_tvl_floor_micro {
+        .Some(value) => value,
+        .None => return false,
+    }
+    tvl > floor
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+/// Verdict fields (no enclosing braces) in the canonical leg order the TS audit
+/// row renders: `feeIlRatio`, `volumeAuthenticity`, `binUtilization`, `tvlUsd`.
+pub fn verdict_fields(input: CandidateGateInput) -> str {
+    let fee_il = fee_il_passes(input)
+    let volume = volume_auth_passes(input)
+    let bin_util = bin_utilization_passes(input)
+    let tvl = tvl_passes(input)
+    let fee_il_failure = input.fee_il_known && !fee_il
+    let volume_failure = !input.volume_auth_known || !volume
+    let bin_failure = !input.bin_util_known || !bin_util
+    let tvl_failure = !tvl
+    let passed = !fee_il_failure && !volume_failure && !bin_failure && !tvl_failure
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"fee_il_passes\":")
+    push_bool(mut out, fee_il)
+    out.push_str(",\"volume_auth_passes\":")
+    push_bool(mut out, volume)
+    out.push_str(",\"bin_utilization_passes\":")
+    push_bool(mut out, bin_util)
+    out.push_str(",\"tvl_passes\":")
+    push_bool(mut out, tvl)
+    out.push_str(",\"passed\":")
+    push_bool(mut out, passed)
+    out.push_str(",\"failures\":[")
+    let count: i64 = 0
+    if fee_il_failure {
+        out.push_str("\"feeIlRatio\"")
+        count = count + 1
+    }
+    if volume_failure {
+        if count > 0 {
+            out.push_str(",")
+        }
+        out.push_str("\"volumeAuthenticity\"")
+        count = count + 1
+    }
+    if bin_failure {
+        if count > 0 {
+            out.push_str(",")
+        }
+        out.push_str("\"binUtilization\"")
+        count = count + 1
+    }
+    if tvl_failure {
+        if count > 0 {
+            out.push_str(",")
+        }
+        out.push_str("\"tvlUsd\"")
+        count = count + 1
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let c = file.cases[i]
+        let fields = verdict_fields(c.input)
+        if fields.len() == 0 {
+            return .None
+        }
+        out.push_str("{\"name\":")
+        out.push_str(std.json.encode(c.name))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

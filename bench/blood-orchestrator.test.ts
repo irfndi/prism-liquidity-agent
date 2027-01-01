@@ -30,6 +30,11 @@ import {
   stopBloodOrchestratorShadow,
 } from "../engine/cycle/blood-orchestrator-shadow.js";
 import {
+  candidateGateWireInput,
+  evaluateCandidateGateOracle,
+  type CandidateGateInput,
+} from "../engine/blood-candidate-gates.js";
+import {
   isHeartbeatStale,
   planOrchestratorSchedule,
   type OrchestratorScheduleInput,
@@ -74,6 +79,19 @@ if (mode !== "no-ready") {
 }
 let interval = 0;
 let riskSubTick = 0;
+function candidateVerdict(input) {
+  const feeIlPasses = input.fee_il_ratio_ppm !== null && input.min_fee_il_ratio_ppm !== null && input.fee_il_ratio_ppm * 2 > input.min_fee_il_ratio_ppm * 3;
+  const volumeAuthPasses = input.volume_auth_known && input.volume_auth_milli !== null && input.min_volume_auth_milli !== null && input.volume_auth_milli >= input.min_volume_auth_milli;
+  const binUtilizationPasses = input.bin_util_known && input.bin_util_active !== null && input.bin_util_total !== null && input.bin_util_total > 0 && input.bin_util_active * 10000 > input.bin_util_threshold_bps * input.bin_util_total;
+  const tvlPasses = input.tvl_micro !== null && input.candidate_tvl_floor_micro !== null && input.tvl_micro > input.candidate_tvl_floor_micro;
+  const failures = [];
+  if (input.fee_il_known && !feeIlPasses) failures.push("feeIlRatio");
+  if (!input.volume_auth_known || !volumeAuthPasses) failures.push("volumeAuthenticity");
+  if (!input.bin_util_known || !binUtilizationPasses) failures.push("binUtilization");
+  if (!tvlPasses) failures.push("tvlUsd");
+  const reportedFailures = mode === "candidate-mismatch" && failures.length === 0 ? ["tvlUsd"] : failures;
+  return { fee_il_passes: feeIlPasses, volume_auth_passes: volumeAuthPasses, bin_utilization_passes: binUtilizationPasses, tvl_passes: tvlPasses, passed: reportedFailures.length === 0, failures: reportedFailures };
+}
 let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
@@ -120,6 +138,16 @@ rl.on("line", (line) => {
       nextState: { v: 1, lastTickSeq: msg.seq, lastCommittedSeq: msg.seq - 1, ticks: 1 },
       nextStartAtMs,
     }) + "\\n");
+    return;
+  }
+  if (msg.type === "candidate_gate_inputs") {
+    if (mode === "candidate-hang") return;
+    if (mode === "candidate-abort") {
+      process.stdout.write(JSON.stringify({ type: "tick_aborted", v: 1, seq: msg.seq, reason: "invalid_input" }) + "\\n");
+      return;
+    }
+    const results = msg.items.map((item) => ({ key: item.key, ...candidateVerdict(item.input) }));
+    process.stdout.write(JSON.stringify({ type: "candidate_gate_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
     return;
   }
   if (msg.type === "shutdown") process.exit(0);
@@ -380,6 +408,104 @@ describe("blood orchestrator shadow glue", () => {
     expect(
       bloodOrchestratorShadowStats(baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow" })).enabled,
     ).toBe(true);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator candidate-gate decision assembly (S4a)", () => {
+  const healthy: CandidateGateInput = {
+    feeIlKnown: true,
+    feeIlRatioPpm: 2_000_000,
+    minFeeIlRatioPpm: 1_000_000,
+    volumeAuthKnown: true,
+    volumeAuthMilli: 900,
+    minVolumeAuthMilli: 850,
+    binUtilKnown: true,
+    binUtilActive: 600,
+    binUtilTotal: 1_000,
+    binUtilThresholdBps: 4_000,
+    tvlMicro: 60_000_000_000n,
+    candidateTvlFloorMicro: 20_000_000_000n,
+  };
+  const failingBin: CandidateGateInput = { ...healthy, binUtilActive: 300 };
+
+  it("matches the TS oracle over the candidate_gate_inputs round-trip", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    const verdicts = await supervisor.runCandidateGate([
+      { key: "healthy", input: candidateGateWireInput(healthy) },
+      { key: "failing-bin", input: candidateGateWireInput(failingBin) },
+    ]);
+    expect(verdicts.seq).toBe(1);
+    const first = verdicts.results[0];
+    const second = verdicts.results[1];
+    expect(first).toMatchObject({
+      key: "healthy",
+      passed: true,
+      failures: [],
+    });
+    expect(second).toMatchObject({
+      key: "failing-bin",
+      passed: false,
+      failures: ["binUtilization"],
+    });
+    expect(first?.passed).toBe(evaluateCandidateGateOracle(healthy).passed);
+    expect(second?.failures).toEqual(evaluateCandidateGateOracle(failingBin).failures);
+    await supervisor.close();
+  });
+
+  it("fails closed when the candidate-gate request aborts", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "candidate-abort",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    await expect(
+      supervisor.runCandidateGate([{ key: "healthy", input: candidateGateWireInput(healthy) }]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await supervisor.close();
+  });
+
+  it("counts a shadow candidate-gate verdict mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    await shadow.observeCandidateGate({
+      input: healthy,
+      tsVerdict: { passed: true, failures: [] },
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+
+    const mismatching = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "candidate-mismatch",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(mismatching).not.toBeNull();
+    if (mismatching === null) return;
+    await mismatching.observeCandidateGate({
+      input: healthy,
+      tsVerdict: { passed: true, failures: [] },
+    });
+    expect(mismatching.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();
   });
 });

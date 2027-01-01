@@ -89,6 +89,7 @@ import { analytics } from "./parity-analytics.js";
 import { capitalPolicy } from "./parity-capital-policy.js";
 import { netEv } from "./parity-net-ev.js";
 import { quoteAllowlist } from "./parity-quote-allowlist.js";
+import { candidateGate } from "./parity-candidate-gate.js";
 import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
 import { orchestratorParityRuns } from "./parity-orchestrator.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
@@ -1778,6 +1779,7 @@ const FAMILIES = [
   capitalPolicy,
   netEv,
   quoteAllowlist,
+  candidateGate,
 ];
 
 function hasBlood(): boolean {

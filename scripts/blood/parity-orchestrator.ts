@@ -29,6 +29,10 @@ import {
   type BloodOrchestratorMessage,
 } from "../../engine/blood-orchestrator-protocol.js";
 import { createBloodKernelWorker } from "../../engine/blood-kernels-worker.js";
+import {
+  FIXTURE_PATH as CANDIDATE_GATE_FIXTURE_PATH,
+  buildCandidateGateFixture,
+} from "./gen-candidate-gate-fixtures.js";
 import { readOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-ledger.js";
 import type { BloodOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-protocol.js";
 
@@ -628,6 +632,115 @@ async function orchestratorLedgerDiffs(bin: string): Promise<Diff[]> {
   return diffs;
 }
 
+// S4a: the stateless candidate-gate decision assembly round-trip. Every case
+// in the generated candidate-gate fixture is sent as one `candidate_gate_inputs`
+// item and the assembled verdict must match the TS oracle exactly.
+// oxlint-disable-next-line complexity -- one parity driver covers the fixture, round-trip and fail-closed legs.
+async function candidateGateDiffs(bin: string): Promise<Diff[]> {
+  const diffs: Diff[] = [];
+  const committed = JSON.parse(readFileSync(CANDIDATE_GATE_FIXTURE_PATH, "utf8")) as ReturnType<
+    typeof buildCandidateGateFixture
+  >;
+  const regenerated = buildCandidateGateFixture();
+  if (canonical(committed) !== canonical(regenerated)) {
+    diffs.push(
+      "candidate-gate fixture is stale — run bun run scripts/blood/gen-candidate-gate-fixtures.ts",
+    );
+  }
+  const fixture = committed;
+  const child = new OrchestratorChild(bin);
+  try {
+    const readyResponse = await child.nextMessage();
+    if (readyResponse === null) {
+      diffs.push(`candidate-gate orchestrator did not emit ready (stderr: ${child.stderrTail})`);
+      return diffs;
+    }
+    if (!readyResponse.ok || readyResponse.message.type !== "orchestrator_ready") {
+      diffs.push(`candidate-gate orchestrator ready invalid: ${canonical(readyResponse)}`);
+      return diffs;
+    }
+    child.send({
+      type: "scheduler_config",
+      v: 1,
+      scanIntervalMs: 60_000,
+      firstTickAtMs: 1000,
+      resumeSeq: 0,
+      riskSubTickMs: 0,
+    });
+    child.send({
+      type: "candidate_gate_inputs",
+      v: 1,
+      seq: 1,
+      items: fixture.cases.map((c) => ({ key: c.name, input: c.input })),
+    });
+    const verdictsResponse = await child.nextMessage();
+    if (verdictsResponse === null) {
+      diffs.push("candidate_gate_inputs got no response");
+    } else if (!verdictsResponse.ok) {
+      diffs.push(`candidate_gate_inputs reply failed v1 validation: ${verdictsResponse.detail}`);
+    } else if (verdictsResponse.message.type !== "candidate_gate_verdicts") {
+      diffs.push(
+        `candidate_gate_inputs expected candidate_gate_verdicts, got ${canonical(verdictsResponse.message)}`,
+      );
+    } else {
+      const message = verdictsResponse.message;
+      if (message.seq !== 1) diffs.push(`candidate_gate_inputs seq echo ${String(message.seq)}`);
+      const results = message.results;
+      if (results.length !== fixture.cases.length) {
+        diffs.push(
+          `candidate_gate_inputs returned ${results.length} verdicts for ${fixture.cases.length} cases`,
+        );
+      } else {
+        for (let index = 0; index < fixture.cases.length; index += 1) {
+          const c = fixture.cases[index];
+          const result = results[index];
+          if (c === undefined || result === undefined) continue;
+          if (result.key !== c.name) {
+            diffs.push(`candidate_gate_inputs row ${index} key ${result.key} !== ${c.name}`);
+            continue;
+          }
+          if (
+            result.passed !== c.expected.passed ||
+            canonical(result.failures) !== canonical(c.expected.failures) ||
+            result.fee_il_passes !== c.expected.fee_il_passes ||
+            result.volume_auth_passes !== c.expected.volume_auth_passes ||
+            result.bin_utilization_passes !== c.expected.bin_utilization_passes ||
+            result.tvl_passes !== c.expected.tvl_passes
+          ) {
+            diffs.push(
+              `candidate_gate_inputs ${c.name}: blood ${canonical(result)} !== expected ${canonical(c.expected)}`,
+            );
+          }
+        }
+      }
+    }
+
+    child.send({ type: "candidate_gate_inputs", v: 1, seq: 2 });
+    const malformedResponse = await child.nextMessage();
+    if (malformedResponse === null) {
+      diffs.push("malformed candidate_gate_inputs got no response");
+    } else if (!malformedResponse.ok) {
+      diffs.push(
+        `malformed candidate_gate_inputs reply failed v1 validation: ${malformedResponse.detail}`,
+      );
+    } else if (
+      malformedResponse.message.type !== "tick_aborted" ||
+      malformedResponse.message.reason !== "invalid_input"
+    ) {
+      diffs.push(
+        `malformed candidate_gate_inputs did not fail closed: ${canonical(malformedResponse.message)}`,
+      );
+    }
+
+    child.send({ type: "shutdown", v: 1, reason: "parity", drainDeadlineMs: 100 });
+    const exitCode = await child.exited(3_000);
+    if (exitCode !== 0) diffs.push(`candidate-gate shutdown exit code ${String(exitCode)}`);
+  } finally {
+    child.kill();
+  }
+  return diffs;
+}
+
 export interface OrchestratorParityRun {
   readonly label: string;
   readonly diffs: readonly Diff[];
@@ -637,9 +750,11 @@ export async function orchestratorParityRuns(bin: string): Promise<OrchestratorP
   const protocol = await orchestratorDiffs(bin);
   const unknownFamily = await unknownFamilyDiffs(bin);
   const ledger = await orchestratorLedgerDiffs(bin);
+  const candidateGate = await candidateGateDiffs(bin);
   return [
     { label: "orchestrator blood parity", diffs: protocol },
     { label: "orchestrator unknown-family fail-closed", diffs: unknownFamily },
     { label: "orchestrator ledger read-only inputs", diffs: ledger },
+    { label: "orchestrator candidate-gate decision assembly", diffs: candidateGate },
   ];
 }
