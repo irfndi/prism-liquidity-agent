@@ -29,6 +29,7 @@ import { createPostCyclePrefetchHelpers } from "./post-cycle-prefetch.js";
 import { refreshDerivedMoney } from "./derived-money-audit.js";
 import { flushPendingDailyBaselineWrite } from "./daily-baseline-stage.js";
 import { refreshThresholdsAfterReload } from "./lane-evolution-stage.js";
+import { updateBloodOrchestratorShadowCadence } from "./blood-orchestrator-shadow.js";
 
 const wireBytesLogger = createLogger("wire-bytes");
 
@@ -83,6 +84,11 @@ export function createPostCycleHelpers(rt: LiveProgramRuntime): PostCycleHelpers
         // Only an applied SIGHUP reload records a hot-reload config event;
         // a no-op cycle must not replay/parse the whole config-history ledger.
         yield* recordConfigHistory({ db: rt.db, source: "hot-reload" });
+        const riskPollMs = rt.config.positionRiskPollMs ?? 0;
+        updateBloodOrchestratorShadowCadence({
+          scanIntervalMs: rt.config.scanIntervalMs,
+          riskSubTickMs: riskPollMs > 0 && riskPollMs < rt.config.scanIntervalMs ? riskPollMs : 0,
+        });
       }
       const refreshedThresholds = refreshThresholdsAfterReload(rt);
       rt.evolvedThresholds = refreshedThresholds.evolvedThresholds;

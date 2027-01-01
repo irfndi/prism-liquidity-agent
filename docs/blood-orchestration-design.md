@@ -1,7 +1,7 @@
 # Blood-hosted orchestration — feasibility spike (design, no behaviour change)
 
 Status: **design spike, read-only analysis; no production switch, no code moved, no
-config keys added.** Base `origin/main` at `ca7463312`, Blood pin `0.0.28`
+config keys added.** Base `origin/main` at `ca7463312`, Blood pin `0.0.29` (the doc’s original draft named 0.0.28; corrected to the repository pin)
 (`DI` entrypoint + `tls.Disabled` + `bsqlite` + `std.json` + `toml`/`config` +
 `std.tasks`/clock), on top of the opt-in DI sidecar supervisor
 (`engine/blood-sidecar-supervisor.ts`) and the read-only `bsqlite` ledger subcommands.
@@ -321,7 +321,7 @@ collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
 2. **`bsqlite` single-writer proof** — S3+ is limited to read-only reader
    connections until crash/transaction/WAL/backup tests prove writer parity;
    the writer owns the ledger lock, migrations and backups.
-3. **`std.tasks` / clock maturity on `0.0.28`** — no current `native/blood/*.blood`
+3. **`std.tasks` / clock maturity on `0.0.29`** — no current `native/blood/*.blood`
    uses `std.tasks` (only `std.time.wall_ns()` in `readonly_mcp.blood`), so
    structured concurrency, cancellation and deterministic clocks are unproven
    against Effect's fiber semantics; S1 deliberately avoids them (single serial
@@ -351,6 +351,6 @@ collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
 
 Start with **S1** (shadow scheduler, one kernel batch per refresh tick, default-off flag,
 no DB/RPC/secrets) rather than a big-bang port. It is ~1.1–1.5k LOC, reuses the
-0.0.28 DI entrypoint, `tls.Disabled`, the existing sidecar supervisor and the
+0.0.29 DI entrypoint, `tls.Disabled`, the existing sidecar supervisor and the
 `engine/replay` capture harness, and yields a measurable parity surface (tick
 decisions, cadence, RSS) before any loop responsibility leaves TypeScript.

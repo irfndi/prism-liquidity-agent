@@ -1,0 +1,184 @@
+// oxlint-disable anti-slop/no-known-value-widening -- mode result literals are pinned by the BloodOrchestratorModeResult interface.
+/**
+ * Orchestrator-v1 NDJSON wire contract for the Blood-hosted shadow tick
+ * scheduler (`prism-blood-kernels orchestrate`). Additive to the kernel
+ * worker `serve` protocol: one JSON object per line over the child's stdio.
+ *
+ * Default-off: the supervisor only spawns the child when
+ * `PRISM_BLOOD_ORCHESTRATOR=shadow`; with the flag unset nothing changes.
+ * Keys, signing, tx submission, RPC/TLS, HTTPS feeds and the SQLite ledger
+ * writer stay TypeScript; Blood receives a redacted input document and
+ * returns a decision document.
+ */
+import { z } from "zod";
+import type { JsonValue } from "./types.js";
+
+const BLOOD_ORCHESTRATOR_FLAG = "PRISM_BLOOD_ORCHESTRATOR";
+export const BLOOD_ORCHESTRATOR_PROTOCOL_VERSION = 1;
+
+export type BloodOrchestratorMode = "off" | "shadow";
+
+export interface BloodOrchestratorModeResult {
+  readonly mode: BloodOrchestratorMode;
+  readonly issues: readonly string[];
+}
+
+/** Only `shadow` opts in; `primary` is reserved for slice 5 and refused. */
+export function bloodOrchestratorModeFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): BloodOrchestratorModeResult {
+  const raw = env[BLOOD_ORCHESTRATOR_FLAG];
+  if (raw === undefined) return { mode: "off", issues: [] } satisfies BloodOrchestratorModeResult;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "" || normalized === "0" || normalized === "false" || normalized === "off") {
+    return { mode: "off", issues: [] } satisfies BloodOrchestratorModeResult;
+  }
+  if (normalized === "shadow")
+    return { mode: "shadow", issues: [] } satisfies BloodOrchestratorModeResult;
+  return {
+    mode: "off",
+    issues: [
+      `${BLOOD_ORCHESTRATOR_FLAG}=${JSON.stringify(raw)} is not an allowed mode in slice 1 (only "shadow"; "primary" is reserved); staying off`,
+    ],
+  } satisfies BloodOrchestratorModeResult;
+}
+
+const versionSchema = z.literal(BLOOD_ORCHESTRATOR_PROTOCOL_VERSION);
+
+const orchestratorReadySchema = z.object({
+  type: z.literal("orchestrator_ready"),
+  v: versionSchema,
+  mode: z.literal("shadow"),
+  capabilities: z.object({ tls: z.literal("disabled") }),
+  stateVersion: z.number().int().positive(),
+});
+
+const schedulerConfigSchema = z.object({
+  type: z.literal("scheduler_config"),
+  v: versionSchema,
+  scanIntervalMs: z.number().int().positive(),
+  firstTickAtMs: z.number().int().nonnegative(),
+  resumeSeq: z.number().int().nonnegative(),
+  riskSubTickMs: z.number().int().nonnegative(),
+});
+
+const batchItemSchema = z.object({
+  key: z.string(),
+  family: z.string(),
+  args: z.string(),
+});
+
+const orchestratorTickReasonSchema = z.enum(["startup", "interval", "risk_subtick"]);
+export type BloodOrchestratorTickReason = z.infer<typeof orchestratorTickReasonSchema>;
+
+const batchResultSchema = z.object({
+  key: z.string(),
+  family: z.string(),
+  ok: z.boolean(),
+  result: z.string().optional(),
+});
+
+const tickDecisionsSchema = z.object({
+  type: z.literal("tick_decisions"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  decisions: z.object({
+    kind: z.literal("shadow"),
+    reason: orchestratorTickReasonSchema,
+    tickStartedAtMs: z.number().int().nonnegative(),
+    kernelBatch: z.boolean(),
+  }),
+  batch: z.object({ results: z.array(batchResultSchema) }).optional(),
+  nextState: z.object({
+    v: z.number().int(),
+    lastTickSeq: z.number().int().nonnegative(),
+    lastCommittedSeq: z.number().int().nonnegative(),
+    ticks: z.number().int().nonnegative(),
+  }),
+  nextStartAtMs: z.number().int(),
+});
+
+const tickAbortedSchema = z.object({
+  type: z.literal("tick_aborted"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  reason: z.enum(["invalid_input", "kernel_error", "shutdown"]),
+});
+
+const bloodOrchestratorMessageSchema = z.discriminatedUnion("type", [
+  orchestratorReadySchema,
+  tickDecisionsSchema,
+  tickAbortedSchema,
+]);
+
+export type BloodOrchestratorReady = z.infer<typeof orchestratorReadySchema>;
+export type BloodOrchestratorSchedulerConfig = z.infer<typeof schedulerConfigSchema>;
+export type BloodOrchestratorTickDecisions = z.infer<typeof tickDecisionsSchema>;
+export type BloodOrchestratorMessage = z.infer<typeof bloodOrchestratorMessageSchema>;
+export type BloodOrchestratorBatchItem = z.infer<typeof batchItemSchema>;
+
+class BloodOrchestratorProtocolError extends Error {
+  readonly reason: string;
+
+  constructor(message: string, reason = "protocol_error") {
+    super(message);
+    this.name = "BloodOrchestratorProtocolError";
+    this.reason = reason;
+  }
+}
+
+interface BloodOrchestratorTickInputsOutbound {
+  readonly type: "tick_inputs";
+  readonly v: 1;
+  readonly seq: number;
+  readonly reason: BloodOrchestratorTickReason;
+  readonly tickStartedAtMs: number;
+  readonly configDigest: string;
+  readonly state: Readonly<Record<string, JsonValue>>;
+  readonly batch?: { readonly items: readonly BloodOrchestratorBatchItem[] } | undefined;
+}
+
+export type BloodOrchestratorWireMessage =
+  | BloodOrchestratorSchedulerConfig
+  | BloodOrchestratorTickInputsOutbound
+  | { type: "tick_applied"; v: 1; seq: number; applied: boolean }
+  | { type: "tick_rejected"; v: 1; seq: number; reason: string }
+  | { type: "shutdown"; v: 1; reason: string; drainDeadlineMs: number };
+
+export function encodeBloodOrchestratorLine(message: BloodOrchestratorWireMessage): string {
+  return `${JSON.stringify(message)}\n`;
+}
+
+export function parseBloodOrchestratorLine(line: string): BloodOrchestratorMessage {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    throw new BloodOrchestratorProtocolError(
+      "orchestrator line is not valid JSON",
+      "malformed_json",
+    );
+  }
+  const result = bloodOrchestratorMessageSchema.safeParse(parsed);
+  if (!result.success) {
+    throw new BloodOrchestratorProtocolError(
+      `orchestrator line failed the v1 schema: ${result.error.issues[0]?.message ?? "invalid"}`,
+      "protocol_error",
+    );
+  }
+  return result.data;
+}
+
+/** Build the wire config from the supervisor's resolved cadence. */
+export function buildSchedulerConfig(input: {
+  readonly scanIntervalMs: number;
+  readonly firstTickAtMs: number;
+  readonly resumeSeq: number;
+  readonly riskSubTickMs: number;
+}): BloodOrchestratorSchedulerConfig {
+  return schedulerConfigSchema.parse({
+    type: "scheduler_config",
+    v: BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
+    ...input,
+  });
+}

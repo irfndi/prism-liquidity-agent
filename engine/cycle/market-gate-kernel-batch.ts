@@ -10,8 +10,10 @@
  * TypeScript fallback.
  */
 import * as Effect from "effect/Effect";
+import { z } from "zod";
 import { runBloodEntryBatch, type BloodEntryBatchDeps } from "../blood-entry-kernels.js";
 import { createLogger } from "../logger.js";
+import { captureBloodOrchestratorShadowBatch } from "./blood-orchestrator-shadow.js";
 import {
   bloodKernelUnavailableReason,
   buildMarketGateKernelBatch,
@@ -38,7 +40,23 @@ function resolveMarketGateKernelDecisions(
     try: () => runBloodEntryBatch(batch.requests, { pool: "market-scan", ...deps }),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   }).pipe(
-    Effect.map((result) => batch.decode(result)),
+    Effect.map((result) => {
+      captureBloodOrchestratorShadowBatch(() => {
+        const jsonValue = z.json();
+        const tsResult: Record<string, z.infer<typeof jsonValue>> = {};
+        for (const [key, value] of Object.entries(result)) tsResult[key] = jsonValue.parse(value);
+        return {
+          items: batch.requests.map((request) => ({
+            key: request.key,
+            family: request.task.family,
+            args: JSON.stringify(request.task.args),
+            parse: (raw: string) => jsonValue.parse(request.task.schema.parse(JSON.parse(raw))),
+          })),
+          tsResult,
+        };
+      });
+      return batch.decode(result);
+    }),
     Effect.catch((error) =>
       Effect.sync(() => {
         logger.warn("Market scan: Blood kernel batch unavailable — admission failed closed", {

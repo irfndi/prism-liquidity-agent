@@ -1,0 +1,460 @@
+// Blood-hosted shadow tick scheduler (orchestrator protocol v1, docs/blood-orchestration-design.md).
+//
+// `prism-blood-kernels orchestrate` speaks the additive NDJSON wire contract
+// (`type`-tagged JSON lines over stdio) and hosts the default-off shadow tick
+// scheduler. It is a pure state machine driven by the TypeScript supervisor:
+// no clock reads, no timers, no DB, no RPC, no config-file reads and no
+// secrets. Every wake-up is a `tick_inputs` line from the supervisor, and the
+// next start is always derived start-to-start (`tickStartedAtMs +
+// scanIntervalMs`). On a tick that carries a batch, the market-scan admission
+// kernel requests run in-process through `prism_kernels.run_family` (the same
+// family table `serve` uses); non-refresh ticks complete the scheduling
+// round-trip with no kernel batch.
+namespace orchestrator
+
+const PROTOCOL_VERSION: i64 = 1
+const STATE_VERSION: i64 = 1
+
+@derive(std.Json)
+pub struct BatchItem {
+    pub key: str,
+    pub family: str,
+    pub args: str,
+}
+
+@derive(std.Json)
+pub struct TickBatch {
+    pub items: Vec<BatchItem>,
+}
+
+@derive(std.Json)
+pub struct Envelope {
+    pub type: Option<str>,
+    pub v: Option<i64>,
+    pub scanIntervalMs: Option<i64>,
+    pub firstTickAtMs: Option<i64>,
+    pub resumeSeq: Option<i64>,
+    pub riskSubTickMs: Option<i64>,
+    pub seq: Option<i64>,
+    pub reason: Option<str>,
+    pub tickStartedAtMs: Option<i64>,
+    pub configDigest: Option<str>,
+    pub batch: Option<TickBatch>,
+    pub applied: Option<bool>,
+    pub drainDeadlineMs: Option<i64>,
+}
+
+pub struct SchedulerState {
+    pub configured: bool,
+    pub scan_interval_ms: i64,
+    pub first_tick_at_ms: i64,
+    pub resume_seq: i64,
+    pub risk_sub_tick_ms: i64,
+    pub last_committed_seq: i64,
+    pub pending_seq: Option<i64>,
+    pub pending_line: Option<str>,
+    pub last_tick_started_at_ms: Option<i64>,
+    pub last_next_start_at_ms: Option<i64>,
+    pub ticks: i64,
+    pub shutdown: bool,
+}
+
+pub fn new_state() -> SchedulerState {
+    SchedulerState {
+        configured: false,
+        scan_interval_ms: 0,
+        first_tick_at_ms: 0,
+        resume_seq: 0,
+        risk_sub_tick_ms: 0,
+        last_committed_seq: 0,
+        pending_seq: .None,
+        pending_line: .None,
+        last_tick_started_at_ms: .None,
+        last_next_start_at_ms: .None,
+        ticks: 0,
+        shutdown: false,
+    }
+}
+
+fn push_i64(mut out: std.bytes.Bytes, value: i64) {
+    out.push_str(std.text.show(value))
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn push_opt_i64(mut out: std.bytes.Bytes, value: Option<i64>) {
+    match value {
+        .Some(v) => push_i64(mut out, v),
+        .None => out.push_str("null"),
+    }
+}
+
+fn ready_line() -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"orchestrator_ready\",\"v\":")
+    push_i64(mut out, PROTOCOL_VERSION)
+    out.push_str(",\"mode\":\"shadow\",\"capabilities\":{\"tls\":\"disabled\"},\"stateVersion\":")
+    push_i64(mut out, STATE_VERSION)
+    out.push_str("}\n")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+fn aborted_line(seq: i64, reason: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"tick_aborted\",\"v\":")
+    push_i64(mut out, PROTOCOL_VERSION)
+    out.push_str(",\"seq\":")
+    push_i64(mut out, seq)
+    out.push_str(",\"reason\":")
+    out.push_str(std.json.encode(reason))
+    out.push_str("}\n")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+fn tick_decisions_line(
+    seq: i64,
+    reason: str,
+    tick_started_at_ms: i64,
+    next_start_at_ms: i64,
+    has_batch: bool,
+    batch_json: str,
+    last_committed_seq: i64,
+    ticks: i64,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"tick_decisions\",\"v\":")
+    push_i64(mut out, PROTOCOL_VERSION)
+    out.push_str(",\"seq\":")
+    push_i64(mut out, seq)
+    out.push_str(",\"decisions\":{\"kind\":\"shadow\",\"reason\":")
+    out.push_str(std.json.encode(reason))
+    out.push_str(",\"tickStartedAtMs\":")
+    push_i64(mut out, tick_started_at_ms)
+    out.push_str(",\"kernelBatch\":")
+    push_bool(mut out, has_batch)
+    out.push_str("}")
+    if has_batch {
+        out.push_str(",\"batch\":{\"results\":")
+        out.push_str(batch_json)
+        out.push_str("}")
+    }
+    out.push_str(",\"nextState\":{\"v\":")
+    push_i64(mut out, STATE_VERSION)
+    out.push_str(",\"lastTickSeq\":")
+    push_i64(mut out, seq)
+    out.push_str(",\"lastCommittedSeq\":")
+    push_i64(mut out, last_committed_seq)
+    out.push_str(",\"ticks\":")
+    push_i64(mut out, ticks)
+    out.push_str("},\"nextStartAtMs\":")
+    push_i64(mut out, next_start_at_ms)
+    out.push_str("}\n")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return ""
+    }
+    text_out
+}
+
+// Run the in-process market-scan kernel batch. Returns the JSON results array
+// text, or an abort reason (`invalid_input` for an unknown family,
+// `kernel_error` when the family rejects the args).
+fn run_batch(batch: TickBatch) -> Result<str, str> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..batch.items.len() {
+        let item = batch.items[i]
+        if !prism_kernels.family_known(item.family) {
+            return .Err("invalid_input")
+        }
+        let result = prism_kernels.run_family(item.family, item.args) ?? {
+            return .Err("kernel_error")
+        }
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str("{\"key\":")
+        out.push_str(std.json.encode(item.key))
+        out.push_str(",\"family\":")
+        out.push_str(std.json.encode(item.family))
+        out.push_str(",\"ok\":true,\"result\":")
+        out.push_str(std.json.encode(std.text.trim_end(result)))
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .Err("kernel_error") }
+    .Ok(text_out)
+}
+
+fn reason_valid(reason: str) -> bool {
+    reason == "startup" || reason == "interval" || reason == "risk_subtick"
+}
+
+fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
+    let seq = match env.seq {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    if seq < 0 {
+        return aborted_line(0, "invalid_input")
+    }
+    if state.pending_seq is .Some(pending) && pending == seq {
+        if state.pending_line is .Some(line) {
+            return line.clone()
+        }
+    }
+    if seq <= state.last_committed_seq {
+        return ""
+    }
+    if state.pending_seq is .Some(_) {
+        return aborted_line(seq, "invalid_input")
+    }
+    if !state.configured {
+        return aborted_line(seq, "invalid_input")
+    }
+    let reason = match env.reason {
+        .Some(value) => value,
+        .None => return aborted_line(seq, "invalid_input"),
+    }
+    if !reason_valid(reason) {
+        return aborted_line(seq, "invalid_input")
+    }
+    let started = match env.tickStartedAtMs {
+        .Some(value) => value,
+        .None => return aborted_line(seq, "invalid_input"),
+    }
+    if started < 0 || state.scan_interval_ms <= 0 {
+        return aborted_line(seq, "invalid_input")
+    }
+    if state.last_tick_started_at_ms is .Some(previous) && started < previous {
+        return aborted_line(seq, "invalid_input")
+    }
+    let next_start = started + state.scan_interval_ms
+    if next_start < started {
+        return aborted_line(seq, "invalid_input")
+    }
+    let next_ticks = state.ticks + 1
+    let line = match env.batch {
+        .Some(batch) => {
+            let batch_json = match run_batch(batch) {
+                .Ok(text) => text,
+                .Err(code) => return aborted_line(seq, code),
+            }
+            tick_decisions_line(
+                seq,
+                reason,
+                started,
+                next_start,
+                true,
+                batch_json,
+                state.last_committed_seq,
+                next_ticks,
+            )
+        },
+        .None => tick_decisions_line(
+            seq,
+            reason,
+            started,
+            next_start,
+            false,
+            "",
+            state.last_committed_seq,
+            next_ticks,
+        ),
+    }
+    if line.len() == 0 {
+        return aborted_line(seq, "kernel_error")
+    }
+    state.ticks = next_ticks
+    state.last_tick_started_at_ms = .Some(started)
+    state.last_next_start_at_ms = .Some(next_start)
+    state.pending_seq = .Some(seq)
+    state.pending_line = .Some(line.clone())
+    line
+}
+
+fn handle_config(mut state: SchedulerState, env: Envelope) -> str {
+    if state.configured {
+        return aborted_line(0, "invalid_input")
+    }
+    let interval = match env.scanIntervalMs {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    let first_tick = match env.firstTickAtMs {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    let resume_seq = match env.resumeSeq {
+        .Some(value) => value,
+        .None => 0,
+    }
+    let risk_sub_tick = match env.riskSubTickMs {
+        .Some(value) => value,
+        .None => 0,
+    }
+    if interval <= 0 || first_tick < 0 || resume_seq < 0 || risk_sub_tick < 0 {
+        return aborted_line(0, "invalid_input")
+    }
+    if risk_sub_tick >= interval {
+        return aborted_line(0, "invalid_input")
+    }
+    state.configured = true
+    state.scan_interval_ms = interval
+    state.first_tick_at_ms = first_tick
+    state.resume_seq = resume_seq
+    state.risk_sub_tick_ms = risk_sub_tick
+    state.last_committed_seq = resume_seq
+    ""
+}
+
+fn handle_applied(mut state: SchedulerState, env: Envelope, rejected: bool) -> str {
+    let seq = match env.seq {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    if state.pending_seq is .Some(pending) && pending == seq {
+        if rejected {
+            state.pending_seq = .None
+            state.pending_line = .None
+        } else {
+            let applied = match env.applied {
+                .Some(value) => value,
+                .None => true,
+            }
+            if applied {
+                state.last_committed_seq = seq
+            }
+            state.pending_seq = .None
+            state.pending_line = .None
+        }
+    }
+    ""
+}
+
+/// Handle one NDJSON line. Returns the response line ("" when the line is a
+/// no-output acknowledgement or an ignored stale seq).
+pub fn handle_line(mut state: SchedulerState, line: str) -> str {
+    let trimmed = std.text.trim(line)
+    if trimmed.is_empty() {
+        return aborted_line(0, "invalid_input")
+    }
+    let env = try {
+        std.json.decode<Envelope>(trimmed)?
+    } catch { std.json.Bad { .. } => return aborted_line(0, "invalid_input") }
+    let kind = match env.type {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    let version = match env.v {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    if version != PROTOCOL_VERSION {
+        let seq = match env.seq {
+            .Some(value) => value,
+            .None => 0,
+        }
+        return aborted_line(seq, "invalid_input")
+    }
+    if kind == "scheduler_config" {
+        return handle_config(mut state, env)
+    }
+    if kind == "tick_inputs" {
+        return handle_tick(mut state, env)
+    }
+    if kind == "tick_applied" {
+        return handle_applied(mut state, env, false)
+    }
+    if kind == "tick_rejected" {
+        return handle_applied(mut state, env, true)
+    }
+    if kind == "shutdown" {
+        state.shutdown = true
+        return ""
+    }
+    aborted_line(0, "invalid_input")
+}
+
+fn write_line(text: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn orchestrate_main() -> u8 needs { std.sys.Stdio } {
+    if !write_line(ready_line()) {
+        return 1
+    }
+    let state = new_state()
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    loop {
+        if state.shutdown {
+            return 0
+        }
+        let read = try {
+            std.sys.Stdio.read_in(mut buf)?
+        } catch { std.sys.IoError { .. } => return 1 }
+        if read == 0 {
+            if buf.len() > 0 {
+                let line = try {
+                    buf.to_str()?
+                } catch { std.Malformed { .. } => {
+                    return if write_line(aborted_line(0, "invalid_input")) { 0 } else { 1 }
+                } }
+                let response = handle_line(mut state, line)
+                if response.len() > 0 && !write_line(response) {
+                    return 1
+                }
+            }
+            return 0
+        }
+        let n = buf.len()
+        let rest = loop (at: u64 = 0) {
+            let nl = std.bytes.find_byte(buf, at, n, '\n')
+            if nl == n {
+                break at
+            }
+            if nl > at {
+                let span = std.bytes.Span { off: at.to_u32(), len: (nl - at).to_u32() }
+                try {
+                    let line = std.bytes.to_str(buf.view_span(span))?
+                    let response = handle_line(mut state, line)
+                    if response.len() > 0 && !write_line(response) {
+                        return 1
+                    }
+                } catch {
+                    std.Malformed { .. } => {
+                        if !write_line(aborted_line(0, "invalid_input")) {
+                            return 1
+                        }
+                    }
+                }
+                if state.shutdown {
+                    return 0
+                }
+            }
+            continue(nl + 1)
+        }
+        buf.consume(rest)
+    }
+}

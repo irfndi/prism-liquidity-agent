@@ -1778,8 +1778,11 @@ const BLOOD_LEDGER_ORIGINS: readonly string[] = [
 ];
 
 function standaloneBloodSubcommands(kernels: string): string[] {
-  // `mcp` is a standalone stdio server dispatch in prism_main, not a FAMILIES entry.
-  return kernels.includes('args[0] == "mcp"') ? ["mcp"] : [];
+  // `mcp` and `orchestrate` are standalone dispatches in prism_main, not FAMILIES entries.
+  const out: string[] = [];
+  if (kernels.includes('args[0] == "mcp"')) out.push("mcp");
+  if (kernels.includes('args[0] == "orchestrate"')) out.push("orchestrate");
+  return out;
 }
 
 function bloodCountViolations(): Violation[] {
