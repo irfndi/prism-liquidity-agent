@@ -1002,6 +1002,12 @@ async function runReport(
 }
 
 async function seedCliLedger(dbPath: string, nowMs: number): Promise<void> {
+  // Month-to-date resets on the 1st; "now - Nh" can fall in the previous month
+  // for the first hours of a month, so clamp the closes into the current month.
+  const nowDate = new Date(nowMs);
+  const monthStartMs = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), 1);
+  const closedAtA = Math.max(monthStartMs, nowMs - 3_600_000);
+  const closedAtB = Math.max(monthStartMs, nowMs - 2 * 3_600_000);
   const layer = DbLive(dbPath);
   const seed = Effect.gen(function* () {
     const db = yield* DbService;
@@ -1015,7 +1021,7 @@ async function seedCliLedger(dbPath: string, nowMs: number): Promise<void> {
         entryPriceUsd: 150,
         entrySolPriceUsd: 100,
         timestamp: nowMs - 5 * 86_400_000,
-        closedAt: nowMs - 3_600_000,
+        closedAt: closedAtA,
         realizedPnlUsd: 20,
         realizedPnlSol: 0.2,
         cumulativeFeesClaimedUsd: 4,
@@ -1035,7 +1041,7 @@ async function seedCliLedger(dbPath: string, nowMs: number): Promise<void> {
         entryPriceUsd: 150,
         entrySolPriceUsd: 100,
         timestamp: nowMs - 3 * 86_400_000,
-        closedAt: nowMs - 2 * 3_600_000,
+        closedAt: closedAtB,
         realizedPnlUsd: null,
         realizedPnlSol: null,
       }),
@@ -1075,11 +1081,23 @@ function monthToDateSnapshotFixture(nowMs: number) {
 
 describe("prism report LP score calibration CLI integration", () => {
   // oxlint-disable-next-line complexity -- assertion-heavy CLI snapshot and scope integration test.
-  it("compares a manual snapshot and exposes closed-only vs open-inclusive scope", async () => {
+  it("compares a manual snapshot and exposes closed-only vs open-inclusive scope", async (ctx) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "prism-lp-cal-cli-"));
     const dbPath = path.join(home, "prism.db");
     const snapshotPath = path.join(home, "fabriq-snapshot.json");
     const nowMs = Date.now();
+    const monthStartMs = Date.UTC(
+      new Date(nowMs).getUTCFullYear(),
+      new Date(nowMs).getUTCMonth(),
+      1,
+    );
+    // The report CLI derives month-to-date from its own clock; within the first
+    // minutes of a month a rollover between capture and CLI run makes the seeded
+    // closes fall outside the window. Skip that tiny race instead of asserting.
+    if (nowMs - monthStartMs < 5 * 60_000) {
+      ctx.skip();
+      return;
+    }
     try {
       fs.writeFileSync(snapshotPath, JSON.stringify(monthToDateSnapshotFixture(nowMs), null, 2));
       await seedCliLedger(dbPath, nowMs);
