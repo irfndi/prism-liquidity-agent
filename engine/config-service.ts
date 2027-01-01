@@ -74,6 +74,7 @@ import {
   applyDbConfigOverrides,
   DB_CONFIG_KEYS,
   DB_CONFIG_PREFIX,
+  dbConfigKey,
   readDbConfigOverrides,
 } from "./db-config.js";
 
@@ -1106,11 +1107,12 @@ const loadConfig = Effect.gen(function* () {
   // loaded value itself is unchanged.
   for (const [key, deprecated] of DEPRECATED_CONFIG_KEYS) {
     if (!explicitKeys.has(key)) continue;
-    recordDeprecatedConfigKey(
-      key,
-      env[key] ?? withDb.dbOverrides.get(key) ?? "",
-      deprecated.replacement,
-    );
+    const envRaw = env[key];
+    const raw =
+      envRaw !== undefined && envRaw !== ""
+        ? envRaw
+        : (withDb.dbOverrides.get(dbConfigKey(key)) ?? envRaw ?? "");
+    recordDeprecatedConfigKey(key, raw, deprecated.replacement);
   }
   for (const { key, raw, applied } of guarded.disabled) {
     recordConfigWarning(

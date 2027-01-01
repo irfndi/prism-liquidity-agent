@@ -1463,9 +1463,12 @@ above (`VOLATILITY_EXIT_PRICE_BPS` price-bps kernel + wall-clock `*_MS`
 cycle windows with derived cycles/provenance) supersedes the raw-bin
 `VOLATILITY_EXIT_STDDEV` default and the cadence-coupled `*_CYCLES` default
 semantics while keeping every explicit legacy override intact. The legacy
-`VOLATILITY_EXIT_STDDEV` and `*_CYCLES` keys are deprecated: explicitly setting
-one still wins but now emits a loader deprecation warning (see
-`docs/config-surface-diet.md`).
+`VOLATILITY_EXIT_STDDEV` and `*_CYCLES` keys are deprecated and explicitly
+setting one emits a loader deprecation warning (see
+`docs/config-surface-diet.md`). Precedence is unchanged: `VOLATILITY_EXIT_STDDEV`
+still wins over `VOLATILITY_EXIT_PRICE_BPS` when set, and a legacy `*_CYCLES`
+value applies only when its canonical `*_MS` key is unset (the millisecond
+duration wins when both are set).
 
 **Phase 3 venue consolidation + preset promotion (shipped):** the
 42 duplicated venue paper-book keys are parsed through one shared registry
