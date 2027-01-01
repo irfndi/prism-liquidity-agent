@@ -46,15 +46,18 @@ export interface ExitLadderFixture {
 
 let cases: ExitLadderCaseFixture[] = [];
 
-/** The live chain's own rule: first firing gate in ladder order, else HOLD. */
-function liveChainWinner(fired: readonly string[]) {
+/** The live chain's own rule, derived from the input gates: the first firing
+ *  gate in ladder order wins, else HOLD. Independent of the oracle's output so
+ *  a reordered oracle cannot pass its own check. */
+function liveChainWinner(input: ExitLadderInput) {
+  const fired = EXIT_LADDER_GATES.filter((gate) => input.gates[gate]);
   const winner = fired[0] ?? null;
   return { winner, action: winner === null ? "HOLD" : "EXIT", fired };
 }
 
 function pushCase(input: ExitLadderInput): void {
   const expected = evaluateExitLadderOracle(input);
-  const live = liveChainWinner(expected.fired);
+  const live = liveChainWinner(input);
   if (
     live.winner !== expected.winner ||
     live.action !== expected.action ||

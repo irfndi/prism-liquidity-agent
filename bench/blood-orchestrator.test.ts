@@ -109,11 +109,13 @@ function exitLadderVerdict(input) {
     ["trailing-tp", input.trailing_tp, 1000000],
     ["trailing-stop", input.trailing_stop, 800000],
   ];
-  const fired = gates.filter(([, fires]) => fires).map(([tag]) => tag);
+  const all = gates.filter(([, fires]) => fires).map(([tag]) => tag);
+  // Mismatch mode reports only the LAST firing gate: still a schema-valid
+  // (internally consistent) verdict, wrong on the ladder's answer.
+  const fired = mode === "ladder-mismatch" && all.length > 1 ? [all[all.length - 1]] : all;
   const winner = fired.length === 0 ? null : fired[0];
   const confidence = fired.length === 0 ? 0 : gates.find(([tag]) => tag === winner)[2];
-  const reportedWinner = mode === "ladder-mismatch" && winner !== null ? "fee-il" : winner;
-  return { winner: reportedWinner, action: winner === null ? "HOLD" : "EXIT", confidence_ppm: confidence, fired };
+  return { winner, action: winner === null ? "HOLD" : "EXIT", confidence_ppm: confidence, fired };
 }
 let ledgerConfigured = false;
 function plan(msg) {
@@ -591,6 +593,19 @@ describe("blood orchestrator exit-ladder decision assembly (S4b)", () => {
     expect(second?.confidence_ppm).toBe(evaluateExitLadderOracle(contested).confidencePpm);
     expect(third?.fired).toEqual(evaluateExitLadderOracle(hold).fired);
     await supervisor.close();
+  });
+
+  it("rejects an internally inconsistent exit-ladder verdict frame", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "exit_ladder_verdicts",
+          v: 1,
+          seq: 1,
+          results: [{ key: "k", winner: "fee-il", action: "HOLD", confidence_ppm: 0, fired: [] }],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
   });
 
   it("fails closed when the exit-ladder request aborts", async () => {

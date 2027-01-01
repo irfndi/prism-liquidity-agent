@@ -1,11 +1,13 @@
 // Exit-ladder decision assembly kernels (orchestrator-v1 slice S4b).
 //
-// Three oracles must agree:
+// Two oracles must agree:
 // - TS oracle: `engine/blood-exit-ladder.ts` (`evaluateExitLadderOracle`),
 //   the integer mirror of the live normal-lane economic exit chain
 //   (`firstEconomicExit` in `engine/cycle/live-exit-evaluation.ts`)
-// - Lean twin: the exit precedence documented on `exit_ta_guard_kernels.exit_order`
 // - this file
+//
+// (No Lean twin: `exit_ta_guard_kernels.exit_order` is an unrelated three-class
+// TP/TA/loss precedence, not this eight-gate economic ladder.)
 //
 // The assembly takes the per-gate firing verdicts the live exit chain already
 // computed (each gate is its own Blood kernel plus the TypeScript host float

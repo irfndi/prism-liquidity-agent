@@ -159,7 +159,8 @@ const candidateGateVerdictsSchema = z.object({
   results: z.array(candidateGateVerdictSchema),
 });
 
-const exitLadderGateSchema = z.enum([
+/** Exit-ladder gate tags in live precedence order (the ladder's one vocabulary). */
+export const EXIT_LADDER_GATE_TAGS = [
   "wave-riding",
   "volume-authenticity",
   "fee-decay",
@@ -168,15 +169,29 @@ const exitLadderGateSchema = z.enum([
   "yield-regression",
   "trailing-tp",
   "trailing-stop",
-]);
+] as const;
 
-const exitLadderVerdictSchema = z.object({
-  key: z.string(),
-  winner: exitLadderGateSchema.nullable(),
-  action: z.enum(["EXIT", "HOLD"]),
-  confidence_ppm: z.number().int().nonnegative(),
-  fired: z.array(exitLadderGateSchema),
-});
+const exitLadderGateSchema = z.enum(EXIT_LADDER_GATE_TAGS);
+
+// The orchestrator child is untrusted: the verdict must be internally
+// consistent (a HOLD carries no winner/confidence/fired gate, an EXIT's first
+// firing gate is its winner and the confidence is a real ppm fraction) or the
+// frame is rejected as a protocol error.
+const exitLadderVerdictSchema = z
+  .object({
+    key: z.string(),
+    winner: exitLadderGateSchema.nullable(),
+    action: z.enum(["EXIT", "HOLD"]),
+    confidence_ppm: z.number().int().min(0).max(1_000_000),
+    fired: z.array(exitLadderGateSchema),
+  })
+  .refine(
+    (verdict) =>
+      verdict.winner === null
+        ? verdict.action === "HOLD" && verdict.fired.length === 0 && verdict.confidence_ppm === 0
+        : verdict.action === "EXIT" && verdict.fired[0] === verdict.winner,
+    { message: "exit-ladder verdict is internally inconsistent" },
+  );
 
 const exitLadderVerdictsSchema = z.object({
   type: z.literal("exit_ladder_verdicts"),

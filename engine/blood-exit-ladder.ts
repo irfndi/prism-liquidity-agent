@@ -12,19 +12,15 @@
  * authoritative; the Blood assembly is a default-off shadow behind
  * `PRISM_BLOOD_ORCHESTRATOR=shadow`.
  */
-import type { BloodOrchestratorExitLadderInput } from "./blood-orchestrator-protocol.js";
+import {
+  EXIT_LADDER_GATE_TAGS,
+  type BloodOrchestratorExitLadderInput,
+} from "./blood-orchestrator-protocol.js";
 
-/** Economic exit gates in live precedence order (first firing gate wins). */
-export const EXIT_LADDER_GATES = [
-  "wave-riding",
-  "volume-authenticity",
-  "fee-decay",
-  "fee-death",
-  "fee-il",
-  "yield-regression",
-  "trailing-tp",
-  "trailing-stop",
-] as const;
+/** Economic exit gates in live precedence order (first firing gate wins). The
+ *  vocabulary is owned by the wire contract so the oracle, the Blood frame and
+ *  the live chain cannot drift apart. */
+export const EXIT_LADDER_GATES = EXIT_LADDER_GATE_TAGS;
 
 export type ExitLadderGate = (typeof EXIT_LADDER_GATES)[number];
 
@@ -40,7 +36,12 @@ const EXIT_LADDER_CONFIDENCE_PPM: Readonly<Record<ExitLadderGate, number>> = {
   "trailing-stop": 800_000,
 };
 
-/** Per-gate firing verdicts of one position's economic exit chain. */
+/**
+ * Per-gate firing verdicts of one position's economic exit chain. The live
+ * chain short-circuits, so `gates` carries the evaluated prefix only: the
+ * winner is `true` and every gate after it stays `false` whether or not it
+ * would have fired. Precedence across gates is proven by the fixture table.
+ */
 export interface ExitLadderInput {
   readonly gates: Readonly<Record<ExitLadderGate, boolean>>;
 }
@@ -78,16 +79,36 @@ export function evaluateExitLadderOracle(input: ExitLadderInput): ExitLadderVerd
   };
 }
 
+/** Gate tag → snake_case wire field of the `exit_ladder_inputs` document. */
+const EXIT_LADDER_WIRE_KEY: Readonly<
+  Record<ExitLadderGate, keyof BloodOrchestratorExitLadderInput>
+> = {
+  "wave-riding": "wave_riding",
+  "volume-authenticity": "volume_auth",
+  "fee-decay": "fee_decay",
+  "fee-death": "fee_death",
+  "fee-il": "fee_il",
+  "yield-regression": "yield_regression",
+  "trailing-tp": "trailing_tp",
+  "trailing-stop": "trailing_stop",
+};
+
+function emptyExitLadderWireInput(): BloodOrchestratorExitLadderInput {
+  return {
+    wave_riding: false,
+    volume_auth: false,
+    fee_decay: false,
+    fee_death: false,
+    fee_il: false,
+    yield_regression: false,
+    trailing_tp: false,
+    trailing_stop: false,
+  };
+}
+
 /** Map the ladder operands to the snake_case orchestrator wire document. */
 export function exitLadderWireInput(input: ExitLadderInput): BloodOrchestratorExitLadderInput {
-  return {
-    wave_riding: input.gates["wave-riding"],
-    volume_auth: input.gates["volume-authenticity"],
-    fee_decay: input.gates["fee-decay"],
-    fee_death: input.gates["fee-death"],
-    fee_il: input.gates["fee-il"],
-    yield_regression: input.gates["yield-regression"],
-    trailing_tp: input.gates["trailing-tp"],
-    trailing_stop: input.gates["trailing-stop"],
-  };
+  const wire = emptyExitLadderWireInput();
+  for (const gate of EXIT_LADDER_GATES) wire[EXIT_LADDER_WIRE_KEY[gate]] = input.gates[gate];
+  return wire;
 }
