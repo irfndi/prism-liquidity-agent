@@ -23,7 +23,7 @@ import { loadEvmLocalAccount } from "../evm-wallet-keystore.js";
 import { createLogger } from "../logger.js";
 import type { DbApi } from "../services.js";
 import type { EvmCanaryPolicy } from "../venues/evm-canary-decision.js";
-import { runEvmCanaryTick } from "../venues/evm-canary-lane.js";
+import { runEvmCanaryLaneLoop } from "./evm-canary-loop.js";
 import {
   EVM_LIVE_DEFAULT_MAX_GAS_USD,
   EVM_LIVE_HARD_MAX_SIZE_USD,
@@ -72,22 +72,6 @@ function rpcUrlFor(chain: EvmCanaryPolicy["chain"]): EvmCanaryRpcConfig {
   const envKey = chain === "base" ? "BASE_RPC_URL" : "BSC_RPC_URL";
   const raw = process.env[envKey]?.trim() ?? "";
   return { envKey, url: raw.length === 0 ? null : raw };
-}
-
-function runLoop(
-  deps: Parameters<typeof runEvmCanaryTick>[0],
-  intervalMs: number,
-  isShuttingDown: () => boolean,
-  hasWork: () => Effect.Effect<boolean, never>,
-): Effect.Effect<void, never> {
-  return Effect.gen(function* () {
-    while (!isShuttingDown()) {
-      if (!(yield* hasWork())) return;
-      yield* runEvmCanaryTick(deps, Date.now());
-      if (isShuttingDown()) return;
-      yield* Effect.sleep(intervalMs);
-    }
-  });
 }
 
 /**
@@ -189,8 +173,8 @@ export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect
             return rows.value.length + pendingRows.value.length > 0;
           });
     rt.evmCanaryLaneFiber = yield* Effect.forkChild(
-      runLoop(
-        {
+      runEvmCanaryLaneLoop({
+        deps: {
           policy,
           ledger,
           port,
@@ -198,9 +182,9 @@ export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect
           adverseStreak: new Map<string, number>(),
         },
         intervalMs,
-        () => rt.shuttingDown,
+        isShuttingDown: () => rt.shuttingDown,
         hasWork,
-      ),
+      }),
     );
   }).pipe(
     Effect.catchCause((cause) =>

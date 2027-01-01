@@ -19,6 +19,7 @@ import { existsSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import type { EvmLiveChainKey } from "./venues/evm-live-guardrails.js";
 import {
+  hasColumn,
   nullableNumberColumn,
   nullableTextColumn,
   numberColumn,
@@ -52,6 +53,8 @@ export interface EvmCanaryTradeRecord {
   readonly liveGasUsd: number | null;
   readonly liveFeesUsd: number | null;
   readonly liveNetPnlUsd: number | null;
+  /** Approval gas paid before a pending mint broadcast (v69). */
+  readonly preMintGasUsd: number | null;
   readonly paperFillPriceUsd: number | null;
   readonly paperGasUsd: number | null;
   readonly paperFeesUsd: number | null;
@@ -77,6 +80,8 @@ export interface EvmCanaryTradeInsert {
   readonly liveGasUsd: number | null;
   readonly liveFeesUsd: number | null;
   readonly liveNetPnlUsd: number | null;
+  /** Approval gas paid before a pending mint broadcast (v69); NULL when unknown. */
+  readonly preMintGasUsd?: number | null;
   readonly paperFillPriceUsd: number | null;
   readonly paperGasUsd: number | null;
   /** Optional paper-shadow fee/PnL legs; unmeasured stays NULL, never a fake 0. */
@@ -97,6 +102,7 @@ export interface EvmCanaryTradePatch {
   readonly liveGasUsd?: number | null;
   readonly liveFeesUsd?: number | null;
   readonly liveNetPnlUsd?: number | null;
+  readonly preMintGasUsd?: number | null;
   readonly paperFillPriceUsd?: number | null;
   readonly paperGasUsd?: number | null;
   readonly openTxHash?: string | null;
@@ -153,15 +159,15 @@ export interface EvmCanaryLedger {
 
 const SELECT_COLUMNS = `SELECT trade_id, chain, chain_id, protocol, pool_address, token_id,
     settlement_symbol, status, opened_at, closed_at, deposited_usd, live_fill_price_usd,
-    live_gas_usd, live_fees_usd, live_net_pnl_usd, paper_fill_price_usd, paper_gas_usd,
-    paper_fees_usd, paper_net_pnl_usd, open_tx_hash, close_tx_hash, notes`;
+    live_gas_usd, live_fees_usd, live_net_pnl_usd, pre_mint_gas_usd, paper_fill_price_usd,
+    paper_gas_usd, paper_fees_usd, paper_net_pnl_usd, open_tx_hash, close_tx_hash, notes`;
 
 const INSERT_SQL = `INSERT INTO evm_canary_trades (
     trade_id, chain, chain_id, protocol, pool_address, token_id, settlement_symbol, status,
     opened_at, closed_at, deposited_usd, live_fill_price_usd, live_gas_usd, live_fees_usd,
-    live_net_pnl_usd, paper_fill_price_usd, paper_gas_usd, paper_fees_usd, paper_net_pnl_usd,
-    open_tx_hash, close_tx_hash, notes
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    live_net_pnl_usd, pre_mint_gas_usd, paper_fill_price_usd, paper_gas_usd, paper_fees_usd,
+    paper_net_pnl_usd, open_tx_hash, close_tx_hash, notes
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 const PATCH_COLUMNS: ReadonlyArray<readonly [keyof EvmCanaryTradePatch, string]> = [
   ["tokenId", "token_id"],
@@ -172,6 +178,7 @@ const PATCH_COLUMNS: ReadonlyArray<readonly [keyof EvmCanaryTradePatch, string]>
   ["liveGasUsd", "live_gas_usd"],
   ["liveFeesUsd", "live_fees_usd"],
   ["liveNetPnlUsd", "live_net_pnl_usd"],
+  ["preMintGasUsd", "pre_mint_gas_usd"],
   ["paperFillPriceUsd", "paper_fill_price_usd"],
   ["paperGasUsd", "paper_gas_usd"],
   ["openTxHash", "open_tx_hash"],
@@ -238,6 +245,7 @@ function rowToTrade(row: DbRow): EvmCanaryTradeRecord | null {
     liveGasUsd: nullableNumberColumn(row.live_gas_usd),
     liveFeesUsd: nullableNumberColumn(row.live_fees_usd),
     liveNetPnlUsd: nullableNumberColumn(row.live_net_pnl_usd),
+    preMintGasUsd: nullableNumberColumn(row.pre_mint_gas_usd),
     paperFillPriceUsd: nullableNumberColumn(row.paper_fill_price_usd),
     paperGasUsd: nullableNumberColumn(row.paper_gas_usd),
     paperFeesUsd: nullableNumberColumn(row.paper_fees_usd),
@@ -273,6 +281,7 @@ function insertTrade(db: Database, trade: EvmCanaryTradeInsert): void {
     trade.liveGasUsd,
     trade.liveFeesUsd,
     trade.liveNetPnlUsd,
+    trade.preMintGasUsd ?? null,
     trade.paperFillPriceUsd,
     trade.paperGasUsd,
     trade.paperFeesUsd ?? null,
@@ -515,9 +524,14 @@ export function readEvmCanaryLedgerSnapshotReadOnly(
     if (!tableExists(handle, "evm_canary_trades")) {
       return { tablePresent: false, trades: [] };
     }
+    // A pre-v69 database has the v67 table but no pre-mint column; read it as
+    // NULL so `lane status` stays usable before the engine migrates.
+    const select = hasColumn(handle, "evm_canary_trades", "pre_mint_gas_usd")
+      ? SELECT_COLUMNS
+      : SELECT_COLUMNS.replace("pre_mint_gas_usd", "NULL AS pre_mint_gas_usd");
     const rows = queryAll<DbRow>(
       handle,
-      `${SELECT_COLUMNS} FROM evm_canary_trades
+      `${select} FROM evm_canary_trades
         WHERE chain = ? ORDER BY opened_at DESC, trade_id ASC LIMIT ?`,
       chain,
       EVM_CANARY_STATUS_TRADE_LIMIT,

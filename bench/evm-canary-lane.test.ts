@@ -21,8 +21,10 @@ import * as fc from "fast-check";
 import * as Effect from "effect/Effect";
 import { decodeFunctionData, encodeAbiParameters, parseAbi, type Address, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { drainEvmCanaryLaneFiber, runEvmCanaryLaneLoop } from "../engine/cycle/evm-canary-loop.js";
 import { createDatabase } from "../engine/db.js";
 import {
+  evmCanaryPreMintGasMigration,
   evmCanaryTradeQueryIndexesMigration,
   evmCanaryTradesMigration,
 } from "../engine/db/tail-migrations.js";
@@ -72,6 +74,7 @@ import {
 } from "../engine/venues/evm-live-guardrails.js";
 import {
   EVM_CLMM_CONTRACTS,
+  EvmReplacementRejectedError,
   type EvmNpmPositionState,
   type EvmPoolMeta,
   type EvmPoolSlot0,
@@ -148,6 +151,7 @@ const INCREASE_LIQUIDITY_TOPIC: Hex =
   "0x3067048beee31b25b2f1681f88dac838c8bba36af25bfb2b7cf7473a5847e35f";
 const COLLECT_TOPIC: Hex = "0x40d0efd1a53d60ecbf40971b9daf7dc90178c3aadc7aab1765632738fa8b8f01";
 const MINT_SELECTOR = "0x88316456";
+const APPROVE_SELECTOR = "0x095ea7b3";
 const DECREASE_SELECTOR = "0x0c49ccbe";
 const COLLECT_SELECTOR = "0xfc6f7865";
 const BURN_SELECTOR = "0x42966c68";
@@ -209,6 +213,10 @@ interface FakeState {
   extraReceipts: Map<string, EvmTxReceipt>;
   consumedUnreadable: Set<string>;
   pendingNonce: number;
+  /** Artificial broadcast latency for shutdown-drain tests. */
+  sendDelayMs: number;
+  /** Make the mint receipt wait throw a replacement (a different call mined). */
+  replaceMintReceipt: boolean;
 }
 
 interface FakePort {
@@ -298,6 +306,8 @@ function createFakePort(overrides: Partial<FakeState> = {}): FakePort {
     extraReceipts: new Map(),
     consumedUnreadable: new Set(),
     pendingNonce: 0,
+    sendDelayMs: 0,
+    replaceMintReceipt: false,
     ...overrides,
   };
   const port: EvmClmmLivePort = {
@@ -307,6 +317,9 @@ function createFakePort(overrides: Partial<FakeState> = {}): FakePort {
     estimateGas: async () => state.gasPerTx,
     getGasPriceWei: async () => state.gasPriceWei,
     sendTransaction: async (tx) => {
+      if (state.sendDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, state.sendDelayMs));
+      }
       const selector = selectorOf(tx.data);
       if (state.failSendSelectors.has(selector)) {
         throw new Error("node dropped the connection after accepting the payload");
@@ -340,6 +353,21 @@ function createFakePort(overrides: Partial<FakeState> = {}): FakePort {
     },
     readNpmOwnerStatus: async () => (state.ownerOfReverts ? "missing" : "owned"),
     waitForReceipt: async (txHash: string, _hint?: EvmReceiptReplacementHint) => {
+      if (state.replaceMintReceipt && findSelector(state, txHash) === MINT_SELECTOR) {
+        // SAFETY: 0x + 64 hex chars is a transaction hash.
+        const replacementHash = `0x${"ef".repeat(32)}` as Hex;
+        const replacement: EvmTxReceipt = {
+          status: "success",
+          transactionHash: replacementHash,
+          gasUsed: GAS_PER_TX,
+          effectiveGasPriceWei: GAS_PRICE_WEI,
+          l1FeeWei: 0n,
+          logs: [],
+          blockNumber: 1n,
+        };
+        state.extraReceipts.set(replacementHash, replacement);
+        throw new EvmReplacementRejectedError("nonce consumed by a different call", replacement);
+      }
       const receipt = state.extraReceipts.get(txHash) ?? state.receipts.get(txHash);
       if (receipt === undefined) throw new Error("no receipt recorded");
       const selector = findSelector(state, txHash);
@@ -374,6 +402,8 @@ interface Harness {
 function createHarness(overrides: Partial<FakeState> = {}): Harness {
   const db = new Database(":memory:");
   evmCanaryTradesMigration.up(db);
+  evmCanaryTradeQueryIndexesMigration.up(db);
+  evmCanaryPreMintGasMigration.up(db);
   const fake = createFakePort(overrides);
   const ledger = createEvmCanaryLedger(db);
   const nonceManager = createSequentialNonceManager({
@@ -526,6 +556,7 @@ function openPositionState(
       liveGasUsd: 0.0002,
       liveFeesUsd: null,
       liveNetPnlUsd: null,
+      preMintGasUsd: null,
       paperFillPriceUsd: null,
       paperGasUsd: null,
       paperFeesUsd: null,
@@ -663,6 +694,11 @@ describe("EVM canary lane open", () => {
     expect(row.tokenId).toBe(TOKEN_ID.toString());
     expect(row.depositedUsd).toBeCloseTo(20, 6);
     expect(row.liveGasUsd).toBeGreaterThan(0);
+    // Approve + mint costs only (a normal open never double-counts).
+    expect(row.liveGasUsd).toBeCloseTo(
+      (Number(GAS_PER_TX) * 2 * Number(GAS_PRICE_WEI) * NATIVE_PRICE_USD) / 1e18,
+      9,
+    );
     expect(row.openTxHash).not.toBeNull();
     expect(row.liveNetPnlUsd).toBeNull();
     expect(row.paperNetPnlUsd).toBeNull();
@@ -702,6 +738,40 @@ describe("EVM canary lane open", () => {
     expect(harness.state.sent.length).toBe(sentAfterFirst);
   });
 
+  it("treats an ambiguous approval as failed, not as a pending mint", async () => {
+    harness.state.failSendSelectors.add(APPROVE_SELECTOR);
+    const first = await tick(harness, NOW);
+    expect(first.decision).toBe("error");
+    const rows = await readTrades(harness);
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+    expect(row?.status).toBe("failed");
+    expect(row?.tokenId).toBeNull();
+    expect(row?.openTxHash).toBeNull();
+    // No pending-without-hash wedge: the next tick takes an explicit ENTER
+    // gate (the failed attempt's gas is unmeasured today) instead of blocking
+    // forever on an unrecoverable pending row.
+    const second = await tick(harness, NOW + 60_000, testPolicy({ entryCooldownMs: 0 }));
+    expect(second.decision).toBe("idle");
+    if (second.decision === "idle") expect(second.code).toBe("daily-gas-unknown");
+    expect(harness.state.sent).toHaveLength(0);
+  });
+
+  it("never records a replacement hash as the mint hash", async () => {
+    harness.state.replaceMintReceipt = true;
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("error");
+    const rows = await readTrades(harness);
+    expect(rows[0]?.status).toBe("failed");
+    expect(rows[0]?.openTxHash).toBeNull();
+    expect(rows[0]?.notes).toContain("replacementTxHash=");
+    expect(rows[0]?.notes).not.toContain("status=pending");
+    // The replacement call was not the mint, so a fresh attempt is allowed.
+    harness.state.replaceMintReceipt = false;
+    const retry = await tick(harness, NOW + 60_000, testPolicy({ entryCooldownMs: 0 }));
+    expect(retry.decision).toBe("open");
+  });
+
   it("recovers a landed mint from previousMintTxHash without minting twice", async () => {
     harness.state.unreadableOnceSelectors.add(MINT_SELECTOR);
     const first = await tick(harness, NOW);
@@ -738,7 +808,8 @@ describe("EVM canary lane open", () => {
         status: "pending",
         tokenId: null,
         depositedUsd: 20,
-        liveGasUsd: null,
+        liveGasUsd: 0.00018,
+        preMintGasUsd: 0.00018,
         openTxHash: reverted.transactionHash,
         notes: "ambiguous broadcast",
       }),
@@ -788,6 +859,45 @@ describe("EVM canary lane broadcast durability", () => {
     expect(row?.tokenId).toBe(TOKEN_ID.toString());
     const mintsAfter = harness.state.sent.filter((tx) => tx.selector === MINT_SELECTOR).length;
     expect(mintsAfter).toBe(mintsBefore);
+  });
+
+  it("adds approval gas already paid exactly once when a recovered mint records gas", async () => {
+    const perTxGasUsd = (Number(GAS_PER_TX) * Number(GAS_PRICE_WEI) * NATIVE_PRICE_USD) / 1e18;
+    harness.state.unreadableOnceSelectors.add(MINT_SELECTOR);
+    const first = await tick(harness, NOW);
+    expect(first.decision).toBe("open");
+    const pending = (await readTrades(harness))[0];
+    expect(pending?.status).toBe("pending");
+    // Approval gas was persisted by onMintBroadcast before the receipt wait.
+    expect(pending?.liveGasUsd).toBeCloseTo(perTxGasUsd, 9);
+    expect(pending?.preMintGasUsd).toBeCloseTo(perTxGasUsd, 9);
+    const second = await tick(harness, NOW + 60_000);
+    expect(second.decision).toBe("recover");
+    const row = pending === undefined ? null : await readRow(harness, pending.tradeId);
+    expect(row?.status).toBe("open");
+    expect(row?.liveGasUsd).toBeCloseTo(perTxGasUsd * 2, 9);
+  });
+
+  it("does not report a recovery when the lifecycle write fails", async () => {
+    harness.state.unreadableOnceSelectors.add(MINT_SELECTOR);
+    await tick(harness, NOW);
+    const pending = (await readTrades(harness))[0];
+    const real = harness.ledger;
+    const failing: EvmCanaryLedger = {
+      ...real,
+      updateEvmCanaryTrade: (tradeId, patch) =>
+        patch.status === "open"
+          ? Effect.fail(new Error("disk full"))
+          : real.updateEvmCanaryTrade(tradeId, patch),
+    };
+    const second = await Effect.runPromise(
+      runEvmCanaryTick({ ...depsFor(harness), ledger: failing }, NOW + 60_000),
+    );
+    expect(second.decision).toBe("error");
+    expect(second.reason).toContain("ledger write failed");
+    expect(pending === undefined ? null : (await readRow(harness, pending.tradeId))?.status).toBe(
+      "pending",
+    );
   });
 });
 
@@ -867,6 +977,61 @@ describe("EVM canary lane exit sovereignty", () => {
     if (result.decision === "idle") expect(result.code).toBe("close-blocked-no-price");
     expect((await readRow(harness, "no-price"))?.status).toBe("open");
     expect(harness.state.sent).toHaveLength(0);
+  });
+
+  it("does not report a close when the lifecycle write fails", async () => {
+    await seed(harness, baseTrade({ tradeId: "write-fail", openedAtMs: NOW - 7_200_001 }));
+    const real = harness.ledger;
+    const failing: EvmCanaryLedger = {
+      ...real,
+      updateEvmCanaryTrade: (tradeId, patch) =>
+        patch.status === "closed"
+          ? Effect.fail(new Error("disk full"))
+          : real.updateEvmCanaryTrade(tradeId, patch),
+    };
+    const result = await Effect.runPromise(
+      runEvmCanaryTick({ ...depsFor(harness), ledger: failing }, NOW),
+    );
+    expect(result.decision).toBe("error");
+    expect(result.reason).toContain("ledger write failed");
+    expect((await readRow(harness, "write-fail"))?.status).toBe("open");
+  });
+
+  it("persists measured gas from a failed close attempt", async () => {
+    const perTxGasUsd = (Number(GAS_PER_TX) * Number(GAS_PRICE_WEI) * NATIVE_PRICE_USD) / 1e18;
+    await seed(
+      harness,
+      baseTrade({
+        tradeId: "close-gas",
+        openedAtMs: NOW - 7_200_001,
+        liveGasUsd: perTxGasUsd,
+      }),
+    );
+    harness.state.failSendSelectors.add(COLLECT_SELECTOR);
+    const first = await tick(harness, NOW);
+    expect(first.decision).toBe("error");
+    const row = await readRow(harness, "close-gas");
+    expect(row?.status).toBe("open");
+    // Entry gas + the decrease that landed before the collect broadcast failed.
+    expect(row?.liveGasUsd).toBeCloseTo(perTxGasUsd * 2, 9);
+    expect(row?.notes).toContain("close (max-hold) failed at collect");
+  });
+
+  it("books collected cash when the burn step reverts", async () => {
+    await seed(harness, baseTrade({ tradeId: "burn-revert", openedAtMs: NOW - 7_200_001 }));
+    harness.state.revertSelectors.add(BURN_SELECTOR);
+    harness.state.collect0 = 0n;
+    harness.state.collect1 = 10_000_000n;
+    const result = await tick(harness, NOW);
+    expect(result.decision).toBe("close");
+    const row = await readRow(harness, "burn-revert");
+    expect(row?.status).toBe("closed");
+    expect(row?.liveNetPnlUsd).toBeLessThan(-9);
+    if (row?.liveNetPnlUsd !== null && row?.liveNetPnlUsd !== undefined) {
+      expect(row.liveNetPnlUsd).toBeGreaterThan(-11);
+    }
+    expect(row?.notes).toContain("burn failed");
+    expect(row?.notes).toContain("empty NFT");
   });
 
   it("closes at max-hold even while the position read keeps failing", async () => {
@@ -1221,6 +1386,7 @@ function baseTradeRow(
     liveGasUsd: null,
     liveFeesUsd: null,
     liveNetPnlUsd: null,
+    preMintGasUsd: null,
     paperFillPriceUsd: null,
     paperGasUsd: null,
     paperFeesUsd: null,
@@ -1502,6 +1668,50 @@ describe("EVM canary status defaults", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Shutdown drain
+// ---------------------------------------------------------------------------
+
+describe("EVM canary lane shutdown drain", () => {
+  let harness: Harness;
+  beforeEach(() => {
+    harness = createHarness();
+  });
+  afterEach(() => harness.db.close());
+
+  async function drainWithInFlightTick(): Promise<void> {
+    let shuttingDown = false;
+    const fiber = Effect.runFork(
+      runEvmCanaryLaneLoop({
+        deps: depsFor(harness),
+        intervalMs: 60_000,
+        isShuttingDown: () => shuttingDown,
+        hasWork: () => Effect.succeed(true),
+        now: () => NOW,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    shuttingDown = true;
+    await Effect.runPromise(drainEvmCanaryLaneFiber(fiber, 5_000));
+  }
+
+  it("drains an in-flight mint tick and keeps its ledger write", async () => {
+    harness.state.sendDelayMs = 30;
+    await drainWithInFlightTick();
+    const rows = await readTrades(harness);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe("open");
+    expect(rows[0]?.tokenId).toBe(TOKEN_ID.toString());
+  });
+
+  it("drains an in-flight close tick and keeps its ledger write", async () => {
+    await seed(harness, baseTrade({ tradeId: "drain-close", openedAtMs: NOW - 7_200_001 }));
+    harness.state.sendDelayMs = 30;
+    await drainWithInFlightTick();
+    expect((await readRow(harness, "drain-close"))?.status).toBe("closed");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // CLI status E2E
 // ---------------------------------------------------------------------------
 
@@ -1510,8 +1720,7 @@ describe("prism evm lane status", () => {
     fs.mkdirSync(path.join(__dirname, "tmp-e2e"), { recursive: true });
     const dir = fs.mkdtempSync(path.join(__dirname, "tmp-e2e", "evm-lane-"));
     const dbPath = path.join(dir, "prism.db");
-    const db = new Database(dbPath);
-    evmCanaryTradesMigration.up(db);
+    const db = createDatabase(dbPath);
     db.close();
     const env = {
       ...process.env,

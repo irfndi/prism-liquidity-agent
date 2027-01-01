@@ -353,6 +353,7 @@ function openFailureNotes(failure: EvmMicroCanaryFailure, nonce: number | null):
     `submitted=${failure.submitted === "unknown" ? "unknown" : "false"}`,
     `attemptedNonce=${nonce === null ? "unknown" : String(nonce)}`,
     `txHashes=${describeHashes(failure.txHashes)}`,
+    `replacementTxHash=${failure.replacementTxHash ?? "none"}`,
     `reason=${failure.reason}`,
   ].join(" ");
 }
@@ -369,10 +370,16 @@ function classifyOpenFailure(
 ): Effect.Effect<PendingClassification, never> {
   const hash = failure.mintTxHash;
   const notes = openFailureNotes(failure, failure.attemptedNonce);
+  // Only a MINT-stage ambiguous broadcast can have created a position. An
+  // approval-stage unknown means no mint ran: retry later, never wedge on a
+  // pending-without-hash row.
+  if (failure.stage !== "mint") {
+    return Effect.succeed({ kind: "failed", hash, notes });
+  }
   if (failure.submitted === "unknown") {
     return Effect.succeed({ kind: "pending", hash, notes: `${notes} | ambiguous broadcast` });
   }
-  if (failure.stage !== "mint" || hash === null) {
+  if (hash === null) {
     return Effect.succeed({ kind: "failed", hash, notes });
   }
   return attempt(() => deps.port.waitForReceipt(hash)).pipe(
@@ -406,6 +413,39 @@ function updateTrade(
 function ensureSigner(deps: EvmCanaryTickDeps): string | null {
   const signer = deps.port.signerAddress;
   return signer === null ? "no local EVM signer is configured for the lane" : signer;
+}
+
+/** Sum measured gas; an unknown leg keeps the total unknown (never a partial sum). */
+function addMeasuredGas(base: number | null, extra: number | null): number | null {
+  return base === null || extra === null ? null : base + extra;
+}
+
+/**
+ * Total entry gas for a recovered mint: the approval gas persisted at broadcast
+ * (v69 `pre_mint_gas_usd`) plus the recovered mint's gas, exactly once. A row
+ * without the pre-mint column stays unknown rather than guessing.
+ */
+function recoveryTotalGas(trade: EvmCanaryTradeRecord, mintGasUsd: number | null): number | null {
+  return trade.preMintGasUsd === null ? null : addMeasuredGas(trade.preMintGasUsd, mintGasUsd);
+}
+
+/** A failed lifecycle write is a tick failure, never a reported transition. */
+function writeFailed(
+  nowMs: number,
+  error: string,
+  state: {
+    readonly caps: EvmCanaryDailyCaps;
+    readonly openCount: number;
+    readonly pendingCount: number;
+  },
+  tradeId: string,
+  poolAddress: string,
+): EvmCanaryTickResult {
+  return baseResult(nowMs, "error", `ledger write failed: ${error}`, state.caps, {
+    ...state,
+    tradeId,
+    poolAddress,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -484,15 +524,19 @@ function executeOpen(
         maxGasUsd: deps.policy.maxGasUsd,
         port: deps.port,
         nonceManager: deps.nonceManager,
-        onMintBroadcast: async (txHash) => {
-          // Promise boundary: the executor is promise-based, so the hash is
-          // persisted through the ledger's Effect API BEFORE the receipt wait.
-          const persisted = await Effect.runPromise(
-            updateTrade(deps, tradeId, {
-              openTxHash: txHash,
-              notes: `intent=pre-broadcast mint; broadcast=${txHash}; receipt pending`,
-            }),
-          );
+        onMintBroadcast: async (txHash, approvalGasUsd) => {
+          // Promise boundary: the executor is promise-based, so the hash and
+          // the approval gas already paid are persisted through the ledger's
+          // Effect API BEFORE the receipt wait.
+          const basePatch = {
+            openTxHash: txHash,
+            notes: `intent=pre-broadcast mint; broadcast=${txHash}; approvalGas=${approvalGasUsd ?? "unknown"}; receipt pending`,
+          };
+          const broadcastPatch =
+            approvalGasUsd === null
+              ? basePatch
+              : { ...basePatch, liveGasUsd: approvalGasUsd, preMintGasUsd: approvalGasUsd };
+          const persisted = await Effect.runPromise(updateTrade(deps, tradeId, broadcastPatch));
           if (!persisted.ok) throw new Error(persisted.error);
         },
       }),
@@ -510,18 +554,26 @@ function executeOpen(
     const result = opened.value;
     if (!result.ok) {
       const classified = yield* classifyOpenFailure(deps, result);
-      const updated = yield* updateTrade(deps, tradeId, {
+      const failurePatch = {
         status: classified.kind,
         // A failed attempt minted nothing (measured zero deposit); a pending
         // one keeps the planned size and names the unmeasured deposit.
         depositedUsd: classified.kind === "pending" ? action.sizeUsd : 0,
-        liveGasUsd: result.gasPaidUsd,
         openTxHash: classified.hash,
         notes:
           classified.kind === "pending"
             ? `${classified.notes} | deposit unmeasured (planned $${action.sizeUsd}); recovery pending`
             : classified.notes,
-      });
+      };
+      // Keep the approval gas persisted by onMintBroadcast when the receipt
+      // gas is unmeasured; never overwrite a known spend with null.
+      const updated =
+        result.gasPaidUsd === null
+          ? yield* updateTrade(deps, tradeId, failurePatch)
+          : yield* updateTrade(deps, tradeId, {
+              ...failurePatch,
+              liveGasUsd: result.gasPaidUsd,
+            });
       if (!updated.ok) {
         return baseResult(nowMs, "error", updated.error, state.caps, {
           ...state,
@@ -619,9 +671,11 @@ function executeRecover(
     const settlement = settlementFor(deps.policy.chain);
     const receipt = yield* attempt(() => deps.port.waitForReceipt(action.previousMintTxHash));
     if (!receipt.ok) {
-      yield* updateTrade(deps, trade.tradeId, {
+      const wrote = yield* updateTrade(deps, trade.tradeId, {
         notes: `${trade.notes ?? ""} | recovery receipt unreadable: ${receipt.error}`.trim(),
       });
+      if (!wrote.ok)
+        return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
       return baseResult(nowMs, "hold", "recovery receipt unreadable; staying pending", state.caps, {
         ...state,
         tradeId: trade.tradeId,
@@ -630,13 +684,20 @@ function executeRecover(
       });
     }
     if (receipt.value.status !== "success") {
-      const gasUsd = receiptGasUsd(receipt.value, deps.policy.nativePriceUsd, settlement.chainId);
-      yield* updateTrade(deps, trade.tradeId, {
+      const revertedGas = receiptGasUsd(
+        receipt.value,
+        deps.policy.nativePriceUsd,
+        settlement.chainId,
+      );
+      const gasUsd = recoveryTotalGas(trade, revertedGas);
+      const wrote = yield* updateTrade(deps, trade.tradeId, {
         status: "failed",
         liveGasUsd: gasUsd,
         openTxHash: action.previousMintTxHash,
         notes: `${trade.notes ?? ""} | previous mint reverted on chain; no position exists`.trim(),
       });
+      if (!wrote.ok)
+        return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
       return baseResult(nowMs, "recover", "previous mint reverted; resend allowed", state.caps, {
         ...state,
         pendingCount: Math.max(0, state.pendingCount - 1),
@@ -666,9 +727,11 @@ function executeRecover(
       }),
     );
     if (!recovered.ok) {
-      yield* updateTrade(deps, trade.tradeId, {
+      const wrote = yield* updateTrade(deps, trade.tradeId, {
         notes: `${trade.notes ?? ""} | recovery failed: ${recovered.error}`.trim(),
       });
+      if (!wrote.ok)
+        return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
       return baseResult(nowMs, "error", recovered.error, state.caps, {
         ...state,
         tradeId: trade.tradeId,
@@ -677,9 +740,11 @@ function executeRecover(
     }
     const result = recovered.value;
     if (!result.ok) {
-      yield* updateTrade(deps, trade.tradeId, {
+      const wrote = yield* updateTrade(deps, trade.tradeId, {
         notes: `${trade.notes ?? ""} | recovery failed: ${result.reason} (${result.stage})`.trim(),
       });
+      if (!wrote.ok)
+        return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
       return baseResult(nowMs, "hold", `recovery not resolved: ${result.reason}`, state.caps, {
         ...state,
         tradeId: trade.tradeId,
@@ -691,17 +756,21 @@ function executeRecover(
     const market = yield* readMarket(deps, trade.poolAddress);
     const entryPrice = market === null ? null : market.basePriceSettlement;
     const depositedUsd = Number(result.quoteAmountAtomic) / 10 ** settlement.decimals;
-    yield* updateTrade(deps, trade.tradeId, {
+    // Recovery only pays the mint now; approvals were paid before the pending
+    // row was written, so the total adds that persisted pre-mint gas once.
+    const gasUsd = recoveryTotalGas(trade, result.gasPaidUsd);
+    const wrote = yield* updateTrade(deps, trade.tradeId, {
       status: "open",
       tokenId: result.tokenId,
       depositedUsd,
       liveFillPriceUsd: entryPrice,
-      liveGasUsd: result.gasPaidUsd,
+      liveGasUsd: gasUsd,
       paperFillPriceUsd: entryPrice,
-      paperGasUsd: result.gasPaidUsd,
+      paperGasUsd: gasUsd,
       openTxHash: result.mintTxHash,
       notes: `recovered pending mint ${result.mintTxHash}; tokenId ${result.tokenId}`,
     });
+    if (!wrote.ok) return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
     return baseResult(nowMs, "recover", `recovered tokenId ${result.tokenId}`, state.caps, {
       ...state,
       openCount: state.openCount + 1,
@@ -724,7 +793,7 @@ function closeRealizedValue(
   trade: EvmCanaryTradeRecord,
   market: MarketView,
   collected: { readonly amount0: string; readonly amount1: string },
-  exitGasUsd: number,
+  totalGasUsd: number | null,
 ): CloseValue {
   const settlement = settlementFor(deps.policy.chain);
   let amount0: bigint;
@@ -744,7 +813,6 @@ function closeRealizedValue(
       : market.baseDecimals === null || market.basePriceSettlement === null
         ? null
         : evmAmountUsd(baseAtomic, market.baseDecimals, market.basePriceSettlement);
-  const totalGasUsd = trade.liveGasUsd === null ? null : trade.liveGasUsd + exitGasUsd;
   if (
     settlementUsd === null ||
     baseUsd === null ||
@@ -771,13 +839,16 @@ function executeClose(
   // oxlint-disable-next-line complexity -- close orchestration: vanish/timebox paths + realized-value derivation.
   return Effect.gen(function* () {
     if (action.reason === "external-vanish") {
-      yield* updateTrade(deps, trade.tradeId, {
+      const wrote = yield* updateTrade(deps, trade.tradeId, {
         status: "closed",
         closedAtMs: nowMs,
         liveNetPnlUsd: null,
         closeTxHash: null,
         notes: `external close: position ${trade.tokenId ?? "unknown"} no longer exists on chain; realized PnL unmeasured (NULL)`,
       });
+      if (!wrote.ok) {
+        return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
+      }
       deps.adverseStreak.delete(trade.tradeId);
       return baseResult(
         nowMs,
@@ -851,25 +922,74 @@ function executeClose(
     }
     const result = closed.value;
     if (!result.ok) {
-      yield* updateTrade(deps, trade.tradeId, {
+      // Gas spent by a failed attempt is real: add the measured attempt spend
+      // to the row (unknown poisons to NULL) so a retry cannot overstate PnL.
+      const totalGasUsd =
+        result.gasPaidUsd === null
+          ? result.txHashes.length === 0
+            ? trade.liveGasUsd
+            : null
+          : addMeasuredGas(trade.liveGasUsd, result.gasPaidUsd);
+      const collectedNote =
+        result.collected === null
+          ? "unmeasured"
+          : `token0=${result.collected.amount0},token1=${result.collected.amount1}`;
+      // A decrease+collect that landed followed by a burn failure already moved
+      // the cash: book it now (economically closed) instead of losing it on a
+      // retry that would collect zero.
+      if (result.stage === "burn" && result.collected !== null && market !== null) {
+        const realized = closeRealizedValue(deps, trade, market, result.collected, totalGasUsd);
+        const wrote = yield* updateTrade(deps, trade.tradeId, {
+          status: "closed",
+          closedAtMs: nowMs,
+          liveGasUsd: totalGasUsd,
+          liveNetPnlUsd: realized.realizedPnlUsd,
+          closeTxHash: result.txHashes.at(-1) ?? null,
+          notes: `closed economically (${action.reason}); burn failed; collected=${collectedNote}; empty NFT ${trade.tokenId} remains for a manual burn`,
+        });
+        if (!wrote.ok) {
+          return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
+        }
+        deps.adverseStreak.delete(trade.tradeId);
+        return baseResult(
+          nowMs,
+          "close",
+          `collected then burn failed (${action.reason})`,
+          state.caps,
+          {
+            ...state,
+            openCount: Math.max(0, state.openCount - 1),
+            tradeId: trade.tradeId,
+            poolAddress: trade.poolAddress,
+            txHashes: result.txHashes,
+            gasUsd: totalGasUsd,
+            realizedPnlUsd: realized.realizedPnlUsd,
+          },
+        );
+      }
+      const wrote = yield* updateTrade(deps, trade.tradeId, {
+        liveGasUsd: totalGasUsd,
         notes:
-          `${trade.notes ?? ""} | close (${action.reason}) failed at ${result.stage}: ${result.reason}`.trim(),
+          `${trade.notes ?? ""} | close (${action.reason}) failed at ${result.stage}: ${result.reason}; collected=${collectedNote}`.trim(),
       });
+      if (!wrote.ok) {
+        return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
+      }
       return baseResult(nowMs, "error", `close failed: ${result.reason}`, state.caps, {
         ...state,
         tradeId: trade.tradeId,
         poolAddress: trade.poolAddress,
         txHashes: result.txHashes,
-        gasUsd: result.gasPaidUsd,
+        gasUsd: totalGasUsd,
       });
     }
-    const totalGasUsd = trade.liveGasUsd === null ? null : trade.liveGasUsd + result.gasPaidUsd;
+    const totalGasUsd = addMeasuredGas(trade.liveGasUsd, result.gasPaidUsd);
     const realized =
       market === null || result.collected === null
         ? { realizedPnlUsd: null }
-        : closeRealizedValue(deps, trade, market, result.collected, result.gasPaidUsd);
+        : closeRealizedValue(deps, trade, market, result.collected, totalGasUsd);
     const closeTxHash = result.actions.at(-1)?.txHash ?? null;
-    yield* updateTrade(deps, trade.tradeId, {
+    const wrote = yield* updateTrade(deps, trade.tradeId, {
       status: "closed",
       closedAtMs: nowMs,
       liveGasUsd: totalGasUsd,
@@ -877,6 +997,9 @@ function executeClose(
       closeTxHash,
       notes: `closed (${action.reason}); collected=${result.collected === null ? "unmeasured" : `token0=${result.collected.amount0},token1=${result.collected.amount1}`}`,
     });
+    if (!wrote.ok) {
+      return writeFailed(nowMs, wrote.error, state, trade.tradeId, trade.poolAddress);
+    }
     deps.adverseStreak.delete(trade.tradeId);
     return baseResult(nowMs, "close", `closed (${action.reason})`, state.caps, {
       ...state,

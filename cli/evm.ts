@@ -4,6 +4,7 @@ import { Command } from "commander";
 import * as Effect from "effect/Effect";
 import { EVM_BASE_BSC_CHAINS } from "../engine/chains/evm-base-bsc.js";
 import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
+import { createDatabase } from "../engine/db.js";
 import {
   EVM_CANARY_PROTOCOL_BY_CHAIN,
   createEvmCanaryLedger,
@@ -959,7 +960,9 @@ async function evmLaneResolve(tradeIdRaw: string, options: EvmCommandOptions): P
   }
   let db: Database | null = null;
   try {
-    db = new Database(config.sqliteDbPath);
+    // Resolve writes the ledger, so open through the migrating composition
+    // root: a pre-v69 database gains the pre-mint gas column first.
+    db = createDatabase(config.sqliteDbPath);
     const ledger = createEvmCanaryLedger(db);
     const trade = await Effect.runPromise(ledger.getEvmCanaryTrade(tradeId));
     if (trade === null) {

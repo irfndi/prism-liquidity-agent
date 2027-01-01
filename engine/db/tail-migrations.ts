@@ -242,3 +242,20 @@ export const evmCanaryTradeQueryIndexesMigration = {
     `);
   },
 } as const;
+
+/**
+ * Pre-mint gas already paid on a pending mint (v69). The autonomous lane's
+ * `onMintBroadcast` hook persists the approval gas here BEFORE the receipt
+ * wait, so recovery can add the recovered mint's gas once instead of either
+ * losing the approvals or double-counting a mint whose logs were unreadable.
+ * Legacy rows stay NULL and recovery keeps the total unknown (fail-closed).
+ */
+export const evmCanaryPreMintGasMigration = {
+  version: 69,
+  name: "evm_canary_trades_pre_mint_gas",
+  up: (db: Database) => {
+    if (!hasTable(db, "evm_canary_trades")) return;
+    if (hasColumn(db, "evm_canary_trades", "pre_mint_gas_usd")) return;
+    db.exec("ALTER TABLE evm_canary_trades ADD COLUMN pre_mint_gas_usd REAL");
+  },
+} as const;
