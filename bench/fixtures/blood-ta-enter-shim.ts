@@ -2257,6 +2257,7 @@ if (process.argv[2] === "config-layers") {
 }
 
 const rl = createInterface({ input: process.stdin });
+// oxlint-disable-next-line complexity -- test-only serve shim mirrors the NDJSON protocol branches.
 rl.on("line", (line) => {
   const trimmed = line.trim();
   if (trimmed.length === 0) return;
