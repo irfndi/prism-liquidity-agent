@@ -331,10 +331,11 @@ The 52 keys governed by these rules are listed in §5.2.
 - **Governs**: `OOR_COOLDOWN_MS`, `REPEAT_OOR_COOLDOWN_MS`,
   `FEE_DENSITY_COOLDOWNS`, `FEE_DENSITY_COOLDOWN_MIN_MS`,
   `FEE_DENSITY_HIGH_PCT`, `FEE_DENSITY_LOW_PCT`, `MIN_REENTRY_COOLDOWN_MS`,
-  `HOT_WINDOW_REENTRY_BLOCK_MS`, `BIDASK_FLIP_COOLDOWN_MS`,
+  `HOT_WINDOW_REENTRY_BLOCK_MS`,
   `REDISTRIBUTION_MIN_INTERVAL_MS`, `POOL_PNL_KILL_SWITCH_COOLDOWN_MS`,
   `POOL_PNL_KILL_SWITCH_CONSEC_COOLDOWN_MS`, `LOSS_CAP_COOLDOWN_MS`,
-  `RUG_TOKEN_BLOCK_MS`, `TOKEN_FAILURE_BLOCK_MS`
+  `RUG_TOKEN_BLOCK_MS`, `TOKEN_FAILURE_BLOCK_MS` (`BIDASK_FLIP_COOLDOWN_MS`
+  was retired with the bid-ask flip lane — see `docs/config-surface-diet.md`)
 - **Formula** (generalising the existing fee-density interpolation in §6 step
   6 of `AGENTS.md`):
 
