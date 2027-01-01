@@ -12,6 +12,32 @@ RPC/TLS and the SQLite writer; and define the first safe slice. Related:
 `docs/blood-migration.md` (delivered history, DI spike, sidecar supervisor),
 `docs/blood-orchestration-design.md` (this file).
 
+### Policy reconciliation (read this first)
+
+`AGENTS.md` — the current governing instructions — says TS (`engine/`, `cli/`,
+`bench/`) stays the source of truth and Blood is a second lane, "never a
+replacement", and `engine/config-service.ts` is the config truth. This spike is
+requested under the owner's standing direction to move as much as possible into
+Blood, with a thin TS supervisor as the end state. The two are reconciled as
+follows, and the plan below only executes within the reconciled boundary:
+
+- **S0–S4 stay inside the current dual-lane policy**: additive, opt-in,
+  default-off, TS remains authoritative (the TS loop and TS kernel path keep
+  running; Blood only shadows/compares). Nothing in S0–S4 changes the source of
+  truth, config truth, or defaults.
+- **S5–S6 are a policy change, not something this doc authorizes.** Moving the
+  loop to `primary` and retiring TS cycle modules requires an explicit owner /
+  Captain policy decision that updates `AGENTS.md` (source of truth + "never a
+  replacement" + config truth) before any of that work starts. They stay
+  not-started unless and until that approval exists, and even then remain
+  flag-gated with the TS oracle retained.
+- **Config truth is not delegated**: `engine/config-service.ts` remains canonical;
+  Blood receives the resolved non-secret snapshot over the protocol and never
+  parses config files as a second source (see the boundary table).
+- **The modular porting guidance (`blood-anything` and the dual-lane rule)
+  does not cover an orchestrator port.** This document is the written exception
+  request; approving S1 (shadow only) does not approve S5–S6.
+
 ## 1. What the orchestration layer is today (measured)
 
 Measured on `origin/main` at `ca7463312`:
@@ -97,8 +123,9 @@ Measured call sites inside `engine/cycle/`:
 | Alerts | `alertSvc.sendAlert`, cycle-failure alerts | 15 | 1 service |
 | Other services | config, memory, risk, blacklist, audit, screener, agent state, http status | helper calls | 9 services |
 
-Kernels requested per tick are already Blood: market-scan admission
-(`market-gate` batch), entry guards (`entry-band`, `sol-bid`, `runner-guards`,
+Kernels requested during a cycle are already Blood: market-scan admission
+(`market-gate` batch, dispatched only on ticks where the market-universe refresh
+is due — not every lifecycle tick), entry guards (`entry-band`, `sol-bid`, `runner-guards`,
 `ticket-sizing`, `volume-auth`, `bin-utilization`, `tvl-threshold`, `fee-decay`,
 `falling-knife`, `downtrend-guard`, `capital`, `small-predicates`,
 `ta-profit-floor`, `decide-guards`), exit guards (`exit-ta-guards`,
@@ -132,7 +159,7 @@ single-writer crash/transaction proof.
 | Tick scheduler (start-to-start pacing, backoff, sub-ticks, retry, cadence) | **yes** | drives/configures only | pure state machine + clock |
 | Tick plan / kernel batch assembly and decisions | **yes** (kernels already Blood) | supplies inputs, applies results | in-process kernels, no NDJSON |
 | Loop state (caches, cooldowns, hysteresis, budgets, counters) | **yes** (read model) | **authoritative persistence** | TS still owns the ledger |
-| Config (non-secret) | **yes** via `toml`/`config` | resolves + injects secrets, redacts | secrets never enter Blood |
+| Config (non-secret) | **input only** (resolved snapshot over the protocol) | **yes** — resolves `engine/config-service.ts` (config truth), injects secrets, redacts | one config truth; Blood never parses config files; secrets never enter Blood |
 | Ledger reads | later (`bsqlite` reader) | primary today | read-only proven; writes not |
 | Ledger writes / migrations / backup / lock | **no** | **yes** | single-writer duty |
 | Chain reads + RPC auth/TLS | **no** | **yes** | crypto/TLS audit |
@@ -171,24 +198,43 @@ Blood scheduler loop (new)
 ### 3.1 Wire contract (`orchestrator-v1`, additive to `serve` NDJSON)
 
 One JSON object per line, same stdio framing the kernel worker and sidecar
-supervisor already use. Blood idles waiting for a `tick_inputs`; it never reads
-the system clock for scheduling decisions (it uses the supervisor-supplied
-`nowMs`), and never holds secrets or a ledger write handle.
+supervisor already use. **The supervisor owns every wake-up and every clock
+reading**: after `orchestrator_ready` it sends a `scheduler_config`, then blocks
+on Blood output; Blood blocks on stdio input and never sleeps, never reads the
+system clock, and never holds secrets or a ledger write handle. A tick is
+started by the supervisor sending `tick_inputs` at the scheduled instant (S1),
+with the start timestamp anchored before any input preparation.
 
 | Direction | Type | Payload (essentials) |
 | --- | --- | --- |
-| Blood → TS | `orchestrator_ready` | `{v:1, mode:"shadow"\|"shadow-only", capabilities:{tls:"disabled"}, stateVersion}` |
-| Blood → TS | `tick_request` | `{seq, reason:"startup"\|"interval"\|"risk_subtick", scheduledAtMs}` |
-| TS → Blood | `tick_inputs` | `{seq, nowMs, configDigest, state, batch:{pools\|frames\|facts}}` |
-| Blood → TS | `tick_decisions` | `{seq, decisions, batch:{requests, results}, nextState, nextStartAtMs}` |
-| TS → Blood | `tick_applied` | `{seq, applied:true, state, nextStartAtMs}` (or `tick_rejected` with reason) |
-| Blood → TS | `tick_aborted` | `{seq, reason:"invalid_input"\|"kernel_error"}` (fail closed; TS path untouched) |
-| TS → Blood | `shutdown` | `{reason}` → clean EOF |
+| Blood → TS | `orchestrator_ready` | `{v:1, mode:"shadow", capabilities:{tls:"disabled"}, stateVersion}` |
+| TS → Blood | `scheduler_config` | `{scanIntervalMs, firstTickAtMs, resumeSeq, riskSubTickMs}` — sent once after ready; defines the first tick and the cadence; `resumeSeq` resumes after the last committed tick |
+| TS → Blood | `tick_inputs` | `{seq, reason:"startup"\|"interval"\|"risk_subtick", tickStartedAtMs, configDigest, state, batch?:{pools\|frames\|facts}}` — sent at `nextStartAtMs`; `tickStartedAtMs` is sampled **before** inputs are prepared (`nowMs === tickStartedAtMs`) |
+| Blood → TS | `tick_decisions` | `{seq, decisions, batch?:{requests, results}, nextState, nextStartAtMs}` with `nextStartAtMs = tickStartedAtMs + scanIntervalMs` (start-to-start; input-preparation latency never shifts the next start) |
+| TS → Blood | `tick_applied` | `{seq, applied:true}` after the effects + `SchedulerState` commit (or `tick_rejected` with reason) |
+| Blood → TS | `tick_aborted` | `{seq, reason:"invalid_input"\|"kernel_error"\|"shutdown"}` (fail closed; TS path untouched) |
+| TS → Blood | `shutdown` | `{reason, drainDeadlineMs}` — Blood stops scheduling, lets an in-flight tick finish up to `drainDeadlineMs` (emitting its final `tick_decisions` if reachable), then exits; TS reconciles any unacknowledged tick before closing |
 
-Rules: per-phase timeouts (reuse the sidecar's `PRISM_BLOOD_SIDECAR_REQUEST_TIMEOUT_MS`
-tuning); unknown `seq` ignored; a crash mid-tick rejects pending work and the
-existing restart/backoff/circuit breaker applies; `SchedulerState` is versioned
-(`schedulerStateVersion`) and hydrated by TS at boot.
+Rules:
+
+- **Atomic tick commit / dedupe.** TS applies a tick's DB effects and persists
+  `SchedulerState` (including `lastCommittedSeq`) in **one** SQLite transaction
+  keyed by the tick `seq` before sending `tick_applied`. On restart it resumes at
+  `lastCommittedSeq + 1` via `scheduler_config.resumeSeq`; Blood ignores input
+  with `seq <= lastCommittedSeq` and re-emits any uncommitted decision; duplicate
+  `tick_applied`/retry of a committed `seq` is a no-op, so a crash between apply
+  and ack never re-applies effects.
+- **Deterministic clock.** `tickStartedAtMs` is the only time value Blood sees
+  for decisions; no Blood-side wall clock or timers (the supervisor drives
+  wake-ups). `nextStartAtMs` is always derived from `tickStartedAtMs`, matching
+  the TS loop's start-to-start pacing.
+- Per-phase timeouts (reuse the sidecar's `PRISM_BLOOD_SIDECAR_REQUEST_TIMEOUT_MS`
+  tuning); unknown/stale `seq` ignored; a crash mid-tick rejects pending work
+  and the existing restart/backoff/circuit breaker applies; `SchedulerState` is
+  versioned (`schedulerStateVersion`) and hydrated by TS at boot.
+- `shutdown` is drain-first: an in-flight tick is allowed to finish and be
+  acknowledged up to the deadline rather than being abandoned with applied
+  effects unacknowledged.
 
 ### 3.2 Why this split is safe
 
@@ -203,28 +249,34 @@ existing restart/backoff/circuit breaker applies; `SchedulerState` is versioned
 - Default-off opt-in flag PRISM_BLOOD_ORCHESTRATOR (`off` default; `shadow` only in
   slice 1; `primary` reserved for slice 5) keeps the current TS loop authoritative.
 
-## 4. First safe slice — S1: Blood-hosted shadow scheduler, one kernel batch per tick
+## 4. First safe slice — S1: Blood-hosted shadow scheduler, one kernel batch per refresh tick
 
 Goal: prove the process model, protocol, and in-process kernel batch on one tick,
-with zero behavioural change.
+with zero behavioural change and TS authoritative throughout.
 
 - **Blood side** (new native/blood/orchestrate.blood, ~450–600 LOC): an
-  `orchestrate` subcommand that loops on the existing stdio framing, emits
-  `tick_request` on the supervisor-supplied `nextStartAtMs`, validates
-  `tick_inputs`, runs **one** kernel batch in-process by reusing `run_family`
-  for the same market-gate admission batch the TS path already dispatches in
-  `engine/cycle/market-gate-kernel-batch.ts`, emits `tick_decisions` with
-  `nextStartAtMs = nowMs + scanIntervalMs` (start-to-start), then waits for
-  `tick_applied`. No DB, no RPC, no secrets, no config reads (interval is in the
-  input document).
+  `orchestrate` subcommand that waits for `scheduler_config`, then on each
+  supervisor-driven `tick_inputs` validates the document and — **only on ticks
+  where TS marked the tick as a market-refresh tick** (`reason` + the presence of
+  a batch input; the market-gate batch runs when the market-universe refresh is
+  due, not on every lifecycle tick) — runs the market-gate admission batch
+  in-process by reusing `run_family` for the same request shape the TS path
+  already dispatches in `engine/cycle/market-gate-kernel-batch.ts`. On
+  non-refresh ticks it completes the schedule round-trip with no kernel batch.
+  It emits `tick_decisions` with `nextStartAtMs = tickStartedAtMs +
+  scanIntervalMs` (start-to-start), then waits for `tick_applied`. No DB, no
+  RPC, no secrets, no config-file reads (the resolved interval/snapshot is in
+  the input document).
 - **TS side**:
   - engine/blood-orchestrator-protocol.ts (proposed, ~180 LOC): zod schemas + version.
   - engine/blood-orchestrator-supervisor.ts (proposed, ~350–450 LOC): child lifecycle
     reusing `engine/blood-sidecar-supervisor.ts` (spawn allowlist, readiness,
     restart/backoff, redaction, telemetry) plus the tick loop above.
   - engine/cycle/blood-orchestrator-shadow.ts (proposed, ~120 LOC): called from
-    `program-lifecycle.ts` only when the flag is `shadow`; feeds the same
-    market-scan inputs the TS path uses and records a shadow diff per tick.
+    `program-lifecycle.ts` only when the flag is `shadow`; anchors
+    `tickStartedAtMs` before input preparation, feeds the same market-scan
+    inputs the TS path uses on refresh ticks, and records a shadow diff only on
+    ticks where the TS loop actually dispatched the batch.
   - `engine/capabilities` / `/v1/capabilities` telemetry (`bloodOrchestrator`:
     `enabled`, `mode`, `ticks`, `mismatches`, `p95TickMs`, `sidecarRssKb`) — the
     same read-only pattern as the existing `bloodKernel` supervisor fields.
@@ -236,8 +288,11 @@ with zero behavioural change.
   or defaults; no new config keys besides the single opt-in flag; no DB opened by
   Blood; no secrets in the child env beyond the existing allowlist.
 - **Acceptance**: fixture tick decisions identical (0 mismatches) to the TS
-  kernel batch; p95 added latency <5 ms/tick; 3–4 h paper canary with 0 mismatches;
-  flag off = byte-identical logs and no child spawned; rollback = unset the flag.
+  kernel batch on every tick where TS dispatched the batch (refresh ticks; the
+  non-refresh round-trip only checks schedule parity); cadence parity measured as
+  `nextStartAtMs - tickStartedAtMs === scanIntervalMs`; p95 added latency
+  <5 ms/tick; 3–4 h paper canary with 0 mismatches; flag off = byte-identical
+  logs and no child spawned; rollback = unset the flag.
 
 Estimated S1 size: **~1.1–1.5k LOC** (Blood 450–600, TS 650–750, tests 250);
 net deletion 0; runtime cost one extra ~4 MiB RSS Blood child.
@@ -247,12 +302,12 @@ net deletion 0; runtime cost one extra ~4 MiB RSS Blood child.
 | Step | Scope | Moves into Blood | Est. LOC (Blood / TS removed) | Gate |
 | --- | --- | --- | --- | --- |
 | **S0** | this design spike | — | ~0 | docs only |
-| **S1** | shadow scheduler + one kernel batch per tick (default off) | scheduler scaffold, 1 batch in-process | ~500 / 0 | fixture parity + 3–4 h canary 0 mismatches |
+| **S1** | shadow scheduler + one kernel batch per refresh tick (default off) | scheduler scaffold, 1 batch in-process | ~500 / 0 | fixture parity + 3–4 h canary 0 mismatches |
 | **S2** | scheduler state machine + pacing/sub-tick/wait loop primary in canary | `program-lifecycle.ts` loop, `heartbeat-watch`, pacing part of state | ~800–1 200 / ~1 000 | same fixture replication; cadence parity (cycles/day, start-to-start) |
 | **S3** | read-only DB inputs via `bsqlite` reader | cycle DB read callsites (42) | ~600 / ~300 | reader-only parity; no write handle |
 | **S4** | entry/exit/rebalance decision assembly | ~20–25k cycle decision code | ~20–25k / ~25k | integer/float parity + Effect-semantics equivalence (cancel, ensuring, retry) |
-| **S5** | full tick ownership (`primary`, flag-gated canary) | remaining loop 49.8k + glue collapse 16.3k | ~20k / ~45–55k | paper soak → small live soak per soak policy; rollback flag |
-| **S6** | delete TS cycle modules + old NDJSON kernel-glue paths | — | — / ~16k glue | soak + no mismatches |
+| **S5** (policy-gated) | full tick ownership (`primary`, flag-gated canary) — **requires owner/Captain approval to change the AGENTS.md source-of-truth rule first** | remaining loop 49.8k + glue collapse 16.3k | ~20k / ~45–55k | explicit policy sign-off + paper soak → small live soak per soak policy; rollback flag |
+| **S6** (policy-gated) | retire TS cycle modules + old NDJSON kernel-glue paths (TS oracle/tests retained) | — | — / ~16k glue | same approval + soak + no mismatches |
 
 Aggregate: the target is ~45–55k net moved (66k gross today minus ~16k glue
 collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
@@ -284,13 +339,17 @@ collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
    signals crossing the process boundary.
 7. **Float boundary** — `clamp_thr`, `evolve_thr`, `effectiveEntrySwapCostPct`
    stay TS by the float rule.
-8. **Underspec'd in this spike**: exact Blood reconstruction of Effect's
+8. **Policy conflict (`AGENTS.md`)** — the current lane rule says Blood is a
+   second lane, never a replacement, and TS stays the source of truth; S5–S6
+   would need an explicit, approved policy change (see Policy reconciliation).
+   S0–S4 do not require it and stay additive/opt-in/TS-authoritative.
+9. **Underspec'd in this spike**: exact Blood reconstruction of Effect's
    `catchCause`/`ensuring`/interrupt semantics inside the decision pipelines is
    the largest unknown and is deferred to S4 behind the S1–S3 gates.
 
 ## 7. Recommendation
 
-Start with **S1** (shadow scheduler, one kernel batch per tick, default-off flag,
+Start with **S1** (shadow scheduler, one kernel batch per refresh tick, default-off flag,
 no DB/RPC/secrets) rather than a big-bang port. It is ~1.1–1.5k LOC, reuses the
 0.0.28 DI entrypoint, `tls.Disabled`, the existing sidecar supervisor and the
 `engine/replay` capture harness, and yields a measurable parity surface (tick

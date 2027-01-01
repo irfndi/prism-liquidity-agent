@@ -12,5 +12,8 @@ can live in Blood (scheduler, tick state machine, decision pipelines) from what
 stays in the TS supervisor (secrets, signing, RPC/TLS, SQLite writer, process
 hosting), defines the additive `orchestrator-v1` NDJSON tick protocol, and sets
 the first safe slice (S1: default-off shadow scheduler dispatching one kernel
-batch per tick) with LOC estimates and a step order. No behaviour change, no
+batch per refresh tick, supervisor-driven clock/wake-ups, atomic seq-keyed tick
+commit, drain-first shutdown), the policy reconciliation (S0–S4 stay inside the
+dual-lane rule; S5–S6 need an explicit owner policy change), and LOC estimates
+and a step order. No behaviour change, no
 production switch, no config keys added.
