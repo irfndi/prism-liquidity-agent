@@ -286,6 +286,7 @@ interface HarnessOperationJson {
 interface HarnessSettlementJobJson {
   readonly id: string;
   readonly positionId: string | null;
+  readonly attributionKey: string | null;
   readonly status: SettlementJobStatus;
   readonly poolAddress: string;
   readonly tokenMint: string;
@@ -942,6 +943,7 @@ function mapSettlements(rows: ReadonlyArray<SettlementJobRecord>): HarnessSettle
   return rows.map((s) => ({
     id: s.id,
     positionId: s.positionId,
+    attributionKey: s.attributionKey ?? null,
     status: s.status,
     poolAddress: s.poolAddress,
     tokenMint: s.tokenMint,

@@ -122,7 +122,8 @@ const settlementSummaryFields = {
 
 const settlementJobFields = {
   id: str(),
-  positionId: str(),
+  positionId: nullable(str()),
+  attributionKey: nullable(str()),
   status: str(),
   attempts: num({ minimum: 0, integer: true }),
   nextRetryAt: nullable(str()),

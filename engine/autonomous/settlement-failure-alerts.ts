@@ -25,7 +25,7 @@ export function settlementFailureAlerts(
       severity: "critical",
       message: `Settlement job terminalized for ${job.tokenMint} on ${job.poolAddress}: ${job.error ?? "unknown error"}`,
       poolAddress: job.poolAddress,
-      positionId: job.positionId ?? job.attributionKey ?? "",
+      positionId: job.positionId ?? job.attributionKey ?? job.id,
       data: {
         jobId: job.id,
         tokenMint: job.tokenMint,

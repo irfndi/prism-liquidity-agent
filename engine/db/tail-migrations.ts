@@ -829,6 +829,22 @@ function rebuildSettlementJobsTable(db: Database): void {
   if (!hasColumn(db, "settlement_jobs", "position_id")) return;
   if (sqliteColumns(db, "settlement_jobs").has("attribution_key")) return;
 
+  // SAFETY: SELECT rowid projects the integer row identity of each settlement job.
+  const nullIds = db
+    .query("SELECT rowid AS rowid FROM settlement_jobs WHERE id IS NULL OR id = ''")
+    .all() as Array<{ rowid: number }>;
+  for (const row of nullIds) {
+    quarantineOrphanReference(
+      db,
+      "settlement_jobs",
+      `rowid:${row.rowid}`,
+      "id",
+      "",
+      "null_primary_key",
+    );
+  }
+  db.exec("DELETE FROM settlement_jobs WHERE id IS NULL OR id = ''");
+
   // SAFETY: SELECT projects the TEXT id and position_id of each settlement job.
   const orphanJobs = db
     .query(
@@ -902,6 +918,9 @@ function rebuildSettlementJobsTable(db: Database): void {
       ON settlement_jobs(wallet_address, agent_instance_id, created_at, id);
     CREATE INDEX IF NOT EXISTS idx_settlement_jobs_position
       ON settlement_jobs(position_id);
+    CREATE INDEX IF NOT EXISTS idx_settlement_jobs_attribution
+      ON settlement_jobs(attribution_key, created_at)
+      WHERE attribution_key IS NOT NULL;
   `);
 }
 

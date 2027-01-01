@@ -133,6 +133,13 @@ function seedLegacyRows(db: Database): void {
   insertJob.run("job-orphan", "pos-deleted-long-ago");
   insertJob.run("job-orphan-synth", "orphan:abc:def");
   insertJob.run("job-rollback-synth", "rollback:op-1");
+  // SQLite accepted a NULL TEXT primary key before v72.
+  db.query(
+    `INSERT INTO settlement_jobs (
+       id, wallet_address, agent_instance_id, position_id, pool_address, token_mint,
+       amount_atomic, destination_asset, status, attempts, expires_at, created_at, updated_at
+     ) VALUES (NULL, 'w', 'a', 'pos-live', 'pool-a', 'mint', '10', 'SOL', 'pending', 0, 9000, 1, 2)`,
+  ).run();
 
   const insertVerdict = db.prepare(
     `INSERT INTO systemone_verdicts (timestamp, pool_address, position_id, provider, model, contract_version)
@@ -150,15 +157,21 @@ function seedLegacyRows(db: Database): void {
   ).run();
 }
 
-function quarantineRows(
-  db: Database,
-): Array<{ table_name: string; row_id: string; ref_value: string; reason: string }> {
+type QuarantineRow = {
+  table_name: string;
+  row_id: string;
+  column_name: string;
+  ref_value: string;
+  reason: string;
+};
+
+function quarantineRows(db: Database): QuarantineRow[] {
   // SAFETY: the SELECT projects exactly the typed quarantine-reference columns.
   return db
     .query(
-      "SELECT table_name, row_id, ref_value, reason FROM schema_orphan_references ORDER BY table_name, row_id",
+      "SELECT table_name, row_id, column_name, ref_value, reason FROM schema_orphan_references ORDER BY table_name, row_id",
     )
-    .all() as Array<{ table_name: string; row_id: string; ref_value: string; reason: string }>;
+    .all() as QuarantineRow[];
 }
 
 describe("v72 schema integrity migration on a live v71 ledger", () => {
@@ -199,6 +212,12 @@ describe("v72 schema integrity migration on a live v71 ledger", () => {
         }),
         expect.objectContaining({
           table_name: "systemone_budget_reservations",
+          reason: "null_primary_key",
+        }),
+        expect.objectContaining({
+          table_name: "settlement_jobs",
+          column_name: "id",
+          ref_value: "",
           reason: "null_primary_key",
         }),
       ]),

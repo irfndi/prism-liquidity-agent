@@ -195,7 +195,8 @@ function readSyntheticSettlementSummaryFromDb(
     .query(
       `SELECT ${keyColumn} AS position_id, status, output_usd, execution_cost_usd
          FROM settlement_jobs
-        WHERE (${keyColumn} LIKE 'rollback:%' OR ${keyColumn} LIKE 'orphan:%')
+        WHERE ${keyColumn} IS NOT NULL
+          AND (${keyColumn} LIKE 'rollback:%' OR ${keyColumn} LIKE 'orphan:%')
           AND (? = 0 OR created_at >= ?)
         ORDER BY created_at, ${keyColumn}`,
     )
