@@ -2,13 +2,13 @@
 
 `engine/cohort-fee-il.ts` is pure, read-only evidence that sits on top of the
 strategy scorecard. It answers two questions the scorecard's per-bucket table
-cannot: **which closes claimed fees and still lost more to the price move**, and
-**what a candidate entry veto would have been worth on this ledger**.
+cannot: **which closes claimed fees and still lost more to the non-fee leg**,
+and **what a candidate entry veto would have been worth on this ledger**.
 
 Nothing here arms a gate, changes a config default, or feeds sizing. The
 operator reads it before asking for a default flip.
 
-## Fee capture vs the liquidity leg
+## Fee capture vs the non-fee leg
 
 Every closed row already stores both sides of the realized identity
 (`realized_pnl_usd` includes the claimed fees), so the split is exact:
@@ -19,11 +19,17 @@ ilDominates     = claimedFeesUsd > 0 && |liquidityPnlUsd| > claimedFeesUsd   (li
 feeCoverageRatio = claimedFeesUsd / |liquidityPnlUsd|                        (when the leg lost)
 ```
 
-An unmeasured or negative fee claim stays `null`: it is never read as zero fees.
-The published LP-score calibration is the motivating shape — the operator's own
-month-to-date ledger carried `fees $36.45` against `liquidityPnl -$36.94`
-(`docs/lp-score-diagnostic.md`), a coverage ratio of 0.99: fees were captured
-and the liquidity leg still ate all of them.
+The residual is the **non-fee leg**, not pure impermanent loss: it carries the
+price move plus any farm rewards and the modeled close costs. Read the flag as
+"fees were claimed and the non-fee leg lost more than they returned".
+
+An unmeasured or negative fee claim stays `null`: it is never read as zero
+fees, and a row only counts as `decomposedCloses` when both the fee claim and a
+priced net PnL were measured. The IL-dominant share uses that decomposed count
+as its denominator. The published LP-score calibration is the motivating shape
+— the operator's own month-to-date ledger carried `fees $36.45` against
+`liquidityPnl -$36.94` (`docs/lp-score-diagnostic.md`), a coverage ratio of
+0.99: fees were captured and the liquidity leg still ate all of them.
 
 ## Causal entry-veto replay
 
@@ -33,19 +39,25 @@ and the liquidity leg still ate all of them.
 | --- | --- |
 | `quote-exotic` | the quote leg is neither SOL/WSOL, USDC nor a known stable |
 | `pool-prior-loss` | the pool already has a prior priced losing close (the shipped opt-in pool loss memory gate, replayed as the benchmark) |
-| `pool-fee-il-memory` | the pool already produced a close that claimed fees and lost more to the liquidity leg than those fees returned |
-| `pool-fee-il-coverage` | the pool's prior priced closes together captured less in fees than the liquidity leg lost |
+| `pool-fee-il-memory` | the pool already produced a close that claimed fees and lost more to the non-fee leg than those fees returned |
+| `pool-fee-il-coverage` | the pool's prior decomposed closes together captured less in fees than the non-fee leg lost |
 
-Two properties keep the counterfactual honest:
+Three properties keep the counterfactual honest:
 
-- **Causality.** A rule may only read closes on the same pool whose close time
-  is at or before the position's own entry time (`openedAt`). A close cannot
-  veto the position that produced it, and cannot veto a position that was
-  already open when it closed. An unknown pool or entry time fails open.
-- **Out-of-sample split.** Priced closes are ordered by close time and split
-  into a train fold and a test fold. A rule is `outOfSampleSupported` only when
-  the test fold vetoes at least three priced closes, improves its net PnL, and
-  the train fold does not lose PnL.
+- **Causality.** A rule may only read closes on the same pool that closed
+  strictly before the position's own entry time (`openedAt`); a zero-duration
+  close cannot read itself and a close ordered before its own open time is
+  never history. An unknown pool or entry time fails open.
+- **Counterfactual consistency.** A close whose own entry was vetoed by the
+  rule under replay never joins the pool's retained history, so a skipped trade
+  cannot change the verdict on a later entry. Pool history is carried
+  incrementally in close-time order, so the replay is linear rather than
+  quadratic.
+- **Out-of-sample split.** Priced entries are ordered by ENTRY time and split
+  into a train fold and a test fold, so a test-fold outcome can never reach a
+  train-fold decision. A rule is `outOfSampleSupported` only when the test fold
+  vetoes at least three priced closes, improves its net PnL, and the train fold
+  does not lose PnL. Rows without a finite entry time are never fold-scored.
 
 A veto removes the vetoed position's realized PnL from the book, so
 `deltaNetPnlUsd` is the negative of the vetoed PnL; `vetoedFeesUsd` reports the
@@ -61,7 +73,13 @@ prism forensics --strategy-scorecard --json
 
 Each cohort (`live`, and `paper` when a paper DB is passed) carries
 `vetoSimulation.byHoldDuration`, `vetoSimulation.byQuoteToken` and
-`vetoSimulation.rules`. A useful paper A/B arms one rule at a time (as a
-default-off paper-only gate) and compares its scorecard cohort against the
-control, with `outOfSampleSupported` on the simulated ledger as the precondition
-for arming it at all.
+`vetoSimulation.rules`. The replay scores the same economic cohort the scorecard
+reports (quarantined closes never score and never write pool history), and
+closes that pre-date the report window are passed as history only, so an
+in-window entry still sees the pool losses that were already known at its entry
+time.
+
+A useful paper A/B arms one rule at a time (as a default-off paper-only gate)
+and compares its scorecard cohort against the control, with
+`outOfSampleSupported` on the simulated ledger as the precondition for arming
+it at all.

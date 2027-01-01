@@ -49,6 +49,7 @@ import {
   type StrategyScorecardPositionDbRow,
 } from "../engine/blood-strategy-scorecard-ledger-kernel.js";
 import { simulateCohortEntryVetoes } from "../engine/cohort-fee-il.js";
+import { classifyLedgerRow } from "../engine/ledger-classification.js";
 import {
   buildStrategyScorecardCohort,
   STRATEGY_SCORECARD_NOTE,
@@ -733,12 +734,36 @@ function readScorecardCohort(
   if (!existsSync(dbPath)) {
     throw new Error(`Database not found: ${dbPath}`);
   }
-  const rows = readStrategyScorecardLedger(dbPath, deps).filter(
-    (row) => windowMs <= 0 || (row.closed_at !== null && row.closed_at >= cutoff),
-  );
-  const positions = rows.map(toScorecardPosition);
+  const ledgerRows = readStrategyScorecardLedger(dbPath, deps);
+  const inWindow = (row: StrategyScorecardPositionDbRow): boolean =>
+    windowMs <= 0 || (row.closed_at !== null && row.closed_at >= cutoff);
+  const positions = ledgerRows.filter(inWindow).map(toScorecardPosition);
   const report = buildStrategyScorecardCohort(cohort, positions);
-  return { ...report, vetoSimulation: simulateCohortEntryVetoes(positions) };
+  const historyRows = ledgerRows
+    .filter((row) => !inWindow(row))
+    .map(toScorecardPosition)
+    .filter(economicScorecardPosition);
+  return {
+    ...report,
+    vetoSimulation: simulateCohortEntryVetoes(positions.filter(economicScorecardPosition), {
+      historyRows,
+    }),
+  };
+}
+
+/**
+ * The simulator replays the same economic cohort the scorecard reports: a
+ * quarantined (non-economic) close never scores and never writes pool history.
+ */
+function economicScorecardPosition(position: StrategyScorecardPosition): boolean {
+  return classifyLedgerRow({
+    depositedUsd: position.depositedUsd,
+    realizedPnlUsd: position.realizedPnlUsd,
+    provenanceKind: position.provenanceKind,
+    emptyReap: position.emptyReap,
+    entryFillVerified: position.entryFillVerified,
+    repaired: position.repaired,
+  }).economic;
 }
 
 /**

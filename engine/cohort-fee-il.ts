@@ -8,23 +8,23 @@
  * that simply earned nothing. Every closed row carries both numbers
  * (`cumulative_fees_claimed_usd` and `realized_pnl_usd`, where the realized
  * identity already includes the claimed fees), so the fee capture and the
- * liquidity leg can be separated exactly:
+ * residual non-fee leg can be separated exactly:
  *
  *   liquidityPnlUsd = realizedPnlUsd − claimedFeesUsd
  *
- * A close is IL-dominated when it claimed fees and the liquidity leg lost more
- * than those fees returned — the "fees captured but IL dominates" cohort.
+ * The residual is NOT pure impermanent loss: it also carries farm rewards and
+ * the modeled close costs, so it is reported as the liquidity leg and the
+ * IL-dominance flag reads "claimed fees, and the non-fee leg lost more than
+ * those fees returned".
  *
  * The simulator then replays the closed ledger CAUSALLY to price candidate
  * entry vetoes: a rule may only read closes on the same pool that were already
- * closed at or before the position's own entry time (`openedAt`), so no rule
- * can see its own outcome or any later close. Any candidate that vetoes a
- * position's ENTER removes that position's realized PnL from the book, so the
- * measured effect of a veto is the negative of the vetoed PnL. Closes are
- * split chronologically into a train fold and a test fold (the autoresearch
- * walk-forward discipline) and a rule is only `outOfSampleSupported` when the
- * test fold alone both vetoes enough closes and improves net PnL without the
- * train fold disagreeing.
+ * closed before the position's own entry time (`openedAt`), and a close whose
+ * own entry was vetoed never enters the counterfactual history. Entries are
+ * split chronologically by ENTRY time into a train fold and a test fold so a
+ * test-fold outcome can never inform a train-fold decision. Any candidate that
+ * vetoes a position's ENTER removes that position's realized PnL from the book,
+ * so the measured effect of a veto is the negative of the vetoed PnL.
  *
  * Nothing here feeds a live strategy knob, config default, risk gate or sizing
  * decision: it is evidence the operator reads before flipping a default.
@@ -105,20 +105,23 @@ interface FeeIlDecomposition {
   readonly claimedFeesUsd: number | null;
   readonly liquidityPnlUsd: number | null;
   readonly netPnlUsd: number | null;
-  /** Claimed fees were positive and the liquidity leg lost more than they returned. */
+  /** Claimed fees were positive and the non-fee leg lost more than they returned. */
   readonly ilDominates: boolean;
-  /** `claimedFeesUsd / |liquidityPnlUsd|` when the liquidity leg lost money, else null. */
+  /** `claimedFeesUsd / |liquidityPnlUsd|` when the non-fee leg lost money, else null. */
   readonly feeCoverageRatio: number | null;
+  /** Both the fee claim and a priced net PnL were measured. */
+  readonly complete: boolean;
 }
 
-/**
- * Split one closed row into fee capture and the liquidity leg. Unknown inputs
- * stay null — an unmeasured fee claim is never read as zero fees.
- */
 function liquidityLossOf(liquidityPnlUsd: number | null): number | null {
   return liquidityPnlUsd !== null && liquidityPnlUsd < 0 ? Math.abs(liquidityPnlUsd) : null;
 }
 
+/**
+ * Split one closed row into fee capture and the residual non-fee leg. Unknown
+ * inputs stay null — an unmeasured fee claim is never read as zero fees, and a
+ * row is only `complete` when both sides were measured.
+ */
 function decomposeFeeVsIl(row: CohortFeeIlRow): FeeIlDecomposition {
   const netPnlUsd = finiteOrNull(row.realizedPnlUsd);
   const claimedFeesUsd = feesOrNull(row.cumulativeFeesClaimedUsd);
@@ -134,7 +137,14 @@ function decomposeFeeVsIl(row: CohortFeeIlRow): FeeIlDecomposition {
     claimedFeesUsd !== null && liquidityLossUsd !== null && liquidityLossUsd > 0
       ? claimedFeesUsd / liquidityLossUsd
       : null;
-  return { claimedFeesUsd, liquidityPnlUsd, netPnlUsd, ilDominates, feeCoverageRatio };
+  return {
+    claimedFeesUsd,
+    liquidityPnlUsd,
+    netPnlUsd,
+    ilDominates,
+    feeCoverageRatio,
+    complete: claimedFeesUsd !== null && netPnlUsd !== null,
+  };
 }
 
 interface FeeIlCohortRow {
@@ -142,12 +152,14 @@ interface FeeIlCohortRow {
   readonly label: string;
   readonly closes: number;
   readonly pricedCloses: number;
+  /** Closes whose fee claim and priced net PnL were both measured. */
+  readonly decomposedCloses: number;
   readonly claimedFeesUsd: number;
   readonly liquidityPnlUsd: number | null;
   readonly netPnlUsd: number | null;
   readonly ilDominantCloses: number;
   readonly ilDominantSharePct: number | null;
-  /** Aggregate fee capture divided by the aggregate liquidity loss (null when no loss). */
+  /** Aggregate fee capture divided by the aggregate non-fee loss (null when no loss). */
   readonly feeCoverageRatio: number | null;
 }
 
@@ -162,9 +174,9 @@ function summarizeFeeIlBuckets(
       {
         closes: 0,
         pricedCloses: 0,
+        decomposedCloses: 0,
         claimedFeesUsd: 0,
         liquidityPnlUsd: 0,
-        liquidityKnown: false,
         netPnlUsd: 0,
         ilDominantCloses: 0,
       },
@@ -172,39 +184,44 @@ function summarizeFeeIlBuckets(
   );
   const fallbackKey = definitions[definitions.length - 1]!.key;
   for (const row of rows) {
-    const key = accumulators.has(keyOf(row)) ? keyOf(row) : fallbackKey;
-    const acc = accumulators.get(key)!;
-    acc.closes += 1;
+    const bucketKey = keyOf(row);
+    const bucket = accumulators.get(bucketKey) ?? accumulators.get(fallbackKey)!;
+    bucket.closes += 1;
     const decomposition = decomposeFeeVsIl(row);
-    if (decomposition.claimedFeesUsd !== null) acc.claimedFeesUsd += decomposition.claimedFeesUsd;
+    if (decomposition.claimedFeesUsd !== null)
+      bucket.claimedFeesUsd += decomposition.claimedFeesUsd;
     if (decomposition.netPnlUsd !== null) {
-      acc.pricedCloses += 1;
-      acc.netPnlUsd += decomposition.netPnlUsd;
+      bucket.pricedCloses += 1;
+      bucket.netPnlUsd += decomposition.netPnlUsd;
     }
-    if (decomposition.liquidityPnlUsd !== null) {
-      acc.liquidityPnlUsd += decomposition.liquidityPnlUsd;
-      acc.liquidityKnown = true;
+    if (decomposition.complete) {
+      bucket.decomposedCloses += 1;
+      bucket.liquidityPnlUsd += decomposition.liquidityPnlUsd ?? 0;
     }
-    if (decomposition.ilDominates) acc.ilDominantCloses += 1;
+    if (decomposition.ilDominates) bucket.ilDominantCloses += 1;
   }
   return definitions.map((definition) => {
-    const acc = accumulators.get(definition.key)!;
+    const bucket = accumulators.get(definition.key)!;
+    const liquidityKnown = bucket.decomposedCloses > 0;
     const liquidityLossUsd =
-      acc.liquidityKnown && acc.liquidityPnlUsd < 0 ? Math.abs(acc.liquidityPnlUsd) : null;
+      liquidityKnown && bucket.liquidityPnlUsd < 0 ? Math.abs(bucket.liquidityPnlUsd) : null;
     return {
       key: definition.key,
       label: definition.label,
-      closes: acc.closes,
-      pricedCloses: acc.pricedCloses,
-      claimedFeesUsd: acc.claimedFeesUsd,
-      liquidityPnlUsd: acc.liquidityKnown ? acc.liquidityPnlUsd : null,
-      netPnlUsd: acc.pricedCloses > 0 ? acc.netPnlUsd : null,
-      ilDominantCloses: acc.ilDominantCloses,
+      closes: bucket.closes,
+      pricedCloses: bucket.pricedCloses,
+      decomposedCloses: bucket.decomposedCloses,
+      claimedFeesUsd: bucket.claimedFeesUsd,
+      liquidityPnlUsd: liquidityKnown ? bucket.liquidityPnlUsd : null,
+      netPnlUsd: bucket.pricedCloses > 0 ? bucket.netPnlUsd : null,
+      ilDominantCloses: bucket.ilDominantCloses,
       ilDominantSharePct:
-        acc.pricedCloses > 0 ? (acc.ilDominantCloses / acc.pricedCloses) * 100 : null,
+        bucket.decomposedCloses > 0
+          ? (bucket.ilDominantCloses / bucket.decomposedCloses) * 100
+          : null,
       feeCoverageRatio:
         liquidityLossUsd !== null && liquidityLossUsd > 0
-          ? acc.claimedFeesUsd / liquidityLossUsd
+          ? bucket.claimedFeesUsd / liquidityLossUsd
           : null,
     };
   });
@@ -239,13 +256,13 @@ const COHORT_VETO_RULES: ReadonlyArray<CohortVetoRule> = [
     id: "pool-fee-il-memory",
     label: "pool fee-vs-IL memory",
     description:
-      "veto when this pool already produced a PRICED close that claimed fees and still lost more to the liquidity leg than those fees returned",
+      "veto when this pool already produced a PRICED close that claimed fees and still lost more to the non-fee leg than those fees returned",
   },
   {
     id: "pool-fee-il-coverage",
     label: "pool fee-vs-IL coverage",
     description:
-      "veto when this pool's prior PRICED closes together captured less in fees than the liquidity leg lost",
+      "veto when this pool's prior decomposed PRICED closes together captured less in fees than the non-fee leg lost",
   },
 ];
 
@@ -277,12 +294,28 @@ export interface CohortVetoSimulation {
   readonly rules: ReadonlyArray<CohortVetoSimulationRule>;
 }
 
+export interface CohortVetoSimulationOptions {
+  /**
+   * Closes used ONLY as prior pool history (for example closes that pre-date
+   * the report window). They are never scored, and they are assumed to have
+   * executed.
+   */
+  readonly historyRows?: ReadonlyArray<CohortFeeIlRow> | undefined;
+}
+
 const COHORT_VETO_SIMULATION_NOTE =
-  "diagnostic evidence only: no veto is armed and no strategy default changes. Each rule is replayed CAUSALLY (a rule may only read closes on the same pool that closed at or before the position's own entry time) and priced as the negative of the vetoed realized PnL; closes are split chronologically into a train and a test fold and a rule is outOfSampleSupported only when the test fold vetoes at least " +
+  "diagnostic evidence only: no veto is armed and no strategy default changes. " +
+  "The non-fee leg is realizedPnlUsd − claimedFeesUsd, so it carries the price move, farm rewards and the modeled close costs — not pure impermanent loss. " +
+  "Each rule is replayed CAUSALLY: a rule may only read the counterfactual's still-retained closes on the same pool that closed strictly before the position's own entry time, " +
+  "a vetoed close never becomes later history, and rows whose entry time or fee measurement is unknown fail open. " +
+  "Entries are split chronologically by ENTRY time into a train and a test fold; a rule is outOfSampleSupported only when the test fold vetoes at least " +
   String(COHORT_VETO_MIN_TEST_CLOSES) +
   " priced closes, improves net PnL there, and does not lose PnL on the train fold";
 
-interface NormalizedClose {
+type Fold = "train" | "test";
+
+interface ReplayClose {
+  readonly index: number;
   readonly poolAddress: string | null;
   readonly openedAt: number | null;
   readonly closedAt: number | null;
@@ -290,75 +323,64 @@ interface NormalizedClose {
   readonly claimedFeesUsd: number | null;
   readonly liquidityPnlUsd: number | null;
   readonly ilDominates: boolean;
+  readonly complete: boolean;
   readonly quoteBucket: string;
-  readonly fold: "train" | "test" | null;
+  readonly fold: Fold | null;
+  /** A close time earlier than its own open time is never usable as history. */
+  readonly validOrder: boolean;
 }
 
-type Fold = "train" | "test";
-
-function normalizeClose(row: CohortFeeIlRow, fold: Fold | null): NormalizedClose {
+function normalizeClose(row: CohortFeeIlRow, index: number, fold: Fold | null): ReplayClose {
   const decomposition = decomposeFeeVsIl(row);
   const pool = (row.poolAddress ?? "").trim();
+  const openedAt = finiteOrNull(row.openedAt);
+  const closedAt = finiteOrNull(row.closedAt);
   return {
+    index,
     poolAddress: pool.length > 0 ? pool : null,
-    openedAt: finiteOrNull(row.openedAt),
-    closedAt: finiteOrNull(row.closedAt),
+    openedAt,
+    closedAt,
     realizedPnlUsd: decomposition.netPnlUsd,
     claimedFeesUsd: decomposition.claimedFeesUsd,
     liquidityPnlUsd: decomposition.liquidityPnlUsd,
     ilDominates: decomposition.ilDominates,
+    complete: decomposition.complete,
     quoteBucket: quoteTokenBucketKey(row),
     fold,
+    validOrder: openedAt === null || closedAt === null || closedAt >= openedAt,
   };
 }
 
 /**
- * Assign each priced close to a chronological fold. A close is only knowable at
- * its close time, so the sorted close time is the ordering key (unpriced rows
- * and rows without a close time are never fold-scored).
+ * Assign each priced entry to a chronological fold by ENTRY time, so a
+ * test-fold outcome can never reach a train-fold decision. Entries without a
+ * finite entry time, and unpriced rows, are never fold-scored.
  */
 function assignFolds(rows: ReadonlyArray<CohortFeeIlRow>): (Fold | null)[] {
-  const pricedIndexes = rows
+  const entries = rows
     .map((row, index) => ({
       index,
-      closedAt: finiteOrNull(row.closedAt),
+      openedAt: finiteOrNull(row.openedAt),
       priced: finiteOrNull(row.realizedPnlUsd) !== null,
     }))
-    .filter((entry) => entry.priced)
+    .filter((entry) => entry.priced && entry.openedAt !== null)
     .sort((left, right) => {
-      const leftAt = left.closedAt ?? Number.POSITIVE_INFINITY;
-      const rightAt = right.closedAt ?? Number.POSITIVE_INFINITY;
-      if (leftAt !== rightAt) return leftAt - rightAt;
+      if (left.openedAt !== right.openedAt) return left.openedAt! - right.openedAt!;
       return left.index - right.index;
     })
     .map((entry) => entry.index);
-  const cut = Math.ceil(pricedIndexes.length / 2);
+  const cut = Math.ceil(entries.length / 2);
   const folds: (Fold | null)[] = rows.map(() => null);
-  pricedIndexes.forEach((index, position) => {
+  entries.forEach((index, position) => {
     folds[index] = position < cut ? "train" : "test";
   });
   return folds;
 }
 
-/** Closes on `pool` already known at `openedAt` (closed at or before entry). */
-function priorPoolCloses(
-  closes: ReadonlyArray<NormalizedClose>,
-  pool: string,
-  openedAt: number,
-): ReadonlyArray<NormalizedClose> {
-  return closes.filter(
-    (close) =>
-      close.poolAddress === pool &&
-      close.closedAt !== null &&
-      close.closedAt <= openedAt &&
-      close.realizedPnlUsd !== null,
-  );
-}
-
 function vetoedBy(
   rule: CohortVetoRuleId,
-  row: NormalizedClose,
-  history: ReadonlyArray<NormalizedClose>,
+  row: ReplayClose,
+  history: ReadonlyArray<ReplayClose>,
 ): boolean {
   switch (rule) {
     case "quote-exotic":
@@ -368,14 +390,16 @@ function vetoedBy(
     case "pool-fee-il-memory":
       return history.some((close) => close.ilDominates);
     case "pool-fee-il-coverage": {
-      if (history.length === 0) return false;
       let fees = 0;
       let liquidityPnl = 0;
+      let decomposed = 0;
       for (const close of history) {
+        if (!close.complete) continue;
+        decomposed += 1;
         fees += close.claimedFeesUsd ?? 0;
         liquidityPnl += close.liquidityPnlUsd ?? 0;
       }
-      return liquidityPnl < 0 && fees < Math.abs(liquidityPnl);
+      return decomposed > 0 && liquidityPnl < 0 && fees < Math.abs(liquidityPnl);
     }
   }
 }
@@ -405,7 +429,7 @@ function emptyRuleAccumulator(): RuleAccumulator {
 }
 
 /** Price one vetoed close into a rule's accumulator (skipping it removes its PnL). */
-function applyVeto(acc: RuleAccumulator, row: NormalizedClose): void {
+function applyVeto(acc: RuleAccumulator, row: ReplayClose): void {
   acc.vetoedCloses += 1;
   if (row.claimedFeesUsd !== null) acc.vetoedFeesUsd += row.claimedFeesUsd;
   if (row.realizedPnlUsd === null) return;
@@ -421,32 +445,83 @@ function applyVeto(acc: RuleAccumulator, row: NormalizedClose): void {
 }
 
 /**
+ * One rule's chronological replay. The sweep walks entries in entry-time order
+ * and, for each, reads only the retained closes on its pool that closed
+ * strictly earlier; a close whose own entry was vetoed never joins the pool's
+ * retained history, so the counterfactual stays internally consistent.
+ */
+function replayRuleVetoes(
+  rule: CohortVetoRuleId,
+  scored: ReadonlyArray<ReplayClose>,
+  historyOnly: ReadonlyArray<ReplayClose>,
+): ReadonlyArray<boolean> {
+  const entries = scored
+    .filter((row) => row.openedAt !== null)
+    .sort((left, right) => left.openedAt! - right.openedAt! || left.index - right.index);
+  const timedCloses = [...scored, ...historyOnly]
+    .filter((row) => row.closedAt !== null && row.validOrder)
+    .sort((left, right) => left.closedAt! - right.closedAt! || left.index - right.index);
+  const historyOnlyIndexes = new Set(historyOnly.map((row) => row.index));
+  const retainedByPool = new Map<string, ReplayClose[]>();
+  const vetoed = scored.map(() => false);
+  let cursor = 0;
+  const addClose = (close: ReplayClose): void => {
+    if (close.poolAddress === null) return;
+    const pool = close.poolAddress;
+    const retained = retainedByPool.get(pool) ?? [];
+    retained.push(close);
+    retainedByPool.set(pool, retained);
+  };
+  for (const entry of entries) {
+    const at = entry.openedAt!;
+    while (cursor < timedCloses.length && timedCloses[cursor]!.closedAt! < at) {
+      const close = timedCloses[cursor]!;
+      cursor += 1;
+      const wasVetoed =
+        !historyOnlyIndexes.has(close.index) &&
+        close.openedAt !== null &&
+        vetoed[close.index] === true;
+      if (!wasVetoed) addClose(close);
+    }
+    if (entry.poolAddress === null) continue;
+    const history = retainedByPool.get(entry.poolAddress) ?? [];
+    if (vetoedBy(rule, entry, history)) vetoed[entry.index] = true;
+  }
+  return vetoed;
+}
+
+/**
  * Replay every closed row against every candidate entry veto. Decisions never
- * look at the row's own outcome: only closes on the same pool that were already
- * closed at or before this position's entry time are read.
+ * look at the row's own outcome: only retains-closes on the same pool that
+ * closed strictly before this position's entry time are read, and a vetoed
+ * close never becomes history for a later entry.
  */
 export function simulateCohortEntryVetoes(
   rows: ReadonlyArray<CohortFeeIlRow>,
+  options: CohortVetoSimulationOptions = {},
 ): CohortVetoSimulation {
   const folds = assignFolds(rows);
-  const closes = rows.map((row, index) => normalizeClose(row, folds[index] ?? null));
+  const scored = rows.map((row, index) => normalizeClose(row, index, folds[index] ?? null));
+  const historyRows = options.historyRows ?? [];
+  const historyOnly = historyRows.map((row, index) =>
+    normalizeClose(row, rows.length + index, null),
+  );
   const accumulators = new Map<CohortVetoRuleId, RuleAccumulator>(
     COHORT_VETO_RULES.map((rule) => [rule.id, emptyRuleAccumulator()]),
   );
   let allNetPnlUsd = 0;
   let pricedCloses = 0;
-  for (const row of closes) {
-    if (row.realizedPnlUsd !== null) {
-      allNetPnlUsd += row.realizedPnlUsd;
-      pricedCloses += 1;
-    }
-    const history =
-      row.poolAddress !== null && row.openedAt !== null
-        ? priorPoolCloses(closes, row.poolAddress, row.openedAt)
-        : [];
-    for (const rule of COHORT_VETO_RULES) {
-      if (!vetoedBy(rule.id, row, history)) continue;
-      applyVeto(accumulators.get(rule.id)!, row);
+  for (const row of scored) {
+    if (row.realizedPnlUsd === null) continue;
+    allNetPnlUsd += row.realizedPnlUsd;
+    pricedCloses += 1;
+  }
+  for (const rule of COHORT_VETO_RULES) {
+    const vetoed = replayRuleVetoes(rule.id, scored, historyOnly);
+    const acc = accumulators.get(rule.id)!;
+    for (const row of scored) {
+      if (vetoed[row.index] !== true) continue;
+      applyVeto(acc, row);
     }
   }
   const rules: CohortVetoSimulationRule[] = COHORT_VETO_RULES.map((rule) => {
@@ -474,8 +549,8 @@ export function simulateCohortEntryVetoes(
     closes: rows.length,
     pricedCloses,
     allNetPnlUsd: pricedCloses > 0 ? allNetPnlUsd : null,
-    trainPricedCloses: closes.filter((row) => row.fold === "train").length,
-    testPricedCloses: closes.filter((row) => row.fold === "test").length,
+    trainPricedCloses: scored.filter((row) => row.fold === "train").length,
+    testPricedCloses: scored.filter((row) => row.fold === "test").length,
     byHoldDuration: summarizeFeeIlBuckets(HOLD_DURATION_BUCKETS, rows, holdDurationBucketKey),
     byQuoteToken: summarizeFeeIlBuckets(QUOTE_TOKEN_BUCKETS, rows, quoteTokenBucketKey),
     rules,
