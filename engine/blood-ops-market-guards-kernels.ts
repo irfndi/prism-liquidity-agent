@@ -447,3 +447,70 @@ export async function volumeAuthFeeBandForPoolKernel(
     deps,
   );
 }
+
+/**
+ * Batched twin of `volumeAuthFeeBandForPoolKernel`: evaluates every pool's
+ * fee-rate band in ONE `ops-market-guards` round-trip and returns one verdict
+ * (or the per-pool fail-closed `null`) in input order. Rows carry a unique
+ * index-derived name so the kernel's opaque name echo maps each result back
+ * to its pool; an out-of-grid pool is never sent and stays `null` exactly
+ * like the single-pool helper.
+ */
+export async function volumeAuthFeeBandForPoolsKernel(
+  pools: ReadonlyArray<PoolState>,
+  deps: OpsMarketGuardKernelDeps = {},
+): Promise<ReadonlyArray<VolumeAuthFeeRateKernelVerdict | null>> {
+  const results: Array<VolumeAuthFeeRateKernelVerdict | null> = pools.map(() => null);
+  const ceiling: Array<Record<string, unknown>> = [];
+  const outlier: Array<Record<string, unknown>> = [];
+  const names: Array<{ readonly index: number; readonly name: string }> = [];
+  pools.forEach((pool, index) => {
+    if (!(pool.volume24hUsd > 0)) return;
+    const facts = volumeAuthFeeRateBandFacts(pool);
+    if (
+      !safeNonNegInt(facts.feeRateBps) ||
+      !safeNonNegInt(facts.baseBps) ||
+      !safeNonNegInt(facts.dynamicBps)
+    ) {
+      return;
+    }
+    const name = `fee-band-${index}`;
+    names.push({ index, name });
+    ceiling.push({
+      name,
+      has_config: facts.hasConfig,
+      base_bps: facts.baseBps,
+      dynamic_bps: facts.dynamicBps,
+      expected_ceiling_bps: 0,
+    });
+    outlier.push({
+      name,
+      measured: true,
+      fee_bps: facts.feeRateBps,
+      has_config: facts.hasConfig,
+      base_bps: facts.baseBps,
+      dynamic_bps: facts.dynamicBps,
+      expected_outlier: false,
+    });
+  });
+  if (names.length === 0) return results;
+  const rows = await dispatch(
+    { ...emptyDoc(), volume_auth_fee_ceiling: ceiling, volume_auth_fee_outlier: outlier },
+    deps,
+  );
+  if (rows === null) return results;
+  const ceilingByName = new Map<string, number>();
+  const outlierByName = new Map<string, boolean>();
+  for (const row of rows) {
+    if (row.family === "volume_auth_fee_ceiling") ceilingByName.set(row.name, row.ceiling_bps);
+    else if (row.family === "volume_auth_fee_outlier") outlierByName.set(row.name, row.outlier);
+  }
+  for (const entry of names) {
+    const ceilingBps = ceilingByName.get(entry.name);
+    const outlierFlag = outlierByName.get(entry.name);
+    if (ceilingBps !== undefined && outlierFlag !== undefined) {
+      results[entry.index] = { ceilingBps, outlier: outlierFlag };
+    }
+  }
+  return results;
+}

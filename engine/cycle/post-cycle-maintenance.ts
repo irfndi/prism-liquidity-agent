@@ -30,6 +30,8 @@ import { refreshDerivedMoney } from "./derived-money-audit.js";
 import { flushPendingDailyBaselineWrite } from "./daily-baseline-stage.js";
 import { refreshThresholdsAfterReload } from "./lane-evolution-stage.js";
 
+const wireBytesLogger = createLogger("wire-bytes");
+
 /**
  * Run diagnostics persistence (audit + pool snapshots) inside one SQLite
  * transaction when the DB layer exposes a batch seam; fail-open flush (a
@@ -248,7 +250,7 @@ export function createPostCycleHelpers(rt: LiveProgramRuntime): PostCycleHelpers
               wireSnapshot.local.totalBytes > 0 ||
               wireSnapshot.wireCredits > 0;
             if (hasWire) {
-              createLogger("wire-bytes").info("cycle", { cycleId, ...wireSnapshot });
+              wireBytesLogger.info("cycle", { cycleId, ...wireSnapshot });
             }
             rt.pruneClosedPaperFeeAccruals();
             if (!cycleCompleted || completedCycle === null) return;

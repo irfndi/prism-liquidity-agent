@@ -13,7 +13,7 @@
  * and batch NDJSON lines, and rejects every other family (those stay behind the
  * opt-in worker flag in tests).
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { normalizeConfigLayersDocumentTs } from "../../engine/config-document.js";
 import { readLedgerAuditDoc } from "../../scripts/blood/oracle-ledger-audit.js";
@@ -2269,6 +2269,14 @@ rl.on("line", (line) => {
     return;
   }
   const id = request.id ?? null;
+  const requestLog = process.env.PRISM_BLOOD_SHIM_REQUEST_LOG;
+  if (requestLog !== undefined && requestLog !== "") {
+    try {
+      appendFileSync(requestLog, `${Array.isArray(request.batch) ? "batch" : "single"}\n`);
+    } catch {
+      // Test-only request counter: a removed temp directory must not break serving.
+    }
+  }
   if (Array.isArray(request.batch)) {
     const results = request.batch.map((item) => answer(item.family ?? "", item.args));
     process.stdout.write(`${JSON.stringify({ id, ok: true, count: results.length, results })}\n`);
