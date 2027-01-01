@@ -96,6 +96,12 @@ pub struct LaunchItem {
 }
 
 @derive(std.Json)
+pub struct WeightedItem {
+    pub key: str,
+    pub input: Option<weighted_score_kernels.WeightedScoreInput>,
+}
+
+@derive(std.Json)
 pub struct Envelope {
     pub type: Option<str>,
     pub v: Option<i64>,
@@ -116,6 +122,7 @@ pub struct Envelope {
     pub skipItems: Option<Vec<SkipItem>>,
     pub laneItems: Option<Vec<LaneItem>>,
     pub launchItems: Option<Vec<LaunchItem>>,
+    pub weightedItems: Option<Vec<WeightedItem>>,
     pub applied: Option<bool>,
     pub drainDeadlineMs: Option<i64>,
     pub ledgerPath: Option<str>,
@@ -947,6 +954,60 @@ fn handle_launch_lane(env: Envelope) -> str {
     text_out
 }
 
+// S4h: stateless weighted-score ordering decision assembly. The supervisor
+// sends the host-quantized weighted-score operands (the candidate-gate passed
+// flag, the quantized score ppm and the quantized policy threshold ppm) and
+// receives the assembled ordering decision (winning gate, REJECT/PASS action
+// and the ordered firing-gate list). No scheduler state is touched and `seq` is
+// echoed verbatim; a malformed item fails closed.
+fn handle_weighted_score(env: Envelope) -> str {
+    let seq = match env.seq {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    if seq < 0 {
+        return aborted_line(0, "invalid_input")
+    }
+    let items = match env.weightedItems {
+        .Some(value) => value,
+        .None => return aborted_line(seq, "invalid_input"),
+    }
+    if items.len() == 0 {
+        return aborted_line(seq, "invalid_input")
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"weighted_score_verdicts\",\"v\":")
+    push_i64(mut out, PROTOCOL_VERSION)
+    out.push_str(",\"seq\":")
+    push_i64(mut out, seq)
+    out.push_str(",\"results\":[")
+    for i in 0..items.len() {
+        let item = items[i]
+        let input = match item.input {
+            .Some(value) => value,
+            .None => return aborted_line(seq, "invalid_input"),
+        }
+        let fields = weighted_score_kernels.verdict_fields(input)
+        if fields.len() == 0 {
+            return aborted_line(seq, "kernel_error")
+        }
+        if i > 0 {
+            out.push_str(",")
+        }
+        out.push_str("{\"key\":")
+        out.push_str(std.json.encode(item.key))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]}\n")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return aborted_line(seq, "kernel_error") }
+    text_out
+}
+
 fn handle_config(mut state: SchedulerState, env: Envelope) -> str {
     if state.configured {
         return aborted_line(0, "invalid_input")
@@ -1066,6 +1127,9 @@ pub fn handle_line(mut state: SchedulerState, line: str) -> str needs { std.sys.
     }
     if kind == "launch_lane_inputs" {
         return handle_launch_lane(env)
+    }
+    if kind == "weighted_score_inputs" {
+        return handle_weighted_score(env)
     }
     if kind == "tick_applied" {
         return handle_applied(mut state, env, false)

@@ -76,11 +76,17 @@ import {
   type LaunchLaneBranches,
   type LaunchLaneVerdict,
 } from "../blood-launch-lane.js";
+import {
+  weightedScoreWireInput,
+  type WeightedScoreOrderingInput,
+  type WeightedScoreVerdict,
+} from "../blood-weighted-score.js";
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
 const MAX_PENDING_SHADOW_TICKS = 2;
 const MAX_PENDING_LAUNCH_LANE_OBSERVATIONS = 32;
+const MAX_PENDING_WEIGHTED_SCORE_OBSERVATIONS = 32;
 
 export interface BloodOrchestratorShadowBatch {
   readonly items: readonly (BloodOrchestratorBatchItem & {
@@ -187,6 +193,7 @@ const ENTER_QUALITY_KEY = "enter-quality";
 const ENTER_SKIP_KEY = "enter-skip";
 const REBALANCE_LANE_KEY = "rebalance-lane";
 const LAUNCH_LANE_KEY = "launch-lane";
+const WEIGHTED_SCORE_KEY = "weighted-score";
 
 /** One live candidate-gate verdict observed for shadow comparison. */
 export interface BloodOrchestratorCandidateGateObservation {
@@ -233,6 +240,12 @@ export interface BloodOrchestratorLaunchLaneObservation {
   readonly tsVerdict: LaunchLaneVerdict;
 }
 
+/** One live weighted-score ordering verdict observed for shadow comparison. */
+export interface BloodOrchestratorWeightedScoreObservation {
+  readonly input: WeightedScoreOrderingInput;
+  readonly tsVerdict: WeightedScoreVerdict;
+}
+
 interface CapturedTick {
   readonly tickStartedAtMs: number;
   readonly reason: BloodOrchestratorTickReason;
@@ -268,6 +281,7 @@ class BloodOrchestratorShadow {
   private chain: Promise<void> = Promise.resolve();
   private pendingTicks = 0;
   private pendingLaunchLaneObservations = 0;
+  private pendingWeightedScoreObservations = 0;
   private mismatchCount = 0;
   private oracleUnavailableCount = 0;
   private closing = false;
@@ -474,6 +488,39 @@ class BloodOrchestratorShadow {
       .catch(() => undefined)
       .finally(() => {
         this.pendingLaunchLaneObservations = Math.max(0, this.pendingLaunchLaneObservations - 1);
+      });
+    return run;
+  }
+
+  /**
+   * Queue one weighted-score ordering verdict for shadow comparison: the
+   * Blood assembly answers from the same host-quantized ppm operands the live
+   * `evaluateEnterCandidateVerdict` ordering used and the assembled verdict is
+   * diffed against the observed TS verdict (never applied).
+   */
+  observeWeightedScore(observation: BloodOrchestratorWeightedScoreObservation): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    if (this.pendingWeightedScoreObservations >= MAX_PENDING_WEIGHTED_SCORE_OBSERVATIONS) {
+      logger.warn(
+        "Blood orchestrator shadow weighted-score observation dropped (queue full; TS path authoritative)",
+        { pendingWeightedScoreObservations: this.pendingWeightedScoreObservations },
+      );
+      return Promise.resolve();
+    }
+    // Snapshot the operands: the observation is compared on a later turn.
+    const snapshot: BloodOrchestratorWeightedScoreObservation = {
+      input: { ...observation.input },
+      tsVerdict: observation.tsVerdict,
+    };
+    this.pendingWeightedScoreObservations += 1;
+    const run = this.chain.then(() => this.dispatchWeightedScore(snapshot));
+    this.chain = run
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingWeightedScoreObservations = Math.max(
+          0,
+          this.pendingWeightedScoreObservations - 1,
+        );
       });
     return run;
   }
@@ -890,6 +937,38 @@ class BloodOrchestratorShadow {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one stateless round-trip plus the weighted-score diff.
+  private async dispatchWeightedScore(
+    observation: BloodOrchestratorWeightedScoreObservation,
+  ): Promise<void> {
+    if (this.closing) return;
+    try {
+      const verdicts = await this.supervisor.runWeightedScore([
+        { key: WEIGHTED_SCORE_KEY, input: weightedScoreWireInput(observation.input) },
+      ]);
+      const result = verdicts.results[0];
+      if (result === undefined || result.key !== WEIGHTED_SCORE_KEY) {
+        this.recordMismatch("Blood weighted-score verdict missing or key mismatch");
+        return;
+      }
+      const ts = observation.tsVerdict;
+      if (
+        result.winner !== ts.winner ||
+        result.action !== ts.action ||
+        canonicalJson(result.fired) !== canonicalJson([...ts.fired])
+      ) {
+        this.recordMismatch(
+          `Blood weighted-score verdict differs from the TS verdict (winner ${String(result.winner)} vs ${String(ts.winner)}, action ${result.action} vs ${ts.action}, fired [${result.fired.join(",")}] vs [${ts.fired.join(",")}])`,
+        );
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logger.warn("Blood orchestrator shadow weighted-score eval failed (TS path authoritative)", {
+        error: detail,
+      });
+    }
+  }
+
   // oxlint-disable-next-line complexity -- configured-path, oracle-read and field parity for one ledger read.
   private compareLedgerInputs(blood: BloodOrchestratorLedgerInputs | undefined): void {
     if (this.ledgerPath === null) {
@@ -1037,6 +1116,12 @@ export function observeBloodOrchestratorLaunchLane(
   observation: BloodOrchestratorLaunchLaneObservation,
 ): void {
   void activeShadow?.observeLaunchLane(observation);
+}
+
+export function observeBloodOrchestratorWeightedScore(
+  observation: BloodOrchestratorWeightedScoreObservation,
+): void {
+  void activeShadow?.observeWeightedScore(observation);
 }
 
 export function observeBloodOrchestratorHeartbeat(input: {

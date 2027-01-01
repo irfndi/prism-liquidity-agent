@@ -74,8 +74,10 @@ import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
 import {
   observeBloodOrchestratorCandidateGate,
   observeBloodOrchestratorEnterQuality,
+  observeBloodOrchestratorWeightedScore,
 } from "./blood-orchestrator-shadow.js";
 import { candidateGateInputFromContext } from "../blood-candidate-gates.js";
+import { evaluateWeightedScoreOracle } from "../blood-weighted-score.js";
 import {
   emptyEnterQualityGates,
   evaluateEnterQualityOracle,
@@ -1728,6 +1730,19 @@ export function createEntryGateHelpers(
           passed: verdict.failures.length === 0,
           failures: verdict.failures.map((failure) => failure.leg),
         },
+      });
+      // The composite ordering (candidate-gate preempts the weighted-score
+      // leg; strict quantized ppm comparison) is handed to the Blood
+      // weighted-score assembly (a no-op unless
+      // PRISM_BLOOD_ORCHESTRATOR=shadow); the live verdict is unchanged.
+      const weightedScoreOrdering = {
+        candidateGatesPassed: verdict.failures.length === 0,
+        entryScorePpm: verdict.entryScorePpm,
+        thresholdPpm: frame.quantized.policy.weightedEntryScoreThresholdPpm,
+      };
+      observeBloodOrchestratorWeightedScore({
+        input: weightedScoreOrdering,
+        tsVerdict: evaluateWeightedScoreOracle(weightedScoreOrdering),
       });
       if (!verdict.passed) {
         const detail =

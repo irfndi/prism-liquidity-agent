@@ -36,6 +36,8 @@ import {
   type BloodOrchestratorRebalanceLaneVerdicts,
   type BloodOrchestratorLaunchLaneItem,
   type BloodOrchestratorLaunchLaneVerdicts,
+  type BloodOrchestratorWeightedScoreItem,
+  type BloodOrchestratorWeightedScoreVerdicts,
   type BloodOrchestratorExitOrderingItem,
   type BloodOrchestratorExitOrderingVerdicts,
   type BloodOrchestratorMode,
@@ -293,6 +295,7 @@ type PendingKind =
   | "skip"
   | "lane"
   | "launch"
+  | "weighted"
   | "shutdown";
 type PendingMessage =
   | { readonly kind: "ready"; readonly ready: BloodOrchestratorReady }
@@ -304,6 +307,7 @@ type PendingMessage =
   | { readonly kind: "skip"; readonly verdicts: BloodOrchestratorEnterSkipVerdicts }
   | { readonly kind: "lane"; readonly verdicts: BloodOrchestratorRebalanceLaneVerdicts }
   | { readonly kind: "launch"; readonly verdicts: BloodOrchestratorLaunchLaneVerdicts }
+  | { readonly kind: "weighted"; readonly verdicts: BloodOrchestratorWeightedScoreVerdicts }
   | { readonly kind: "shutdown"; readonly done: true };
 
 interface PendingRequest {
@@ -924,6 +928,15 @@ export class BloodOrchestratorSupervisor {
       }
       return;
     }
+    if (message.type === "weighted_score_verdicts") {
+      const pending = this.pending;
+      if (pending?.kind === "weighted") {
+        this.pending = null;
+        clearTimeout(pending.timer);
+        pending.resolve({ kind: "weighted", verdicts: message });
+      }
+      return;
+    }
     if (message.type === "tick_aborted") {
       this.abortCount += 1;
       const code = message.reason === "kernel_error" ? "kernel_error" : "invalid_input";
@@ -950,7 +963,16 @@ export class BloodOrchestratorSupervisor {
   }
 
   private waitFor(
-    kind: "tick" | "decision" | "ladder" | "ordering" | "quality" | "skip" | "lane" | "launch",
+    kind:
+      | "tick"
+      | "decision"
+      | "ladder"
+      | "ordering"
+      | "quality"
+      | "skip"
+      | "lane"
+      | "launch"
+      | "weighted",
     seq: number,
   ): Promise<PendingMessage> {
     return new Promise((resolve, reject) => {
@@ -1477,6 +1499,63 @@ export class BloodOrchestratorSupervisor {
       this.failDecision(
         "protocol_error",
         `orchestrator returned ${verdicts.results.length} launch-lane verdicts for ${items.length} items`,
+        seq,
+        "protocol_error",
+      );
+    }
+    return verdicts;
+  }
+
+  /**
+   * Run one stateless weighted-score ordering decision assembly round-trip:
+   * send `weighted_score_inputs`, await `weighted_score_verdicts`, validate
+   * the seq echo and the result count. Throws `BloodOrchestratorError` on
+   * abort, timeout, crash, or protocol violation (fail closed; the TS path is
+   * untouched).
+   */
+  async runWeightedScore(
+    items: readonly BloodOrchestratorWeightedScoreItem[],
+  ): Promise<BloodOrchestratorWeightedScoreVerdicts> {
+    if (items.length === 0) {
+      throw new BloodOrchestratorError(
+        "invalid_input",
+        "weighted-score request must carry at least one item",
+      );
+    }
+    if (!this.ready) await this.start();
+    this.decisionSeq += 1;
+    const seq = this.decisionSeq;
+    const pendingResponse = this.waitFor("weighted", seq);
+    try {
+      this.sendLine({
+        type: "weighted_score_inputs",
+        v: BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
+        seq,
+        weightedItems: [...items],
+      });
+    } catch (error) {
+      this.failPending(
+        new BloodOrchestratorError("worker_crashed", "failed to send weighted_score_inputs", seq),
+      );
+      throw error;
+    }
+    const message = await pendingResponse;
+    if (message.kind !== "weighted") {
+      throw new BloodOrchestratorError("protocol_error", "unexpected orchestrator response");
+    }
+    const verdicts = message.verdicts;
+    if (verdicts.seq !== seq) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator answered weighted-score seq ${verdicts.seq} for seq ${seq}`,
+        seq,
+        "protocol_error",
+      );
+    }
+    if (verdicts.results.length !== items.length) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator returned ${verdicts.results.length} weighted-score verdicts for ${items.length} items`,
         seq,
         "protocol_error",
       );

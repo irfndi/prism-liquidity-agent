@@ -7474,3 +7474,49 @@ test "launch-lane resolves the scale-in tail" {
     assert launch_lane_kernels.winner_code(winner) == 8
     assert launch_lane_kernels.verdict_fields(winner) == "\"winner\":\"scale-in-winner\",\"action\":\"REBALANCE\",\"fired\":[\"scale-in-winner\"]"
 }
+
+// Weighted-score ordering decision assembly (orchestrator-v1 slice S4h).
+
+priv fn weighted_score_case(
+    passed: bool,
+    score: Option<i64>,
+    threshold: Option<i64>,
+) -> weighted_score_kernels.WeightedScoreInput {
+    weighted_score_kernels.WeightedScoreInput {
+        candidate_gate_passed: passed,
+        entry_score_ppm: score,
+        threshold_ppm: threshold,
+    }
+}
+
+test "weighted-score admits a strictly greater score" {
+    let input = weighted_score_case(true, .Some(1_800_001), .Some(1_800_000))
+    assert weighted_score_kernels.winner_code(input) == 0
+    assert weighted_score_kernels.verdict_fields(input) == "\"winner\":null,\"action\":\"PASS\",\"fired\":[]"
+}
+
+test "weighted-score rejects at or below the threshold" {
+    let equal = weighted_score_case(true, .Some(1_800_000), .Some(1_800_000))
+    assert weighted_score_kernels.winner_code(equal) == 2
+    assert weighted_score_kernels.verdict_fields(equal) == "\"winner\":\"weighted-score\",\"action\":\"REJECT\",\"fired\":[\"weighted-score\"]"
+    let below = weighted_score_case(true, .Some(1_799_999), .Some(1_800_000))
+    assert weighted_score_kernels.winner_code(below) == 2
+    let negative = weighted_score_case(true, .Some(-1), .Some(0))
+    assert weighted_score_kernels.winner_code(negative) == 2
+}
+
+test "weighted-score fails closed on an absent score or threshold" {
+    let no_score = weighted_score_case(true, .None, .Some(1_800_000))
+    assert weighted_score_kernels.winner_code(no_score) == 2
+    let no_threshold = weighted_score_case(true, .Some(2_000_000), .None)
+    assert weighted_score_kernels.winner_code(no_threshold) == 2
+    assert weighted_score_kernels.verdict_fields(no_threshold) == "\"winner\":\"weighted-score\",\"action\":\"REJECT\",\"fired\":[\"weighted-score\"]"
+}
+
+test "weighted-score candidate-gate failure preempts the score leg" {
+    let failed = weighted_score_case(false, .Some(2_000_000), .Some(1_800_000))
+    assert weighted_score_kernels.winner_code(failed) == 1
+    assert weighted_score_kernels.verdict_fields(failed) == "\"winner\":\"candidate-gate\",\"action\":\"REJECT\",\"fired\":[\"candidate-gate\"]"
+    let failed_no_score = weighted_score_case(false, .None, .None)
+    assert weighted_score_kernels.winner_code(failed_no_score) == 1
+}

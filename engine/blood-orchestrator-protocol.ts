@@ -619,6 +619,68 @@ const launchLaneInputSchema = z.object({
   scale_in_winner: z.boolean(),
 });
 
+/** Weighted-score ordering gate tags in live precedence order
+ *  (`evaluateEnterCandidateVerdict` in `engine/cycle/decide-pool.ts`): a
+ *  candidate-gate failure ends the composite ordering before the
+ *  weighted-score leg is considered, and the weighted-score leg admits the
+ *  candidate only on a strictly greater quantized ppm score. The vocabulary is
+ *  owned by the wire contract so the oracle, the Blood frame and the live
+ *  logic cannot drift. */
+export const WEIGHTED_SCORE_GATES = ["candidate-gate", "weighted-score"] as const;
+
+/** Action each weighted-score ordering gate carries — the one tag → action
+ *  table the wire verdict check, the TS oracle and Blood mirror. */
+export const WEIGHTED_SCORE_GATE_ACTIONS: Readonly<
+  Record<(typeof WEIGHTED_SCORE_GATES)[number], "REJECT">
+> = {
+  "candidate-gate": "REJECT",
+  "weighted-score": "REJECT",
+};
+
+const weightedScoreGateSchema = z.enum(WEIGHTED_SCORE_GATES);
+
+// Same untrusted-child contract as the launch-lane verdict: a PASS ordering
+// carries no winner/fired gates, a rejected ordering carries its own REJECT
+// action from the shared tag table and the deciding gate appears first in the
+// firing list.
+const weightedScoreVerdictSchema = z
+  .object({
+    key: z.string(),
+    winner: weightedScoreGateSchema.nullable(),
+    action: z.enum(["REJECT", "PASS"]),
+    fired: z.array(weightedScoreGateSchema),
+  })
+  .refine(
+    (verdict) =>
+      verdict.winner === null
+        ? verdict.action === "PASS" && verdict.fired.length === 0
+        : verdict.action === WEIGHTED_SCORE_GATE_ACTIONS[verdict.winner] &&
+          verdict.fired[0] === verdict.winner,
+    { message: "weighted-score verdict is internally inconsistent" },
+  )
+  // The firing list must be a strictly ascending precedence subset: a gate
+  // that outranks the winner earlier in the ordering is unreachable.
+  .refine(
+    (verdict) => {
+      const ranks = verdict.fired.map((gate) => WEIGHTED_SCORE_GATES.indexOf(gate));
+      return ranks.every((rank, index) => index === 0 || (ranks[index - 1] ?? -1) < rank);
+    },
+    { message: "weighted-score firing list is out of precedence order" },
+  );
+
+const weightedScoreVerdictsSchema = z.object({
+  type: z.literal("weighted_score_verdicts"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  results: z.array(weightedScoreVerdictSchema),
+});
+
+const weightedScoreInputSchema = z.object({
+  candidate_gate_passed: z.boolean(),
+  entry_score_ppm: z.number().int().nullable(),
+  threshold_ppm: z.number().int().nullable(),
+});
+
 const tickAbortedSchema = z.object({
   type: z.literal("tick_aborted"),
   v: versionSchema,
@@ -636,6 +698,7 @@ const bloodOrchestratorMessageSchema = z.discriminatedUnion("type", [
   enterSkipVerdictsSchema,
   rebalanceLaneVerdictsSchema,
   launchLaneVerdictsSchema,
+  weightedScoreVerdictsSchema,
   tickAbortedSchema,
 ]);
 
@@ -660,6 +723,8 @@ export type BloodOrchestratorRebalanceLaneInput = z.infer<typeof rebalanceLaneIn
 export type BloodOrchestratorRebalanceLaneVerdicts = z.infer<typeof rebalanceLaneVerdictsSchema>;
 export type BloodOrchestratorLaunchLaneInput = z.infer<typeof launchLaneInputSchema>;
 export type BloodOrchestratorLaunchLaneVerdicts = z.infer<typeof launchLaneVerdictsSchema>;
+export type BloodOrchestratorWeightedScoreInput = z.infer<typeof weightedScoreInputSchema>;
+export type BloodOrchestratorWeightedScoreVerdicts = z.infer<typeof weightedScoreVerdictsSchema>;
 
 export interface BloodOrchestratorCandidateGateItem {
   readonly key: string;
@@ -688,6 +753,10 @@ export interface BloodOrchestratorRebalanceLaneItem {
 export interface BloodOrchestratorLaunchLaneItem {
   readonly key: string;
   readonly input: BloodOrchestratorLaunchLaneInput;
+}
+export interface BloodOrchestratorWeightedScoreItem {
+  readonly key: string;
+  readonly input: BloodOrchestratorWeightedScoreInput;
 }
 export type BloodOrchestratorLedgerInputs = z.infer<typeof orchestratorLedgerInputsSchema>;
 
@@ -759,6 +828,12 @@ export type BloodOrchestratorWireMessage =
       v: 1;
       seq: number;
       launchItems: readonly BloodOrchestratorLaunchLaneItem[];
+    }
+  | {
+      type: "weighted_score_inputs";
+      v: 1;
+      seq: number;
+      weightedItems: readonly BloodOrchestratorWeightedScoreItem[];
     }
   | { type: "shutdown"; v: 1; reason: string; drainDeadlineMs: number };
 
