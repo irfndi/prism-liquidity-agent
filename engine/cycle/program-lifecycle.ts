@@ -27,6 +27,7 @@ import { reconcilePositions } from "./position-reconcile.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
   bloodOrchestratorShadowEnabled,
+  observeBloodOrchestratorWaitStep,
   startBloodOrchestratorShadow,
   stopBloodOrchestratorShadow,
 } from "./blood-orchestrator-shadow.js";
@@ -112,13 +113,39 @@ function waitForNextCycle(
 ): Effect.Effect<void, never, EntryPrepService> {
   return Effect.gen(function* () {
     while (!rt.shuttingDown) {
-      const waitMs = nextStartAtMs - Date.now();
+      const nowMs = Date.now();
+      const waitMs = nextStartAtMs - nowMs;
       if (waitMs <= 0) return;
       const sliceMs = riskWatchdogSliceMs(rt);
       if (sliceMs === 0 || waitMs <= sliceMs) {
+        observeBloodOrchestratorWaitStep({
+          nowMs,
+          nextStartAtMs,
+          cycleInFlight: rt.cycleInFlight,
+          trackedPositions: rt.trackedPositions.size,
+          shuttingDown: rt.shuttingDown,
+          action: "sleep_to_interval",
+          wakeAtMs: nextStartAtMs,
+          runRiskSubTick: false,
+        });
         yield* Effect.sleep(waitMs);
         return;
       }
+      const wakeAtMs = nowMs + sliceMs;
+      observeBloodOrchestratorWaitStep({
+        nowMs,
+        nextStartAtMs,
+        cycleInFlight: rt.cycleInFlight,
+        trackedPositions: rt.trackedPositions.size,
+        shuttingDown: rt.shuttingDown,
+        action: "risk_subtick",
+        wakeAtMs,
+        runRiskSubTick:
+          !rt.shuttingDown &&
+          nextStartAtMs - wakeAtMs > 1_000 &&
+          !rt.cycleInFlight &&
+          rt.trackedPositions.size > 0,
+      });
       yield* Effect.sleep(sliceMs);
       yield* runRiskWatchdogSubTick(rt, nextStartAtMs);
     }
@@ -411,8 +438,16 @@ export function runLiveProgramLifecycle(
               }),
             ),
           );
-          void orchestratorShadow?.finishTick();
           const elapsedMs = Date.now() - startedAtMs;
+          void orchestratorShadow?.finishTick({
+            scheduler: {
+              cycleInFlight: rt.cycleInFlight,
+              trackedPositions: rt.trackedPositions.size,
+              lastHeartbeatAtMs: null,
+              cycleElapsedMs: elapsedMs,
+              shuttingDown: rt.shuttingDown,
+            },
+          });
           if (elapsedMs > rt.config.scanIntervalMs) {
             logger.warn(
               "Scan cycle overran its interval — next cycle starts immediately (cadence slips until cycles fit)",

@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect";
 import { parseCycleHealth } from "../cycle-health.js";
+import { heartbeatStaleAfterMs, isHeartbeatStale } from "../blood-orchestrator-scheduler.js";
 import type { AlertApi, EngineAlert } from "../services.js";
-
-const HEARTBEAT_STALE_INTERVAL_MULTIPLIER = 3;
+import { observeBloodOrchestratorHeartbeat } from "./blood-orchestrator-shadow.js";
 
 export interface HeartbeatWatchInput {
   readonly getCycleHealth: () => Effect.Effect<string | null, never>;
@@ -13,22 +13,15 @@ export interface HeartbeatWatchInput {
   readonly sleep?: (ms: number) => Effect.Effect<void, never>;
 }
 
-function isHeartbeatStale(lastTimestampMs: number, nowMs: number, scanIntervalMs: number): boolean {
-  return (
-    scanIntervalMs > 0 &&
-    nowMs - lastTimestampMs > scanIntervalMs * HEARTBEAT_STALE_INTERVAL_MULTIPLIER
-  );
-}
-
 function heartbeatStaleAlert(ageMs: number, scanIntervalMs: number): EngineAlert {
   return {
     type: "engine_heartbeat_stale",
     severity: "critical",
-    message: `Engine heartbeat stale for ${Math.round(ageMs / 1000)}s (threshold ${Math.round((scanIntervalMs * HEARTBEAT_STALE_INTERVAL_MULTIPLIER) / 1000)}s) — the cycle loop may be hung or stopped`,
+    message: `Engine heartbeat stale for ${Math.round(ageMs / 1000)}s (threshold ${Math.round(heartbeatStaleAfterMs(scanIntervalMs) / 1000)}s) — the cycle loop may be hung or stopped`,
     data: {
       ageMs,
       scanIntervalMs,
-      staleAfterMs: scanIntervalMs * HEARTBEAT_STALE_INTERVAL_MULTIPLIER,
+      staleAfterMs: heartbeatStaleAfterMs(scanIntervalMs),
     },
   };
 }
@@ -40,7 +33,13 @@ function checkHeartbeatHealth(input: HeartbeatWatchInput): Effect.Effect<boolean
     if (health === null) return false;
     const nowMs = (input.now ?? Date.now)();
     const ageMs = nowMs - health.timestamp;
-    if (!isHeartbeatStale(health.timestamp, nowMs, input.scanIntervalMs)) return false;
+    const stale = isHeartbeatStale(health.timestamp, nowMs, input.scanIntervalMs);
+    observeBloodOrchestratorHeartbeat({
+      nowMs,
+      lastHeartbeatAtMs: health.timestamp,
+      stale,
+    });
+    if (!stale) return false;
     yield* input.alertSvc.sendAlert(heartbeatStaleAlert(ageMs, input.scanIntervalMs));
     return true;
   });

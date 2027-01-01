@@ -78,6 +78,28 @@ const batchResultSchema = z.object({
   result: z.string().optional(),
 });
 
+const scheduleKindSchema = z.enum(["stop", "run_interval", "risk_subtick", "sleep_to_interval"]);
+
+const tickScheduleSchema = z.object({
+  kind: scheduleKindSchema,
+  wakeAtMs: z.number().int(),
+  nextStartAtMs: z.number().int(),
+  runRiskSubTick: z.boolean(),
+  heartbeatStale: z.boolean(),
+  heartbeatAgeMs: z.number().int(),
+  overrun: z.boolean(),
+  cyclesPerDayMicro: z.number().int().nonnegative(),
+});
+
+const tickSchedulerStateSchema = z.object({
+  nextStartAtMs: z.number().int().nonnegative(),
+  cycleInFlight: z.boolean(),
+  trackedPositions: z.number().int().nonnegative(),
+  lastHeartbeatAtMs: z.number().int().nonnegative().nullable(),
+  cycleElapsedMs: z.number().int().nonnegative().nullable(),
+  shuttingDown: z.boolean(),
+});
+
 const tickDecisionsSchema = z.object({
   type: z.literal("tick_decisions"),
   v: versionSchema,
@@ -87,6 +109,7 @@ const tickDecisionsSchema = z.object({
     reason: orchestratorTickReasonSchema,
     tickStartedAtMs: z.number().int().nonnegative(),
     kernelBatch: z.boolean(),
+    schedule: tickScheduleSchema.optional(),
   }),
   batch: z.object({ results: z.array(batchResultSchema) }).optional(),
   nextState: z.object({
@@ -94,6 +117,7 @@ const tickDecisionsSchema = z.object({
     lastTickSeq: z.number().int().nonnegative(),
     lastCommittedSeq: z.number().int().nonnegative(),
     ticks: z.number().int().nonnegative(),
+    cycles: z.number().int().nonnegative().optional(),
   }),
   nextStartAtMs: z.number().int(),
 });
@@ -116,6 +140,8 @@ export type BloodOrchestratorSchedulerConfig = z.infer<typeof schedulerConfigSch
 export type BloodOrchestratorTickDecisions = z.infer<typeof tickDecisionsSchema>;
 export type BloodOrchestratorMessage = z.infer<typeof bloodOrchestratorMessageSchema>;
 export type BloodOrchestratorBatchItem = z.infer<typeof batchItemSchema>;
+export type BloodOrchestratorSchedulerState = z.infer<typeof tickSchedulerStateSchema>;
+export type BloodOrchestratorSchedule = z.infer<typeof tickScheduleSchema>;
 
 class BloodOrchestratorProtocolError extends Error {
   readonly reason: string;
@@ -135,6 +161,7 @@ interface BloodOrchestratorTickInputsOutbound {
   readonly tickStartedAtMs: number;
   readonly configDigest: string;
   readonly state: Readonly<Record<string, JsonValue>>;
+  readonly scheduler?: BloodOrchestratorSchedulerState | undefined;
   readonly batch?: { readonly items: readonly BloodOrchestratorBatchItem[] } | undefined;
 }
 

@@ -19,9 +19,16 @@ import {
   bloodOrchestratorShadowEnabled,
   bloodOrchestratorShadowStats,
   captureBloodOrchestratorShadowBatch,
+  observeBloodOrchestratorHeartbeat,
+  observeBloodOrchestratorWaitStep,
   startBloodOrchestratorShadow,
   stopBloodOrchestratorShadow,
 } from "../engine/cycle/blood-orchestrator-shadow.js";
+import {
+  isHeartbeatStale,
+  planOrchestratorSchedule,
+  type OrchestratorScheduleInput,
+} from "../engine/blood-orchestrator-scheduler.js";
 
 const BLOOD_ORCHESTRATOR_FLAG = "PRISM_BLOOD_ORCHESTRATOR";
 
@@ -61,10 +68,27 @@ if (mode !== "no-ready") {
   process.stdout.write(JSON.stringify({ type: "orchestrator_ready", v: 1, mode: "shadow", capabilities: { tls: "disabled" }, stateVersion: 1 }) + "\\n");
 }
 let interval = 0;
+let riskSubTick = 0;
+function plan(msg) {
+  const s = msg.scheduler;
+  const now = msg.tickStartedAtMs;
+  const heartbeatAgeMs = s.lastHeartbeatAtMs === null ? 0 : now - s.lastHeartbeatAtMs;
+  let heartbeatStale = false;
+  if (s.lastHeartbeatAtMs !== null && interval > 0 && heartbeatAgeMs > interval * 3) heartbeatStale = true;
+  if (mode === "bad-schedule") heartbeatStale = !heartbeatStale;
+  const overrun = s.cycleElapsedMs !== null && s.cycleElapsedMs > interval;
+  const base = { nextStartAtMs: s.nextStartAtMs, runRiskSubTick: false, heartbeatStale, heartbeatAgeMs, overrun, cyclesPerDayMicro: interval > 0 ? Math.floor(86400000000000 / interval) : 0 };
+  if (s.shuttingDown) return { ...base, kind: "stop", wakeAtMs: now };
+  const remaining = s.nextStartAtMs - now;
+  if (remaining <= 0) return { ...base, kind: "run_interval", wakeAtMs: now };
+  if (riskSubTick <= 0 || remaining <= riskSubTick) return { ...base, kind: "sleep_to_interval", wakeAtMs: s.nextStartAtMs };
+  const wakeAtMs = now + riskSubTick;
+  return { ...base, kind: "risk_subtick", wakeAtMs, runRiskSubTick: !s.cycleInFlight && s.trackedPositions > 0 && s.nextStartAtMs - wakeAtMs > 1000 };
+}
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
-  if (msg.type === "scheduler_config") { interval = msg.scanIntervalMs; return; }
+  if (msg.type === "scheduler_config") { interval = msg.scanIntervalMs; riskSubTick = msg.riskSubTickMs ?? 0; return; }
   if (msg.type === "tick_inputs") {
     if (mode === "hang") return;
     if (mode === "abort") {
@@ -76,14 +100,18 @@ rl.on("line", (line) => {
     const results = hasBatch
       ? msg.batch.items.map((item) => ({ key: item.key, family: item.family, ok: true, result: JSON.stringify([{ name: "ok", key: item.key }]) }))
       : undefined;
+    const schedule = msg.scheduler !== undefined && msg.scheduler !== null ? plan(msg) : undefined;
+    const nextStartAtMs = msg.reason === "risk_subtick" && msg.scheduler !== undefined && msg.scheduler !== null
+      ? msg.scheduler.nextStartAtMs
+      : msg.tickStartedAtMs + interval + (mode === "bad-cadence" ? 1 : 0);
     process.stdout.write(JSON.stringify({
       type: "tick_decisions",
       v: 1,
       seq: msg.seq,
-      decisions: { kind: "shadow", reason: msg.reason, tickStartedAtMs: msg.tickStartedAtMs, kernelBatch: hasBatch },
+      decisions: { kind: "shadow", reason: msg.reason, tickStartedAtMs: msg.tickStartedAtMs, kernelBatch: hasBatch, ...(schedule === undefined ? {} : { schedule }) },
       ...(hasBatch ? { batch: { results } } : {}),
       nextState: { v: 1, lastTickSeq: msg.seq, lastCommittedSeq: msg.seq - 1, ticks: 1 },
-      nextStartAtMs: msg.tickStartedAtMs + interval + (mode === "bad-cadence" ? 1 : 0),
+      nextStartAtMs,
     }) + "\\n");
     return;
   }
@@ -345,6 +373,192 @@ describe("blood orchestrator shadow glue", () => {
     expect(
       bloodOrchestratorShadowStats(baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow" })).enabled,
     ).toBe(true);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator scheduler state machine oracle", () => {
+  const base: OrchestratorScheduleInput = {
+    nowMs: 1_000_000,
+    scanIntervalMs: 60_000,
+    riskSubTickMs: 10_000,
+    nextStartAtMs: 1_060_000,
+    cycleInFlight: false,
+    trackedPositions: 2,
+    lastHeartbeatAtMs: 1_000_000,
+    cycleElapsedMs: null,
+    shuttingDown: false,
+  };
+
+  it("plans risk sub-tick slices, full sleeps, run-now and stop", () => {
+    const slice = planOrchestratorSchedule(base);
+    expect(slice).toMatchObject({
+      kind: "risk_subtick",
+      wakeAtMs: 1_010_000,
+      nextStartAtMs: 1_060_000,
+      runRiskSubTick: true,
+      overrun: false,
+      heartbeatStale: false,
+      heartbeatAgeMs: 0,
+      cyclesPerDayMicro: 1_440_000_000,
+    });
+    expect(planOrchestratorSchedule({ ...base, cycleInFlight: true }).runRiskSubTick).toBe(false);
+    expect(planOrchestratorSchedule({ ...base, trackedPositions: 0 }).runRiskSubTick).toBe(false);
+    const finalSlice = planOrchestratorSchedule({ ...base, nowMs: 1_048_000 });
+    expect(finalSlice).toMatchObject({
+      kind: "risk_subtick",
+      wakeAtMs: 1_058_000,
+      runRiskSubTick: true,
+    });
+    expect(planOrchestratorSchedule({ ...base, nowMs: 1_049_000 }).runRiskSubTick).toBe(false);
+    const guard = planOrchestratorSchedule({ ...base, nowMs: 1_050_000 });
+    expect(guard.kind).toBe("sleep_to_interval");
+    expect(guard.wakeAtMs).toBe(1_060_000);
+    expect(planOrchestratorSchedule({ ...base, riskSubTickMs: 0 }).kind).toBe("sleep_to_interval");
+    expect(planOrchestratorSchedule({ ...base, nowMs: 1_060_000 }).kind).toBe("run_interval");
+    expect(planOrchestratorSchedule({ ...base, shuttingDown: true }).kind).toBe("stop");
+  });
+
+  it("computes heartbeat staleness, overrun and integer cycles/day", () => {
+    expect(isHeartbeatStale(1_000_000, 1_180_000, 60_000)).toBe(false);
+    expect(isHeartbeatStale(1_000_000, 1_180_001, 60_000)).toBe(true);
+    const stale = planOrchestratorSchedule({
+      ...base,
+      lastHeartbeatAtMs: 1_000_000 - 200_000,
+      cycleElapsedMs: 60_001,
+    });
+    expect(stale.heartbeatStale).toBe(true);
+    expect(stale.heartbeatAgeMs).toBe(200_000);
+    expect(stale.overrun).toBe(true);
+    expect(planOrchestratorSchedule({ ...base, cycleElapsedMs: 60_000 }).overrun).toBe(false);
+    expect(
+      planOrchestratorSchedule({
+        ...base,
+        scanIntervalMs: 45_000,
+        nextStartAtMs: 1_045_000,
+        riskSubTickMs: 5_000,
+      }).cyclesPerDayMicro,
+    ).toBe(Math.floor(86_400_000_000_000 / 45_000));
+  });
+});
+
+describe("blood orchestrator S2 supervisor + shadow scheduler parity", () => {
+  const scheduler = {
+    nextStartAtMs: 61_000,
+    cycleInFlight: false,
+    trackedPositions: 2,
+    lastHeartbeatAtMs: 1_000,
+    cycleElapsedMs: null,
+    shuttingDown: false,
+  };
+
+  it("validates the provided cadence anchor for risk sub-ticks", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+      firstTickAtMs: 1_000,
+      log: () => {},
+    });
+    await supervisor.start();
+    const startup = await supervisor.runTick({
+      seq: 1,
+      reason: "startup",
+      tickStartedAtMs: 1_000,
+      configDigest: "digest",
+      state: {},
+      scheduler,
+      expectedNextStartAtMs: 61_000,
+    });
+    expect(startup.decisions.schedule?.kind).toBe("risk_subtick");
+    const risk = await supervisor.runTick({
+      seq: 2,
+      reason: "risk_subtick",
+      tickStartedAtMs: 11_000,
+      configDigest: "digest",
+      state: {},
+      scheduler: { ...scheduler, nextStartAtMs: 61_000 },
+      expectedNextStartAtMs: 61_000,
+    });
+    expect(risk.nextStartAtMs).toBe(61_000);
+    await expect(
+      supervisor.runTick({
+        seq: 3,
+        reason: "risk_subtick",
+        tickStartedAtMs: 21_000,
+        configDigest: "digest",
+        state: {},
+        scheduler,
+        expectedNextStartAtMs: 999_999,
+      }),
+    ).rejects.toMatchObject({ code: "cadence_mismatch" });
+    await supervisor.close();
+  });
+
+  it("compares scheduler plans and observed wait steps against the TS oracle", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+      firstTickAtMs: 1_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    shadow.beginTick({ tickStartedAtMs: 1_000, reason: "startup" });
+    await shadow.finishTick({
+      scheduler: {
+        cycleInFlight: false,
+        trackedPositions: 2,
+        lastHeartbeatAtMs: 1_000,
+        cycleElapsedMs: 5_000,
+        shuttingDown: false,
+      },
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    observeBloodOrchestratorWaitStep({
+      nowMs: 11_000,
+      nextStartAtMs: 61_000,
+      cycleInFlight: false,
+      trackedPositions: 2,
+      shuttingDown: false,
+      action: "risk_subtick",
+      wakeAtMs: 21_000,
+      runRiskSubTick: true,
+    });
+    observeBloodOrchestratorHeartbeat({
+      nowMs: 21_000,
+      lastHeartbeatAtMs: 1_000,
+      stale: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+  });
+
+  it("records a mismatch when the Blood schedule diverges", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "bad-schedule" }),
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    shadow.beginTick({ tickStartedAtMs: 1_000, reason: "startup" });
+    await shadow.finishTick({
+      scheduler: {
+        cycleInFlight: false,
+        trackedPositions: 0,
+        lastHeartbeatAtMs: 1_000,
+        cycleElapsedMs: null,
+        shuttingDown: false,
+      },
+    });
+    expect(shadow.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();
   });
 });
