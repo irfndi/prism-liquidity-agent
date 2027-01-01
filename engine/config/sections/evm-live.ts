@@ -5,24 +5,13 @@ import {
   EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
   EVM_LIVE_HARD_MAX_SIZE_USD,
 } from "../../venues/evm-live-guardrails.js";
+import { EVM_LIVE_DEFAULTS } from "../evm-live-defaults.js";
 import type { ConfigLoadHelpers } from "../load-helpers.js";
 import { recordConfigWarning } from "../warnings.js";
 
 /** Lane cadence and hold-time floors; the scheduler also floors the interval. */
 const EVM_LIVE_SCAN_INTERVAL_MIN_MS = 60_000;
 const EVM_LIVE_MAX_HOLD_MIN_MS = 600_000;
-
-const DEFAULT_SCAN_INTERVAL_MS = 300_000;
-const DEFAULT_MAX_HOLD_MS = 7_200_000;
-const DEFAULT_ENTRY_COOLDOWN_MS = 1_800_000;
-const DEFAULT_MAX_DAILY_ENTRIES = 12;
-const DEFAULT_MAX_DAILY_LOSS_USD = 5;
-const DEFAULT_MAX_DAILY_GAS_USD = 2;
-const DEFAULT_EXIT_LOSS_PCT = 0.1;
-const DEFAULT_RANGE_LOWER_DROP_PCT = 0.25;
-const DEFAULT_RANGE_UPPER_DROP_PCT = 0.01;
-/** Operator-supplied native-asset USD price for gas pricing; 0 = unset. */
-const DEFAULT_NATIVE_PRICE_USD = 0;
 
 /**
  * EVM micro-canary live lane (Base / BSC), isolated from the Solana
@@ -69,52 +58,61 @@ export function loadEvmLiveSection(helpers: ConfigLoadHelpers) {
       yield* validatedNumber(
         "EVM_LIVE_SCAN_INTERVAL_MS",
         EVM_LIVE_SCAN_INTERVAL_MIN_MS,
-        DEFAULT_SCAN_INTERVAL_MS,
+        EVM_LIVE_DEFAULTS.scanIntervalMs,
       ),
     );
     const evmLiveMaxHoldMs = Math.floor(
-      yield* validatedNumber("EVM_LIVE_MAX_HOLD_MS", EVM_LIVE_MAX_HOLD_MIN_MS, DEFAULT_MAX_HOLD_MS),
+      yield* validatedNumber(
+        "EVM_LIVE_MAX_HOLD_MS",
+        EVM_LIVE_MAX_HOLD_MIN_MS,
+        EVM_LIVE_DEFAULTS.maxHoldMs,
+      ),
     );
     const evmLiveEntryCooldownMs = Math.floor(
-      yield* validatedNumber("EVM_LIVE_ENTRY_COOLDOWN_MS", 0, DEFAULT_ENTRY_COOLDOWN_MS),
+      yield* validatedNumber("EVM_LIVE_ENTRY_COOLDOWN_MS", 0, EVM_LIVE_DEFAULTS.entryCooldownMs),
     );
     const evmLiveMaxDailyEntries = Math.floor(
-      yield* validatedNumber("EVM_LIVE_MAX_DAILY_ENTRIES", 1, DEFAULT_MAX_DAILY_ENTRIES, 100),
+      yield* validatedNumber(
+        "EVM_LIVE_MAX_DAILY_ENTRIES",
+        1,
+        EVM_LIVE_DEFAULTS.maxDailyEntries,
+        100,
+      ),
     );
     const evmLiveMaxDailyLossUsd = yield* validatedNumber(
       "EVM_LIVE_MAX_DAILY_LOSS_USD",
       0,
-      DEFAULT_MAX_DAILY_LOSS_USD,
+      EVM_LIVE_DEFAULTS.maxDailyLossUsd,
       20,
     );
     const evmLiveMaxDailyGasUsd = yield* validatedNumber(
       "EVM_LIVE_MAX_DAILY_GAS_USD",
       0,
-      DEFAULT_MAX_DAILY_GAS_USD,
+      EVM_LIVE_DEFAULTS.maxDailyGasUsd,
       10,
     );
     const evmLiveExitLossPct = yield* validatedNumber(
       "EVM_LIVE_EXIT_LOSS_PCT",
       0.02,
-      DEFAULT_EXIT_LOSS_PCT,
+      EVM_LIVE_DEFAULTS.exitLossPct,
       0.35,
     );
     const evmLiveRangeLowerDropPct = yield* validatedNumber(
       "EVM_LIVE_RANGE_LOWER_DROP_PCT",
       0.01,
-      DEFAULT_RANGE_LOWER_DROP_PCT,
+      EVM_LIVE_DEFAULTS.rangeLowerDropPct,
       0.95,
     );
     const evmLiveRangeUpperDropPct = yield* validatedNumber(
       "EVM_LIVE_RANGE_UPPER_DROP_PCT",
       0.0001,
-      DEFAULT_RANGE_UPPER_DROP_PCT,
+      EVM_LIVE_DEFAULTS.rangeUpperDropPct,
       0.94,
     );
     const evmLiveNativePriceUsd = yield* validatedNumber(
       "EVM_LIVE_NATIVE_PRICE_USD",
       0,
-      DEFAULT_NATIVE_PRICE_USD,
+      EVM_LIVE_DEFAULTS.nativePriceUsd,
       100_000,
     );
     // The range planner requires a strict far/near ordering; an inverted pair
@@ -125,7 +123,7 @@ export function loadEvmLiveSection(helpers: ConfigLoadHelpers) {
       recordConfigWarning(
         "EVM_LIVE_RANGE_UPPER_DROP_PCT",
         String(evmLiveRangeUpperDropPct),
-        `${DEFAULT_RANGE_UPPER_DROP_PCT} (must be below EVM_LIVE_RANGE_LOWER_DROP_PCT)`,
+        `${EVM_LIVE_DEFAULTS.rangeUpperDropPct} (must be below EVM_LIVE_RANGE_LOWER_DROP_PCT)`,
       );
     }
     return {
@@ -146,10 +144,10 @@ export function loadEvmLiveSection(helpers: ConfigLoadHelpers) {
         evmLiveExitLossPct,
         evmLiveRangeLowerDropPct: rangeOrdered
           ? evmLiveRangeLowerDropPct
-          : DEFAULT_RANGE_LOWER_DROP_PCT,
+          : EVM_LIVE_DEFAULTS.rangeLowerDropPct,
         evmLiveRangeUpperDropPct: rangeOrdered
           ? evmLiveRangeUpperDropPct
-          : DEFAULT_RANGE_UPPER_DROP_PCT,
+          : EVM_LIVE_DEFAULTS.rangeUpperDropPct,
         evmLiveNativePriceUsd,
       },
     };

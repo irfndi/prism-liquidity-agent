@@ -1,6 +1,6 @@
 /**
  * Typed writer/reader for the isolated EVM micro-canary ledger
- * (`evm_canary_trades`, schema v67).
+ * (`evm_canary_trades`, schema v67, query indexes added in v68).
  *
  * This is a SEPARATE store from the Solana `positions` ledger by design: no
  * Solana PnL/report/forensics path can ever read these rows. It follows the
@@ -17,6 +17,7 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import * as Effect from "effect/Effect";
+import type { EvmLiveChainKey } from "./venues/evm-live-guardrails.js";
 import {
   nullableNumberColumn,
   nullableTextColumn,
@@ -27,8 +28,9 @@ import {
   type DbRow,
 } from "./db/context.js";
 
-export type EvmCanaryChain = "base" | "bsc";
-type EvmCanaryTradeStatus = "pending" | "open" | "closed" | "failed";
+/** One chain definition: the lane and the EVM guardrails share `EvmLiveChainKey`. */
+export type EvmCanaryChain = EvmLiveChainKey;
+export type EvmCanaryTradeStatus = "pending" | "open" | "closed" | "failed";
 export type EvmCanaryProtocol = "uniswap-v3" | "pancakeswap-v3";
 
 export const EVM_CANARY_PROTOCOL_BY_CHAIN: Readonly<Record<EvmCanaryChain, EvmCanaryProtocol>> =
@@ -77,13 +79,16 @@ export interface EvmCanaryTradeInsert {
   readonly liveNetPnlUsd: number | null;
   readonly paperFillPriceUsd: number | null;
   readonly paperGasUsd: number | null;
+  /** Optional paper-shadow fee/PnL legs; unmeasured stays NULL, never a fake 0. */
+  readonly paperFeesUsd?: number | null;
+  readonly paperNetPnlUsd?: number | null;
   readonly openTxHash: string | null;
   readonly closeTxHash: string | null;
   readonly notes: string | null;
 }
 
 /** Partial update; an explicit null clears the column, absent leaves it. */
-interface EvmCanaryTradePatch {
+export interface EvmCanaryTradePatch {
   readonly tokenId?: string | null;
   readonly status?: EvmCanaryTradeStatus;
   readonly closedAtMs?: number | null;
@@ -128,10 +133,15 @@ export interface EvmCanaryLedger {
     chain: EvmCanaryChain,
     poolAddress: string,
   ) => Effect.Effect<EvmCanaryTradeRecord | null, Error>;
-  readonly getLatestEvmCanaryTradeForPool: (
+  /**
+   * Latest row per pool in ONE query (window function over the v68
+   * `(chain, pool_address, status, closed_at DESC, trade_id)` index), keyed by
+   * normalized pool address. Pools with no rows are absent from the map.
+   */
+  readonly getLatestEvmCanaryTradesForPools: (
     chain: EvmCanaryChain,
-    poolAddress: string,
-  ) => Effect.Effect<EvmCanaryTradeRecord | null, Error>;
+    poolAddresses: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, EvmCanaryTradeRecord>, Error>;
 }
 
 const SELECT_COLUMNS = `SELECT trade_id, chain, chain_id, protocol, pool_address, token_id,
@@ -258,8 +268,8 @@ function insertTrade(db: Database, trade: EvmCanaryTradeInsert): void {
     trade.liveNetPnlUsd,
     trade.paperFillPriceUsd,
     trade.paperGasUsd,
-    null,
-    null,
+    trade.paperFeesUsd ?? null,
+    trade.paperNetPnlUsd ?? null,
     trade.openTxHash,
     trade.closeTxHash,
     trade.notes,
@@ -345,18 +355,36 @@ export function createEvmCanaryLedger(db: Database): EvmCanaryLedger {
         },
         catch: toError,
       }),
-    getLatestEvmCanaryTradeForPool: (chain, poolAddress) =>
+    getLatestEvmCanaryTradesForPools: (chain, poolAddresses) =>
       Effect.try({
         try: () => {
+          const pools = [
+            ...new Set(
+              poolAddresses
+                .map((pool) => pool.trim().toLowerCase())
+                .filter((pool) => pool.length > 0),
+            ),
+          ];
+          const latest = new Map<string, EvmCanaryTradeRecord>();
+          if (pools.length === 0) return latest;
+          const placeholders = pools.map(() => "?").join(", ");
           const rows = queryTrades(
             db,
-            `${SELECT_COLUMNS} FROM evm_canary_trades
-              WHERE chain = ? AND pool_address = ?
-              ORDER BY MAX(opened_at, COALESCE(closed_at, 0)) DESC, trade_id ASC LIMIT 1`,
+            `SELECT * FROM (
+               SELECT *, ROW_NUMBER() OVER (
+                 PARTITION BY pool_address
+                 ORDER BY MAX(opened_at, COALESCE(closed_at, 0)) DESC, trade_id ASC
+               ) AS rn
+               FROM evm_canary_trades
+               WHERE chain = ? AND pool_address IN (${placeholders})
+             ) WHERE rn = 1`,
             chain,
-            poolAddress.toLowerCase(),
+            ...pools,
           );
-          return rows[0] ?? null;
+          for (const row of rows) {
+            latest.set(row.poolAddress.toLowerCase(), row);
+          }
+          return latest;
         },
         catch: toError,
       }),

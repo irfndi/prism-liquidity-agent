@@ -6,9 +6,11 @@ import {
   EVM_CANARY_PROTOCOL_BY_CHAIN,
   readEvmCanaryLedgerSnapshotReadOnly,
   summarizeEvmCanaryDay,
+  type EvmCanaryChain,
   type EvmCanaryDailyCaps,
   type EvmCanaryTradeRecord,
 } from "../engine/evm-canary-ledger.js";
+import { evmCanaryCapsFromConfig, type EvmCanaryCapsView } from "../engine/evm-canary-status.js";
 import { loadEvmLocalAccount, resolveEffectiveEvmWallet } from "../engine/evm-wallet-keystore.js";
 import {
   EVM_LIVE_DEFAULT_MAX_GAS_USD,
@@ -41,7 +43,7 @@ import { EVM_CLMM_CONTRACTS, createViemEvmExecutionPort } from "../engine/venues
  * envelope. Exit code 1 in every failure case.
  */
 
-type EvmChainKey = "base" | "bsc";
+type EvmChainKey = EvmCanaryChain;
 
 interface EvmCommandOptions {
   readonly chain?: string | undefined;
@@ -630,20 +632,7 @@ interface EvmLaneStatusPayload {
   readonly chainId: number;
   readonly protocol: string;
   readonly pools: ReadonlyArray<string>;
-  readonly caps: {
-    readonly maxSizeUsd: number;
-    readonly maxOpenPositions: number;
-    readonly maxGasUsd: number;
-    readonly scanIntervalMs: number;
-    readonly maxHoldMs: number;
-    readonly entryCooldownMs: number;
-    readonly maxDailyEntries: number;
-    readonly maxDailyLossUsd: number;
-    readonly maxDailyGasUsd: number;
-    readonly exitLossPct: number;
-    readonly rangeLowerDropPct: number;
-    readonly rangeUpperDropPct: number;
-  };
+  readonly caps: EvmCanaryCapsView;
   readonly today: {
     readonly entries: number;
     readonly gasUsd: number | null;
@@ -697,15 +686,16 @@ function latestActivityByPool(
   return activity;
 }
 
-function dailyCapBlockers(caps: EvmCanaryDailyCaps, config: AppConfig): string[] {
+function dailyCapBlockers(caps: EvmCanaryDailyCaps, view: EvmCanaryCapsView): string[] {
   const blockers: string[] = [];
-  const maxEntries = config.evmLiveMaxDailyEntries ?? 12;
-  const maxGas = config.evmLiveMaxDailyGasUsd ?? 2;
-  const maxLoss = config.evmLiveMaxDailyLossUsd ?? 5;
-  if (caps.entriesToday >= maxEntries) blockers.push("daily-entry-cap");
-  if (caps.gasUsdToday === null || caps.gasUsdToday >= maxGas) blockers.push("daily-gas-cap");
+  if (caps.entriesToday >= view.maxDailyEntries) blockers.push("daily-entry-cap");
+  if (caps.gasUsdToday === null || caps.gasUsdToday >= view.maxDailyGasUsd) {
+    blockers.push("daily-gas-cap");
+  }
   const lossBreached =
-    maxLoss === 0 ? caps.realizedLossUsdToday > 0 : caps.realizedLossUsdToday >= maxLoss;
+    view.maxDailyLossUsd === 0
+      ? caps.realizedLossUsdToday > 0
+      : caps.realizedLossUsdToday >= view.maxDailyLossUsd;
   if (lossBreached) blockers.push("daily-loss-cap");
   return blockers;
 }
@@ -747,6 +737,7 @@ function buildLaneStatus(config: AppConfig, nowMs: number): EvmLaneStatusPayload
   const chain: EvmChainKey = config.evmLiveChain === "bsc" ? "bsc" : "base";
   const settlement = EVM_LIVE_SETTLEMENT_TOKENS[chain];
   const pools = config.evmLivePools ?? [];
+  const capsView = evmCanaryCapsFromConfig(config);
   const signer = resolveLaneSigner();
   const rpc = rpcUrlFor(chain);
 
@@ -767,15 +758,15 @@ function buildLaneStatus(config: AppConfig, nowMs: number): EvmLaneStatusPayload
   if (config.paperTrading === true) blockers.push("paper-mode");
   if (config.evmLiveEnabled !== true) blockers.push("lane-disabled");
   if (pools.length === 0) blockers.push("no-pools");
-  if ((config.evmLiveNativePriceUsd ?? 0) <= 0) blockers.push("native-price-unset");
+  if (capsView.nativePriceUsd <= 0) blockers.push("native-price-unset");
   if (rpc.url === null) blockers.push("rpc-not-configured");
   if (!signer.ready) blockers.push("signer-not-ready");
   if (ledgerError !== null) blockers.push("ledger-unavailable");
   if (open.length > 0) blockers.push("position-open");
   if (pending.length > 0) blockers.push("pending-recovery");
-  blockers.push(...dailyCapBlockers(caps, config));
+  blockers.push(...dailyCapBlockers(caps, capsView));
 
-  const cooldownMs = config.evmLiveEntryCooldownMs ?? 1_800_000;
+  const cooldownMs = capsView.entryCooldownMs;
   const activity = latestActivityByPool(trades);
   let nextEligibleAtMs: number | null =
     open.length > 0 || pending.length > 0 || ledgerError !== null ? null : nowMs;
@@ -799,20 +790,7 @@ function buildLaneStatus(config: AppConfig, nowMs: number): EvmLaneStatusPayload
     chainId: settlement.chainId,
     protocol: EVM_CANARY_PROTOCOL_BY_CHAIN[chain],
     pools,
-    caps: {
-      maxSizeUsd: config.evmLiveMaxSizeUsd ?? EVM_LIVE_HARD_MAX_SIZE_USD,
-      maxOpenPositions: config.evmLiveMaxOpenPositions ?? EVM_LIVE_HARD_MAX_OPEN_POSITIONS,
-      maxGasUsd: config.evmLiveMaxGasUsd ?? EVM_LIVE_DEFAULT_MAX_GAS_USD,
-      scanIntervalMs: config.evmLiveScanIntervalMs ?? 300_000,
-      maxHoldMs: config.evmLiveMaxHoldMs ?? 7_200_000,
-      entryCooldownMs: cooldownMs,
-      maxDailyEntries: config.evmLiveMaxDailyEntries ?? 12,
-      maxDailyLossUsd: config.evmLiveMaxDailyLossUsd ?? 5,
-      maxDailyGasUsd: config.evmLiveMaxDailyGasUsd ?? 2,
-      exitLossPct: config.evmLiveExitLossPct ?? 0.1,
-      rangeLowerDropPct: config.evmLiveRangeLowerDropPct ?? 0.25,
-      rangeUpperDropPct: config.evmLiveRangeUpperDropPct ?? 0.01,
-    },
+    caps: capsView,
     today: {
       entries: caps.entriesToday,
       gasUsd: caps.gasUsdToday,
@@ -826,7 +804,7 @@ function buildLaneStatus(config: AppConfig, nowMs: number): EvmLaneStatusPayload
       signerSource: signer.source,
       signerAddress: signer.address,
       signerError: signer.error,
-      nativePriceUsd: config.evmLiveNativePriceUsd ?? 0,
+      nativePriceUsd: capsView.nativePriceUsd,
       dbPath: config.sqliteDbPath,
       ledgerTablePresent: tablePresent,
       ledgerError,

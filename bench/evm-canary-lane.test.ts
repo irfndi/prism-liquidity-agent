@@ -21,24 +21,34 @@ import * as fc from "fast-check";
 import * as Effect from "effect/Effect";
 import { decodeFunctionData, encodeAbiParameters, parseAbi, type Address, type Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { evmCanaryTradesMigration } from "../engine/db/tail-migrations.js";
+import {
+  evmCanaryTradeQueryIndexesMigration,
+  evmCanaryTradesMigration,
+} from "../engine/db/tail-migrations.js";
 import { parseEvmPoolAddressList } from "../engine/config/parse.js";
+import { EVM_LIVE_DEFAULTS } from "../engine/config/evm-live-defaults.js";
+import { evmCanaryCapsFromConfig } from "../engine/evm-canary-status.js";
 import {
   createEvmCanaryLedger,
   summarizeEvmCanaryDay,
   type EvmCanaryLedger,
   type EvmCanaryTradeInsert,
+  type EvmCanaryTradePatch,
   type EvmCanaryTradeRecord,
+  type EvmCanaryTradeStatus,
 } from "../engine/evm-canary-ledger.js";
 import {
   decideEvmCanaryAction,
+  type EvmCanaryCloseReason,
   type EvmCanaryDecisionState,
+  type EvmCanaryIdleCode,
   type EvmCanaryPolicy,
   type EvmCanaryOpenPositionState,
 } from "../engine/venues/evm-canary-decision.js";
 import {
   runEvmCanaryTick,
   utcDayStartMs,
+  type EvmCanaryTickDecision,
   type EvmCanaryTickDeps,
 } from "../engine/venues/evm-canary-lane.js";
 import {
@@ -1109,6 +1119,133 @@ describe("evmClmmPositionValue", () => {
     expect(evmAmountUsd(1_000_000n, 6, 0)).toBeNull();
     expect(evmAmountUsd(-1n, 6, 1)).toBeNull();
     expect(evmAmountUsd(1_000_000n, 99, 1)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Ledger surface / migration
+// ---------------------------------------------------------------------------
+
+describe("EVM canary ledger", () => {
+  it("returns the latest row per requested pool in ONE read", async () => {
+    const harness = createHarness();
+    const poolB = `0x${"22".repeat(20)}`;
+    try {
+      await seed(harness, baseTrade({ tradeId: "a-earlier", openedAtMs: NOW - 3_000 }));
+      await seed(
+        harness,
+        baseTrade({
+          tradeId: "a-latest",
+          status: "closed",
+          openedAtMs: NOW - 1_000,
+          closedAtMs: NOW - 500,
+        }),
+      );
+      await seed(
+        harness,
+        baseTrade({
+          tradeId: "b-only",
+          poolAddress: poolB.toLowerCase(),
+          openedAtMs: NOW - 2_000,
+        }),
+      );
+      const latest = await Effect.runPromise(
+        harness.ledger.getLatestEvmCanaryTradesForPools("base", [
+          POOL,
+          poolB,
+          `0x${"33".repeat(20)}`,
+        ]),
+      );
+      expect(latest.size).toBe(2);
+      expect(latest.get(POOL.toLowerCase())?.tradeId).toBe("a-latest");
+      expect(latest.get(poolB.toLowerCase())?.tradeId).toBe("b-only");
+      expect(latest.has(`0x${"33".repeat(20)}`)).toBe(false);
+    } finally {
+      harness.db.close();
+    }
+  });
+
+  it("round-trips optional paper shadow money columns", async () => {
+    const harness = createHarness();
+    try {
+      await seed(
+        harness,
+        baseTrade({ tradeId: "paper-fields", paperFeesUsd: 0.12, paperNetPnlUsd: -1.5 }),
+      );
+      const rows = await readTrades(harness);
+      const row = rows.find((entry) => entry.tradeId === "paper-fields");
+      expect(row?.paperFeesUsd).toBeCloseTo(0.12, 9);
+      expect(row?.paperNetPnlUsd).toBeCloseTo(-1.5, 9);
+    } finally {
+      harness.db.close();
+    }
+    const unmeasured = createHarness();
+    try {
+      await seed(unmeasured, baseTrade({ tradeId: "paper-null" }));
+      const rows = await readTrades(unmeasured);
+      expect(rows[0]?.paperFeesUsd).toBeNull();
+      expect(rows[0]?.paperNetPnlUsd).toBeNull();
+    } finally {
+      unmeasured.db.close();
+    }
+  });
+
+  it("exposes the lane unions so consumers can name them", () => {
+    const idle: EvmCanaryIdleCode = "paper-mode";
+    const closeReason: EvmCanaryCloseReason = "max-hold";
+    const status: EvmCanaryTradeStatus = "closed";
+    const patch: EvmCanaryTradePatch = { status: "failed" };
+    const decision: EvmCanaryTickDecision = "idle";
+    expect([idle, closeReason, status, patch.status, decision]).toEqual([
+      "paper-mode",
+      "max-hold",
+      "closed",
+      "failed",
+      "idle",
+    ]);
+  });
+
+  it("v68 adds the lane query indexes", () => {
+    const db = new Database(":memory:");
+    try {
+      evmCanaryTradesMigration.up(db);
+      evmCanaryTradeQueryIndexesMigration.up(db);
+      // SAFETY: sqlite_master rows always carry a string `name`.
+      const names = (
+        db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
+          name: string;
+        }>
+      ).map((row) => row.name);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          "idx_evm_canary_trades_chain_pool",
+          "idx_evm_canary_trades_chain_opened",
+          "idx_evm_canary_trades_chain_closed",
+        ]),
+      );
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("EVM canary status defaults", () => {
+  it("reports EVM_LIVE_DEFAULTS when the config fields are absent", () => {
+    const caps = evmCanaryCapsFromConfig({});
+    expect(caps.scanIntervalMs).toBe(EVM_LIVE_DEFAULTS.scanIntervalMs);
+    expect(caps.maxHoldMs).toBe(EVM_LIVE_DEFAULTS.maxHoldMs);
+    expect(caps.entryCooldownMs).toBe(EVM_LIVE_DEFAULTS.entryCooldownMs);
+    expect(caps.maxDailyEntries).toBe(EVM_LIVE_DEFAULTS.maxDailyEntries);
+    expect(caps.maxDailyLossUsd).toBe(EVM_LIVE_DEFAULTS.maxDailyLossUsd);
+    expect(caps.maxDailyGasUsd).toBe(EVM_LIVE_DEFAULTS.maxDailyGasUsd);
+    expect(caps.exitLossPct).toBe(EVM_LIVE_DEFAULTS.exitLossPct);
+    expect(caps.rangeLowerDropPct).toBe(EVM_LIVE_DEFAULTS.rangeLowerDropPct);
+    expect(caps.rangeUpperDropPct).toBe(EVM_LIVE_DEFAULTS.rangeUpperDropPct);
+    expect(caps.nativePriceUsd).toBe(EVM_LIVE_DEFAULTS.nativePriceUsd);
+    // Size/slot/gas fall back to the execution guardrails' hard ceilings.
+    expect(caps.maxSizeUsd).toBe(20);
+    expect(caps.maxOpenPositions).toBe(1);
+    expect(caps.maxGasUsd).toBe(0.5);
   });
 });
 

@@ -17,6 +17,7 @@ import type { Database } from "bun:sqlite";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import type { AppConfig } from "../config-service.js";
+import { EVM_LIVE_DEFAULTS } from "../config/evm-live-defaults.js";
 import { createEvmCanaryLedger } from "../evm-canary-ledger.js";
 import { loadEvmLocalAccount } from "../evm-wallet-keystore.js";
 import { createLogger } from "../logger.js";
@@ -50,15 +51,15 @@ function evmCanaryPolicyFromConfig(config: AppConfig): EvmCanaryPolicy {
     pools: config.evmLivePools ?? [],
     maxSizeUsd: config.evmLiveMaxSizeUsd ?? EVM_LIVE_HARD_MAX_SIZE_USD,
     maxGasUsd: config.evmLiveMaxGasUsd ?? EVM_LIVE_DEFAULT_MAX_GAS_USD,
-    maxHoldMs: config.evmLiveMaxHoldMs ?? 7_200_000,
-    entryCooldownMs: config.evmLiveEntryCooldownMs ?? 1_800_000,
-    maxDailyEntries: config.evmLiveMaxDailyEntries ?? 12,
-    maxDailyLossUsd: config.evmLiveMaxDailyLossUsd ?? 5,
-    maxDailyGasUsd: config.evmLiveMaxDailyGasUsd ?? 2,
-    exitLossPct: config.evmLiveExitLossPct ?? 0.1,
-    lowerDropPct: config.evmLiveRangeLowerDropPct ?? 0.25,
-    upperDropPct: config.evmLiveRangeUpperDropPct ?? 0.01,
-    nativePriceUsd: config.evmLiveNativePriceUsd ?? 0,
+    maxHoldMs: config.evmLiveMaxHoldMs ?? EVM_LIVE_DEFAULTS.maxHoldMs,
+    entryCooldownMs: config.evmLiveEntryCooldownMs ?? EVM_LIVE_DEFAULTS.entryCooldownMs,
+    maxDailyEntries: config.evmLiveMaxDailyEntries ?? EVM_LIVE_DEFAULTS.maxDailyEntries,
+    maxDailyLossUsd: config.evmLiveMaxDailyLossUsd ?? EVM_LIVE_DEFAULTS.maxDailyLossUsd,
+    maxDailyGasUsd: config.evmLiveMaxDailyGasUsd ?? EVM_LIVE_DEFAULTS.maxDailyGasUsd,
+    exitLossPct: config.evmLiveExitLossPct ?? EVM_LIVE_DEFAULTS.exitLossPct,
+    lowerDropPct: config.evmLiveRangeLowerDropPct ?? EVM_LIVE_DEFAULTS.rangeLowerDropPct,
+    upperDropPct: config.evmLiveRangeUpperDropPct ?? EVM_LIVE_DEFAULTS.rangeUpperDropPct,
+    nativePriceUsd: config.evmLiveNativePriceUsd ?? EVM_LIVE_DEFAULTS.nativePriceUsd,
   };
 }
 
@@ -145,7 +146,7 @@ export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect
       ownerAddress: loaded.account.address,
       port,
     });
-    const intervalMs = rt.config.evmLiveScanIntervalMs ?? 300_000;
+    const intervalMs = rt.config.evmLiveScanIntervalMs ?? EVM_LIVE_DEFAULTS.scanIntervalMs;
     logger.info("[evm-lane] started", {
       chain: policy.chain,
       chainId,

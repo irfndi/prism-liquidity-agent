@@ -77,9 +77,9 @@ export interface EvmCanaryDecisionState {
   readonly poolActivity: ReadonlyArray<EvmCanaryPoolActivity>;
 }
 
-type EvmCanaryCloseReason = "max-hold" | "loss-cap" | "below-range" | "external-vanish";
+export type EvmCanaryCloseReason = "max-hold" | "loss-cap" | "below-range" | "external-vanish";
 
-type EvmCanaryIdleCode =
+export type EvmCanaryIdleCode =
   | "paper-mode"
   | "lane-disabled"
   | "no-pools"

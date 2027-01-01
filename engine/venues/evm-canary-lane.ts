@@ -38,6 +38,7 @@ import {
   decideEvmCanaryAction,
   type EvmCanaryAction,
   type EvmCanaryDecisionState,
+  type EvmCanaryIdleCode,
   type EvmCanaryOpenPositionState,
   type EvmCanaryPendingTradeState,
   type EvmCanaryPolicy,
@@ -78,13 +79,13 @@ export interface EvmCanaryTickDeps {
   readonly belowLowerStreak: Map<string, number>;
 }
 
-type EvmCanaryTickDecision = "idle" | "hold" | "recover" | "open" | "close" | "error";
+export type EvmCanaryTickDecision = "idle" | "hold" | "recover" | "open" | "close" | "error";
 
 export interface EvmCanaryTickResult {
   readonly atMs: number;
   readonly decision: EvmCanaryTickDecision;
   readonly reason: string;
-  readonly code: string | null;
+  readonly code: EvmCanaryIdleCode | null;
   readonly caps: EvmCanaryDailyCaps;
   readonly openCount: number;
   readonly pendingCount: number;
@@ -873,26 +874,26 @@ function executeClose(
 // Tick
 // ---------------------------------------------------------------------------
 
-// oxlint-disable-next-line complexity -- per-pool latest-activity scan.
 function collectPoolActivity(
   deps: EvmCanaryTickDeps,
 ): Effect.Effect<ReadResult<ReadonlyArray<EvmCanaryPoolActivity>>, never> {
-  return Effect.gen(function* () {
-    const activity: EvmCanaryPoolActivity[] = [];
-    for (const pool of deps.policy.pools) {
-      const latest = yield* readLedger(() =>
-        deps.ledger.getLatestEvmCanaryTradeForPool(deps.policy.chain, pool),
-      );
+  return readLedger(() =>
+    deps.ledger.getLatestEvmCanaryTradesForPools(deps.policy.chain, deps.policy.pools),
+  ).pipe(
+    Effect.map((latest) => {
       if (!latest.ok) return latest;
-      const trade = latest.value;
-      if (trade === null) continue;
-      activity.push({
-        poolAddress: pool,
-        atMs: Math.max(trade.openedAtMs, trade.closedAtMs ?? 0),
-      });
-    }
-    return { ok: true, value: activity };
-  });
+      const activity: EvmCanaryPoolActivity[] = [];
+      for (const pool of deps.policy.pools) {
+        const trade = latest.value.get(pool.toLowerCase());
+        if (trade === undefined) continue;
+        activity.push({
+          poolAddress: pool,
+          atMs: Math.max(trade.openedAtMs, trade.closedAtMs ?? 0),
+        });
+      }
+      return { ok: true as const, value: activity };
+    }),
+  );
 }
 
 /** One lane tick. Never throws: every failure becomes an audited `error` result. */
