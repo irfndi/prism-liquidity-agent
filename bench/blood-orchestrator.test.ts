@@ -47,6 +47,12 @@ import {
   type ExitOrderingInput,
 } from "../engine/blood-exit-ordering.js";
 import {
+  emptyEnterQualityGates,
+  enterQualityWireInput,
+  evaluateEnterQualityOracle,
+  type EnterQualityGates,
+} from "../engine/blood-enter-quality.js";
+import {
   isHeartbeatStale,
   planOrchestratorSchedule,
   type OrchestratorScheduleInput,
@@ -184,6 +190,27 @@ function exitOrderingVerdict(input) {
   }
   return { winner, action, confidence_ppm: confidence, deterministic_fired: detFired, economic_fired: econFired };
 }
+function enterQualityVerdict(input) {
+  const gates = [
+    ["runner-drift-gate", input.runner_drift],
+    ["regime-gate", input.regime],
+    ["ta-gate", input.ta],
+    ["drift-gate", input.drift],
+    ["falling-knife-gate", input.falling_knife],
+    ["overextension-gate", input.overextension],
+    ["fee-il-gate", input.fee_il],
+    ["fee-volatility-gate", input.fee_volatility],
+    ["lvr-gate", input.lvr],
+  ];
+  const fired = gates.filter(([, fires]) => fires).map(([tag]) => tag);
+  if (mode === "quality-mismatch" && fired.length > 1) {
+    // Still schema-valid (first firing gate is the winner), wrong on the answer.
+    const last = fired[fired.length - 1];
+    return { winner: last, action: "REJECT", fired: [last] };
+  }
+  const winner = fired.length === 0 ? null : fired[0];
+  return { winner, action: winner === null ? "PASS" : "REJECT", fired };
+}
 let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
@@ -260,6 +287,16 @@ rl.on("line", (line) => {
     }
     const results = msg.orderingItems.map((item) => ({ key: item.key, ...exitOrderingVerdict(item.input) }));
     process.stdout.write(JSON.stringify({ type: "exit_ordering_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
+    return;
+  }
+  if (msg.type === "enter_quality_inputs") {
+    if (mode === "quality-hang") return;
+    if (mode === "quality-abort") {
+      process.stdout.write(JSON.stringify({ type: "tick_aborted", v: 1, seq: msg.seq, reason: "invalid_input" }) + "\\n");
+      return;
+    }
+    const results = msg.qualityItems.map((item) => ({ key: item.key, ...enterQualityVerdict(item.input) }));
+    process.stdout.write(JSON.stringify({ type: "enter_quality_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
     return;
   }
   if (msg.type === "shutdown") process.exit(0);
@@ -939,6 +976,163 @@ describe("blood orchestrator exit-ordering decision assembly (S4c)", () => {
     await mismatching.observeExitOrdering({
       input: deterministicLossCap,
       tsVerdict: evaluateExitOrderingOracle(deterministicLossCap),
+    });
+    expect(mismatching.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator enter-quality decision assembly (S4d)", () => {
+  const runnerDriftContest: EnterQualityGates = {
+    ...emptyEnterQualityGates(),
+    "runner-drift-gate": true,
+    "ta-gate": true,
+    "fee-il-gate": true,
+  };
+  const lvrOnly: EnterQualityGates = { ...emptyEnterQualityGates(), "lvr-gate": true };
+  const pass: EnterQualityGates = emptyEnterQualityGates();
+
+  it("matches the TS oracle over the enter_quality_inputs round-trip", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    const verdicts = await supervisor.runEnterQuality([
+      { key: "runner-drift", input: enterQualityWireInput(runnerDriftContest) },
+      { key: "lvr", input: enterQualityWireInput(lvrOnly) },
+      { key: "pass", input: enterQualityWireInput(pass) },
+    ]);
+    expect(verdicts.seq).toBe(1);
+    expect(verdicts.results[0]).toMatchObject({
+      key: "runner-drift",
+      winner: "runner-drift-gate",
+      action: "REJECT",
+      fired: ["runner-drift-gate", "ta-gate", "fee-il-gate"],
+    });
+    expect(verdicts.results[1]).toMatchObject({
+      key: "lvr",
+      winner: "lvr-gate",
+      action: "REJECT",
+      fired: ["lvr-gate"],
+    });
+    expect(verdicts.results[2]).toMatchObject({
+      key: "pass",
+      winner: null,
+      action: "PASS",
+      fired: [],
+    });
+    expect(verdicts.results[0]?.winner).toBe(evaluateEnterQualityOracle(runnerDriftContest).winner);
+    expect(verdicts.results[2]?.action).toBe(evaluateEnterQualityOracle(pass).action);
+    await supervisor.close();
+  });
+
+  it("rejects an internally inconsistent enter-quality verdict frame", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "enter_quality_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "lvr-gate",
+              action: "PASS",
+              fired: [],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("rejects a verdict whose action or firing list contradicts its winner", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "enter_quality_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "ta-gate",
+              action: "REJECT",
+              fired: ["drift-gate"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "enter_quality_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: null,
+              action: "PASS",
+              fired: ["ta-gate"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("fails closed when the enter-quality request aborts", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "quality-abort",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    await expect(
+      supervisor.runEnterQuality([
+        { key: "runner-drift", input: enterQualityWireInput(runnerDriftContest) },
+      ]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await supervisor.close();
+  });
+
+  it("counts a shadow enter-quality verdict mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    await shadow.observeEnterQuality({
+      input: runnerDriftContest,
+      tsVerdict: evaluateEnterQualityOracle(runnerDriftContest),
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+
+    const mismatching = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "quality-mismatch",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(mismatching).not.toBeNull();
+    if (mismatching === null) return;
+    await mismatching.observeEnterQuality({
+      input: runnerDriftContest,
+      tsVerdict: evaluateEnterQualityOracle(runnerDriftContest),
     });
     expect(mismatching.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();

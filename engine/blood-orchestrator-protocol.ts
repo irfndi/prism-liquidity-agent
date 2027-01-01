@@ -350,6 +350,58 @@ const candidateGateInputSchema = z.object({
   candidate_tvl_floor_micro: z.number().int().nullable(),
 });
 
+/** Shared ENTER quality gate tags in live precedence order (`checkEnterQualityGates`). */
+export const ENTER_QUALITY_GATE_TAGS = [
+  "runner-drift-gate",
+  "regime-gate",
+  "ta-gate",
+  "drift-gate",
+  "falling-knife-gate",
+  "overextension-gate",
+  "fee-il-gate",
+  "fee-volatility-gate",
+  "lvr-gate",
+] as const;
+
+const enterQualityGateSchema = z.enum(ENTER_QUALITY_GATE_TAGS);
+
+// The orchestrator child is untrusted: the verdict must be internally
+// consistent (a PASS carries no winner/fired gates, a REJECT's first firing
+// gate is its winner) or the frame is rejected as a protocol error.
+const enterQualityVerdictSchema = z
+  .object({
+    key: z.string(),
+    winner: enterQualityGateSchema.nullable(),
+    action: z.enum(["REJECT", "PASS"]),
+    fired: z.array(enterQualityGateSchema),
+  })
+  .refine(
+    (verdict) =>
+      verdict.winner === null
+        ? verdict.action === "PASS" && verdict.fired.length === 0
+        : verdict.action === "REJECT" && verdict.fired[0] === verdict.winner,
+    { message: "enter-quality verdict is internally inconsistent" },
+  );
+
+const enterQualityVerdictsSchema = z.object({
+  type: z.literal("enter_quality_verdicts"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  results: z.array(enterQualityVerdictSchema),
+});
+
+const enterQualityInputSchema = z.object({
+  runner_drift: z.boolean(),
+  regime: z.boolean(),
+  ta: z.boolean(),
+  drift: z.boolean(),
+  falling_knife: z.boolean(),
+  overextension: z.boolean(),
+  fee_il: z.boolean(),
+  fee_volatility: z.boolean(),
+  lvr: z.boolean(),
+});
+
 const tickAbortedSchema = z.object({
   type: z.literal("tick_aborted"),
   v: versionSchema,
@@ -363,6 +415,7 @@ const bloodOrchestratorMessageSchema = z.discriminatedUnion("type", [
   candidateGateVerdictsSchema,
   exitLadderVerdictsSchema,
   exitOrderingVerdictsSchema,
+  enterQualityVerdictsSchema,
   tickAbortedSchema,
 ]);
 
@@ -379,6 +432,8 @@ export type BloodOrchestratorExitLadderInput = z.infer<typeof exitLadderInputSch
 export type BloodOrchestratorExitLadderVerdicts = z.infer<typeof exitLadderVerdictsSchema>;
 export type BloodOrchestratorExitOrderingInput = z.infer<typeof exitOrderingInputSchema>;
 export type BloodOrchestratorExitOrderingVerdicts = z.infer<typeof exitOrderingVerdictsSchema>;
+export type BloodOrchestratorEnterQualityInput = z.infer<typeof enterQualityInputSchema>;
+export type BloodOrchestratorEnterQualityVerdicts = z.infer<typeof enterQualityVerdictsSchema>;
 
 export interface BloodOrchestratorCandidateGateItem {
   readonly key: string;
@@ -391,6 +446,10 @@ export interface BloodOrchestratorExitLadderItem {
 export interface BloodOrchestratorExitOrderingItem {
   readonly key: string;
   readonly input: BloodOrchestratorExitOrderingInput;
+}
+export interface BloodOrchestratorEnterQualityItem {
+  readonly key: string;
+  readonly input: BloodOrchestratorEnterQualityInput;
 }
 export type BloodOrchestratorLedgerInputs = z.infer<typeof orchestratorLedgerInputsSchema>;
 
@@ -438,6 +497,12 @@ export type BloodOrchestratorWireMessage =
       v: 1;
       seq: number;
       orderingItems: readonly BloodOrchestratorExitOrderingItem[];
+    }
+  | {
+      type: "enter_quality_inputs";
+      v: 1;
+      seq: number;
+      qualityItems: readonly BloodOrchestratorEnterQualityItem[];
     }
   | { type: "shutdown"; v: 1; reason: string; drainDeadlineMs: number };
 
