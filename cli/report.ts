@@ -3,8 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import { AdapterService, ConfigService, DbService } from "../engine/services.js";
 import {
-  buildReportAnalytics,
-  readReportClosedPositionsPrimary,
+  buildReportAnalyticsWithLedger,
   type ReportAnalytics,
 } from "../engine/report-analytics.js";
 import { formatReportFeeEfficiencyLines } from "../engine/report-book-economics.js";
@@ -217,7 +216,7 @@ async function loadReport(opts: ReportCommandOptions, card: CardRequest): Promis
       const config = yield* ConfigService;
       const adapter = yield* AdapterService;
       const wallet = adapter.hasWallet() ? adapter.getWalletAddress() : null;
-      const report = yield* buildReportAnalytics({
+      const view = yield* buildReportAnalyticsWithLedger({
         db,
         dbPath,
         walletAddress: wallet,
@@ -225,20 +224,25 @@ async function loadReport(opts: ReportCommandOptions, card: CardRequest): Promis
         includeMeteoraHistory: opts.liveHistory === true,
         lpScoreOptions: { includeOpenPositions: opts.lpIncludeOpen === true },
       });
+      const report = view.report;
       const wantsCard = opts.card !== undefined && opts.card !== false;
       let calendarDays: ReadonlyArray<PnlCalendarDay> = [];
       let position: PositionRecord | null = null;
       if (wantsCard && card.kind === "calendar") {
-        const closed = yield* readReportClosedPositionsPrimary(db, dbPath);
         calendarDays = aggregateDailyCalendarDays(
-          closed,
+          view.closedPositions,
           report.generatedAtMs,
           CALENDAR_WINDOW_DAYS,
         );
       }
       if (wantsCard && card.kind === "position") {
         const positionId = card.positionId ?? "";
-        const row = yield* db.getPosition(positionId);
+        // The report's ledger read already carries every open and closed row;
+        // only a pending-close row (in neither set) falls back to the row read.
+        const row =
+          view.openPositions.find((candidate) => candidate.positionId === positionId) ??
+          view.closedPositions.find((candidate) => candidate.positionId === positionId) ??
+          (yield* db.getPosition(positionId));
         if (row === null) {
           return yield* Effect.fail(
             new Error(`position "${positionId}" not found in the local ledger (open or closed)`),
