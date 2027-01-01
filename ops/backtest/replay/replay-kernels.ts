@@ -123,6 +123,7 @@ export interface ReplayKernels {
   ): boolean;
   volumeAuthFeeBandForPool(pool: PoolState, measured?: boolean): VolumeAuthFeeRateBandVerdict;
   volumeAuthExitFires(input: ReplayVolumeAuthInput): boolean;
+  taExhaustedFires(input: ReplayTaExhaustedInput): boolean;
   walletReserveDecisions(input: ReplayWalletReserveInput): ReplayWalletReserveDecisions;
   statsSourceComparable(current: ReplayStatsProvenance, reference: ReplayStatsProvenance): boolean;
   launchExit(input: ReplayLaunchExitInput): ReplayLaunchExitVerdict;
@@ -702,6 +703,60 @@ function volumeAuthRequest(input: ReplayVolumeAuthInput): ReplayKernelRequest<bo
   return kernelRequest("volume-auth", args, volumeAuthRowSchema, () => false);
 }
 
+// ─── exit-ta-guards (ta_exhausted confluence) ───────────────────────────────
+
+interface ReplayTaExhaustedInput {
+  readonly rsiOverbought: boolean;
+  readonly aboveBbUpper: boolean;
+  readonly macdFirstGreen: boolean;
+}
+
+const TA_EXIT_SECTIONS = {
+  exit_order: [],
+  capital_exit: [],
+  loss_magnitude: [],
+  dust_exit: [],
+  ta_exhausted: [],
+  ta_enter_blocked: [],
+  ta_income: [],
+  ta_outgo: [],
+  ta_pnl: [],
+  ta_known: [],
+  ta_label: [],
+  ta_nonnegative: [],
+  ta_pnl_gate: [],
+  ta_hold_ok: [],
+  ta_rsi_trips: [],
+  ta_vote: [],
+  ta_maturity_rt: [],
+  ta_maturity_dynamic: [],
+  ta_maturity_ge: [],
+  ta_maturity_h: [],
+  ta_signed_loss: [],
+  ta_pnl_gate_min: [],
+} as const;
+
+const taExhaustedRowSchema = z
+  .array(z.object({ family: z.literal("ta_exhausted"), name: z.string(), fires: z.boolean() }))
+  .length(1)
+  .transform((rows) => rows[0]!.fires);
+
+function taExhaustedRequest(input: ReplayTaExhaustedInput): ReplayKernelRequest<boolean> {
+  const args: JsonValue = {
+    ...TA_EXIT_SECTIONS,
+    ta_exhausted: [
+      {
+        name: "replay-ta-exhausted",
+        rsi_overbought: input.rsiOverbought,
+        above_bb_upper: input.aboveBbUpper,
+        macd_first_green: input.macdFirstGreen,
+        expected_fires: false,
+      },
+    ],
+  };
+  return kernelRequest("exit-ta-guards", args, taExhaustedRowSchema, () => false);
+}
+
 /** Blood-backed kernel resolver over the batched replay kernel session. */
 export function bloodReplayKernels(resolver: ReplayKernelResolver): ReplayKernels {
   const guards = bloodReplayDecideGuards(resolver);
@@ -718,6 +773,9 @@ export function bloodReplayKernels(resolver: ReplayKernelResolver): ReplayKernel
         return false;
       }
       return resolver.resolve(volumeAuthRequest(input));
+    },
+    taExhaustedFires(input) {
+      return resolver.resolve(taExhaustedRequest(input));
     },
     feeIlExitFires(model, flags) {
       if (!flags.feesMeasured || !flags.mature || !flags.binUtilizationKnown) return false;

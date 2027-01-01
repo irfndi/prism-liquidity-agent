@@ -57,8 +57,8 @@ import { taExhaustionReasoning } from "../../../engine/ta-exhaustion.js";
 import {
   replayTaExhaustionLabel,
   replayTaExhaustionNetPnlUsd,
-  replayTaExhaustionVote,
 } from "../../../engine/ta-exhaustion-replay.js";
+import { taExhaustionSignals } from "../../../engine/ta-exhaustion.js";
 import type { RiskConfig } from "../../../engine/risk-service.js";
 import type { RiskContext } from "../../../engine/services.js";
 import type { BinArray, PoolState } from "../../../engine/types.js";
@@ -432,6 +432,25 @@ function decodeTaPolicy(
   };
 }
 
+function resolveTaVote(
+  closes: readonly number[],
+  ageMs: number,
+  taPolicy: DecodedTaPolicy,
+  kernels: ReplayKernels,
+): ReturnType<typeof taExhaustionSignals> {
+  if (!taPolicy.enabled) return null;
+  const minHoldMs = Number.isFinite(taPolicy.minHoldMs) ? Math.max(taPolicy.minHoldMs, 0) : 0;
+  if (!(ageMs >= minHoldMs)) return null;
+  const signals = taExhaustionSignals(closes, taPolicy.rsiThreshold);
+  if (signals === null) return null;
+  const confluent = kernels.taExhaustedFires({
+    rsiOverbought: signals.rsiOverbought,
+    aboveBbUpper: signals.aboveBbUpper,
+    macdFirstGreen: signals.macdFirstGreen,
+  });
+  return confluent ? signals : null;
+}
+
 function resolveTaExitReason(context: QuantizedPoolContext, kernels: ReplayKernels): string | null {
   const { position, policy } = context;
   if (position === null) return null;
@@ -441,7 +460,7 @@ function resolveTaExitReason(context: QuantizedPoolContext, kernels: ReplayKerne
   const closes = position.taClosesFixed.map((close) => priceFixedToUsd(close));
   const ageMs = position.ageMs;
   const taPolicy = decodeTaPolicy(policy.taPolicy);
-  const vote = replayTaExhaustionVote({ closes, ageMs, policy: taPolicy });
+  const vote = resolveTaVote(closes, ageMs, taPolicy, kernels);
   if (vote === null) return null;
   const netPnlUsd = replayTaNetPnlUsd(context, ageMs);
   const depositedMicro = position.depositedMicro;

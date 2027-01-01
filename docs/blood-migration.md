@@ -566,6 +566,44 @@ path with async seams and no production TypeScript twin:
 - `exit-ta-guards` `exit_order` remains the documented pure precedence spec
   (intentionally not wired into `checkDeterministicExits`).
 
+**Offline replay mirror routing (2027-01-01).** The offline replay decision
+core (`ops/backtest/replay/`) resolves the last copied Blood decisions through
+the batched replay seam (`ops/backtest/replay/kernel-batch.ts`) with the live
+dispatcher's row shapes:
+
+- `normal-bidask` band plan — `ops/backtest/replay/normal-bidask.ts` keeps
+  only the host projection (`binStep × 1000`, `dipOffsetPct × 1e6`,
+  `floor(halfWidthBins)`, `max(1, |dipOffsetBinsForPct|)`), the quote guard
+  and the worker-absent fail-safe (null = centered plan); the four integer
+  kernels resolve through `ReplayKernelSession`.
+- `volume-auth` EXIT compare — `evaluateReplayVolumeAuthExit` takes the
+  `volume-auth` kernel verdict (`volumeAuthExitFires`, exit fail-safe
+  `fires: false`).
+- `exit-ta-guards` `ta_exhausted` — the replay TA-exhaustion vote asks the
+  kernel for the confluence (`taExhaustedFires`, fail-safe `false` = no EXIT)
+  and keeps only the shared `taExhaustionSignals` host projection and the
+  net-PnL/label helpers.
+
+Still frozen TypeScript, with the reason each cannot move without a live
+behaviour change:
+
+- `engine/fee-known-replay.ts` — synchronous live consumers
+  (`feesMeasuredOf` across `engine/cycle/live-*`); a kernel verdict would need
+  an async seam on every live metric read.
+- `engine/hold-policy-replay.ts` — `economicExitMatureAt` backs the shared
+  synchronous `economicExitMature` gate in `engine/cycle/decide-pool.ts`, used
+  by live and replay alike.
+- `engine/entry-sizing-replay.ts` — synchronous live callers
+  (`engine/capital-deployment.ts`, `engine/book-economics-experiment.ts`,
+  `engine/blood-policy-gates.ts`, `engine/blood-ticket-cap-kernels.ts`) beside
+  the sync replay core.
+- `engine/entry-range-guard-replay.ts` and
+  `engine/position-loss-cap-replay.ts` — oracle-only (scripts/blood parity and
+  fixture generators plus tests); never on a live or replay decision path.
+- `engine/ta-exhaustion-replay.ts` — the remaining net-PnL/label projection
+  helpers plus the oracle copy of the confluence gate used by the
+  `scripts/blood/` parity fixtures.
+
 **Risk/watchdog/settlement guard port (2026-12-30, Issue #1243).** The live
 settlement/watchdog regression fixes added pure integer predicates that now
 live in the `small-predicates` family with Lean twins in
