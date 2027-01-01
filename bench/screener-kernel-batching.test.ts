@@ -279,6 +279,8 @@ describe("screener kernel batching", () => {
       ) => {
         calls += 1;
         return items.map((item) => {
+          // SAFETY: This fake mirrors the shim's fee-band request shape; the
+          // cast only reads the two optional row arrays this test supplies.
           const args = item.args as {
             readonly volume_auth_fee_ceiling?: ReadonlyArray<OpsRow>;
             readonly volume_auth_fee_outlier?: ReadonlyArray<OpsRow>;
@@ -325,6 +327,8 @@ describe("screener kernel batching", () => {
       baseFeePct: 0.3,
       dynamicFeePct: 0.1,
     }));
+    // SAFETY: The fixture supplies the PoolState fields the fee-band
+    // projection reads.
     const results = await volumeAuthFeeBandForPoolsKernel(pools as never, { worker: fakeWorker });
     expect(results).toHaveLength(3);
     expect(results.every((verdict) => verdict !== null)).toBe(true);

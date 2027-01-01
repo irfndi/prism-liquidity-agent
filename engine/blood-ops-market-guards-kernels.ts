@@ -493,49 +493,62 @@ export async function volumeAuthFeeBandForPoolsKernel(
       ...entry,
       name: `fee-band-${entry.index}`,
     }));
-    const ceiling = chunk.map((entry) => ({
-      name: entry.name,
-      has_config: entry.input.hasConfig,
-      base_bps: entry.input.baseBps,
-      dynamic_bps: entry.input.dynamicBps,
-      expected_ceiling_bps: 0,
-    }));
-    const outlier = chunk.map((entry) => ({
-      name: entry.name,
-      measured: entry.input.measured,
-      fee_bps: entry.input.feeBps,
-      has_config: entry.input.hasConfig,
-      base_bps: entry.input.baseBps,
-      dynamic_bps: entry.input.dynamicBps,
-      expected_outlier: false,
-    }));
-    const rows = await dispatch(
-      { ...emptyDoc(), volume_auth_fee_ceiling: ceiling, volume_auth_fee_outlier: outlier },
-      deps,
-    );
-    if (rows === null) {
-      for (const entry of chunk) {
-        results[entry.index] = await volumeAuthFeeRateKernel(entry.input, deps);
-      }
-      continue;
-    }
-    const ceilingByName = new Map<string, number>();
-    const outlierByName = new Map<string, boolean>();
-    for (const row of rows) {
-      if (row.family === "volume_auth_fee_ceiling") ceilingByName.set(row.name, row.ceiling_bps);
-      else if (row.family === "volume_auth_fee_outlier") outlierByName.set(row.name, row.outlier);
-    }
-    for (const entry of chunk) {
-      const ceilingBps = ceilingByName.get(entry.name);
-      const outlierFlag = outlierByName.get(entry.name);
-      if (ceilingBps !== undefined && outlierFlag !== undefined) {
-        results[entry.index] = { ceilingBps, outlier: outlierFlag };
-      } else {
-        // A row missing from an otherwise valid combined response: isolate
-        // the pool through the single-pool path rather than dropping it.
-        results[entry.index] = await volumeAuthFeeRateKernel(entry.input, deps);
-      }
-    }
+    const verdicts = await evaluateFeeBandChunk(chunk, deps);
+    verdicts.forEach((verdict, offset) => {
+      const entry = chunk[offset];
+      if (entry !== undefined) results[entry.index] = verdict;
+    });
   }
   return results;
+}
+
+interface FeeBandChunkEntry {
+  readonly index: number;
+  readonly name: string;
+  readonly input: VolumeAuthFeeRateKernelInput;
+}
+
+async function evaluateFeeBandChunk(
+  chunk: ReadonlyArray<FeeBandChunkEntry>,
+  deps: OpsMarketGuardKernelDeps,
+): Promise<ReadonlyArray<VolumeAuthFeeRateKernelVerdict | null>> {
+  const ceiling = chunk.map((entry) => ({
+    name: entry.name,
+    has_config: entry.input.hasConfig,
+    base_bps: entry.input.baseBps,
+    dynamic_bps: entry.input.dynamicBps,
+    expected_ceiling_bps: 0,
+  }));
+  const outlier = chunk.map((entry) => ({
+    name: entry.name,
+    measured: entry.input.measured,
+    fee_bps: entry.input.feeBps,
+    has_config: entry.input.hasConfig,
+    base_bps: entry.input.baseBps,
+    dynamic_bps: entry.input.dynamicBps,
+    expected_outlier: false,
+  }));
+  const rows = await dispatch(
+    { ...emptyDoc(), volume_auth_fee_ceiling: ceiling, volume_auth_fee_outlier: outlier },
+    deps,
+  );
+  const ceilingByName = new Map<string, number>();
+  const outlierByName = new Map<string, boolean>();
+  for (const row of rows ?? []) {
+    if (row.family === "volume_auth_fee_ceiling") ceilingByName.set(row.name, row.ceiling_bps);
+    else if (row.family === "volume_auth_fee_outlier") outlierByName.set(row.name, row.outlier);
+  }
+  const verdicts: Array<VolumeAuthFeeRateKernelVerdict | null> = [];
+  for (const entry of chunk) {
+    const ceilingBps = ceilingByName.get(entry.name);
+    const outlierFlag = outlierByName.get(entry.name);
+    if (rows !== null && ceilingBps !== undefined && outlierFlag !== undefined) {
+      verdicts.push({ ceilingBps, outlier: outlierFlag });
+    } else {
+      // A failed chunk or a row missing from an otherwise valid combined
+      // response: isolate the pool through the single-pool path.
+      verdicts.push(await volumeAuthFeeRateKernel(entry.input, deps));
+    }
+  }
+  return verdicts;
 }
