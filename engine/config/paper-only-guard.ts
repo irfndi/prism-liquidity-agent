@@ -40,6 +40,8 @@ function booleanSwitch(
     | "marketStagePostureEnabled"
     | "normalLaneRotationEnabled"
     | "orcaPaperEnabled"
+    | "paperEntryFeeIlCoverageEnabled"
+    | "paperEntryFeeIlMemoryEnabled"
     | "raydiumPaperEnabled"
     | "runnerAprOutlierEnabled"
     | "runnerChaseUpEnabled"
@@ -89,6 +91,8 @@ const PAPER_ONLY_ARMED_SWITCHES: readonly PaperOnlyArmedSwitch[] = [
   booleanSwitch("MARKET_STAGE_POSTURE_ENABLED", "marketStagePostureEnabled"),
   booleanSwitch("NORMAL_LANE_ROTATION_ENABLED", "normalLaneRotationEnabled"),
   booleanSwitch("ORCA_PAPER_ENABLED", "orcaPaperEnabled"),
+  booleanSwitch("PAPER_ENTRY_FEE_IL_COVERAGE_ENABLED", "paperEntryFeeIlCoverageEnabled"),
+  booleanSwitch("PAPER_ENTRY_FEE_IL_MEMORY_ENABLED", "paperEntryFeeIlMemoryEnabled"),
   booleanSwitch("RAYDIUM_PAPER_ENABLED", "raydiumPaperEnabled"),
   booleanSwitch("RUNNER_APR_OUTLIER_ENABLED", "runnerAprOutlierEnabled"),
   booleanSwitch("RUNNER_CHASE_UP_ENABLED", "runnerChaseUpEnabled"),

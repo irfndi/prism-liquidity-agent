@@ -61,6 +61,7 @@ const QUOTE_TOKEN_BUCKETS: ReadonlyArray<FeeIlBucketDefinition> = [
 ];
 
 export interface CohortFeeIlRow {
+  readonly positionId?: string | null | undefined;
   readonly poolAddress?: string | null | undefined;
   readonly openedAt?: number | null | undefined;
   readonly closedAt?: number | null | undefined;
@@ -406,6 +407,103 @@ function vetoedBy(
     case "pool-fee-il-coverage":
       return coverageVeto(history);
   }
+}
+
+type PoolFeeIlVetoRule = "pool-fee-il-memory" | "pool-fee-il-coverage";
+
+export interface PoolFeeIlHistoryVeto {
+  readonly rule: PoolFeeIlVetoRule;
+  /** The prior close that tripped the memory rule; null for the aggregate coverage rule. */
+  readonly offendingPositionId: string | null;
+  readonly claimedFeesUsd: number | null;
+  readonly liquidityPnlUsd: number | null;
+  readonly priorCloses: number;
+  readonly decomposedCloses: number;
+}
+
+/**
+ * Causal pool fee-vs-IL history verdict for one prospective entry, shared by
+ * the default-off paper ENTRY gate so the armed rule is the simulated rule.
+ * Only closes on the same pool that closed strictly before the entry time and
+ * in valid order count; an unknown pool, entry time or fee claim fails open.
+ */
+export function evaluatePoolFeeIlHistoryVeto(input: {
+  readonly poolAddress: string | null | undefined;
+  readonly entryOpenedAt: number | null | undefined;
+  readonly history: ReadonlyArray<CohortFeeIlRow>;
+  readonly memoryEnabled: boolean;
+  readonly coverageEnabled: boolean;
+}): PoolFeeIlHistoryVeto | null {
+  if (!input.memoryEnabled && !input.coverageEnabled) return null;
+  const pool = (input.poolAddress ?? "").trim();
+  const entryOpenedAt = finiteOrNull(input.entryOpenedAt);
+  if (pool.length === 0 || entryOpenedAt === null) return null;
+  const prior = causalPoolHistory(input.history, pool, entryOpenedAt);
+  if (prior.length === 0) return null;
+  return (
+    (input.memoryEnabled ? memoryHistoryVeto(prior) : null) ??
+    (input.coverageEnabled ? coverageHistoryVeto(prior) : null)
+  );
+}
+
+interface DecomposedPriorClose {
+  readonly row: CohortFeeIlRow;
+  readonly decomposition: ReturnType<typeof decomposeFeeVsIl>;
+}
+
+/** Closes on this pool that closed strictly before the entry, in valid order. */
+function causalPoolHistory(
+  history: ReadonlyArray<CohortFeeIlRow>,
+  pool: string,
+  entryOpenedAt: number,
+): DecomposedPriorClose[] {
+  return history
+    .filter((row) => {
+      if ((row.poolAddress ?? "").trim() !== pool) return false;
+      const closedAt = finiteOrNull(row.closedAt);
+      if (closedAt === null || closedAt >= entryOpenedAt) return false;
+      const openedAt = finiteOrNull(row.openedAt);
+      return openedAt === null || closedAt >= openedAt;
+    })
+    .map((row) => ({ row, decomposition: decomposeFeeVsIl(row) }));
+}
+
+function memoryHistoryVeto(
+  prior: ReadonlyArray<DecomposedPriorClose>,
+): PoolFeeIlHistoryVeto | null {
+  const dominant = prior.find(({ decomposition }) => decomposition.ilDominates);
+  if (dominant === undefined) return null;
+  return {
+    rule: "pool-fee-il-memory",
+    offendingPositionId: (dominant.row.positionId ?? "").trim() || null,
+    claimedFeesUsd: dominant.decomposition.claimedFeesUsd,
+    liquidityPnlUsd: dominant.decomposition.liquidityPnlUsd,
+    priorCloses: prior.length,
+    decomposedCloses: prior.filter(({ decomposition }) => decomposition.complete).length,
+  };
+}
+
+function coverageHistoryVeto(
+  prior: ReadonlyArray<DecomposedPriorClose>,
+): PoolFeeIlHistoryVeto | null {
+  let fees = 0;
+  let liquidityPnl = 0;
+  let decomposed = 0;
+  for (const { decomposition } of prior) {
+    if (!decomposition.complete) continue;
+    decomposed += 1;
+    fees += decomposition.claimedFeesUsd ?? 0;
+    liquidityPnl += decomposition.liquidityPnlUsd ?? 0;
+  }
+  if (decomposed === 0 || liquidityPnl >= 0 || fees >= Math.abs(liquidityPnl)) return null;
+  return {
+    rule: "pool-fee-il-coverage",
+    offendingPositionId: null,
+    claimedFeesUsd: fees,
+    liquidityPnlUsd: liquidityPnl,
+    priorCloses: prior.length,
+    decomposedCloses: decomposed,
+  };
 }
 
 interface RuleAccumulator {

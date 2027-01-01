@@ -6,7 +6,9 @@
 import * as Effect from "effect/Effect";
 
 import { positionsForPool } from "../execution-helpers.js";
+import { evaluatePaperEntryFeeIlMemoryGate } from "./paper-entry-fee-il-memory-gate.js";
 import { evaluatePaperEntryQualityGate } from "./paper-entry-quality-gate.js";
+import { createLogger } from "../logger.js";
 import { valueBinsUsd } from "../fee-capture.js";
 import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
@@ -30,6 +32,8 @@ import type { PaperLadderSplit } from "../paper-ledger.js";
 import type { CrowdingLeg, GateEntryPlan } from "./entry-geometry.js";
 import type { LivePoolFrame } from "./live-pool-types.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+
+const logger = createLogger("EnterQualityGates");
 
 export interface EnterQualityGateContext {
   rt: EnterQualityGateRuntime;
@@ -328,6 +332,50 @@ export function runEnterQualityGates(
       });
     }
 
+    function checkPaperEntryFeeIlMemoryGate(): Effect.Effect<{ done: boolean } | null, never> {
+      return Effect.gen(function* () {
+        if (decision.action !== "ENTER") return null;
+        if (rt.config.paperTrading !== true) return null;
+        const memoryEnabled = rt.config.paperEntryFeeIlMemoryEnabled === true;
+        const coverageEnabled = rt.config.paperEntryFeeIlCoverageEnabled === true;
+        if (!memoryEnabled && !coverageEnabled) return null;
+        const entryOpenedAt = Date.now();
+        const history = yield* rt.db.getClosedPositions().pipe(
+          Effect.catch((error) => {
+            logger.warn(
+              "[paper-fee-il-memory] closed-history read failed — ENTER allowed fail-open",
+              {
+                pool: frame.poolAddress,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+            return Effect.succeed(null);
+          }),
+        );
+        if (history === null) return null;
+        const verdict = evaluatePaperEntryFeeIlMemoryGate({
+          paperTrading: rt.config.paperTrading,
+          poolAddress: frame.poolAddress,
+          entryOpenedAt,
+          history: history.map((row) => ({
+            positionId: row.positionId,
+            poolAddress: row.poolAddress,
+            openedAt: row.timestamp,
+            closedAt: row.closedAt ?? row.paperExitedAt,
+            realizedPnlUsd: row.realizedPnlUsd,
+            cumulativeFeesClaimedUsd: row.cumulativeFeesClaimedUsd,
+          })),
+          memoryEnabled,
+          coverageEnabled,
+        });
+        if (!verdict.blocked) return null;
+        return yield* skipForQualityGate(
+          verdict.reason,
+          `Entry skipped for ${frame.poolAddress}: ${verdict.reason} — default-off paper-only pool fee-vs-IL memory gate.`,
+        );
+      });
+    }
+
     function resolveGateValuedBins(): Effect.Effect<ReadonlyArray<ValuedBinUsd> | null, never> {
       if (
         frame.cycleBinArray == null ||
@@ -364,6 +412,8 @@ export function runEnterQualityGates(
     if (dynamicFeeGate) return dynamicFeeGate;
     const paperQualityGate = yield* checkPaperEntryQualityGate();
     if (paperQualityGate) return paperQualityGate;
+    const paperFeeIlMemoryGate = yield* checkPaperEntryFeeIlMemoryGate();
+    if (paperFeeIlMemoryGate) return paperFeeIlMemoryGate;
     const crowdingGate = yield* checkBinCrowdingEnter();
     if (crowdingGate) return crowdingGate;
     return { done: false };
