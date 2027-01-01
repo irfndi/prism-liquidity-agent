@@ -147,9 +147,10 @@ function waitForNextCycle(
           }),
       );
       if (plan.kind === "stop" || plan.kind === "run_interval") return;
-      const sleepMs = plan.wakeAtMs - nowMs;
-      if (sleepMs <= 0) return;
-      yield* Effect.sleep(sleepMs);
+      // Recompute the remaining delay after the resolver round-trip so request
+      // latency cannot stretch the wait past the wake deadline.
+      const sleepMs = plan.wakeAtMs - Date.now();
+      if (sleepMs > 0) yield* Effect.sleep(sleepMs);
       if (plan.kind === "risk_subtick") {
         yield* runRiskWatchdogSubTick(rt, nextStartAtMs);
         continue;

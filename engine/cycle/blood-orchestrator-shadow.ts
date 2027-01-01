@@ -1738,7 +1738,9 @@ export function bloodOrchestratorShadowStats(
   if (activeShadow === null) {
     return {
       ...DISABLED_STATS,
-      enabled: false,
+      // Shadow keeps the historical "flag configured" meaning; primary only
+      // reports enabled once the supervisor actually runs (paper guard passed).
+      enabled: mode === "shadow",
       mode,
     };
   }
