@@ -7134,3 +7134,79 @@ test "candidate-gate legs match the standalone leg kernels" {
     assert candidate_gate_kernels.tvl_passes(edge) == false
     assert candidate_gate_kernels.verdict_fields(edge) == "\"fee_il_passes\":false,\"volume_auth_passes\":true,\"bin_utilization_passes\":false,\"tvl_passes\":false,\"passed\":false,\"failures\":[\"feeIlRatio\",\"binUtilization\",\"tvlUsd\"]"
 }
+
+// Exit-ladder decision assembly (orchestrator-v1 slice S4b).
+
+fn exit_ladder_no_gate() -> exit_ladder_kernels.ExitLadderInput {
+    exit_ladder_kernels.ExitLadderInput {
+        wave_riding: false,
+        volume_auth: false,
+        fee_decay: false,
+        fee_death: false,
+        fee_il: false,
+        yield_regression: false,
+        trailing_tp: false,
+        trailing_stop: false,
+    }
+}
+
+test "exit-ladder assembly holds when no gate fires" {
+    let input = exit_ladder_no_gate()
+    assert exit_ladder_kernels.winner_code(input) == 0
+    assert exit_ladder_kernels.confidence_ppm(0) == 0
+    assert exit_ladder_kernels.verdict_fields(input) == "\"winner\":null,\"action\":\"HOLD\",\"confidence_ppm\":0,\"fired\":[]"
+}
+
+test "exit-ladder assembly keeps the live precedence order" {
+    let trailing_only = exit_ladder_kernels.ExitLadderInput {
+        wave_riding: false,
+        volume_auth: false,
+        fee_decay: false,
+        fee_death: false,
+        fee_il: false,
+        yield_regression: false,
+        trailing_tp: false,
+        trailing_stop: true,
+    }
+    assert exit_ladder_kernels.verdict_fields(trailing_only) == "\"winner\":\"trailing-stop\",\"action\":\"EXIT\",\"confidence_ppm\":800000,\"fired\":[\"trailing-stop\"]"
+    let contested = exit_ladder_kernels.ExitLadderInput {
+        wave_riding: false,
+        volume_auth: true,
+        fee_decay: false,
+        fee_death: false,
+        fee_il: true,
+        yield_regression: false,
+        trailing_tp: false,
+        trailing_stop: true,
+    }
+    assert exit_ladder_kernels.winner_code(contested) == 2
+    assert exit_ladder_kernels.verdict_fields(contested) == "\"winner\":\"volume-authenticity\",\"action\":\"EXIT\",\"confidence_ppm\":800000,\"fired\":[\"volume-authenticity\",\"fee-il\",\"trailing-stop\"]"
+}
+
+test "exit-ladder confidence matches the live exit decision" {
+    let fee_death = exit_ladder_kernels.ExitLadderInput {
+        wave_riding: false,
+        volume_auth: false,
+        fee_decay: false,
+        fee_death: true,
+        fee_il: false,
+        yield_regression: false,
+        trailing_tp: false,
+        trailing_stop: false,
+    }
+    assert exit_ladder_kernels.winner_code(fee_death) == 4
+    assert exit_ladder_kernels.confidence_ppm(4) == 700_000
+    let all_fire = exit_ladder_kernels.ExitLadderInput {
+        wave_riding: true,
+        volume_auth: true,
+        fee_decay: true,
+        fee_death: true,
+        fee_il: true,
+        yield_regression: true,
+        trailing_tp: true,
+        trailing_stop: true,
+    }
+    assert exit_ladder_kernels.winner_code(all_fire) == 1
+    assert exit_ladder_kernels.confidence_ppm(1) == 1_000_000
+    assert exit_ladder_kernels.verdict_fields(all_fire) == "\"winner\":\"wave-riding\",\"action\":\"EXIT\",\"confidence_ppm\":1000000,\"fired\":[\"wave-riding\",\"volume-authenticity\",\"fee-decay\",\"fee-death\",\"fee-il\",\"yield-regression\",\"trailing-tp\",\"trailing-stop\"]"
+}

@@ -28,6 +28,13 @@ import {
 } from "./quantized-pool-context.js";
 import { economicExitRoundTripCostUsd } from "../hold-policy.js";
 import { evaluateAgeExitReason } from "./live-exit-age-gates.js";
+import {
+  EXIT_LADDER_GATES,
+  emptyExitLadderGates,
+  evaluateExitLadderOracle,
+  type ExitLadderGate,
+} from "../blood-exit-ladder.js";
+import { observeBloodOrchestratorExitLadder } from "./blood-orchestrator-shadow.js";
 import { parseJsonMetadata, parsePaperEnterRealityMeta } from "../paper-ledger.js";
 import { computeHodlValueUsd } from "../pnl.js";
 import { isHotWindowSolBidPosition } from "../hot-window-sol-bid.js";
@@ -1299,19 +1306,39 @@ export function createExitEvaluationHelpers(
     if (bonusActive || frame.gateDegraded) return Effect.succeed(null);
     return frame.maybeScaleInRunner(pos, launchLifecycle);
   }
-  /** First deterministic fee/trend EXIT for a position (order preserved). */
+  // First deterministic fee/trend EXIT for a position (order preserved). The
+  // gate precedence is the shared exit ladder (`EXIT_LADDER_GATES`): each gate
+  // runs in ladder order and the first firing one wins, exactly as the
+  // short-circuit chain did. The per-gate firing verdicts are also handed to
+  // the Blood exit-ladder shadow (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow).
   function firstEconomicExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
-      return (
-        (yield* frame.checkWaveRidingExit(pos)) ??
-        (yield* frame.checkVolumeAuthExit(pos)) ??
-        (yield* frame.checkFeeDecayExit(pos)) ??
-        (yield* frame.checkFeeDeathExit(pos)) ??
-        (yield* frame.checkFeeIlExit(pos)) ??
-        (yield* frame.checkYieldRegressionExit(pos)) ??
-        (yield* frame.checkTrailingTpExit(pos)) ??
-        (yield* frame.checkTrailingStopExit(pos))
-      );
+      const evaluators: Readonly<
+        Record<ExitLadderGate, () => Effect.Effect<AgentDecision | null, Error>>
+      > = {
+        "wave-riding": () => frame.checkWaveRidingExit(pos),
+        "volume-authenticity": () => frame.checkVolumeAuthExit(pos),
+        "fee-decay": () => frame.checkFeeDecayExit(pos),
+        "fee-death": () => frame.checkFeeDeathExit(pos),
+        "fee-il": () => frame.checkFeeIlExit(pos),
+        "yield-regression": () => frame.checkYieldRegressionExit(pos),
+        "trailing-tp": () => frame.checkTrailingTpExit(pos),
+        "trailing-stop": () => frame.checkTrailingStopExit(pos),
+      };
+      const gates = emptyExitLadderGates();
+      let decision: AgentDecision | null = null;
+      for (const gate of EXIT_LADDER_GATES) {
+        decision = yield* evaluators[gate]();
+        if (decision !== null) {
+          gates[gate] = true;
+          break;
+        }
+      }
+      observeBloodOrchestratorExitLadder({
+        input: { gates },
+        tsVerdict: evaluateExitLadderOracle({ gates }),
+      });
+      return decision;
     });
   }
   // EXIT decision for one position: deterministic gates first (each may
