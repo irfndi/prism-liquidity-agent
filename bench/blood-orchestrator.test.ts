@@ -59,6 +59,12 @@ import {
   type EnterSkipGates,
 } from "../engine/blood-enter-skip.js";
 import {
+  emptyRebalanceLaneBranches,
+  evaluateRebalanceLaneOracle,
+  rebalanceLaneWireInput,
+  type RebalanceLaneBranches,
+} from "../engine/blood-rebalance-lane.js";
+import {
   isHeartbeatStale,
   planOrchestratorSchedule,
   type OrchestratorScheduleInput,
@@ -235,6 +241,29 @@ function enterSkipVerdict(input) {
   const winner = fired.length === 0 ? null : fired[0];
   return { winner, action: winner === null ? "PROCEED" : "SKIP", fired };
 }
+function rebalanceLaneVerdict(input) {
+  const branches = [
+    ["bonus-stage-hold", input.bonus_stage_hold, "HOLD"],
+    ["exit", input.exit, "EXIT"],
+    ["runner-reposition", input.runner_reposition, "REBALANCE"],
+    ["redistribution", input.redistribution, "REBALANCE"],
+    ["maker-unwind-place", input.maker_unwind_place, "REBALANCE"],
+    ["maker-unwind-hold", input.maker_unwind_hold, "HOLD"],
+    ["maker-unwind-force-exit", input.maker_unwind_force_exit, "EXIT"],
+    ["rebalance", input.rebalance, "REBALANCE"],
+    ["hold", input.hold, "HOLD"],
+  ];
+  const fired = branches.filter(([, fires]) => fires);
+  if (mode === "lane-mismatch" && fired.length > 1) {
+    // Still schema-valid (the winner is the first firing branch of the list),
+    // wrong on the answer.
+    const [tag, , action] = fired[fired.length - 1];
+    return { winner: tag, action, fired: [tag] };
+  }
+  if (fired.length === 0) return { winner: null, action: "NONE", fired: [] };
+  const [tag, , action] = fired[0];
+  return { winner: tag, action, fired: fired.map(([branchTag]) => branchTag) };
+}
 let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
@@ -331,6 +360,16 @@ rl.on("line", (line) => {
     }
     const results = msg.skipItems.map((item) => ({ key: item.key, ...enterSkipVerdict(item.input) }));
     process.stdout.write(JSON.stringify({ type: "enter_skip_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
+    return;
+  }
+  if (msg.type === "rebalance_lane_inputs") {
+    if (mode === "lane-hang") return;
+    if (mode === "lane-abort") {
+      process.stdout.write(JSON.stringify({ type: "tick_aborted", v: 1, seq: msg.seq, reason: "invalid_input" }) + "\\n");
+      return;
+    }
+    const results = msg.laneItems.map((item) => ({ key: item.key, ...rebalanceLaneVerdict(item.input) }));
+    process.stdout.write(JSON.stringify({ type: "rebalance_lane_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
     return;
   }
   if (msg.type === "shutdown") process.exit(0);
@@ -1322,6 +1361,165 @@ describe("blood orchestrator enter-skip decision assembly (S4e)", () => {
     await mismatching.observeEnterSkip({
       input: solBandContest,
       tsVerdict: evaluateEnterSkipOracle(solBandContest),
+    });
+    expect(mismatching.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator rebalance-lane decision assembly (S4f)", () => {
+  const contested: RebalanceLaneBranches = {
+    ...emptyRebalanceLaneBranches(),
+    "bonus-stage-hold": true,
+    exit: true,
+    hold: true,
+  };
+  const makerHold: RebalanceLaneBranches = {
+    ...emptyRebalanceLaneBranches(),
+    "maker-unwind-hold": true,
+    rebalance: true,
+  };
+  const undecided: RebalanceLaneBranches = emptyRebalanceLaneBranches();
+
+  it("matches the TS oracle over the rebalance_lane_inputs round-trip", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    const verdicts = await supervisor.runRebalanceLane([
+      { key: "contested", input: rebalanceLaneWireInput(contested) },
+      { key: "maker-hold", input: rebalanceLaneWireInput(makerHold) },
+      { key: "undecided", input: rebalanceLaneWireInput(undecided) },
+    ]);
+    expect(verdicts.seq).toBe(1);
+    expect(verdicts.results[0]).toMatchObject({
+      key: "contested",
+      winner: "bonus-stage-hold",
+      action: "HOLD",
+      fired: ["bonus-stage-hold", "exit", "hold"],
+    });
+    expect(verdicts.results[1]).toMatchObject({
+      key: "maker-hold",
+      winner: "maker-unwind-hold",
+      action: "HOLD",
+      fired: ["maker-unwind-hold", "rebalance"],
+    });
+    expect(verdicts.results[2]).toMatchObject({
+      key: "undecided",
+      winner: null,
+      action: "NONE",
+      fired: [],
+    });
+    expect(verdicts.results[0]?.action).toBe(evaluateRebalanceLaneOracle(contested).action);
+    expect(verdicts.results[2]?.action).toBe(evaluateRebalanceLaneOracle(undecided).action);
+    await supervisor.close();
+  });
+
+  it("rejects an internally inconsistent rebalance-lane verdict frame", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "rebalance_lane_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "exit",
+              action: "REBALANCE",
+              fired: ["exit"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("rejects a verdict whose winning branch is out of the firing list order", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "rebalance_lane_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "hold",
+              action: "HOLD",
+              fired: ["hold", "rebalance"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "rebalance_lane_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: null,
+              action: "NONE",
+              fired: ["hold"],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
+  it("fails closed when the rebalance-lane request aborts", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "lane-abort",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    await expect(
+      supervisor.runRebalanceLane([{ key: "contested", input: rebalanceLaneWireInput(contested) }]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await supervisor.close();
+  });
+
+  it("counts a shadow rebalance-lane verdict mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    await shadow.observeRebalanceLane({
+      input: contested,
+      tsVerdict: evaluateRebalanceLaneOracle(contested),
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+
+    const mismatching = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "lane-mismatch",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(mismatching).not.toBeNull();
+    if (mismatching === null) return;
+    await mismatching.observeRebalanceLane({
+      input: contested,
+      tsVerdict: evaluateRebalanceLaneOracle(contested),
     });
     expect(mismatching.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();

@@ -7370,3 +7370,54 @@ test "enter-skip resolves the tail gates" {
     assert enter_skip_kernels.winner_code(crowding) == 6
     assert enter_skip_kernels.verdict_fields(crowding) == "\"winner\":\"bin-crowding\",\"action\":\"SKIP\",\"fired\":[\"bin-crowding\"]"
 }
+
+// Rebalance-lane decision assembly (orchestrator-v1 slice S4f).
+
+priv fn rebalance_lane_mask(mask: u64) -> rebalance_lane_kernels.RebalanceLaneInput {
+    rebalance_lane_kernels.RebalanceLaneInput {
+        bonus_stage_hold: (mask & 1) != 0,
+        exit: (mask & 2) != 0,
+        runner_reposition: (mask & 4) != 0,
+        redistribution: (mask & 8) != 0,
+        maker_unwind_place: (mask & 16) != 0,
+        maker_unwind_hold: (mask & 32) != 0,
+        maker_unwind_force_exit: (mask & 64) != 0,
+        rebalance: (mask & 128) != 0,
+        hold: (mask & 256) != 0,
+    }
+}
+
+test "rebalance-lane yields no decision when no branch fires" {
+    let input = rebalance_lane_mask(0)
+    assert rebalance_lane_kernels.winner_code(input) == 0
+    assert rebalance_lane_kernels.verdict_fields(input) == "\"winner\":null,\"action\":\"NONE\",\"fired\":[]"
+}
+
+test "rebalance-lane keeps the live branch precedence" {
+    let contested = rebalance_lane_mask(1 | 4 | 256)
+    assert rebalance_lane_kernels.winner_code(contested) == 1
+    assert rebalance_lane_kernels.verdict_fields(contested) == "\"winner\":\"bonus-stage-hold\",\"action\":\"HOLD\",\"fired\":[\"bonus-stage-hold\",\"runner-reposition\",\"hold\"]"
+    let exit = rebalance_lane_mask(2 | 8 | 16)
+    assert rebalance_lane_kernels.winner_code(exit) == 2
+    assert rebalance_lane_kernels.verdict_fields(exit) == "\"winner\":\"exit\",\"action\":\"EXIT\",\"fired\":[\"exit\",\"redistribution\",\"maker-unwind-place\"]"
+}
+
+test "rebalance-lane maps each maker-unwind branch to its action" {
+    let place = rebalance_lane_mask(16)
+    assert rebalance_lane_kernels.action_str(rebalance_lane_kernels.winner_code(place)) == "REBALANCE"
+    let hold = rebalance_lane_mask(32 | 64 | 128)
+    assert rebalance_lane_kernels.winner_code(hold) == 6
+    assert rebalance_lane_kernels.verdict_fields(hold) == "\"winner\":\"maker-unwind-hold\",\"action\":\"HOLD\",\"fired\":[\"maker-unwind-hold\",\"maker-unwind-force-exit\",\"rebalance\"]"
+    let force_exit = rebalance_lane_mask(64 | 128 | 256)
+    assert rebalance_lane_kernels.winner_code(force_exit) == 7
+    assert rebalance_lane_kernels.verdict_fields(force_exit) == "\"winner\":\"maker-unwind-force-exit\",\"action\":\"EXIT\",\"fired\":[\"maker-unwind-force-exit\",\"rebalance\",\"hold\"]"
+}
+
+test "rebalance-lane resolves the tail branches" {
+    let rebalance = rebalance_lane_mask(128 | 256)
+    assert rebalance_lane_kernels.winner_code(rebalance) == 8
+    assert rebalance_lane_kernels.verdict_fields(rebalance) == "\"winner\":\"rebalance\",\"action\":\"REBALANCE\",\"fired\":[\"rebalance\",\"hold\"]"
+    let hold = rebalance_lane_mask(256)
+    assert rebalance_lane_kernels.winner_code(hold) == 9
+    assert rebalance_lane_kernels.verdict_fields(hold) == "\"winner\":\"hold\",\"action\":\"HOLD\",\"fired\":[\"hold\"]"
+}

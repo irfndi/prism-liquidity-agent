@@ -32,6 +32,8 @@ import {
   type BloodOrchestratorEnterQualityVerdicts,
   type BloodOrchestratorEnterSkipItem,
   type BloodOrchestratorEnterSkipVerdicts,
+  type BloodOrchestratorRebalanceLaneItem,
+  type BloodOrchestratorRebalanceLaneVerdicts,
   type BloodOrchestratorExitOrderingItem,
   type BloodOrchestratorExitOrderingVerdicts,
   type BloodOrchestratorMode,
@@ -287,6 +289,7 @@ type PendingKind =
   | "ordering"
   | "quality"
   | "skip"
+  | "lane"
   | "shutdown";
 type PendingMessage =
   | { readonly kind: "ready"; readonly ready: BloodOrchestratorReady }
@@ -296,6 +299,7 @@ type PendingMessage =
   | { readonly kind: "ordering"; readonly verdicts: BloodOrchestratorExitOrderingVerdicts }
   | { readonly kind: "quality"; readonly verdicts: BloodOrchestratorEnterQualityVerdicts }
   | { readonly kind: "skip"; readonly verdicts: BloodOrchestratorEnterSkipVerdicts }
+  | { readonly kind: "lane"; readonly verdicts: BloodOrchestratorRebalanceLaneVerdicts }
   | { readonly kind: "shutdown"; readonly done: true };
 
 interface PendingRequest {
@@ -898,6 +902,15 @@ export class BloodOrchestratorSupervisor {
       }
       return;
     }
+    if (message.type === "rebalance_lane_verdicts") {
+      const pending = this.pending;
+      if (pending?.kind === "lane") {
+        this.pending = null;
+        clearTimeout(pending.timer);
+        pending.resolve({ kind: "lane", verdicts: message });
+      }
+      return;
+    }
     if (message.type === "tick_aborted") {
       this.abortCount += 1;
       const code = message.reason === "kernel_error" ? "kernel_error" : "invalid_input";
@@ -924,7 +937,7 @@ export class BloodOrchestratorSupervisor {
   }
 
   private waitFor(
-    kind: "tick" | "decision" | "ladder" | "ordering" | "quality" | "skip",
+    kind: "tick" | "decision" | "ladder" | "ordering" | "quality" | "skip" | "lane",
     seq: number,
   ): Promise<PendingMessage> {
     return new Promise((resolve, reject) => {
@@ -1338,6 +1351,63 @@ export class BloodOrchestratorSupervisor {
       this.failDecision(
         "protocol_error",
         `orchestrator returned ${verdicts.results.length} enter-skip verdicts for ${items.length} items`,
+        seq,
+        "protocol_error",
+      );
+    }
+    return verdicts;
+  }
+
+  /**
+   * Run one stateless rebalance-lane decision assembly round-trip: send
+   * `rebalance_lane_inputs`, await `rebalance_lane_verdicts`, validate the seq
+   * echo and the result count. Throws `BloodOrchestratorError` on abort,
+   * timeout, crash, or protocol violation (fail closed; the TS path is
+   * untouched).
+   */
+  async runRebalanceLane(
+    items: readonly BloodOrchestratorRebalanceLaneItem[],
+  ): Promise<BloodOrchestratorRebalanceLaneVerdicts> {
+    if (items.length === 0) {
+      throw new BloodOrchestratorError(
+        "invalid_input",
+        "rebalance-lane request must carry at least one item",
+      );
+    }
+    if (!this.ready) await this.start();
+    this.decisionSeq += 1;
+    const seq = this.decisionSeq;
+    const pendingResponse = this.waitFor("lane", seq);
+    try {
+      this.sendLine({
+        type: "rebalance_lane_inputs",
+        v: BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
+        seq,
+        laneItems: [...items],
+      });
+    } catch (error) {
+      this.failPending(
+        new BloodOrchestratorError("worker_crashed", "failed to send rebalance_lane_inputs", seq),
+      );
+      throw error;
+    }
+    const message = await pendingResponse;
+    if (message.kind !== "lane") {
+      throw new BloodOrchestratorError("protocol_error", "unexpected orchestrator response");
+    }
+    const verdicts = message.verdicts;
+    if (verdicts.seq !== seq) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator answered rebalance-lane seq ${verdicts.seq} for seq ${seq}`,
+        seq,
+        "protocol_error",
+      );
+    }
+    if (verdicts.results.length !== items.length) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator returned ${verdicts.results.length} rebalance-lane verdicts for ${items.length} items`,
         seq,
         "protocol_error",
       );

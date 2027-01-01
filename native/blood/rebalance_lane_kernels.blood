@@ -1,0 +1,248 @@
+// Rebalance-lane decision assembly kernels (orchestrator-v1 slice S4f).
+//
+// Two oracles must agree:
+// - TS oracle: `engine/blood-rebalance-lane.ts` (`evaluateRebalanceLaneOracle`),
+//   the integer mirror of the ordered branch chain of `decidePhase2Position`
+//   (`engine/cycle/live-rebalance-evaluation.ts`)
+// - this file
+//
+// The assembly takes the per-branch firing verdicts the live rebalance lane
+// already computed (each branch is its own live check plus the TypeScript host
+// float projection and audit row) and decides the lane: the first firing branch
+// returns its decision and ends the lane, the ordered firing-branch list feeds
+// the audit trail.
+//
+//   bonus-stage-hold         bonus-stage HOLD
+//   exit                     phase-2 net-bleed / volatility EXIT
+//   runner-reposition        runner chase-up / relist-above REBALANCE
+//   redistribution           in-range redistribution REBALANCE
+//   maker-unwind-place       maker-unwind Ask relist REBALANCE
+//   maker-unwind-hold        maker-unwind active window HOLD
+//   maker-unwind-force-exit  maker-unwind taker fallback EXIT
+//   rebalance                generic phase-2 recenter REBALANCE
+//   hold                     phase-2 HOLD decision
+//
+// No floats, no clock, no state: pure integer decision assembly.
+namespace rebalance_lane_kernels
+
+@derive(std.Json)
+pub struct RebalanceLaneInput {
+    pub bonus_stage_hold: bool,
+    pub exit: bool,
+    pub runner_reposition: bool,
+    pub redistribution: bool,
+    pub maker_unwind_place: bool,
+    pub maker_unwind_hold: bool,
+    pub maker_unwind_force_exit: bool,
+    pub rebalance: bool,
+    pub hold: bool,
+}
+
+@derive(std.Json)
+pub struct RebalanceLaneExpected {
+    pub winner: Option<str>,
+    pub action: str,
+    pub fired: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct RebalanceLaneCase {
+    pub name: str,
+    pub input: RebalanceLaneInput,
+    pub expected: RebalanceLaneExpected,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<RebalanceLaneCase>,
+}
+
+/// Ordered rebalance-lane branch code: first firing branch ends the lane,
+/// 0 = the lane produced no decision.
+pub fn winner_code(input: RebalanceLaneInput) -> u64 {
+    if input.bonus_stage_hold {
+        1
+    } else if input.exit {
+        2
+    } else if input.runner_reposition {
+        3
+    } else if input.redistribution {
+        4
+    } else if input.maker_unwind_place {
+        5
+    } else if input.maker_unwind_hold {
+        6
+    } else if input.maker_unwind_force_exit {
+        7
+    } else if input.rebalance {
+        8
+    } else if input.hold {
+        9
+    } else {
+        0
+    }
+}
+
+/// Tag for the winning branch code (empty for 0).
+fn tag_str(code: u64) -> str {
+    if code == 1 {
+        return "bonus-stage-hold"
+    }
+    if code == 2 {
+        return "exit"
+    }
+    if code == 3 {
+        return "runner-reposition"
+    }
+    if code == 4 {
+        return "redistribution"
+    }
+    if code == 5 {
+        return "maker-unwind-place"
+    }
+    if code == 6 {
+        return "maker-unwind-hold"
+    }
+    if code == 7 {
+        return "maker-unwind-force-exit"
+    }
+    if code == 8 {
+        return "rebalance"
+    }
+    if code == 9 {
+        return "hold"
+    }
+    ""
+}
+
+/// Action the live decision carries for the winning branch code.
+pub fn action_str(code: u64) -> str {
+    if code == 2 || code == 7 {
+        return "EXIT"
+    }
+    if code == 1 || code == 6 || code == 9 {
+        return "HOLD"
+    }
+    if code == 3 || code == 4 || code == 5 || code == 8 {
+        return "REBALANCE"
+    }
+    "NONE"
+}
+
+fn push_tag(mut out: std.bytes.Bytes, tag: str) {
+    out.push_str("\"")
+    out.push_str(tag)
+    out.push_str("\"")
+}
+
+/// Verdict fields (no enclosing braces): the winning branch tag (or null), the
+/// EXIT/REBALANCE/HOLD/NONE action and the ordered firing-branch list.
+pub fn verdict_fields(input: RebalanceLaneInput) -> str {
+    let code = winner_code(input)
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"winner\":")
+    if code == 0 {
+        out.push_str("null")
+    } else {
+        push_tag(mut out, tag_str(code))
+    }
+    out.push_str(",\"action\":")
+    push_tag(mut out, action_str(code))
+    out.push_str(",\"fired\":[")
+    let count: i64 = 0
+    if input.bonus_stage_hold {
+        push_tag(mut out, "bonus-stage-hold")
+        count = count + 1
+    }
+    if input.exit {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "exit")
+        count = count + 1
+    }
+    if input.runner_reposition {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "runner-reposition")
+        count = count + 1
+    }
+    if input.redistribution {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "redistribution")
+        count = count + 1
+    }
+    if input.maker_unwind_place {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "maker-unwind-place")
+        count = count + 1
+    }
+    if input.maker_unwind_hold {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "maker-unwind-hold")
+        count = count + 1
+    }
+    if input.maker_unwind_force_exit {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "maker-unwind-force-exit")
+        count = count + 1
+    }
+    if input.rebalance {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "rebalance")
+        count = count + 1
+    }
+    if input.hold {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "hold")
+        count = count + 1
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let c = file.cases[i]
+        let fields = verdict_fields(c.input)
+        if fields.len() == 0 {
+            return .None
+        }
+        out.push_str("{\"name\":")
+        out.push_str(std.json.encode(c.name))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
