@@ -7,6 +7,7 @@ import {
   replayNormalBidAskPlan,
   replayNormalBidAskQuoteSkip,
 } from "../ops/backtest/replay/normal-bidask.js";
+import { ReplayKernelSession } from "../ops/backtest/replay/kernel-batch.js";
 import { describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import fs from "fs";
@@ -1526,29 +1527,26 @@ describe("backtest replay fidelity", () => {
         ),
       );
 
-    it("plans the band wholly below spot with the kernel geometry", () => {
+    it("plans the band wholly below spot with the kernel geometry", async () => {
       const tick = flatTicks()[0]!;
-      expect(replayNormalBidAskPlan(tick, bidaskConfig(), 60)).toEqual({
+      const session = new ReplayKernelSession();
+      const plan = (over: Parameters<typeof bidaskConfig>[0], halfWidth: number) =>
+        session.run((resolver) =>
+          replayNormalBidAskPlan(tick, bidaskConfig(over), halfWidth, resolver),
+        );
+      expect(await plan(undefined, 60)).toEqual({
         lowerBinId: 4923,
         upperBinId: 4991,
         bandBins: 69,
         dipOffsetBins: 8,
       });
-      expect(
-        replayNormalBidAskPlan(tick, bidaskConfig({ normalBidaskMinBandBins: 10 }), 10),
-      ).toEqual({
+      expect(await plan({ normalBidaskMinBandBins: 10 }, 10)).toEqual({
         lowerBinId: 4980,
         upperBinId: 4991,
         bandBins: 12,
         dipOffsetBins: 8,
       });
-      expect(
-        replayNormalBidAskPlan(
-          tick,
-          bidaskConfig({ normalEntryBelowSpotBidaskEnabled: false }),
-          60,
-        ),
-      ).toBeNull();
+      expect(await plan({ normalEntryBelowSpotBidaskEnabled: false }, 60)).toBeNull();
       expect(replayNormalBidAskQuoteSkip(tick, bidaskConfig())).toBeNull();
     });
 

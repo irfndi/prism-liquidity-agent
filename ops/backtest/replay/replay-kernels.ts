@@ -122,6 +122,7 @@ export interface ReplayKernels {
     maxPerPool: number,
   ): boolean;
   volumeAuthFeeBandForPool(pool: PoolState, measured?: boolean): VolumeAuthFeeRateBandVerdict;
+  volumeAuthExitFires(input: ReplayVolumeAuthInput): boolean;
   walletReserveDecisions(input: ReplayWalletReserveInput): ReplayWalletReserveDecisions;
   statsSourceComparable(current: ReplayStatsProvenance, reference: ReplayStatsProvenance): boolean;
   launchExit(input: ReplayLaunchExitInput): ReplayLaunchExitVerdict;
@@ -671,11 +672,53 @@ function statsSourceId(source: string | undefined): number {
   return 0;
 }
 
+// ─── volume-auth ────────────────────────────────────────────────────────────
+
+interface ReplayVolumeAuthInput {
+  readonly measured: boolean;
+  readonly authMilli: number;
+  readonly floorMilli: number;
+}
+
+const volumeAuthRowSchema = z
+  .array(z.object({ name: z.string(), passes: z.boolean(), fires: z.boolean() }))
+  .length(1)
+  .transform((rows) => rows[0]!.fires);
+
+function volumeAuthRequest(input: ReplayVolumeAuthInput): ReplayKernelRequest<boolean> {
+  const args: JsonValue = {
+    cases: [
+      {
+        name: "volume-auth-exit",
+        measured: input.measured,
+        auth_milli: input.authMilli,
+        threshold: 0,
+        floor_milli: input.floorMilli,
+        expected_pass: false,
+        expected_fires: false,
+      },
+    ],
+  };
+  return kernelRequest("volume-auth", args, volumeAuthRowSchema, () => false);
+}
+
 /** Blood-backed kernel resolver over the batched replay kernel session. */
 export function bloodReplayKernels(resolver: ReplayKernelResolver): ReplayKernels {
   const guards = bloodReplayDecideGuards(resolver);
   return {
     guards,
+    volumeAuthExitFires(input) {
+      if (!input.measured) return false;
+      if (
+        !Number.isSafeInteger(input.authMilli) ||
+        input.authMilli < 0 ||
+        !Number.isSafeInteger(input.floorMilli) ||
+        input.floorMilli < 0
+      ) {
+        return false;
+      }
+      return resolver.resolve(volumeAuthRequest(input));
+    },
     feeIlExitFires(model, flags) {
       if (!flags.feesMeasured || !flags.mature || !flags.binUtilizationKnown) return false;
       const request = feeIlRequest(model, {
