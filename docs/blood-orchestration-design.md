@@ -25,12 +25,22 @@ follows, and the plan below only executes within the reconciled boundary:
   default-off, TS remains authoritative (the TS loop and TS kernel path keep
   running; Blood only shadows/compares). Nothing in S0–S4 changes the source of
   truth, config truth, or defaults.
-- **S5–S6 are a policy change, not something this doc authorizes.** Moving the
-  loop to `primary` and retiring TS cycle modules requires an explicit owner /
-  Captain policy decision that updates `AGENTS.md` (source of truth + "never a
-  replacement" + config truth) before any of that work starts. They stay
-  not-started unless and until that approval exists, and even then remain
-  flag-gated with the TS oracle retained.
+- **S5 is owner-approved for the canary paper scope only (2027-01-01).** The
+  owner approved amending the `AGENTS.md` source-of-truth rule for this scope:
+  `PRISM_BLOOD_ORCHESTRATOR=primary` makes the S4a–S4h decision assemblies and
+  the scheduler plan drive the orchestrated tick on the canary **paper**
+  service. It is flag-gated (unset = no change, `shadow` = compare only), scope-
+  guarded (`primary` refuses to start and falls back to the TS path whenever
+  `paperTrading` is false, so live cannot pick it up), and rolls back with one
+  flag flip to `shadow`/unset. The TS oracle is retained as the cross-check and
+  the fallback: any Blood protocol error, timeout, child crash or oracle
+  mismatch logs a warning, increments the fallback counter and uses the TS
+  verdict — never a hard stop. Keys, signing, tx submission, RPC/TLS, HTTPS
+  feeds and the SQLite ledger writer stay TypeScript; Blood keeps no write
+  handles (`tls.Disabled` stays mandatory).
+- **S6 (retiring TS cycle modules) is a separate policy change, not authorized
+  here.** Moving the rest of the loop or deleting TS cycle modules still needs
+  its own owner / Captain decision.
 - **Config truth is not delegated**: `engine/config-service.ts` remains canonical;
   Blood receives the resolved non-secret snapshot over the protocol and never
   parses config files as a second source (see the boundary table).
@@ -308,12 +318,32 @@ net deletion 0; runtime cost one extra ~4 MiB RSS Blood child.
 | **S2** | scheduler state machine + pacing/sub-tick/wait loop primary in canary | `program-lifecycle.ts` loop, `heartbeat-watch`, pacing part of state | ~800–1 200 / ~1 000 | same fixture replication; cadence parity (cycles/day, start-to-start) |
 | **S3** | read-only DB inputs via `bsqlite` reader — **first slice shipped**: orchestrator ledger inputs (active/pending-close/closed counts, closed realized USD micro-total, schema version, `cycle_health` heartbeat); the wider 42-callsite cycle read surface stays TS (gap in §6.2) | orchestrator ledger read path only | ~250 / 0 (TS, not removed) | reader-only parity; no write handle |
 | **S4** | entry/exit/rebalance decision assembly | ~20–25k cycle decision code | ~20–25k / ~25k | integer/float parity + Effect-semantics equivalence (cancel, ensuring, retry) |
-| **S5** (policy-gated) | full tick ownership (`primary`, flag-gated canary) — **requires owner/Captain approval to change the AGENTS.md source-of-truth rule first** | remaining loop 49.8k + glue collapse 16.3k | ~20k / ~45–55k | explicit policy sign-off + paper soak → small live soak per soak policy; rollback flag |
+| **S5** — **shipped (canary paper, flag-gated)**: `PRISM_BLOOD_ORCHESTRATOR=primary` applies the S4a–S4h assemblies + scheduler plan (paper-only scope guard, TS oracle cross-check + per-decision fallback, one-flag rollback); the rest of the loop and TS module retirement remain S6 | decision assemblies + scheduler plan (`engine/cycle/blood-orchestrator-shadow.ts`); remaining loop 49.8k + glue collapse 16.3k stay TS | — (S5 pilot scope) | paper soak → small live soak per soak policy; rollback flag (`shadow`/unset) |
 | **S6** (policy-gated) | retire TS cycle modules + old NDJSON kernel-glue paths (TS oracle/tests retained) | — | — / ~16k glue | same approval + soak + no mismatches |
 
 Aggregate: the target is ~45–55k net moved (66k gross today minus ~16k glue
 collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
 (supervisor + secret custodian + ledger steward).
+
+### 5.1 S5 status — primary mode (shipped, flag-gated canary paper)
+
+- **Flag**: `PRISM_BLOOD_ORCHESTRATOR=primary`. Unset/`off` = no child, no
+  change; `shadow` = S1–S4 compare-only; `primary` = the Blood verdicts drive
+  the tick. Rollback is one env flip back to `shadow`/unset (no code change).
+- **Scope guard**: `primary` refuses to start and logs a warning when
+  `paperTrading` is false, so a live process always stays on the TS path.
+- **Applied decisions**: the S4a candidate-gate, S4b exit-ladder, S4c
+  exit-ordering, S4d enter-quality, S4e enter-skip, S4f rebalance-lane, S4g
+  launch-lane and S4h weighted-score assemblies, plus the S2 next-wake schedule
+  plan and the S1/S3 tick round-trip. Each call is cross-checked against the TS
+  oracle: a Blood error, timeout, protocol violation, child crash or mismatch
+  logs a warning, increments the `fallbacks` counter and returns the TS
+  verdict — never a hard stop.
+- **Boundary unchanged**: TS keeps secrets, signing, tx submission, RPC/TLS,
+  HTTPS feeds and the SQLite ledger writer; `tls.Disabled` stays mandatory and
+  Blood keeps no write handles.
+- **Telemetry**: `bloodOrchestrator` status exposes `mode`, `primaryDecisions`
+  and `fallbacks` beside the existing tick/mismatch/abort counters.
 
 ## 6. Risks, blockers and what would falsify the plan
 
@@ -352,10 +382,13 @@ collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
    signals crossing the process boundary.
 7. **Float boundary** — `clamp_thr`, `evolve_thr`, `effectiveEntrySwapCostPct`
    stay TS by the float rule.
-8. **Policy conflict (`AGENTS.md`)** — the current lane rule says Blood is a
-   second lane, never a replacement, and TS stays the source of truth; S5–S6
-   would need an explicit, approved policy change (see Policy reconciliation).
-   S0–S4 do not require it and stay additive/opt-in/TS-authoritative.
+8. **Policy conflict (`AGENTS.md`)** — the lane rule says Blood is a second
+   lane, never a replacement, and TS stays the source of truth. The owner
+   approved an S5 exception (2027-01-01) limited to the canary paper service:
+   `PRISM_BLOOD_ORCHESTRATOR=primary` applies the orchestrated decision
+   assemblies + scheduler plan behind the paper-only scope guard and the
+   TS-oracle fallback; S6 (retiring TS cycle modules) still needs its own
+   approval and the rest of the policy is unchanged.
 9. **Underspec'd in this spike**: exact Blood reconstruction of Effect's
    `catchCause`/`ensuring`/interrupt semantics inside the decision pipelines is
    the largest unknown and is deferred to S4 behind the S1–S3 gates.

@@ -27,8 +27,8 @@ import { removeShutdownListeners } from "./shutdown-stage.js";
 import { reconcilePositions } from "./position-reconcile.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 import {
-  bloodOrchestratorShadowEnabled,
-  observeBloodOrchestratorWaitStep,
+  bloodOrchestratorEnabled,
+  resolveBloodOrchestratorSchedule,
   startBloodOrchestratorShadow,
   stopBloodOrchestratorShadow,
 } from "./blood-orchestrator-shadow.js";
@@ -115,40 +115,30 @@ function waitForNextCycle(
   return Effect.gen(function* () {
     while (!rt.shuttingDown) {
       const nowMs = Date.now();
-      const waitMs = nextStartAtMs - nowMs;
-      if (waitMs <= 0) return;
-      const sliceMs = riskWatchdogSliceMs(rt);
-      if (sliceMs === 0 || waitMs <= sliceMs) {
-        observeBloodOrchestratorWaitStep({
+      // The next-wake plan comes from the Blood scheduler state machine in
+      // primary mode (PRISM_BLOOD_ORCHESTRATOR=primary, canary paper only) and
+      // from the TS oracle otherwise; a Blood error or mismatch falls back to
+      // the TS plan.
+      const plan = yield* Effect.promise(() =>
+        resolveBloodOrchestratorSchedule({
           nowMs,
           nextStartAtMs,
           cycleInFlight: rt.cycleInFlight,
           trackedPositions: rt.trackedPositions.size,
           shuttingDown: rt.shuttingDown,
-          action: "sleep_to_interval",
-          wakeAtMs: nextStartAtMs,
-          runRiskSubTick: false,
-        });
-        yield* Effect.sleep(waitMs);
-        return;
+          scanIntervalMs: rt.config.scanIntervalMs,
+          riskSubTickMs: riskWatchdogSliceMs(rt),
+        }),
+      );
+      if (plan.kind === "stop" || plan.kind === "run_interval") return;
+      const sleepMs = plan.wakeAtMs - nowMs;
+      if (sleepMs <= 0) return;
+      yield* Effect.sleep(sleepMs);
+      if (plan.kind === "risk_subtick") {
+        yield* runRiskWatchdogSubTick(rt, nextStartAtMs);
+        continue;
       }
-      const wakeAtMs = nowMs + sliceMs;
-      observeBloodOrchestratorWaitStep({
-        nowMs,
-        nextStartAtMs,
-        cycleInFlight: rt.cycleInFlight,
-        trackedPositions: rt.trackedPositions.size,
-        shuttingDown: rt.shuttingDown,
-        action: "risk_subtick",
-        wakeAtMs,
-        runRiskSubTick:
-          !rt.shuttingDown &&
-          nextStartAtMs - wakeAtMs > 1_000 &&
-          !rt.cycleInFlight &&
-          rt.trackedPositions.size > 0,
-      });
-      yield* Effect.sleep(sliceMs);
-      yield* runRiskWatchdogSubTick(rt, nextStartAtMs);
+      return;
     }
   });
 }
@@ -157,15 +147,18 @@ export function runLiveProgramLifecycle(
   rt: LiveProgramRuntime,
 ): Effect.Effect<void, Error, EntryPrepService> {
   return Effect.gen(function* () {
-    // Default-off Blood shadow scheduler (PRISM_BLOOD_ORCHESTRATOR=shadow):
+    // Default-off Blood orchestrator (PRISM_BLOOD_ORCHESTRATOR=shadow|primary):
     // with the flag unset no child spawns and the TS loop is authoritative.
-    const orchestratorShadow = bloodOrchestratorShadowEnabled()
+    // Primary mode is scope-guarded to paper trading: `startBloodOrchestratorShadow`
+    // refuses it (and falls back to the TS path) whenever paperTrading is false.
+    const orchestratorShadow = bloodOrchestratorEnabled()
       ? startBloodOrchestratorShadow({
           scanIntervalMs: rt.config.scanIntervalMs,
           riskSubTickMs: riskWatchdogSliceMs(rt),
           firstTickAtMs: Date.now() + rt.config.scanIntervalMs,
           resumeSeq: 0,
           ledgerPath: rt.config.sqliteDbPath,
+          paperTrading: rt.config.paperTrading === true,
         })
       : null;
     // ─── Run initial cycle and schedule ────────────────────────────────────────

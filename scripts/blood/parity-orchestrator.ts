@@ -63,6 +63,38 @@ import {
 } from "./gen-weighted-score-fixtures.js";
 import { readOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-ledger.js";
 import type { BloodOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-protocol.js";
+import {
+  resolveBloodOrchestratorCandidateGate,
+  resolveBloodOrchestratorEnterQuality,
+  resolveBloodOrchestratorEnterSkip,
+  resolveBloodOrchestratorExitLadder,
+  resolveBloodOrchestratorExitOrdering,
+  resolveBloodOrchestratorLaunchLane,
+  resolveBloodOrchestratorRebalanceLane,
+  resolveBloodOrchestratorSchedule,
+  resolveBloodOrchestratorWeightedScore,
+  startBloodOrchestratorShadow,
+  stopBloodOrchestratorShadow,
+} from "../../engine/cycle/blood-orchestrator-shadow.js";
+import { emptyExitLadderGates, evaluateExitLadderOracle } from "../../engine/blood-exit-ladder.js";
+import {
+  emptyDeterministicExitGates,
+  evaluateExitOrderingOracle,
+} from "../../engine/blood-exit-ordering.js";
+import {
+  emptyEnterQualityGates,
+  evaluateEnterQualityOracle,
+} from "../../engine/blood-enter-quality.js";
+import { emptyEnterSkipGates, evaluateEnterSkipOracle } from "../../engine/blood-enter-skip.js";
+import {
+  emptyRebalanceLaneBranches,
+  evaluateRebalanceLaneOracle,
+} from "../../engine/blood-rebalance-lane.js";
+import {
+  emptyLaunchLaneBranches,
+  evaluateLaunchLaneOracle,
+} from "../../engine/blood-launch-lane.js";
+import { evaluateWeightedScoreOracle } from "../../engine/blood-weighted-score.js";
 
 interface LineQueue {
   push(line: string): void;
@@ -1517,6 +1549,139 @@ async function weightedScoreDiffs(bin: string): Promise<Diff[]> {
   return diffs;
 }
 
+// S5: the production primary-mode path (PRISM_BLOOD_ORCHESTRATOR=primary)
+// against the real binary — every assembly + the scheduler plan must return
+// the TS oracle verdict with zero fallbacks.
+// oxlint-disable-next-line complexity -- one parity driver covers all nine primary resolutions.
+async function primaryModeDiffs(bin: string): Promise<Diff[]> {
+  const diffs: Diff[] = [];
+  const shadow = startBloodOrchestratorShadow({
+    binary: bin,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      PRISM_BLOOD_ORCHESTRATOR: "primary",
+    },
+    scanIntervalMs: 60_000,
+    riskSubTickMs: 10_000,
+    paperTrading: true,
+    log: () => {},
+  });
+  if (shadow === null) return ["primary mode did not start against the real binary"];
+  try {
+    const candidate = {
+      feeIlKnown: true,
+      feeIlRatioPpm: 2_000_000,
+      minFeeIlRatioPpm: 1_000_000,
+      volumeAuthKnown: true,
+      volumeAuthMilli: 900,
+      minVolumeAuthMilli: 850,
+      binUtilKnown: true,
+      binUtilActive: 600,
+      binUtilTotal: 1_000,
+      binUtilThresholdBps: 4_000,
+      tvlMicro: 60_000_000_000n,
+      candidateTvlFloorMicro: 20_000_000_000n,
+    };
+    const gate = await resolveBloodOrchestratorCandidateGate({
+      input: candidate,
+      tsVerdict: { passed: true, failures: [] },
+    });
+    if (!gate.passed || gate.failures.length !== 0) {
+      diffs.push(`primary candidate-gate verdict ${canonical(gate)}`);
+    }
+    const ladderInput = { gates: { ...emptyExitLadderGates(), "fee-il": true } };
+    const ladder = await resolveBloodOrchestratorExitLadder({
+      input: ladderInput,
+      tsVerdict: evaluateExitLadderOracle(ladderInput),
+    });
+    if (canonical(ladder) !== canonical(evaluateExitLadderOracle(ladderInput))) {
+      diffs.push(`primary exit-ladder verdict ${canonical(ladder)}`);
+    }
+    const orderingInput = {
+      bonusForced: false,
+      bonusActive: false,
+      makerUnwindActive: false,
+      poolStateFresh: true,
+      scaleIn: false,
+      deterministic: { ...emptyDeterministicExitGates(), "loss-cap": true },
+      economic: emptyExitLadderGates(),
+    };
+    const ordering = await resolveBloodOrchestratorExitOrdering({
+      input: orderingInput,
+      tsVerdict: evaluateExitOrderingOracle(orderingInput),
+    });
+    if (canonical(ordering) !== canonical(evaluateExitOrderingOracle(orderingInput))) {
+      diffs.push(`primary exit-ordering verdict ${canonical(ordering)}`);
+    }
+    const qualityInput = { ...emptyEnterQualityGates(), "ta-gate": true };
+    const quality = await resolveBloodOrchestratorEnterQuality({
+      input: qualityInput,
+      tsVerdict: evaluateEnterQualityOracle(qualityInput),
+    });
+    if (canonical(quality) !== canonical(evaluateEnterQualityOracle(qualityInput))) {
+      diffs.push(`primary enter-quality verdict ${canonical(quality)}`);
+    }
+    const skipInput = { ...emptyEnterSkipGates(), "bin-crowding": true };
+    const skip = await resolveBloodOrchestratorEnterSkip({
+      input: skipInput,
+      tsVerdict: evaluateEnterSkipOracle(skipInput),
+    });
+    if (canonical(skip) !== canonical(evaluateEnterSkipOracle(skipInput))) {
+      diffs.push(`primary enter-skip verdict ${canonical(skip)}`);
+    }
+    const laneInput = { ...emptyRebalanceLaneBranches(), exit: true };
+    const lane = await resolveBloodOrchestratorRebalanceLane({
+      input: laneInput,
+      tsVerdict: evaluateRebalanceLaneOracle(laneInput),
+    });
+    if (canonical(lane) !== canonical(evaluateRebalanceLaneOracle(laneInput))) {
+      diffs.push(`primary rebalance-lane verdict ${canonical(lane)}`);
+    }
+    const launchInput = { ...emptyLaunchLaneBranches(), "launch-tp": true };
+    const launch = await resolveBloodOrchestratorLaunchLane({
+      input: launchInput,
+      tsVerdict: evaluateLaunchLaneOracle(launchInput),
+    });
+    if (canonical(launch) !== canonical(evaluateLaunchLaneOracle(launchInput))) {
+      diffs.push(`primary launch-lane verdict ${canonical(launch)}`);
+    }
+    const scoreInput = {
+      candidateGatesPassed: true,
+      entryScorePpm: 900_000,
+      thresholdPpm: 800_000,
+    };
+    const score = await resolveBloodOrchestratorWeightedScore({
+      input: scoreInput,
+      tsVerdict: evaluateWeightedScoreOracle(scoreInput),
+    });
+    if (canonical(score) !== canonical(evaluateWeightedScoreOracle(scoreInput))) {
+      diffs.push(`primary weighted-score verdict ${canonical(score)}`);
+    }
+    const plan = await resolveBloodOrchestratorSchedule({
+      nowMs: 11_000,
+      nextStartAtMs: 61_000,
+      cycleInFlight: false,
+      trackedPositions: 2,
+      shuttingDown: false,
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+    });
+    if (plan.kind !== "risk_subtick" || plan.wakeAtMs !== 21_000 || !plan.runRiskSubTick) {
+      diffs.push(`primary scheduler plan ${canonical(plan)}`);
+    }
+    if (shadow.primaryDecisions() !== 9) {
+      diffs.push(`primary decisions ${shadow.primaryDecisions()} !== 9`);
+    }
+    if (shadow.primaryFallbacks() !== 0) {
+      diffs.push(`primary fallbacks ${shadow.primaryFallbacks()} !== 0`);
+    }
+  } finally {
+    await stopBloodOrchestratorShadow();
+  }
+  return diffs;
+}
+
 export interface OrchestratorParityRun {
   readonly label: string;
   readonly diffs: readonly Diff[];
@@ -1534,6 +1699,7 @@ export async function orchestratorParityRuns(bin: string): Promise<OrchestratorP
   const rebalanceLane = await rebalanceLaneDiffs(bin);
   const launchLane = await launchLaneDiffs(bin);
   const weightedScore = await weightedScoreDiffs(bin);
+  const primary = await primaryModeDiffs(bin);
   return [
     { label: "orchestrator blood parity", diffs: protocol },
     { label: "orchestrator unknown-family fail-closed", diffs: unknownFamily },
@@ -1546,5 +1712,6 @@ export async function orchestratorParityRuns(bin: string): Promise<OrchestratorP
     { label: "orchestrator rebalance-lane decision assembly", diffs: rebalanceLane },
     { label: "orchestrator launch-lane decision assembly", diffs: launchLane },
     { label: "orchestrator weighted-score decision assembly", diffs: weightedScore },
+    { label: "orchestrator primary mode (S5)", diffs: primary },
   ];
 }

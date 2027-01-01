@@ -126,7 +126,7 @@ import {
   makerUnwindLaneBranch,
   type RebalanceLaneBranch,
 } from "../blood-rebalance-lane.js";
-import { observeBloodOrchestratorRebalanceLane } from "./blood-orchestrator-shadow.js";
+import { resolveBloodOrchestratorRebalanceLane } from "./blood-orchestrator-shadow.js";
 
 function resolveRebalanceForwardDailyFeesUsd(frame: LivePoolFrame): number {
   if (!feesMeasuredOf(frame.metrics)) return 0;
@@ -1320,20 +1320,27 @@ export function createRebalanceEvaluationHelpers(
     const bonusStage = bonusStageForPosition(frame, pos.positionId);
     return Effect.gen(function* () {
       // The per-branch firing verdicts are handed to the Blood rebalance-lane
-      // assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the live
-      // branch order and short-circuit are unchanged.
+      // assembly: primary mode applies the Blood verdict
+      // (PRISM_BLOOD_ORCHESTRATOR=primary, canary paper only), shadow mode
+      // compares it, off leaves the TS verdict. A Blood error or mismatch
+      // falls back to the TS verdict with a warning and a counter.
       const firedLaneBranches = emptyRebalanceLaneBranches();
-      function laneDecided(branch: RebalanceLaneBranch): void {
-        firedLaneBranches[branch] = true;
-        observeBloodOrchestratorRebalanceLane({
-          input: firedLaneBranches,
-          tsVerdict: evaluateRebalanceLaneOracle(firedLaneBranches),
+      const finishLane = (
+        branch: RebalanceLaneBranch | null,
+        decision: AgentDecision | null,
+      ): Effect.Effect<AgentDecision | null, Error> =>
+        Effect.gen(function* () {
+          if (branch !== null) firedLaneBranches[branch] = true;
+          const tsVerdict = evaluateRebalanceLaneOracle(firedLaneBranches);
+          const applied = yield* Effect.promise(() =>
+            resolveBloodOrchestratorRebalanceLane({ input: firedLaneBranches, tsVerdict }),
+          );
+          if (branch === null) return decision;
+          return applied.action === "NONE" ? null : decision;
         });
-      }
       const bonusHold = bonusStageHoldDecision(frame, pos, bonusStage);
       if (bonusHold !== null) {
-        laneDecided("bonus-stage-hold");
-        return bonusHold;
+        return yield* finishLane("bonus-stage-hold", bonusHold);
       }
       // Net-bleed sizes off the mark — suppressed on a blind mark; the
       // volatility exit below prices pool drift only and still fires.
@@ -1351,16 +1358,14 @@ export function createRebalanceEvaluationHelpers(
             bleed.reason,
           );
       if (exitDecision) {
-        laneDecided("exit");
-        return exitDecision;
+        return yield* finishLane("exit", exitDecision);
       }
       // Runner chase-up / relist-above then bid-ask flip-up (flag-gated):
       // reposition lanes run AFTER every exit gate above and are blocked
       // while the mark is stale (capacity-style re-qualifies on recovery).
       const reposition = yield* frame.maybeRunnerRepositionOrFlip(pos, isRunnerPosition);
       if (reposition) {
-        laneDecided("runner-reposition");
-        return reposition;
+        return yield* finishLane("runner-reposition", reposition);
       }
       // Redistribution (in-range) before range-moving rebalance:
       // while price is still inside the range, fixing the distribution
@@ -1371,17 +1376,14 @@ export function createRebalanceEvaluationHelpers(
         timeSinceRebal,
       );
       if (redistributionDecision) {
-        laneDecided("redistribution");
-        return redistributionDecision;
+        return yield* finishLane("redistribution", redistributionDecision);
       }
       // Maker-unwind (opt-in, normal lane): relist the filled-out-below X leg
       // as a maker Ask above the active bin; hold an active window as-is.
       const makerUnwind = yield* maybeMakerUnwindPosition(pos);
       if (makerUnwind) {
-        if (makerUnwind.action !== "ENTER") {
-          laneDecided(makerUnwindLaneBranch(makerUnwind.action));
-        }
-        return makerUnwind;
+        if (makerUnwind.action === "ENTER") return yield* finishLane(null, makerUnwind);
+        return yield* finishLane(makerUnwindLaneBranch(makerUnwind.action), makerUnwind);
       }
       const rebalanced = yield* frame.maybePhase2GenericRebalance(
         pos,
@@ -1392,19 +1394,13 @@ export function createRebalanceEvaluationHelpers(
         positionCenter,
       );
       if (rebalanced) {
-        laneDecided("rebalance");
-        return rebalanced;
+        return yield* finishLane("rebalance", rebalanced);
       }
       const hold = frame.decidePhase2Hold(pos, null);
       if (hold) {
-        laneDecided("hold");
-        return hold;
+        return yield* finishLane("hold", hold);
       }
-      observeBloodOrchestratorRebalanceLane({
-        input: firedLaneBranches,
-        tsVerdict: evaluateRebalanceLaneOracle(firedLaneBranches),
-      });
-      return null;
+      return yield* finishLane(null, null);
     });
   }
   // Phase 2: runner net-bleed/vol evaluation per undecided position.

@@ -24,9 +24,10 @@ import {
   emptyLaunchLaneBranches,
   evaluateLaunchLaneOracle,
   launchLaneExitBranch,
+  type LaunchLaneVerdict,
 } from "../blood-launch-lane.js";
 import type { AgentDecision } from "../types.js";
-import { observeBloodOrchestratorLaunchLane } from "./blood-orchestrator-shadow.js";
+import { resolveBloodOrchestratorLaunchLane } from "./blood-orchestrator-shadow.js";
 import { EMPTY_TOKEN_PRICES, MAX_TRACKED_POOL_STATE, logger } from "./cycle-support.js";
 import { clampRunnerHalfWidth, resolveRunnerDipOffset } from "./entry-geometry.js";
 import {
@@ -211,45 +212,49 @@ export function createLaunchExitHelpers(
   ): Effect.Effect<LifecycleExit | null, never> {
     if (pos.positionMode !== "launch") return Effect.succeed(null);
     // The per-branch firing verdicts are handed to the Blood launch-lane
-    // assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the live
-    // launch exit chain and its short-circuit are unchanged.
+    // assembly: primary mode applies the Blood verdict
+    // (PRISM_BLOOD_ORCHESTRATOR=primary, canary paper only), shadow mode
+    // compares it, off leaves the TS verdict. A Blood error or mismatch
+    // falls back to the TS verdict with a warning and a counter.
     const firedLaneBranches = emptyLaunchLaneBranches();
-    function observeLaunchLane(): void {
-      observeBloodOrchestratorLaunchLane({
-        input: firedLaneBranches,
-        tsVerdict: evaluateLaunchLaneOracle(firedLaneBranches),
+    const finishLane = (
+      decision: LifecycleExit | null,
+    ): Effect.Effect<LifecycleExit | null, never> =>
+      Effect.gen(function* () {
+        const tsVerdict = evaluateLaunchLaneOracle(firedLaneBranches);
+        const applied = yield* Effect.promise(() =>
+          resolveBloodOrchestratorLaunchLane({ input: firedLaneBranches, tsVerdict }),
+        );
+        return applied.action === "NONE" ? null : decision;
       });
-    }
     // Profits lock before the loss-side lifecycle rules below.
     const tpExit = evaluateLaunchTpExit(pos);
     if (tpExit !== null) {
       firedLaneBranches["launch-tp"] = true;
-      observeLaunchLane();
-      return Effect.succeed(tpExit);
+      return finishLane(tpExit);
     }
     // Stale marks disable only the drawdown input (peakValueUsd null);
     // timebox / volume-decay / fee-IL are mark-independent and still vote.
-    return failOpenPromise(
-      "cycle.launch-exit-evaluation-blood",
-      async () => {
-        const launchExitEval = await launchExitEvaluation(pos, fees);
-        if (!launchExitEval.exit) {
-          observeLaunchLane();
-          return null;
-        }
-        // The peak is NOT deleted here: the exit decision may still be
-        // blocked downstream — the peak stays until the position actually
-        // closes (see the launchPeakFees1h prune in the close path).
-        const launchReason = launchExitEval.reason ?? "exit";
-        const laneBranch = launchLaneExitBranch(launchReason);
-        if (laneBranch !== null) firedLaneBranches[laneBranch] = true;
-        observeLaunchLane();
-        return {
-          reasoning: `[launch-${launchReason}] ${describeLaunchExitReason(launchReason, pos, fees)}`,
-        };
-      },
-      () => null,
-    );
+    return Effect.gen(function* () {
+      const decision = yield* failOpenPromise(
+        "cycle.launch-exit-evaluation-blood",
+        async () => {
+          const launchExitEval = await launchExitEvaluation(pos, fees);
+          if (!launchExitEval.exit) return null;
+          // The peak is NOT deleted here: the exit decision may still be
+          // blocked downstream — the peak stays until the position actually
+          // closes (see the launchPeakFees1h prune in the close path).
+          const launchReason = launchExitEval.reason ?? "exit";
+          const laneBranch = launchLaneExitBranch(launchReason);
+          if (laneBranch !== null) firedLaneBranches[laneBranch] = true;
+          return {
+            reasoning: `[launch-${launchReason}] ${describeLaunchExitReason(launchReason, pos, fees)}`,
+          };
+        },
+        () => null,
+      );
+      return yield* finishLane(decision);
+    });
   }
   // Runner scale-in (Heart Attack step 2): the dip band TRACKS the falling
   // price — re-anchor at dip% below the NEW price and top up with fresh
@@ -341,6 +346,14 @@ export function createLaunchExitHelpers(
       } as const;
     });
   }
+  function scaleInApplies(
+    scale: boolean,
+    action: LaunchLaneVerdict["action"],
+    positionPubKey: string | null,
+  ): boolean {
+    return scale && action === "REBALANCE" && positionPubKey !== null;
+  }
+
   function maybeScaleInRunner(
     pos: PositionRecord,
     launchLifecycle: LifecycleExit | null,
@@ -425,24 +438,25 @@ export function createLaunchExitHelpers(
       return { dipOffset, leg, legUsd: await scaleInTopUpLegUsdKernel(leg, topUpUsd) };
     }
 
-    // The runner/winner scale-in branch verdicts are handed to the Blood
-    // launch-lane assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the
-    // live branch order is unchanged.
-    function observeScaleInLaneBranch(scale: boolean, winner: boolean): void {
-      const laneBranches = emptyLaunchLaneBranches();
-      if (scale) {
-        laneBranches[winner ? "scale-in-winner" : "scale-in-runner"] = true;
-      }
-      observeBloodOrchestratorLaunchLane({
-        input: laneBranches,
-        tsVerdict: evaluateLaunchLaneOracle(laneBranches),
+    // The runner/winner scale-in branch verdict is handed to the Blood
+    // launch-lane assembly: primary mode applies the Blood action, shadow mode
+    // compares it, off leaves the TS verdict.
+    const resolveScaleInLane = (scale: boolean, winner: boolean) =>
+      Effect.gen(function* () {
+        const laneBranches = emptyLaunchLaneBranches();
+        if (scale) {
+          laneBranches[winner ? "scale-in-winner" : "scale-in-runner"] = true;
+        }
+        const tsVerdict = evaluateLaunchLaneOracle(laneBranches);
+        return yield* Effect.promise(() =>
+          resolveBloodOrchestratorLaunchLane({ input: laneBranches, tsVerdict }),
+        );
       });
-    }
 
     return Effect.gen(function* () {
       const { decision: scaleInDecision, winner } = pickScaleInDecision();
-      observeScaleInLaneBranch(scaleInDecision.scale, winner);
-      if (scaleInDecision.scale && pos.positionPubKey !== null) {
+      const applied = yield* resolveScaleInLane(scaleInDecision.scale, winner);
+      if (scaleInApplies(scaleInDecision.scale, applied.action, pos.positionPubKey)) {
         const topUpUsd = yield* failOpenPromise(
           "cycle.scale-in-topup-blood",
           () => sizeRunnerTopUp(),

@@ -15,7 +15,7 @@ import {
   evaluateEnterSkipOracle,
   type EnterSkipGate,
 } from "../blood-enter-skip.js";
-import { observeBloodOrchestratorEnterSkip } from "./blood-orchestrator-shadow.js";
+import { resolveBloodOrchestratorEnterSkip } from "./blood-orchestrator-shadow.js";
 import { valueBinsUsd } from "../fee-capture.js";
 import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
@@ -120,20 +120,25 @@ export function runEnterQualityGates(
     // entry-failure backoff, applied proposals retained for retry), and
     // all are ENTER-only by contract: EXIT never consults them.
     // The per-gate firing verdicts are handed to the Blood enter-skip
-    // assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the live
-    // order and short-circuit are unchanged.
+    // assembly: primary mode applies the Blood verdict
+    // (PRISM_BLOOD_ORCHESTRATOR=primary, canary paper only), shadow mode
+    // compares it, off leaves the TS verdict. A Blood error or mismatch
+    // falls back to the TS verdict with a warning and a counter.
     const firedSkipGates = emptyEnterSkipGates();
     function skipForQualityGate(
       gate: EnterSkipGate,
       reason: string,
       memoryContent: string,
-    ): Effect.Effect<{ done: boolean }, never> {
+    ): Effect.Effect<{ done: boolean } | null, never> {
       return Effect.gen(function* () {
         firedSkipGates[gate] = true;
-        observeBloodOrchestratorEnterSkip({
-          input: firedSkipGates,
-          tsVerdict: evaluateEnterSkipOracle(firedSkipGates),
-        });
+        const applied = yield* Effect.promise(() =>
+          resolveBloodOrchestratorEnterSkip({
+            input: firedSkipGates,
+            tsVerdict: evaluateEnterSkipOracle(firedSkipGates),
+          }),
+        );
+        if (applied.action !== "SKIP") return null;
         yield* rt.audit
           .recordDecision({
             timestamp: Date.now(),
@@ -453,10 +458,12 @@ export function runEnterQualityGates(
     if (paperFeeIlMemoryGate) return paperFeeIlMemoryGate;
     const crowdingGate = yield* checkBinCrowdingEnter();
     if (crowdingGate) return crowdingGate;
-    observeBloodOrchestratorEnterSkip({
-      input: firedSkipGates,
-      tsVerdict: evaluateEnterSkipOracle(firedSkipGates),
-    });
+    yield* Effect.promise(() =>
+      resolveBloodOrchestratorEnterSkip({
+        input: firedSkipGates,
+        tsVerdict: evaluateEnterSkipOracle(firedSkipGates),
+      }),
+    );
     return { done: false };
   });
 }

@@ -42,8 +42,8 @@ import {
   type ExitOrderingInput,
 } from "../blood-exit-ordering.js";
 import {
-  observeBloodOrchestratorExitLadder,
-  observeBloodOrchestratorExitOrdering,
+  resolveBloodOrchestratorExitLadder,
+  resolveBloodOrchestratorExitOrdering,
 } from "./blood-orchestrator-shadow.js";
 import { parseJsonMetadata, parsePaperEnterRealityMeta } from "../paper-ledger.js";
 import { computeHodlValueUsd } from "../pnl.js";
@@ -1381,11 +1381,13 @@ export function createExitEvaluationHelpers(
           break;
         }
       }
-      observeBloodOrchestratorExitLadder({
-        input: { gates },
-        tsVerdict: evaluateExitLadderOracle({ gates }),
-      });
-      return decision;
+      const applied = yield* Effect.promise(() =>
+        resolveBloodOrchestratorExitLadder({
+          input: { gates },
+          tsVerdict: evaluateExitLadderOracle({ gates }),
+        }),
+      );
+      return applied.action === "EXIT" ? decision : null;
     });
   }
   // EXIT decision for one position: deterministic gates first (each may
@@ -1402,29 +1404,36 @@ export function createExitEvaluationHelpers(
     bonusStage: BonusStageVerdict | null = null,
   ): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
-      // One shadow observation per position decision: the gate verdicts the
-      // live chain computed are handed to the Blood exit-ordering assembly (a
-      // no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow; TS stays authoritative).
-      const observeOrdering = (facts: {
-        readonly bonusForced: boolean;
-        readonly bonusActive: boolean;
-        readonly makerUnwindActive: boolean;
-        readonly scaleIn: boolean;
-        readonly deterministic: DeterministicExitGates;
-        readonly economic: ExitLadderGates;
-      }): void => {
-        const ordering: ExitOrderingInput = {
-          ...facts,
-          poolStateFresh: frame.poolStateFresh,
-        };
-        observeBloodOrchestratorExitOrdering({
-          input: ordering,
-          tsVerdict: evaluateExitOrderingOracle(ordering),
+      // One ordering verdict per position decision: the gate verdicts the live
+      // chain computed are handed to the Blood exit-ordering assembly. Primary
+      // mode (PRISM_BLOOD_ORCHESTRATOR=primary, canary paper only) applies the
+      // Blood action; shadow mode compares it; off leaves the TS verdict. A
+      // Blood error or mismatch falls back to the TS verdict.
+      const applyOrdering = (
+        decision: AgentDecision | null,
+        facts: {
+          readonly bonusForced: boolean;
+          readonly bonusActive: boolean;
+          readonly makerUnwindActive: boolean;
+          readonly scaleIn: boolean;
+          readonly deterministic: DeterministicExitGates;
+          readonly economic: ExitLadderGates;
+        },
+      ): Effect.Effect<AgentDecision | null, Error> =>
+        Effect.gen(function* () {
+          const ordering: ExitOrderingInput = {
+            ...facts,
+            poolStateFresh: frame.poolStateFresh,
+          };
+          const tsVerdict = evaluateExitOrderingOracle(ordering);
+          const applied = yield* Effect.promise(() =>
+            resolveBloodOrchestratorExitOrdering({ input: ordering, tsVerdict }),
+          );
+          return applied.action === "HOLD" ? null : decision;
         });
-      };
       const forcedReason = bonusStageExitReason(bonusStage);
       if (forcedReason !== null) {
-        observeOrdering({
+        return yield* applyOrdering(frame.conf1PositionExit(pos, forcedReason), {
           bonusForced: true,
           bonusActive: false,
           makerUnwindActive: false,
@@ -1432,7 +1441,6 @@ export function createExitEvaluationHelpers(
           deterministic: emptyDeterministicExitGates(),
           economic: emptyExitLadderGates(),
         });
-        return frame.conf1PositionExit(pos, forcedReason);
       }
       const bonusActive = bonusStageIsActive(bonusStage);
       const scaleIn = yield* frame.maybeScaleInRunnerForDecision(pos, launchLifecycle, bonusActive);
@@ -1447,7 +1455,7 @@ export function createExitEvaluationHelpers(
         deterministicGates,
       );
       if (deterministicExit !== null) {
-        observeOrdering({
+        return yield* applyOrdering(deterministicExit, {
           bonusForced: false,
           bonusActive,
           makerUnwindActive: false,
@@ -1455,10 +1463,9 @@ export function createExitEvaluationHelpers(
           deterministic: deterministicGates,
           economic: emptyExitLadderGates(),
         });
-        return deterministicExit;
       }
       if (bonusActive) {
-        observeOrdering({
+        return yield* applyOrdering(null, {
           bonusForced: false,
           bonusActive: true,
           makerUnwindActive: false,
@@ -1466,7 +1473,6 @@ export function createExitEvaluationHelpers(
           deterministic: deterministicGates,
           economic: emptyExitLadderGates(),
         });
-        return null;
       }
       // An ACTIVE maker-unwind window (opt-in normal lane) is a waiting Ask
       // band that earns no fees until it fills, so the fee-trend/economic and
@@ -1474,7 +1480,7 @@ export function createExitEvaluationHelpers(
       // above (loss cap, tremor, IL dominance, W15, TVL, age) stayed armed;
       // the policy's own timeout/loss/downtrend stops run after this call.
       if (makerUnwindWindowActive(pos)) {
-        observeOrdering({
+        return yield* applyOrdering(null, {
           bonusForced: false,
           bonusActive: false,
           makerUnwindActive: true,
@@ -1482,7 +1488,6 @@ export function createExitEvaluationHelpers(
           deterministic: deterministicGates,
           economic: emptyExitLadderGates(),
         });
-        return null;
       }
       // Volume/TVL/fee metrics derived from a cached pool state are not
       // current observations; only mark-verified exits stay armed.
@@ -1499,7 +1504,7 @@ export function createExitEvaluationHelpers(
           if (exitDecision !== null) economicGates["trailing-stop"] = true;
         }
       }
-      observeOrdering({
+      return yield* applyOrdering(exitDecision ?? scaleIn, {
         bonusForced: false,
         bonusActive: false,
         makerUnwindActive: false,
@@ -1507,7 +1512,6 @@ export function createExitEvaluationHelpers(
         deterministic: deterministicGates,
         economic: economicGates,
       });
-      return exitDecision ?? scaleIn;
     });
   }
   // W15 fast-EXIT pre-alert (fires whenever the signals are present,
