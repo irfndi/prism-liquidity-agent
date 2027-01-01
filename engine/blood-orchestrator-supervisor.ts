@@ -385,9 +385,6 @@ export class BloodOrchestratorSupervisor {
       scanIntervalMs: options.scanIntervalMs,
       riskSubTickMs: options.riskSubTickMs,
     });
-    if (parsed.issues.length > 0) {
-      this.log("warn", "blood_orchestrator_config_invalid", { issues: [...parsed.issues] });
-    }
     const overrides = options.config ?? {};
     const merged: BloodOrchestratorSupervisorConfig = { ...parsed.config, ...overrides };
     this.config = {
@@ -403,6 +400,9 @@ export class BloodOrchestratorSupervisor {
     this.nowMs = options.nowMs ?? (() => Date.now());
     this.secrets = collectSecretValues(env, this.config.passEnvKeys);
     this.lastCommittedSeq = this.config.resumeSeq;
+    if (parsed.issues.length > 0) {
+      this.log("warn", "blood_orchestrator_config_invalid", { issues: [...parsed.issues] });
+    }
   }
 
   get activePid(): number | null {
