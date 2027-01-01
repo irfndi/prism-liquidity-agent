@@ -157,21 +157,26 @@ interface PositionClaimRow extends ClaimRow {
 /** One materialized pass over fee_claims instead of a per-position scan. */
 function readClaimsByPubkey(db: Database): Map<string, ClaimRow[]> {
   const grouped = new Map<string, ClaimRow[]>();
+  let rows: PositionClaimRow[];
   try {
-    const rows = db
+    rows = db
       .query<PositionClaimRow, []>(
         "SELECT position_pubkey, created_at, net_fees_usd FROM fee_claims ORDER BY created_at",
       )
       .all();
-    for (const row of rows) {
-      if (!row.position_pubkey) continue;
-      const bucket = grouped.get(row.position_pubkey);
-      const claim: ClaimRow = { created_at: row.created_at, net_fees_usd: row.net_fees_usd };
-      if (bucket) bucket.push(claim);
-      else grouped.set(row.position_pubkey, [claim]);
-    }
-  } catch {
-    return new Map();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // A ledger without the table falls back to linear accrual; any other read
+    // failure is a real error and must not masquerade as a clean reconstruction.
+    if (message.includes("no such table")) return grouped;
+    throw error;
+  }
+  for (const row of rows) {
+    if (!row.position_pubkey) continue;
+    const bucket = grouped.get(row.position_pubkey);
+    const claim: ClaimRow = { created_at: row.created_at, net_fees_usd: row.net_fees_usd };
+    if (bucket) bucket.push(claim);
+    else grouped.set(row.position_pubkey, [claim]);
   }
   return grouped;
 }
@@ -211,26 +216,37 @@ function readSnapshots(
   }
 }
 
+function linearAccrualUsd(
+  totalUsd: number,
+  atMs: number,
+  openedAtMs: number,
+  closedAtMs: number,
+): number {
+  if (atMs >= closedAtMs) return totalUsd;
+  const span = closedAtMs - openedAtMs;
+  if (span <= 0) return totalUsd;
+  return (totalUsd * Math.max(0, atMs - openedAtMs)) / span;
+}
+
 function cumulativeClaimedUsd(
   claims: readonly ClaimRow[],
   atMs: number,
+  rewardsUsd: number,
   totalClaimedUsd: number,
   openedAtMs: number,
   closedAtMs: number,
 ): number {
-  if (claims.length > 0) {
-    let claimed = 0;
-    for (const claim of claims) {
-      if (claim.created_at <= atMs) claimed += claim.net_fees_usd ?? 0;
-    }
-    return claimed;
+  const rewards = linearAccrualUsd(rewardsUsd, atMs, openedAtMs, closedAtMs);
+  if (claims.length === 0) {
+    // No per-claim attribution in this ledger: accrue linearly to the close so
+    // early observations are never credited with fees claimed later.
+    return linearAccrualUsd(totalClaimedUsd, atMs, openedAtMs, closedAtMs);
   }
-  // No per-claim attribution in this ledger: accrue linearly to the close so
-  // early observations are never credited with fees claimed later.
-  if (atMs >= closedAtMs) return totalClaimedUsd;
-  const span = closedAtMs - openedAtMs;
-  if (span <= 0) return totalClaimedUsd;
-  return (totalClaimedUsd * Math.max(0, atMs - openedAtMs)) / span;
+  let claimed = 0;
+  for (const claim of claims) {
+    if (claim.created_at <= atMs) claimed += claim.net_fees_usd ?? 0;
+  }
+  return claimed + rewards;
 }
 
 interface EntryLegs {
@@ -276,8 +292,8 @@ function buildObservationPath(
     closedAtMs + postCloseHours * HOUR_MS,
   );
   const claims = readClaims(claimsByPubkey, row.position_pubkey);
-  const totalClaimedUsd =
-    (row.cumulative_fees_claimed_usd ?? 0) + (row.cumulative_rewards_claimed_usd ?? 0);
+  const rewardsUsd = row.cumulative_rewards_claimed_usd ?? 0;
+  const totalClaimedUsd = (row.cumulative_fees_claimed_usd ?? 0) + rewardsUsd;
   const legs: EntryLegs = {
     priceUsd: row.entry_price_usd ?? 0,
     amountXUsd: row.entry_amount_x_usd ?? 0,
@@ -293,6 +309,7 @@ function buildObservationPath(
       feesClaimedUsd: cumulativeClaimedUsd(
         claims,
         snapshot.timestamp,
+        rewardsUsd,
         totalClaimedUsd,
         openedAtMs,
         closedAtMs,
@@ -372,7 +389,6 @@ const SENSITIVITY_GRID: readonly AxisGrid[] = [
   { axis: "lossCapConfirmPolls", values: [1, 2, 3] },
   { axis: "trailingStopPct", values: [0.05, 0.075, 0.1, 0.15, null] },
   { axis: "feeDecayExitPct", values: [0.15, 0.25, 0.35, 0.5, null] },
-  { axis: "netBleedFloorPctPerDay", values: [-0.5, 0, 0.5, null] },
 ];
 
 interface Report {
@@ -398,6 +414,7 @@ function median(values: readonly number[]): number {
 function buildReport(args: Args): Report {
   const db = new Database(args.dbPath, { readonly: true });
   try {
+    db.exec("BEGIN");
     const pricedLiveCloses =
       db
         .query<{ count: number }, []>(
@@ -427,6 +444,7 @@ function buildReport(args: Args): Report {
         adverseBandFraction: args.adverseBandFraction,
       }),
     );
+    db.exec("COMMIT");
     return {
       dbPath: args.dbPath,
       postCloseHours: args.postCloseHours,

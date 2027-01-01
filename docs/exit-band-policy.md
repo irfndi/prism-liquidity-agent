@@ -97,6 +97,17 @@ Caveats to hold on to when the numbers are produced:
   the live cycle polls more often, so a `>= 2` gate's wall-clock delay is approximated.
 - **No closing costs.** Simulated exits pay no swap/withdrawal cost, so they flatter later
   exits slightly more than earlier ones.
+- **Quote repricing omitted.** The live heuristic mark applies a quote-currency adjustment when a
+  `valuation_anchor_*` is present; the reconstruction uses the raw HODL-leg mark, so positions
+  with a quote anchor replay slightly off the live mark.
+- **One loss cap for every position.** `SINGLE_SIDED_MAX_POSITION_LOSS_PCT` is not modelled: a
+  deployment that pins a separate single-sided cap replays its single-sided positions under the
+  general cap instead.
+- **Launch-lane exits are simplified.** The trailing stop is replayed for every lane, and the
+  launch lifecycle's own exits are not; treat launch-lane rows as directional only.
+- **Reads are one transaction.** The script opens one read transaction so every query sees the
+  same ledger snapshot, and a `fee_claims` read failure other than a missing table aborts the
+  report instead of silently falling back to linear fee accrual.
 
 ## Recommendation
 
