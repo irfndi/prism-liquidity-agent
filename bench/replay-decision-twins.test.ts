@@ -225,3 +225,36 @@ describe("replay volume-auth exit through the batched Blood seam", () => {
     expect(verdict.fires).toBe(false);
   });
 });
+
+interface TaExhaustedRow {
+  readonly name: string;
+  readonly rsi_overbought: boolean;
+  readonly above_bb_upper: boolean;
+  readonly macd_first_green: boolean;
+  readonly expected_fires: boolean;
+}
+
+function taExhaustedRows(): readonly TaExhaustedRow[] {
+  const raw = JSON.parse(
+    readFileSync(join(REPO_ROOT, "native/blood/fixtures/exit-ta-guard-cases.json"), "utf8"),
+  ) as { readonly ta_exhausted: readonly TaExhaustedRow[] };
+  return raw.ta_exhausted;
+}
+
+describe("replay ta_exhausted confluence through the batched Blood seam", () => {
+  it("matches the committed exit-ta-guards fixture rows", async () => {
+    const session = new ReplayKernelSession();
+    const rows = taExhaustedRows();
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      const fires = await session.run((resolver) =>
+        bloodReplayKernels(resolver).taExhaustedFires({
+          rsiOverbought: row.rsi_overbought,
+          aboveBbUpper: row.above_bb_upper,
+          macdFirstGreen: row.macd_first_green,
+        }),
+      );
+      expect(fires, row.name).toBe(row.expected_fires);
+    }
+  });
+});
