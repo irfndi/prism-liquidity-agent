@@ -26,11 +26,16 @@ import {
 import {
   bloodOrchestratorModeFromEnv,
   type BloodOrchestratorBatchItem,
+  type BloodOrchestratorLedgerInputs,
   type BloodOrchestratorMode,
   type BloodOrchestratorSchedule,
   type BloodOrchestratorSchedulerState,
   type BloodOrchestratorTickReason,
 } from "../blood-orchestrator-protocol.js";
+import {
+  orchestratorLedgerInputsEqual,
+  readOrchestratorLedgerInputs,
+} from "../blood-orchestrator-ledger.js";
 import {
   BloodOrchestratorSupervisor,
   type BloodOrchestratorSupervisorConfig,
@@ -64,6 +69,7 @@ export interface BloodOrchestratorShadowStats {
   readonly circuitOpen: boolean;
   readonly restarts: number;
   readonly rejectedPending: number;
+  readonly oracleUnavailable: number;
 }
 
 const DISABLED_STATS: BloodOrchestratorShadowStats = {
@@ -77,6 +83,7 @@ const DISABLED_STATS: BloodOrchestratorShadowStats = {
   circuitOpen: false,
   restarts: 0,
   rejectedPending: 0,
+  oracleUnavailable: 0,
 };
 
 export function bloodOrchestratorShadowEnabled(
@@ -166,12 +173,14 @@ interface BloodOrchestratorShadowOptions {
   readonly scanIntervalMs: number;
   readonly riskSubTickMs: number;
   readonly resumeSeq: number;
+  readonly ledgerPath: string | null;
   readonly stateVersion?: number;
   readonly nowMs?: (() => number) | undefined;
 }
 
 class BloodOrchestratorShadow {
   private readonly supervisor: BloodOrchestratorSupervisor;
+  private readonly ledgerPath: string | null;
   private configDigest: string;
   private readonly stateVersion: number;
   private readonly digestResumeSeq: number;
@@ -186,10 +195,12 @@ class BloodOrchestratorShadow {
   private chain: Promise<void> = Promise.resolve();
   private pendingTicks = 0;
   private mismatchCount = 0;
+  private oracleUnavailableCount = 0;
   private closing = false;
 
   constructor(options: BloodOrchestratorShadowOptions) {
     this.supervisor = options.supervisor;
+    this.ledgerPath = options.ledgerPath;
     this.seq = options.resumeSeq;
     this.stateVersion = options.stateVersion ?? 1;
     this.digestResumeSeq = options.resumeSeq;
@@ -376,6 +387,7 @@ class BloodOrchestratorShadow {
       if (tick.scheduler !== null) {
         this.compareSchedule(tick, decisions.decisions.schedule);
       }
+      this.compareLedgerInputs(decisions.decisions.ledgerInputs);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       logger.warn("Blood orchestrator shadow tick failed (TS path authoritative)", {
@@ -500,6 +512,33 @@ class BloodOrchestratorShadow {
     }
   }
 
+  // oxlint-disable-next-line complexity -- configured-path, oracle-read and field parity for one ledger read.
+  private compareLedgerInputs(blood: BloodOrchestratorLedgerInputs | undefined): void {
+    if (this.ledgerPath === null) {
+      if (blood !== undefined) {
+        this.recordMismatch("Blood returned ledger inputs although no ledger path was configured");
+      }
+      return;
+    }
+    const oracle = readOrchestratorLedgerInputs(this.ledgerPath);
+    if (oracle === null) {
+      if (blood !== undefined) {
+        this.oracleUnavailableCount += 1;
+        logger.warn("Blood orchestrator ledger oracle unavailable (Blood read succeeded)", {
+          oracleUnavailable: this.oracleUnavailableCount,
+        });
+      }
+      return;
+    }
+    if (blood === undefined) {
+      this.recordMismatch("Blood returned no ledger inputs for the configured ledger");
+      return;
+    }
+    if (!orchestratorLedgerInputsEqual(blood, oracle)) {
+      this.recordMismatch("Blood ledger inputs differ from the TS ledger oracle");
+    }
+  }
+
   private recordMismatch(detail: string): void {
     this.mismatchCount += 1;
     this.supervisor.recordMismatch();
@@ -518,6 +557,11 @@ class BloodOrchestratorShadow {
   status(): BloodOrchestratorStatus {
     return this.supervisor.status();
   }
+
+  /** Count of ticks where Blood answered a ledger read the TS oracle could not repeat. */
+  oracleUnavailable(): number {
+    return this.oracleUnavailableCount;
+  }
 }
 
 let activeShadow: BloodOrchestratorShadow | null = null;
@@ -527,6 +571,7 @@ export function startBloodOrchestratorShadow(options: {
   readonly riskSubTickMs?: number | undefined;
   readonly firstTickAtMs?: number | undefined;
   readonly resumeSeq?: number | undefined;
+  readonly ledgerPath?: string | null | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly binary?: string | null | undefined;
   readonly config?: Partial<BloodOrchestratorSupervisorConfig> | undefined;
@@ -539,6 +584,7 @@ export function startBloodOrchestratorShadow(options: {
   if (modeResult.mode !== "shadow") return null;
   const riskSubTickMs = options.riskSubTickMs ?? 0;
   const resumeSeq = options.resumeSeq ?? 0;
+  const ledgerPath = options.ledgerPath ?? options.config?.ledgerPath ?? null;
   const supervisor = new BloodOrchestratorSupervisor({
     binary: options.binary,
     env,
@@ -546,6 +592,7 @@ export function startBloodOrchestratorShadow(options: {
     riskSubTickMs,
     firstTickAtMs: options.firstTickAtMs ?? 0,
     resumeSeq,
+    ledgerPath,
     config: options.config,
     nowMs: options.nowMs,
     log: options.log,
@@ -555,6 +602,7 @@ export function startBloodOrchestratorShadow(options: {
     scanIntervalMs: options.scanIntervalMs,
     riskSubTickMs,
     resumeSeq,
+    ledgerPath,
   });
   return activeShadow;
 }
@@ -622,5 +670,6 @@ export function bloodOrchestratorShadowStats(
     circuitOpen: status.circuitOpen,
     restarts: status.restarts,
     rejectedPending: status.rejectedPending,
+    oracleUnavailable: activeShadow.oracleUnavailable(),
   };
 }

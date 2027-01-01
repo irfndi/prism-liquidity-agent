@@ -1,0 +1,34 @@
+{
+  "scanIntervalMs": 120000,
+  "firstTickAtMs": 1700000200000,
+  "resumeSeq": 0,
+  "riskSubTickMs": 0,
+  "ledgers": [
+    {
+      "ledgerFixture": "bench/fixtures/orchestrator-ledger-inputs.sqlite",
+      "expectedLedgerInputs": {
+        "schemaVersion": 67,
+        "activePositions": 2,
+        "pendingClosePositions": 1,
+        "closedPositions": 3,
+        "realizedPnlUsdMicro": 9250000,
+        "lastHeartbeatAtMs": 1700000123456
+      }
+    },
+    {
+      "ledgerFixture": "bench/fixtures/orchestrator-ledger-inputs-degraded.sqlite",
+      "expectedLedgerInputs": {
+        "schemaVersion": 67,
+        "activePositions": 2,
+        "pendingClosePositions": 1,
+        "closedPositions": 3,
+        "realizedPnlUsdMicro": 9250000,
+        "lastHeartbeatAtMs": null
+      }
+    },
+    {
+      "ledgerFixture": "bench/fixtures/orchestrator-ledger-inputs-overflow.sqlite",
+      "expectedLedgerInputs": null
+    }
+  ]
+}

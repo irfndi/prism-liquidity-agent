@@ -164,6 +164,7 @@ export function runLiveProgramLifecycle(
           riskSubTickMs: riskWatchdogSliceMs(rt),
           firstTickAtMs: Date.now() + rt.config.scanIntervalMs,
           resumeSeq: 0,
+          ledgerPath: rt.config.sqliteDbPath,
         })
       : null;
     // ─── Run initial cycle and schedule ────────────────────────────────────────

@@ -13,7 +13,10 @@
 //   - malformed/unknown-family input fails closed with `tick_aborted`;
 //   - `shutdown` exits cleanly.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Diff } from "./parity-types.js";
 import {
   FIXTURE_PATH,
@@ -30,6 +33,8 @@ import {
   FIXTURE_PATH as CANDIDATE_GATE_FIXTURE_PATH,
   buildCandidateGateFixture,
 } from "./gen-candidate-gate-fixtures.js";
+import { readOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-ledger.js";
+import type { BloodOrchestratorLedgerInputs } from "../../engine/blood-orchestrator-protocol.js";
 
 interface LineQueue {
   push(line: string): void;
@@ -456,6 +461,177 @@ async function unknownFamilyDiffs(bin: string): Promise<Diff[]> {
   return diffs;
 }
 
+// Slice S3: the reader-only bsqlite ledger input path
+// (`native/blood/orchestrator_ledger.blood`). Drives the real binary with a
+// `scheduler_config.ledgerPath` pointing at the generated ledger fixture and
+// diffs `tick_decisions.decisions.ledgerInputs` against the TypeScript oracle
+// (`engine/blood-orchestrator-ledger.ts`), proves the ledger file is byte
+// identical before and after the run (no write handle), and proves a missing
+// ledger fails open (tick decisions still answer, no `ledgerInputs`).
+const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
+const ORCHESTRATOR_LEDGER_FIXTURE_PATH = join(
+  ROOT,
+  "native/blood/fixtures/orchestrator-ledger.json",
+);
+
+interface OrchestratorLedgerEntry {
+  readonly ledgerFixture: string;
+  readonly expectedLedgerInputs: BloodOrchestratorLedgerInputs | null;
+}
+
+interface OrchestratorLedgerFixture {
+  readonly scanIntervalMs: number;
+  readonly firstTickAtMs: number;
+  readonly resumeSeq: number;
+  readonly riskSubTickMs: number;
+  readonly ledgers: readonly OrchestratorLedgerEntry[];
+}
+
+function fileDigest(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+// oxlint-disable-next-line complexity -- one parity driver covers the ledger read, the write-proof and the fail-open leg per ledger.
+async function orchestratorLedgerRunDiffs(
+  bin: string,
+  fixture: OrchestratorLedgerFixture,
+  entry: OrchestratorLedgerEntry,
+): Promise<Diff[]> {
+  const diffs: Diff[] = [];
+  const ledgerPath = join(ROOT, entry.ledgerFixture);
+  if (!existsSync(ledgerPath)) {
+    diffs.push(
+      `orchestrator ledger fixture ${entry.ledgerFixture} is missing — run bun run scripts/blood/gen-orchestrator-ledger-fixture.ts`,
+    );
+    return diffs;
+  }
+  const oracle = readOrchestratorLedgerInputs(ledgerPath);
+  if (canonical(oracle) !== canonical(entry.expectedLedgerInputs)) {
+    diffs.push(
+      `orchestrator ledger fixture ${entry.ledgerFixture} is stale — run bun run scripts/blood/gen-orchestrator-ledger-fixture.ts (oracle ${canonical(oracle)} !== fixture ${canonical(entry.expectedLedgerInputs)})`,
+    );
+  }
+  const digestBefore = fileDigest(ledgerPath);
+
+  const child = new OrchestratorChild(bin);
+  try {
+    const ready = await child.nextMessage();
+    if (ready === null || !ready.ok || ready.message.type !== "orchestrator_ready") {
+      diffs.push(`ledger child did not emit valid ready: ${canonical(ready)}`);
+      return diffs;
+    }
+    child.send({
+      type: "scheduler_config",
+      v: 1,
+      scanIntervalMs: fixture.scanIntervalMs,
+      firstTickAtMs: fixture.firstTickAtMs,
+      resumeSeq: fixture.resumeSeq,
+      riskSubTickMs: fixture.riskSubTickMs,
+      ledgerPath,
+    });
+    child.send({
+      type: "tick_inputs",
+      v: 1,
+      seq: fixture.resumeSeq + 1,
+      reason: "interval",
+      tickStartedAtMs: fixture.firstTickAtMs,
+      configDigest: "orchestrator-ledger-fixture",
+      state: { fixture: true },
+    });
+    const response = await child.nextMessage();
+    if (response === null) {
+      diffs.push("ledger tick got no response");
+    } else if (!response.ok) {
+      diffs.push(`ledger tick reply failed v1 validation: ${response.detail}`);
+    } else if (response.message.type !== "tick_decisions") {
+      diffs.push(`ledger tick expected tick_decisions, got ${canonical(response.message)}`);
+    } else {
+      const decisions = response.message.decisions;
+      if (oracle === null) {
+        if (decisions.ledgerInputs !== undefined) {
+          diffs.push("an unavailable ledger still returned ledgerInputs");
+        }
+      } else if (decisions.ledgerInputs === undefined) {
+        diffs.push("ledger tick returned no ledgerInputs for the configured ledger");
+      } else if (canonical(decisions.ledgerInputs) !== canonical(oracle)) {
+        diffs.push(
+          `ledger inputs ${canonical(decisions.ledgerInputs)} !== TS oracle ${canonical(oracle)}`,
+        );
+      }
+      if (response.message.nextStartAtMs !== fixture.firstTickAtMs + fixture.scanIntervalMs) {
+        diffs.push("ledger tick lost start-to-start cadence");
+      }
+      child.send({
+        type: "tick_applied",
+        v: 1,
+        seq: fixture.resumeSeq + 1,
+        applied: true,
+      });
+    }
+    child.send({ type: "shutdown", v: 1, reason: "parity", drainDeadlineMs: 100 });
+    const exitCode = await child.exited(3_000);
+    if (exitCode !== 0) diffs.push(`ledger child shutdown exit code ${String(exitCode)}`);
+  } finally {
+    child.kill();
+  }
+  if (fileDigest(ledgerPath) !== digestBefore) {
+    diffs.push("the orchestrator child modified the ledger fixture (write handle opened)");
+  }
+
+  const missing = new OrchestratorChild(bin);
+  try {
+    const ready = await missing.nextMessage();
+    if (ready === null || !ready.ok) {
+      diffs.push("missing-ledger child did not emit valid ready");
+    }
+    missing.send({
+      type: "scheduler_config",
+      v: 1,
+      scanIntervalMs: fixture.scanIntervalMs,
+      firstTickAtMs: fixture.firstTickAtMs,
+      resumeSeq: fixture.resumeSeq,
+      riskSubTickMs: fixture.riskSubTickMs,
+      ledgerPath: join(ROOT, "bench/fixtures/orchestrator-ledger-missing.sqlite"),
+    });
+    missing.send({
+      type: "tick_inputs",
+      v: 1,
+      seq: fixture.resumeSeq + 1,
+      reason: "interval",
+      tickStartedAtMs: fixture.firstTickAtMs,
+      configDigest: "orchestrator-ledger-missing",
+      state: { fixture: true },
+    });
+    const response = await missing.nextMessage();
+    if (response === null) {
+      diffs.push("missing-ledger tick got no response");
+    } else if (!response.ok) {
+      diffs.push(`missing-ledger tick reply failed v1 validation: ${response.detail}`);
+    } else if (response.message.type !== "tick_decisions") {
+      diffs.push(`missing-ledger tick expected tick_decisions, got ${canonical(response.message)}`);
+    } else if (response.message.decisions.ledgerInputs !== undefined) {
+      diffs.push("missing ledger still returned ledgerInputs");
+    }
+    missing.send({ type: "shutdown", v: 1, reason: "parity", drainDeadlineMs: 100 });
+    await missing.exited(3_000);
+  } finally {
+    missing.kill();
+  }
+  return diffs;
+}
+
+// oxlint-disable-next-line complexity -- one driver covers every generated ledger (complete + degraded heartbeat) plus the fail-open leg.
+async function orchestratorLedgerDiffs(bin: string): Promise<Diff[]> {
+  const diffs: Diff[] = [];
+  const fixture = JSON.parse(
+    readFileSync(ORCHESTRATOR_LEDGER_FIXTURE_PATH, "utf8"),
+  ) as OrchestratorLedgerFixture;
+  for (const entry of fixture.ledgers) {
+    diffs.push(...(await orchestratorLedgerRunDiffs(bin, fixture, entry)));
+  }
+  return diffs;
+}
+
 // S4a: the stateless candidate-gate decision assembly round-trip. Every case
 // in the generated candidate-gate fixture is sent as one `candidate_gate_inputs`
 // item and the assembled verdict must match the TS oracle exactly.
@@ -573,10 +749,12 @@ export interface OrchestratorParityRun {
 export async function orchestratorParityRuns(bin: string): Promise<OrchestratorParityRun[]> {
   const protocol = await orchestratorDiffs(bin);
   const unknownFamily = await unknownFamilyDiffs(bin);
+  const ledger = await orchestratorLedgerDiffs(bin);
   const candidateGate = await candidateGateDiffs(bin);
   return [
     { label: "orchestrator blood parity", diffs: protocol },
     { label: "orchestrator unknown-family fail-closed", diffs: unknownFamily },
+    { label: "orchestrator ledger read-only inputs", diffs: ledger },
     { label: "orchestrator candidate-gate decision assembly", diffs: candidateGate },
   ];
 }
