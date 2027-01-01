@@ -100,8 +100,11 @@ startup paper-only guard disarms them on live. The causal rule is the
 simulator's, shared through `evaluatePoolFeeIlHistoryVeto`
 (`engine/cohort-fee-il.ts`): only closes on the same pool that closed
 strictly before the entry time (and in valid order) are read, and an unknown
-pool, entry time or fee claim fails open. The closed-history DB read fails
-open as well.
+pool, entry time or fee claim fails open. When both flags are armed and both
+rules trip, the memory rule is reported. The gate reads the pool's closed
+cohort through `getPoolClosedFeeIlHistory` (`idx_positions_pool_closed_expr`,
+bounded to the 200 newest pre-entry closes) and falls back to the full
+`getClosedPositions` read on legacy layers; either read fails open.
 
 Evidence: the operator's month-to-date ledger carried fees $36.45 against
 liquidity PnL −$36.94 (coverage 0.99, `docs/lp-score-diagnostic.md`), and

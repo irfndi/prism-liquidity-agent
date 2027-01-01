@@ -409,15 +409,14 @@ function vetoedBy(
   }
 }
 
-type PoolFeeIlVetoRule = "pool-fee-il-memory" | "pool-fee-il-coverage";
+export type PoolFeeIlVetoRule = "pool-fee-il-memory" | "pool-fee-il-coverage";
 
 export interface PoolFeeIlHistoryVeto {
   readonly rule: PoolFeeIlVetoRule;
   /** The prior close that tripped the memory rule; null for the aggregate coverage rule. */
   readonly offendingPositionId: string | null;
-  readonly claimedFeesUsd: number | null;
-  readonly liquidityPnlUsd: number | null;
-  readonly priorCloses: number;
+  readonly claimedFeesUsd: number;
+  readonly liquidityPnlUsd: number;
   readonly decomposedCloses: number;
 }
 
@@ -426,11 +425,15 @@ export interface PoolFeeIlHistoryVeto {
  * the default-off paper ENTRY gate so the armed rule is the simulated rule.
  * Only closes on the same pool that closed strictly before the entry time and
  * in valid order count; an unknown pool, entry time or fee claim fails open.
+ *
+ * `allClosedHistory` must be the complete closed ledger (every pool, every
+ * time); the function applies the pool and causal filters itself. When both
+ * rules are enabled and both trip, `pool-fee-il-memory` takes precedence.
  */
 export function evaluatePoolFeeIlHistoryVeto(input: {
   readonly poolAddress: string | null | undefined;
   readonly entryOpenedAt: number | null | undefined;
-  readonly history: ReadonlyArray<CohortFeeIlRow>;
+  readonly allClosedHistory: ReadonlyArray<CohortFeeIlRow>;
   readonly memoryEnabled: boolean;
   readonly coverageEnabled: boolean;
 }): PoolFeeIlHistoryVeto | null {
@@ -438,7 +441,7 @@ export function evaluatePoolFeeIlHistoryVeto(input: {
   const pool = (input.poolAddress ?? "").trim();
   const entryOpenedAt = finiteOrNull(input.entryOpenedAt);
   if (pool.length === 0 || entryOpenedAt === null) return null;
-  const prior = causalPoolHistory(input.history, pool, entryOpenedAt);
+  const prior = causalPoolHistory(input.allClosedHistory, pool, entryOpenedAt);
   if (prior.length === 0) return null;
   return (
     (input.memoryEnabled ? memoryHistoryVeto(prior) : null) ??
@@ -473,12 +476,13 @@ function memoryHistoryVeto(
 ): PoolFeeIlHistoryVeto | null {
   const dominant = prior.find(({ decomposition }) => decomposition.ilDominates);
   if (dominant === undefined) return null;
+  const { claimedFeesUsd, liquidityPnlUsd } = dominant.decomposition;
+  if (claimedFeesUsd === null || liquidityPnlUsd === null) return null;
   return {
     rule: "pool-fee-il-memory",
     offendingPositionId: (dominant.row.positionId ?? "").trim() || null,
-    claimedFeesUsd: dominant.decomposition.claimedFeesUsd,
-    liquidityPnlUsd: dominant.decomposition.liquidityPnlUsd,
-    priorCloses: prior.length,
+    claimedFeesUsd,
+    liquidityPnlUsd,
     decomposedCloses: prior.filter(({ decomposition }) => decomposition.complete).length,
   };
 }
@@ -501,7 +505,6 @@ function coverageHistoryVeto(
     offendingPositionId: null,
     claimedFeesUsd: fees,
     liquidityPnlUsd: liquidityPnl,
-    priorCloses: prior.length,
     decomposedCloses: decomposed,
   };
 }

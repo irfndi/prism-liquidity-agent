@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 
 import { positionsForPool } from "../execution-helpers.js";
 import { evaluatePaperEntryFeeIlMemoryGate } from "./paper-entry-fee-il-memory-gate.js";
+import type { CohortFeeIlRow } from "../cohort-fee-il.js";
 import { evaluatePaperEntryQualityGate } from "./paper-entry-quality-gate.js";
 import { createLogger } from "../logger.js";
 import { valueBinsUsd } from "../fee-capture.js";
@@ -340,7 +341,28 @@ export function runEnterQualityGates(
         const coverageEnabled = rt.config.paperEntryFeeIlCoverageEnabled === true;
         if (!memoryEnabled && !coverageEnabled) return null;
         const entryOpenedAt = Date.now();
-        const history = yield* rt.db.getClosedPositions().pipe(
+        const readHistory = (): Effect.Effect<ReadonlyArray<CohortFeeIlRow>, Error> => {
+          const projectedRead = rt.db.getPoolClosedFeeIlHistory;
+          if (projectedRead !== undefined) {
+            return projectedRead(frame.poolAddress, {
+              beforeClosedAtMs: entryOpenedAt,
+              limit: 200,
+            });
+          }
+          return rt.db.getClosedPositions().pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                positionId: row.positionId,
+                poolAddress: row.poolAddress,
+                openedAt: row.timestamp,
+                closedAt: row.closedAt ?? row.paperExitedAt,
+                realizedPnlUsd: row.realizedPnlUsd,
+                cumulativeFeesClaimedUsd: row.cumulativeFeesClaimedUsd,
+              })),
+            ),
+          );
+        };
+        const history = yield* readHistory().pipe(
           Effect.catch((error) => {
             logger.warn(
               "[paper-fee-il-memory] closed-history read failed — ENTER allowed fail-open",
@@ -357,14 +379,7 @@ export function runEnterQualityGates(
           paperTrading: rt.config.paperTrading,
           poolAddress: frame.poolAddress,
           entryOpenedAt,
-          history: history.map((row) => ({
-            positionId: row.positionId,
-            poolAddress: row.poolAddress,
-            openedAt: row.timestamp,
-            closedAt: row.closedAt ?? row.paperExitedAt,
-            realizedPnlUsd: row.realizedPnlUsd,
-            cumulativeFeesClaimedUsd: row.cumulativeFeesClaimedUsd,
-          })),
+          history,
           memoryEnabled,
           coverageEnabled,
         });

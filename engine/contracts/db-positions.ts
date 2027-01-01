@@ -306,6 +306,30 @@ export interface DbPositionsApi {
     Error
   >;
 
+  /**
+   * Pool-scoped projected closed rows carrying the fee claim, for the
+   * default-off paper fee-vs-IL memory ENTRY gate (PRIS-251). Reads one pool
+   * through `idx_positions_pool_closed_expr` instead of materialising the
+   * whole closed ledger; an absent method falls back to getClosedPositions.
+   */
+  readonly getPoolClosedFeeIlHistory?: (
+    poolAddress: string,
+    options?: {
+      readonly beforeClosedAtMs?: number | undefined;
+      readonly limit?: number | undefined;
+    },
+  ) => Effect.Effect<
+    ReadonlyArray<{
+      readonly positionId: string;
+      readonly poolAddress: string;
+      readonly openedAt: number;
+      readonly closedAt: number;
+      readonly realizedPnlUsd: number | null;
+      readonly cumulativeFeesClaimedUsd: number | null;
+    }>,
+    Error
+  >;
+
   readonly getClosedPositions: () => Effect.Effect<
     ReadonlyArray<{
       positionId: string;

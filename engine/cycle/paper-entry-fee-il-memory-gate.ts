@@ -15,6 +15,7 @@
  * memory rule when it claimed fees and still lost more to the non-fee leg
  * than those fees returned; the coverage rule trips when the pool's prior
  * decomposed closes together captured less in fees than the non-fee leg lost.
+ * When both flags are armed and both rules trip, the memory rule is reported.
  *
  * Evidence of record (`docs/cohort-fee-il.md`, `reports/PRIS-239.md`): the
  * operator's month-to-date ledger carried fees $36.45 against liquidity PnL
@@ -22,12 +23,13 @@
  * these two rules' causal counterfactual on whatever ledger it is run on.
  */
 import { evaluatePoolFeeIlHistoryVeto } from "../cohort-fee-il.js";
-import type { CohortFeeIlRow } from "../cohort-fee-il.js";
+import type { CohortFeeIlRow, PoolFeeIlVetoRule } from "../cohort-fee-il.js";
 
 interface PaperEntryFeeIlMemoryGateInput {
   readonly paperTrading: boolean;
   readonly poolAddress: string | null | undefined;
   readonly entryOpenedAt: number | null | undefined;
+  /** The complete closed ledger; the shared verdict applies the causal filter. */
   readonly history: ReadonlyArray<CohortFeeIlRow>;
   readonly memoryEnabled: boolean;
   readonly coverageEnabled: boolean;
@@ -35,15 +37,7 @@ interface PaperEntryFeeIlMemoryGateInput {
 
 type PaperEntryFeeIlMemoryGateVerdict =
   | { readonly blocked: false }
-  | {
-      readonly blocked: true;
-      readonly rule: "pool-fee-il-memory" | "pool-fee-il-coverage";
-      readonly reason: string;
-    };
-
-function usd(value: number | null): string {
-  return value === null ? "unknown" : value.toFixed(2);
-}
+  | { readonly blocked: true; readonly rule: PoolFeeIlVetoRule; readonly reason: string };
 
 export function evaluatePaperEntryFeeIlMemoryGate(
   input: PaperEntryFeeIlMemoryGateInput,
@@ -52,14 +46,13 @@ export function evaluatePaperEntryFeeIlMemoryGate(
   const veto = evaluatePoolFeeIlHistoryVeto({
     poolAddress: input.poolAddress,
     entryOpenedAt: input.entryOpenedAt,
-    history: input.history,
+    allClosedHistory: input.history,
     memoryEnabled: input.memoryEnabled,
     coverageEnabled: input.coverageEnabled,
   });
   if (veto === null) return { blocked: false };
-  const fees = usd(veto.claimedFeesUsd);
-  const loss =
-    veto.liquidityPnlUsd === null ? "unknown" : Math.abs(veto.liquidityPnlUsd).toFixed(2);
+  const fees = veto.claimedFeesUsd.toFixed(2);
+  const loss = Math.abs(veto.liquidityPnlUsd).toFixed(2);
   if (veto.rule === "pool-fee-il-memory") {
     const prior =
       veto.offendingPositionId === null ? "" : ` prior close ${veto.offendingPositionId}`;
@@ -72,6 +65,6 @@ export function evaluatePaperEntryFeeIlMemoryGate(
   return {
     blocked: true,
     rule: veto.rule,
-    reason: `[paper-fee-il-coverage] prior closes claimed $${fees} in fees against a $${loss} non-fee loss — entry skipped`,
+    reason: `[paper-fee-il-coverage] ${veto.decomposedCloses} prior close(s) claimed $${fees} in fees against a $${loss} non-fee loss — entry skipped`,
   };
 }
