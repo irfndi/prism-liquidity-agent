@@ -46,6 +46,11 @@ import {
   type CandidateGateInput,
   type CandidateGateLeg,
 } from "../blood-candidate-gates.js";
+import {
+  exitLadderWireInput,
+  type ExitLadderInput,
+  type ExitLadderVerdict,
+} from "../blood-exit-ladder.js";
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
@@ -150,6 +155,7 @@ interface ObservedAction {
 }
 
 const CANDIDATE_GATE_KEY = "candidate-gate";
+const EXIT_LADDER_KEY = "exit-ladder";
 
 /** One live candidate-gate verdict observed for shadow comparison. */
 export interface BloodOrchestratorCandidateGateObservation {
@@ -158,6 +164,12 @@ export interface BloodOrchestratorCandidateGateObservation {
     readonly passed: boolean;
     readonly failures: readonly CandidateGateLeg[];
   };
+}
+
+/** One live exit-ladder verdict observed for shadow comparison. */
+export interface BloodOrchestratorExitLadderObservation {
+  readonly input: ExitLadderInput;
+  readonly tsVerdict: ExitLadderVerdict;
 }
 
 interface CapturedTick {
@@ -291,6 +303,18 @@ class BloodOrchestratorShadow {
   observeCandidateGate(observation: BloodOrchestratorCandidateGateObservation): Promise<void> {
     if (this.closing) return Promise.resolve();
     const run = this.chain.then(() => this.dispatchCandidateGate(observation));
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Queue one exit-ladder verdict for shadow comparison: the Blood assembly
+   * answers from the same per-gate firing verdicts the live exit chain used
+   * and the ladder is diffed against the observed TS verdict (never applied).
+   */
+  observeExitLadder(observation: BloodOrchestratorExitLadderObservation): Promise<void> {
+    if (this.closing) return Promise.resolve();
+    const run = this.chain.then(() => this.dispatchExitLadder(observation));
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -512,6 +536,39 @@ class BloodOrchestratorShadow {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one stateless round-trip plus the ladder diff.
+  private async dispatchExitLadder(
+    observation: BloodOrchestratorExitLadderObservation,
+  ): Promise<void> {
+    if (this.closing) return;
+    try {
+      const verdicts = await this.supervisor.runExitLadder([
+        { key: EXIT_LADDER_KEY, input: exitLadderWireInput(observation.input) },
+      ]);
+      const result = verdicts.results[0];
+      if (result === undefined || result.key !== EXIT_LADDER_KEY) {
+        this.recordMismatch("Blood exit-ladder verdict missing or key mismatch");
+        return;
+      }
+      const ts = observation.tsVerdict;
+      if (
+        result.winner !== ts.winner ||
+        result.action !== ts.action ||
+        result.confidence_ppm !== ts.confidencePpm ||
+        canonicalJson(result.fired) !== canonicalJson([...ts.fired])
+      ) {
+        this.recordMismatch(
+          `Blood exit-ladder verdict differs from the TS verdict (winner ${String(result.winner)} vs ${String(ts.winner)}, action ${result.action} vs ${ts.action}, confidence ${result.confidence_ppm} vs ${ts.confidencePpm}, fired [${result.fired.join(",")}] vs [${ts.fired.join(",")}])`,
+        );
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      logger.warn("Blood orchestrator shadow exit-ladder eval failed (TS path authoritative)", {
+        error: detail,
+      });
+    }
+  }
+
   // oxlint-disable-next-line complexity -- configured-path, oracle-read and field parity for one ledger read.
   private compareLedgerInputs(blood: BloodOrchestratorLedgerInputs | undefined): void {
     if (this.ledgerPath === null) {
@@ -623,6 +680,12 @@ export function observeBloodOrchestratorCandidateGate(
   observation: BloodOrchestratorCandidateGateObservation,
 ): void {
   void activeShadow?.observeCandidateGate(observation);
+}
+
+export function observeBloodOrchestratorExitLadder(
+  observation: BloodOrchestratorExitLadderObservation,
+): void {
+  void activeShadow?.observeExitLadder(observation);
 }
 
 export function observeBloodOrchestratorHeartbeat(input: {

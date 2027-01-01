@@ -159,6 +159,43 @@ const candidateGateVerdictsSchema = z.object({
   results: z.array(candidateGateVerdictSchema),
 });
 
+const exitLadderGateSchema = z.enum([
+  "wave-riding",
+  "volume-authenticity",
+  "fee-decay",
+  "fee-death",
+  "fee-il",
+  "yield-regression",
+  "trailing-tp",
+  "trailing-stop",
+]);
+
+const exitLadderVerdictSchema = z.object({
+  key: z.string(),
+  winner: exitLadderGateSchema.nullable(),
+  action: z.enum(["EXIT", "HOLD"]),
+  confidence_ppm: z.number().int().nonnegative(),
+  fired: z.array(exitLadderGateSchema),
+});
+
+const exitLadderVerdictsSchema = z.object({
+  type: z.literal("exit_ladder_verdicts"),
+  v: versionSchema,
+  seq: z.number().int().nonnegative(),
+  results: z.array(exitLadderVerdictSchema),
+});
+
+const exitLadderInputSchema = z.object({
+  wave_riding: z.boolean(),
+  volume_auth: z.boolean(),
+  fee_decay: z.boolean(),
+  fee_death: z.boolean(),
+  fee_il: z.boolean(),
+  yield_regression: z.boolean(),
+  trailing_tp: z.boolean(),
+  trailing_stop: z.boolean(),
+});
+
 const candidateGateInputSchema = z.object({
   fee_il_known: z.boolean(),
   fee_il_ratio_ppm: z.number().int().nullable(),
@@ -185,6 +222,7 @@ const bloodOrchestratorMessageSchema = z.discriminatedUnion("type", [
   orchestratorReadySchema,
   tickDecisionsSchema,
   candidateGateVerdictsSchema,
+  exitLadderVerdictsSchema,
   tickAbortedSchema,
 ]);
 
@@ -197,10 +235,16 @@ export type BloodOrchestratorSchedulerState = z.infer<typeof tickSchedulerStateS
 export type BloodOrchestratorSchedule = z.infer<typeof tickScheduleSchema>;
 export type BloodOrchestratorCandidateGateInput = z.infer<typeof candidateGateInputSchema>;
 export type BloodOrchestratorCandidateGateVerdicts = z.infer<typeof candidateGateVerdictsSchema>;
+export type BloodOrchestratorExitLadderInput = z.infer<typeof exitLadderInputSchema>;
+export type BloodOrchestratorExitLadderVerdicts = z.infer<typeof exitLadderVerdictsSchema>;
 
 export interface BloodOrchestratorCandidateGateItem {
   readonly key: string;
   readonly input: BloodOrchestratorCandidateGateInput;
+}
+export interface BloodOrchestratorExitLadderItem {
+  readonly key: string;
+  readonly input: BloodOrchestratorExitLadderInput;
 }
 export type BloodOrchestratorLedgerInputs = z.infer<typeof orchestratorLedgerInputsSchema>;
 
@@ -236,6 +280,12 @@ export type BloodOrchestratorWireMessage =
       v: 1;
       seq: number;
       items: readonly BloodOrchestratorCandidateGateItem[];
+    }
+  | {
+      type: "exit_ladder_inputs";
+      v: 1;
+      seq: number;
+      ladderItems: readonly BloodOrchestratorExitLadderItem[];
     }
   | { type: "shutdown"; v: 1; reason: string; drainDeadlineMs: number };
 

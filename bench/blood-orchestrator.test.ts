@@ -35,6 +35,12 @@ import {
   type CandidateGateInput,
 } from "../engine/blood-candidate-gates.js";
 import {
+  emptyExitLadderGates,
+  evaluateExitLadderOracle,
+  exitLadderWireInput,
+  type ExitLadderInput,
+} from "../engine/blood-exit-ladder.js";
+import {
   isHeartbeatStale,
   planOrchestratorSchedule,
   type OrchestratorScheduleInput,
@@ -92,6 +98,23 @@ function candidateVerdict(input) {
   const reportedFailures = mode === "candidate-mismatch" && failures.length === 0 ? ["tvlUsd"] : failures;
   return { fee_il_passes: feeIlPasses, volume_auth_passes: volumeAuthPasses, bin_utilization_passes: binUtilizationPasses, tvl_passes: tvlPasses, passed: reportedFailures.length === 0, failures: reportedFailures };
 }
+function exitLadderVerdict(input) {
+  const gates = [
+    ["wave-riding", input.wave_riding, 1000000],
+    ["volume-authenticity", input.volume_auth, 800000],
+    ["fee-decay", input.fee_decay, 800000],
+    ["fee-death", input.fee_death, 700000],
+    ["fee-il", input.fee_il, 750000],
+    ["yield-regression", input.yield_regression, 1000000],
+    ["trailing-tp", input.trailing_tp, 1000000],
+    ["trailing-stop", input.trailing_stop, 800000],
+  ];
+  const fired = gates.filter(([, fires]) => fires).map(([tag]) => tag);
+  const winner = fired.length === 0 ? null : fired[0];
+  const confidence = fired.length === 0 ? 0 : gates.find(([tag]) => tag === winner)[2];
+  const reportedWinner = mode === "ladder-mismatch" && winner !== null ? "fee-il" : winner;
+  return { winner: reportedWinner, action: winner === null ? "HOLD" : "EXIT", confidence_ppm: confidence, fired };
+}
 let ledgerConfigured = false;
 function plan(msg) {
   const s = msg.scheduler;
@@ -148,6 +171,16 @@ rl.on("line", (line) => {
     }
     const results = msg.items.map((item) => ({ key: item.key, ...candidateVerdict(item.input) }));
     process.stdout.write(JSON.stringify({ type: "candidate_gate_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
+    return;
+  }
+  if (msg.type === "exit_ladder_inputs") {
+    if (mode === "ladder-hang") return;
+    if (mode === "ladder-abort") {
+      process.stdout.write(JSON.stringify({ type: "tick_aborted", v: 1, seq: msg.seq, reason: "invalid_input" }) + "\\n");
+      return;
+    }
+    const results = msg.ladderItems.map((item) => ({ key: item.key, ...exitLadderVerdict(item.input) }));
+    process.stdout.write(JSON.stringify({ type: "exit_ladder_verdicts", v: 1, seq: msg.seq, results }) + "\\n");
     return;
   }
   if (msg.type === "shutdown") process.exit(0);
@@ -504,6 +537,108 @@ describe("blood orchestrator candidate-gate decision assembly (S4a)", () => {
     await mismatching.observeCandidateGate({
       input: healthy,
       tsVerdict: { passed: true, failures: [] },
+    });
+    expect(mismatching.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator exit-ladder decision assembly (S4b)", () => {
+  const feeIlOnly: ExitLadderInput = {
+    gates: { ...emptyExitLadderGates(), "fee-il": true },
+  };
+  const contested: ExitLadderInput = {
+    gates: {
+      ...emptyExitLadderGates(),
+      "volume-authenticity": true,
+      "fee-il": true,
+      "trailing-stop": true,
+    },
+  };
+  const hold: ExitLadderInput = { gates: emptyExitLadderGates() };
+
+  it("matches the TS oracle over the exit_ladder_inputs round-trip", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    const verdicts = await supervisor.runExitLadder([
+      { key: "fee-il-only", input: exitLadderWireInput(feeIlOnly) },
+      { key: "contested", input: exitLadderWireInput(contested) },
+      { key: "hold", input: exitLadderWireInput(hold) },
+    ]);
+    expect(verdicts.seq).toBe(1);
+    const first = verdicts.results[0];
+    const second = verdicts.results[1];
+    const third = verdicts.results[2];
+    expect(first).toMatchObject({
+      key: "fee-il-only",
+      winner: "fee-il",
+      action: "EXIT",
+      confidence_ppm: 750_000,
+      fired: ["fee-il"],
+    });
+    expect(second).toMatchObject({
+      key: "contested",
+      winner: "volume-authenticity",
+      action: "EXIT",
+      fired: ["volume-authenticity", "fee-il", "trailing-stop"],
+    });
+    expect(third).toMatchObject({ key: "hold", winner: null, action: "HOLD", fired: [] });
+    expect(first?.winner).toBe(evaluateExitLadderOracle(feeIlOnly).winner);
+    expect(second?.confidence_ppm).toBe(evaluateExitLadderOracle(contested).confidencePpm);
+    expect(third?.fired).toEqual(evaluateExitLadderOracle(hold).fired);
+    await supervisor.close();
+  });
+
+  it("fails closed when the exit-ladder request aborts", async () => {
+    const supervisor = new BloodOrchestratorSupervisor({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "ladder-abort",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    await expect(
+      supervisor.runExitLadder([{ key: "fee-il-only", input: exitLadderWireInput(feeIlOnly) }]),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+    await supervisor.close();
+  });
+
+  it("counts a shadow exit-ladder verdict mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow", FAKE_ORCHESTRATOR_MODE: "ok" }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    await shadow.observeExitLadder({
+      input: feeIlOnly,
+      tsVerdict: evaluateExitLadderOracle(feeIlOnly),
+    });
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+
+    const mismatching = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({
+        [BLOOD_ORCHESTRATOR_FLAG]: "shadow",
+        FAKE_ORCHESTRATOR_MODE: "ladder-mismatch",
+      }),
+      scanIntervalMs: 60_000,
+      log: () => {},
+    });
+    expect(mismatching).not.toBeNull();
+    if (mismatching === null) return;
+    await mismatching.observeExitLadder({
+      input: contested,
+      tsVerdict: evaluateExitLadderOracle(contested),
     });
     expect(mismatching.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();

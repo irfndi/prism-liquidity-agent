@@ -26,6 +26,8 @@ import {
   type BloodOrchestratorBatchItem,
   type BloodOrchestratorCandidateGateItem,
   type BloodOrchestratorCandidateGateVerdicts,
+  type BloodOrchestratorExitLadderItem,
+  type BloodOrchestratorExitLadderVerdicts,
   type BloodOrchestratorMode,
   type BloodOrchestratorReady,
   type BloodOrchestratorSchedulerState,
@@ -271,11 +273,12 @@ export interface BloodOrchestratorSupervisorOptions {
   readonly nowMs?: (() => number) | undefined;
 }
 
-type PendingKind = "ready" | "tick" | "decision" | "shutdown";
+type PendingKind = "ready" | "tick" | "decision" | "ladder" | "shutdown";
 type PendingMessage =
   | { readonly kind: "ready"; readonly ready: BloodOrchestratorReady }
   | { readonly kind: "tick"; readonly decisions: BloodOrchestratorTickDecisions }
   | { readonly kind: "decision"; readonly verdicts: BloodOrchestratorCandidateGateVerdicts }
+  | { readonly kind: "ladder"; readonly verdicts: BloodOrchestratorExitLadderVerdicts }
   | { readonly kind: "shutdown"; readonly done: true };
 
 interface PendingRequest {
@@ -842,6 +845,15 @@ export class BloodOrchestratorSupervisor {
       }
       return;
     }
+    if (message.type === "exit_ladder_verdicts") {
+      const pending = this.pending;
+      if (pending?.kind === "ladder") {
+        this.pending = null;
+        clearTimeout(pending.timer);
+        pending.resolve({ kind: "ladder", verdicts: message });
+      }
+      return;
+    }
     if (message.type === "tick_aborted") {
       this.abortCount += 1;
       const code = message.reason === "kernel_error" ? "kernel_error" : "invalid_input";
@@ -867,7 +879,7 @@ export class BloodOrchestratorSupervisor {
     child.stdin.write(encodeBloodOrchestratorLine(message));
   }
 
-  private waitFor(kind: "tick" | "decision", seq: number): Promise<PendingMessage> {
+  private waitFor(kind: "tick" | "decision" | "ladder", seq: number): Promise<PendingMessage> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.pending?.kind !== kind || this.pending.seq !== seq) return;
@@ -1052,6 +1064,62 @@ export class BloodOrchestratorSupervisor {
       this.failDecision(
         "protocol_error",
         `orchestrator returned ${verdicts.results.length} candidate-gate verdicts for ${items.length} items`,
+        seq,
+        "protocol_error",
+      );
+    }
+    return verdicts;
+  }
+
+  /**
+   * Run one stateless exit-ladder decision assembly round-trip: send
+   * `exit_ladder_inputs`, await `exit_ladder_verdicts`, validate the seq echo
+   * and the result count. Throws `BloodOrchestratorError` on abort, timeout,
+   * crash, or protocol violation (fail closed; the TS path is untouched).
+   */
+  async runExitLadder(
+    items: readonly BloodOrchestratorExitLadderItem[],
+  ): Promise<BloodOrchestratorExitLadderVerdicts> {
+    if (items.length === 0) {
+      throw new BloodOrchestratorError(
+        "invalid_input",
+        "exit-ladder request must carry at least one item",
+      );
+    }
+    if (!this.ready) await this.start();
+    this.decisionSeq += 1;
+    const seq = this.decisionSeq;
+    const pendingResponse = this.waitFor("ladder", seq);
+    try {
+      this.sendLine({
+        type: "exit_ladder_inputs",
+        v: BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
+        seq,
+        ladderItems: [...items],
+      });
+    } catch (error) {
+      this.failPending(
+        new BloodOrchestratorError("worker_crashed", "failed to send exit_ladder_inputs", seq),
+      );
+      throw error;
+    }
+    const message = await pendingResponse;
+    if (message.kind !== "ladder") {
+      throw new BloodOrchestratorError("protocol_error", "unexpected orchestrator response");
+    }
+    const verdicts = message.verdicts;
+    if (verdicts.seq !== seq) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator answered exit-ladder seq ${verdicts.seq} for seq ${seq}`,
+        seq,
+        "protocol_error",
+      );
+    }
+    if (verdicts.results.length !== items.length) {
+      this.failDecision(
+        "protocol_error",
+        `orchestrator returned ${verdicts.results.length} exit-ladder verdicts for ${items.length} items`,
         seq,
         "protocol_error",
       );

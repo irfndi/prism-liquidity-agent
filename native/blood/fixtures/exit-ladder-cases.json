@@ -1,0 +1,6147 @@
+{
+  "cases": [
+    {
+      "name": "hold",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": null,
+        "action": "HOLD",
+        "confidence_ppm": 0,
+        "fired": []
+      }
+    },
+    {
+      "name": "wave-riding",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay"
+        ]
+      }
+    },
+    {
+      "name": "fee-death",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death"
+        ]
+      }
+    },
+    {
+      "name": "fee-il",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "confidence_ppm": 750000,
+        "fired": [
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-il",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-il",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-il",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-il",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-il",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-il",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-il",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+fee-il",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+fee-il",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+fee-il",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+fee-il",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+fee-il",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+fee-il",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+fee-il",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+fee-il",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il"
+        ]
+      }
+    },
+    {
+      "name": "yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "yield-regression",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "fee-il+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "confidence_ppm": 750000,
+        "fired": [
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-il+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-il+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-il+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-il+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-il+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-il+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-il+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+fee-il+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+fee-il+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+fee-il+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+fee-il+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+fee-il+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+fee-il+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+fee-il+yield-regression",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+fee-il+yield-regression",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression"
+        ]
+      }
+    },
+    {
+      "name": "trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "trailing-tp",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-il+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "confidence_ppm": 750000,
+        "fired": [
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+fee-il+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "yield-regression",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "confidence_ppm": 750000,
+        "fired": [
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+fee-il+yield-regression+trailing-tp",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": false
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp"
+        ]
+      }
+    },
+    {
+      "name": "trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "trailing-stop",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-il+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "confidence_ppm": 750000,
+        "fired": [
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+fee-il+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "yield-regression",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "confidence_ppm": 750000,
+        "fired": [
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+fee-il+yield-regression+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": false,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "trailing-tp",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "confidence_ppm": 750000,
+        "fired": [
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+fee-il+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": false,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "yield-regression",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": false,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-il",
+        "action": "EXIT",
+        "confidence_ppm": 750000,
+        "fired": [
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": false,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-death+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-death",
+        "action": "EXIT",
+        "confidence_ppm": 700000,
+        "fired": [
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-death+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-death+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-death+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": false,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "fee-decay+fee-death+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "fee-decay",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+fee-decay+fee-death+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": false,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "volume-authenticity+fee-decay+fee-death+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": false,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "volume-authenticity",
+        "action": "EXIT",
+        "confidence_ppm": 800000,
+        "fired": [
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    },
+    {
+      "name": "wave-riding+volume-authenticity+fee-decay+fee-death+fee-il+yield-regression+trailing-tp+trailing-stop",
+      "input": {
+        "wave_riding": true,
+        "volume_auth": true,
+        "fee_decay": true,
+        "fee_death": true,
+        "fee_il": true,
+        "yield_regression": true,
+        "trailing_tp": true,
+        "trailing_stop": true
+      },
+      "expected": {
+        "winner": "wave-riding",
+        "action": "EXIT",
+        "confidence_ppm": 1000000,
+        "fired": [
+          "wave-riding",
+          "volume-authenticity",
+          "fee-decay",
+          "fee-death",
+          "fee-il",
+          "yield-regression",
+          "trailing-tp",
+          "trailing-stop"
+        ]
+      }
+    }
+  ]
+}

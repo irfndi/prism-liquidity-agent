@@ -1,0 +1,248 @@
+// Exit-ladder decision assembly kernels (orchestrator-v1 slice S4b).
+//
+// Three oracles must agree:
+// - TS oracle: `engine/blood-exit-ladder.ts` (`evaluateExitLadderOracle`),
+//   the integer mirror of the live normal-lane economic exit chain
+//   (`firstEconomicExit` in `engine/cycle/live-exit-evaluation.ts`)
+// - Lean twin: the exit precedence documented on `exit_ta_guard_kernels.exit_order`
+// - this file
+//
+// The assembly takes the per-gate firing verdicts the live exit chain already
+// computed (each gate is its own Blood kernel plus the TypeScript host float
+// projection) and decides the ladder: which gate wins, the confidence the live
+// EXIT carries, and the ordered list of firing gates.
+//
+//   wave-riding           first in the live chain (conf 1.0)
+//   volume-authenticity   (conf 0.8)
+//   fee-decay             (conf 0.8)
+//   fee-death             (conf 0.7)
+//   fee-il                (conf 0.75)
+//   yield-regression      (conf 1.0)
+//   trailing-tp           (conf 1.0)
+//   trailing-stop         (conf 0.8)
+//
+// No floats, no clock, no state: pure integer decision assembly.
+namespace exit_ladder_kernels
+
+@derive(std.Json)
+pub struct ExitLadderInput {
+    pub wave_riding: bool,
+    pub volume_auth: bool,
+    pub fee_decay: bool,
+    pub fee_death: bool,
+    pub fee_il: bool,
+    pub yield_regression: bool,
+    pub trailing_tp: bool,
+    pub trailing_stop: bool,
+}
+
+@derive(std.Json)
+pub struct ExitLadderExpected {
+    pub winner: Option<str>,
+    pub action: str,
+    pub confidence_ppm: i64,
+    pub fired: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct ExitLadderCase {
+    pub name: str,
+    pub input: ExitLadderInput,
+    pub expected: ExitLadderExpected,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<ExitLadderCase>,
+}
+
+/// Ordered exit-ladder code: first firing gate wins, 0 = HOLD.
+pub fn winner_code(input: ExitLadderInput) -> u64 {
+    if input.wave_riding {
+        1
+    } else if input.volume_auth {
+        2
+    } else if input.fee_decay {
+        3
+    } else if input.fee_death {
+        4
+    } else if input.fee_il {
+        5
+    } else if input.yield_regression {
+        6
+    } else if input.trailing_tp {
+        7
+    } else if input.trailing_stop {
+        8
+    } else {
+        0
+    }
+}
+
+/// Exit-reason tag for the winning ladder code (empty for 0).
+fn tag_str(code: u64) -> str {
+    if code == 1 {
+        return "wave-riding"
+    }
+    if code == 2 {
+        return "volume-authenticity"
+    }
+    if code == 3 {
+        return "fee-decay"
+    }
+    if code == 4 {
+        return "fee-death"
+    }
+    if code == 5 {
+        return "fee-il"
+    }
+    if code == 6 {
+        return "yield-regression"
+    }
+    if code == 7 {
+        return "trailing-tp"
+    }
+    if code == 8 {
+        return "trailing-stop"
+    }
+    ""
+}
+
+/// Confidence the live EXIT carries for the winning gate, in ppm.
+pub fn confidence_ppm(code: u64) -> i64 {
+    if code == 0 {
+        0
+    } else if code == 1 {
+        1_000_000
+    } else if code == 4 {
+        700_000
+    } else if code == 5 {
+        750_000
+    } else if code == 6 {
+        1_000_000
+    } else if code == 7 {
+        1_000_000
+    } else {
+        800_000
+    }
+}
+
+fn push_tag(mut out: std.bytes.Bytes, tag: str) {
+    out.push_str("\"")
+    out.push_str(tag)
+    out.push_str("\"")
+}
+
+/// Verdict fields (no enclosing braces): the winning tag (or null), the
+/// EXIT/HOLD action, the winner's confidence in ppm and the ordered firing
+/// gate list.
+pub fn verdict_fields(input: ExitLadderInput) -> str {
+    let code = winner_code(input)
+    let out = std.bytes.Bytes.new()
+    out.push_str("\"winner\":")
+    if code == 0 {
+        out.push_str("null")
+    } else {
+        push_tag(mut out, tag_str(code))
+    }
+    out.push_str(",\"action\":")
+    if code == 0 {
+        out.push_str("\"HOLD\"")
+    } else {
+        out.push_str("\"EXIT\"")
+    }
+    out.push_str(",\"confidence_ppm\":")
+    out.push_i64(confidence_ppm(code))
+    out.push_str(",\"fired\":[")
+    if input.wave_riding {
+        push_tag(mut out, "wave-riding")
+    }
+    let count: i64 = 0
+    if input.wave_riding {
+        count = 1
+    }
+    if input.volume_auth {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "volume-authenticity")
+        count = count + 1
+    }
+    if input.fee_decay {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-decay")
+        count = count + 1
+    }
+    if input.fee_death {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-death")
+        count = count + 1
+    }
+    if input.fee_il {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "fee-il")
+        count = count + 1
+    }
+    if input.yield_regression {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "yield-regression")
+        count = count + 1
+    }
+    if input.trailing_tp {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "trailing-tp")
+        count = count + 1
+    }
+    if input.trailing_stop {
+        if count > 0 {
+            out.push_str(",")
+        }
+        push_tag(mut out, "trailing-stop")
+        count = count + 1
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return "" }
+    text_out
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let c = file.cases[i]
+        let fields = verdict_fields(c.input)
+        if fields.len() == 0 {
+            return .None
+        }
+        out.push_str("{\"name\":")
+        out.push_str(std.json.encode(c.name))
+        out.push_str(",")
+        out.push_str(fields)
+        out.push_str("}")
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
