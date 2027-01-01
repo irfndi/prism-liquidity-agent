@@ -181,7 +181,9 @@ key changes):
   integer kernel `volatility_price_bps_milli` / `is_high_volatility_price_bps`
   in Lean + Blood with fixture parity. Explicit `VOLATILITY_EXIT_STDDEV`
   remains a legacy raw-bin override that keeps the old `stddev >= threshold`
-  comparison verbatim and wins when set.
+  comparison verbatim and wins when set; it is deprecated — explicitly setting
+  it emits a loader deprecation warning (`DEPRECATED_CONFIG_KEYS`,
+  `docs/config-surface-diet.md`).
 - **Wall-clock cycle windows** — `OOR_GRACE_PERIOD_MS`,
   `OOR_RECOVERY_LOOKBACK_MS`, `TRAILING_STOP_CONFIRM_MS`, and
   `MARKET_SCAN_RUNNER_CONFIRM_MS` replace cycle counts coupled to
@@ -1460,7 +1462,10 @@ gates do.
 above (`VOLATILITY_EXIT_PRICE_BPS` price-bps kernel + wall-clock `*_MS`
 cycle windows with derived cycles/provenance) supersedes the raw-bin
 `VOLATILITY_EXIT_STDDEV` default and the cadence-coupled `*_CYCLES` default
-semantics while keeping every explicit legacy override intact.
+semantics while keeping every explicit legacy override intact. The legacy
+`VOLATILITY_EXIT_STDDEV` and `*_CYCLES` keys are deprecated: explicitly setting
+one still wins but now emits a loader deprecation warning (see
+`docs/config-surface-diet.md`).
 
 **Phase 3 venue consolidation + preset promotion (shipped):** the
 42 duplicated venue paper-book keys are parsed through one shared registry

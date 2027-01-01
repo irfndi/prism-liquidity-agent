@@ -122,7 +122,6 @@ export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading
     const coingeckoApiKey = yield* loadLayeredString("COINGECKO_API_KEY");
     const prismApiUrl = yield* loadLayeredString("PRISM_API_URL");
     const prismCredentialsFile = yield* loadLayeredString("PRISM_CREDENTIALS_FILE");
-    const prismVec0Path = yield* loadLayeredString("PRISM_VEC0_PATH");
     const geckoTerminalApiUrl = yield* loadLayeredString("GECKO_TERMINAL_API_URL");
     const raydiumApiUrl = yield* loadLayeredString("RAYDIUM_API_URL");
     const orcaApiUrl = yield* loadLayeredString("ORCA_API_URL");
@@ -179,7 +178,6 @@ export function loadIntegrationsSection(helpers: ConfigLoadHelpers, paperTrading
         coingeckoApiKey,
         prismApiUrl,
         prismCredentialsFile,
-        prismVec0Path,
         geckoTerminalApiUrl,
         raydiumApiUrl,
         dexscreenerApiUrl,

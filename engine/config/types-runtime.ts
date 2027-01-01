@@ -381,8 +381,6 @@ export interface AppConfigRuntime {
   readonly prismApiUrl?: string;
   /** Credentials file path override. Empty = ~/.config/prism/credentials.json. */
   readonly prismCredentialsFile?: string;
-  /** sqlite-vec extension path override (PRISM_VEC0_PATH). */
-  readonly prismVec0Path?: string;
   /** GeckoTerminal API base URL override. Empty = service default. */
   readonly geckoTerminalApiUrl?: string;
   /** Raydium API v3 base URL override (read-only market data). Empty = default. */

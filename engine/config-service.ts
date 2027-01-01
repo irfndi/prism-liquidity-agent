@@ -16,7 +16,11 @@ export {
   suggestConfigKey,
 } from "./config/fields.js";
 // ─── Pure config leaves (move-only extraction)
-import { recordConfigWarning } from "./config/warnings.js";
+import {
+  DEPRECATED_CONFIG_KEYS,
+  recordConfigWarning,
+  recordDeprecatedConfigKey,
+} from "./config/warnings.js";
 import {
   parseConfigBoolean,
   LEGACY_CONFIG_KEY_MAP,
@@ -1092,10 +1096,22 @@ const loadConfig = Effect.gen(function* () {
   // Fail-closed paper-only guard: an armed paper-only Tier 2 switch supplied
   // by config.toml/.env/process env/DB on a live box is disabled before the
   // engine sees it, with a structured warning for every key.
+  const explicitKeys = explicitOperatorKeys(env, withDb.dbOverrides);
   const guarded = enforcePaperOnlyStartupGuard({
     config: resolved,
-    explicitKeys: explicitOperatorKeys(env, withDb.dbOverrides),
+    explicitKeys,
   });
+  // Deprecated-but-honored keys: an explicitly set key is warned so the
+  // operator can move to its canonical replacement before retirement; the
+  // loaded value itself is unchanged.
+  for (const [key, deprecated] of DEPRECATED_CONFIG_KEYS) {
+    if (!explicitKeys.has(key)) continue;
+    recordDeprecatedConfigKey(
+      key,
+      env[key] ?? withDb.dbOverrides.get(key) ?? "",
+      deprecated.replacement,
+    );
+  }
   for (const { key, raw, applied } of guarded.disabled) {
     recordConfigWarning(
       key,

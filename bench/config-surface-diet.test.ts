@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import * as Effect from "effect/Effect";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   findRetiredConfigTomlKeys,
   findUnknownConfigTomlKeys,
@@ -8,6 +9,13 @@ import {
 } from "../engine/config-toml.js";
 import { isRetiredConfigKey, KNOWN_CONFIG_KEYS } from "../engine/config/fields.js";
 import { LEGACY_CONFIG_KEY_MAP } from "../engine/config/parse.js";
+import { DEPRECATED_CONFIG_KEYS } from "../engine/config/warnings.js";
+import {
+  ConfigLive,
+  ConfigService,
+  clearConfigWarnings,
+  configWarnings,
+} from "../engine/config-service.js";
 
 const ROOT = process.cwd();
 const PROFILE_DIR = join(ROOT, "profiles");
@@ -36,7 +44,33 @@ const RETIRED_KEYS = [
   "SUPPORT_RANGE_UPPER_PCT",
 ];
 
+const DEPRECATED_VALUES = new Map([
+  ["MARKET_SCAN_MIN_TOKEN_MCAP_USD", "250000"],
+  ["VOLATILITY_EXIT_STDDEV", "5"],
+  ["OOR_GRACE_PERIOD_CYCLES", "3"],
+  ["OOR_RECOVERY_LOOKBACK_CYCLES", "10"],
+  ["TRAILING_STOP_CONFIRM_CYCLES", "2"],
+  ["MARKET_SCAN_RUNNER_CONFIRM_CYCLES", "2"],
+]);
+
+async function loadConfig() {
+  return Effect.runPromise(
+    Effect.provide(
+      Effect.gen(function* () {
+        return yield* ConfigService;
+      }),
+      ConfigLive,
+      { local: true },
+    ),
+  );
+}
+
 describe("config surface diet compatibility contract", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    clearConfigWarnings();
+  });
+
   it("keeps every retired key off the known surface", () => {
     const known = new Set(KNOWN_CONFIG_KEYS);
     for (const key of RETIRED_KEYS) {
@@ -67,6 +101,41 @@ describe("config surface diet compatibility contract", () => {
     const retiredKeys = new Map([...RETIRED_KEYS].map((key) => [key, "true"]));
     expect(findUnknownConfigTomlKeys(retiredKeys)).toEqual([]);
     expect(findRetiredConfigTomlKeys(retiredKeys)).toEqual([...RETIRED_KEYS].sort());
+  });
+
+  it("keeps every deprecated alias on the known surface with a deprecation warning", async () => {
+    const known = new Set(KNOWN_CONFIG_KEYS);
+    expect([...DEPRECATED_CONFIG_KEYS.keys()].sort()).toEqual([...DEPRECATED_VALUES.keys()].sort());
+    for (const key of DEPRECATED_CONFIG_KEYS.keys()) {
+      expect(known.has(key), key).toBe(true);
+      expect(isRetiredConfigKey(key), key).toBe(false);
+    }
+    for (const [key, value] of DEPRECATED_VALUES) {
+      clearConfigWarnings();
+      vi.stubEnv(key, value);
+      await loadConfig();
+      const warning = configWarnings.find((w) => w.name === key);
+      expect(warning, key).toBeDefined();
+      expect(warning?.replacement, key).toBe(DEPRECATED_CONFIG_KEYS.get(key)?.replacement);
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("leaves migration-only JEV_* aliases unknown at runtime but migratable", () => {
+    const known = new Set(KNOWN_CONFIG_KEYS);
+    for (const alias of [
+      "JEV_ENABLED",
+      "JEV_TIMEOUT_MS",
+      "JEV_STRESS_HALVE_ENABLED",
+      "JEV_STRESS_HALVE_THRESHOLD",
+    ]) {
+      expect(known.has(alias), alias).toBe(false);
+      expect(isRetiredConfigKey(alias), alias).toBe(false);
+      expect(LEGACY_CONFIG_KEY_MAP[alias], alias).toBeDefined();
+      expect(findUnknownConfigTomlKeys(new Map([[alias, "true"]])), alias).toEqual([
+        { key: alias },
+      ]);
+    }
   });
 
   it("keeps every legacy migration alias pointing at a known key", () => {
