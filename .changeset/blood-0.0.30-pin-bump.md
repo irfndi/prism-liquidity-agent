@@ -9,5 +9,5 @@ release digests (the installer digest is unchanged this time) and the `package.l
 lane on the new compiler: `blood rewrite` reports 0 files to change, `blood load` / `blood check`
 are clean, every kernel family, text renderer and read-only ledger read agree, `blood test` is
 391/391, and `blood lint` output is byte-identical between the two compilers (88 findings:
-74 advice + 14 warnings, no new finding) — the tightened ownership rules and the `pkg/grammar`
-`ERR_LIMIT` limit needed no source change in `native/blood/`.
+74 advice + 14 warnings, no new finding) — the tightened ownership rules and the new
+`pkg/grammar` compile limit needed no source change in `native/blood/`.
