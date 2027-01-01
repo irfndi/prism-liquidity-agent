@@ -20,7 +20,7 @@
  *   - "sizing"   — ticket / reserve bounds (min-ticket, wallet-reserve)
  */
 
-export type DeploymentGateCategory = "quality" | "cadence" | "safety" | "capacity" | "sizing";
+type DeploymentGateCategory = "quality" | "cadence" | "safety" | "capacity" | "sizing";
 
 const GATE_CATEGORIES: readonly DeploymentGateCategory[] = [
   "quality",
