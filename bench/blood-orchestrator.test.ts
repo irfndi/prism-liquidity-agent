@@ -21,11 +21,19 @@ import {
 } from "../engine/blood-orchestrator-ledger.js";
 import { BloodOrchestratorSupervisor } from "../engine/blood-orchestrator-supervisor.js";
 import {
-  bloodOrchestratorShadowEnabled,
+  bloodOrchestratorEnabled,
   bloodOrchestratorShadowStats,
   captureBloodOrchestratorShadowBatch,
   observeBloodOrchestratorHeartbeat,
-  observeBloodOrchestratorWaitStep,
+  resolveBloodOrchestratorCandidateGate,
+  resolveBloodOrchestratorEnterQuality,
+  resolveBloodOrchestratorEnterSkip,
+  resolveBloodOrchestratorExitLadder,
+  resolveBloodOrchestratorExitOrdering,
+  resolveBloodOrchestratorLaunchLane,
+  resolveBloodOrchestratorRebalanceLane,
+  resolveBloodOrchestratorSchedule,
+  resolveBloodOrchestratorWeightedScore,
   startBloodOrchestratorShadow,
   stopBloodOrchestratorShadow,
 } from "../engine/cycle/blood-orchestrator-shadow.js";
@@ -452,17 +460,21 @@ rl.on("line", (line) => {
 let childBinary = "";
 
 describe("blood orchestrator mode + config", () => {
-  it("defaults off and only accepts shadow in slice 1", () => {
+  it("defaults off and accepts shadow and primary", () => {
     expect(bloodOrchestratorModeFromEnv({}).mode).toBe("off");
     expect(bloodOrchestratorModeFromEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "off" }).mode).toBe("off");
     expect(bloodOrchestratorModeFromEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow" }).mode).toBe(
       "shadow",
     );
     const primary = bloodOrchestratorModeFromEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "primary" });
-    expect(primary.mode).toBe("off");
-    expect(primary.issues[0]).toContain("reserved");
-    expect(bloodOrchestratorShadowEnabled({})).toBe(false);
-    expect(bloodOrchestratorShadowEnabled({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow" })).toBe(true);
+    expect(primary.mode).toBe("primary");
+    expect(primary.issues).toEqual([]);
+    const bogus = bloodOrchestratorModeFromEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "bogus" });
+    expect(bogus.mode).toBe("off");
+    expect(bogus.issues[0]).toContain("not an allowed mode");
+    expect(bloodOrchestratorEnabled({ [BLOOD_ORCHESTRATOR_FLAG]: "primary" })).toBe(true);
+    expect(bloodOrchestratorEnabled({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow" })).toBe(true);
+    expect(bloodOrchestratorEnabled({})).toBe(false);
   });
 
   it("logs invalid tuning values as redacted config issues", () => {
@@ -704,6 +716,267 @@ describe("blood orchestrator shadow glue", () => {
       bloodOrchestratorShadowStats(baseEnv({ [BLOOD_ORCHESTRATOR_FLAG]: "shadow" })).enabled,
     ).toBe(true);
     await stopBloodOrchestratorShadow();
+  });
+});
+
+describe("blood orchestrator primary mode (S5)", () => {
+  const candidate: CandidateGateInput = {
+    feeIlKnown: true,
+    feeIlRatioPpm: 2_000_000,
+    minFeeIlRatioPpm: 1_000_000,
+    volumeAuthKnown: true,
+    volumeAuthMilli: 900,
+    minVolumeAuthMilli: 850,
+    binUtilKnown: true,
+    binUtilActive: 600,
+    binUtilTotal: 1_000,
+    binUtilThresholdBps: 4_000,
+    tvlMicro: 60_000_000_000n,
+    candidateTvlFloorMicro: 20_000_000_000n,
+  };
+  const exitLadder: ExitLadderInput = {
+    gates: { ...emptyExitLadderGates(), "fee-il": true },
+  };
+  const exitOrdering: ExitOrderingInput = {
+    bonusForced: false,
+    bonusActive: false,
+    makerUnwindActive: false,
+    poolStateFresh: true,
+    scaleIn: false,
+    deterministic: { ...emptyDeterministicExitGates(), "loss-cap": true },
+    economic: emptyExitLadderGates(),
+  };
+  const enterQuality: EnterQualityGates = { ...emptyEnterQualityGates(), "ta-gate": true };
+  const enterSkip: EnterSkipGates = { ...emptyEnterSkipGates(), "bin-crowding": true };
+  const rebalanceLane: RebalanceLaneBranches = { ...emptyRebalanceLaneBranches(), exit: true };
+  const launchLane: LaunchLaneBranches = { ...emptyLaunchLaneBranches(), "launch-tp": true };
+  const weighted: WeightedScoreOrderingInput = {
+    candidateGatesPassed: true,
+    entryScorePpm: 900_000,
+    thresholdPpm: 800_000,
+  };
+
+  function primaryEnv(extra: Record<string, string> = {}) {
+    return baseEnv({
+      [BLOOD_ORCHESTRATOR_FLAG]: "primary",
+      FAKE_ORCHESTRATOR_MODE: "ok",
+      ...extra,
+    });
+  }
+
+  it("refuses primary when paperTrading is false (scope guard)", async () => {
+    const refused = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: primaryEnv(),
+      scanIntervalMs: 60_000,
+      paperTrading: false,
+      log: () => {},
+    });
+    expect(refused).toBeNull();
+    // Nothing is active: the resolvers answer with the TS oracle verdict.
+    const applied = await resolveBloodOrchestratorCandidateGate({
+      input: candidate,
+      tsVerdict: { passed: true, failures: [] },
+    });
+    expect(applied).toEqual({ passed: true, failures: [] });
+    expect(bloodOrchestratorShadowStats(primaryEnv())).toMatchObject({
+      enabled: false,
+      mode: "primary",
+    });
+    await stopBloodOrchestratorShadow();
+  });
+
+  it("applies Blood verdicts for all eight assemblies with oracle parity", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: primaryEnv(),
+      scanIntervalMs: 60_000,
+      paperTrading: true,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+
+    const gate = await resolveBloodOrchestratorCandidateGate({
+      input: candidate,
+      tsVerdict: { passed: true, failures: [] },
+    });
+    expect(gate).toEqual({ passed: true, failures: [] });
+
+    const ladder = await resolveBloodOrchestratorExitLadder({
+      input: exitLadder,
+      tsVerdict: evaluateExitLadderOracle(exitLadder),
+    });
+    expect(ladder).toEqual(evaluateExitLadderOracle(exitLadder));
+
+    const ordering = await resolveBloodOrchestratorExitOrdering({
+      input: exitOrdering,
+      tsVerdict: evaluateExitOrderingOracle(exitOrdering),
+    });
+    expect(ordering).toEqual(evaluateExitOrderingOracle(exitOrdering));
+
+    const quality = await resolveBloodOrchestratorEnterQuality({
+      input: enterQuality,
+      tsVerdict: evaluateEnterQualityOracle(enterQuality),
+    });
+    expect(quality).toEqual(evaluateEnterQualityOracle(enterQuality));
+
+    const skip = await resolveBloodOrchestratorEnterSkip({
+      input: enterSkip,
+      tsVerdict: evaluateEnterSkipOracle(enterSkip),
+    });
+    expect(skip).toEqual(evaluateEnterSkipOracle(enterSkip));
+
+    const lane = await resolveBloodOrchestratorRebalanceLane({
+      input: rebalanceLane,
+      tsVerdict: evaluateRebalanceLaneOracle(rebalanceLane),
+    });
+    expect(lane).toEqual(evaluateRebalanceLaneOracle(rebalanceLane));
+
+    const launch = await resolveBloodOrchestratorLaunchLane({
+      input: launchLane,
+      tsVerdict: evaluateLaunchLaneOracle(launchLane),
+    });
+    expect(launch).toEqual(evaluateLaunchLaneOracle(launchLane));
+
+    const score = await resolveBloodOrchestratorWeightedScore({
+      input: weighted,
+      tsVerdict: evaluateWeightedScoreOracle(weighted),
+    });
+    expect(score).toEqual(evaluateWeightedScoreOracle(weighted));
+
+    expect(shadow.primaryDecisions()).toBe(8);
+    expect(shadow.primaryFallbacks()).toBe(0);
+    expect(shadow.status().mismatches).toBe(0);
+    await stopBloodOrchestratorShadow();
+  });
+
+  it("applies the Blood scheduler plan with oracle parity", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: primaryEnv(),
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+      paperTrading: true,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    const plan = await resolveBloodOrchestratorSchedule({
+      nowMs: 11_000,
+      nextStartAtMs: 61_000,
+      cycleInFlight: false,
+      trackedPositions: 2,
+      shuttingDown: false,
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+    });
+    expect(plan.kind).toBe("risk_subtick");
+    expect(plan.wakeAtMs).toBe(21_000);
+    expect(plan.runRiskSubTick).toBe(true);
+    expect(shadow.primaryDecisions()).toBe(1);
+    expect(shadow.primaryFallbacks()).toBe(0);
+    await stopBloodOrchestratorShadow();
+  });
+
+  it("falls back to the TS oracle on a verdict mismatch and counts it", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: primaryEnv({ FAKE_ORCHESTRATOR_MODE: "candidate-mismatch" }),
+      scanIntervalMs: 60_000,
+      paperTrading: true,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    const applied = await resolveBloodOrchestratorCandidateGate({
+      input: candidate,
+      tsVerdict: { passed: true, failures: [] },
+    });
+    expect(applied).toEqual({ passed: true, failures: [] });
+    expect(shadow.primaryFallbacks()).toBe(1);
+    expect(shadow.primaryDecisions()).toBe(0);
+    expect(shadow.status().mismatches).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+
+  it("falls back to TS on a schedule mismatch", async () => {
+    const shadow = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: primaryEnv({ FAKE_ORCHESTRATOR_MODE: "bad-schedule" }),
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+      paperTrading: true,
+      log: () => {},
+    });
+    expect(shadow).not.toBeNull();
+    if (shadow === null) return;
+    const plan = await resolveBloodOrchestratorSchedule({
+      nowMs: 11_000,
+      nextStartAtMs: 61_000,
+      cycleInFlight: false,
+      trackedPositions: 2,
+      shuttingDown: false,
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
+    });
+    expect(plan.kind).toBe("risk_subtick");
+    expect(plan.heartbeatStale).toBe(false);
+    expect(shadow.primaryFallbacks()).toBe(1);
+    await stopBloodOrchestratorShadow();
+  });
+
+  it("falls back to TS on child abort, timeout and crash without throwing", async () => {
+    const cases: Array<{ mode: string; extra?: Record<string, string> }> = [
+      { mode: "candidate-abort" },
+      { mode: "candidate-hang", extra: { PRISM_BLOOD_ORCHESTRATOR_REQUEST_TIMEOUT_MS: "50" } },
+      { mode: "crash" },
+    ];
+    for (const item of cases) {
+      const shadow = startBloodOrchestratorShadow({
+        binary: childBinary,
+        env: primaryEnv({ FAKE_ORCHESTRATOR_MODE: item.mode, ...item.extra }),
+        scanIntervalMs: 60_000,
+        paperTrading: true,
+        log: () => {},
+      });
+      expect(shadow).not.toBeNull();
+      if (shadow === null) continue;
+      const applied = await resolveBloodOrchestratorCandidateGate({
+        input: candidate,
+        tsVerdict: { passed: true, failures: [] },
+      });
+      expect(applied).toEqual({ passed: true, failures: [] });
+      expect(shadow.primaryFallbacks()).toBe(1);
+      await stopBloodOrchestratorShadow();
+    }
+  });
+
+  it("rolls back to the TS path when the flag is flipped off", async () => {
+    const primary = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: primaryEnv(),
+      scanIntervalMs: 60_000,
+      paperTrading: true,
+      log: () => {},
+    });
+    expect(primary).not.toBeNull();
+    await stopBloodOrchestratorShadow();
+
+    const off = startBloodOrchestratorShadow({
+      binary: childBinary,
+      env: baseEnv({ FAKE_ORCHESTRATOR_MODE: "candidate-mismatch" }),
+      scanIntervalMs: 60_000,
+      paperTrading: true,
+      log: () => {},
+    });
+    expect(off).toBeNull();
+    const applied = await resolveBloodOrchestratorCandidateGate({
+      input: candidate,
+      tsVerdict: { passed: true, failures: [] },
+    });
+    expect(applied).toEqual({ passed: true, failures: [] });
+    expect(bloodOrchestratorShadowStats({})).toMatchObject({ enabled: false, mode: "off" });
   });
 });
 
@@ -2078,15 +2351,14 @@ describe("blood orchestrator S2 supervisor + shadow scheduler parity", () => {
       },
     });
     expect(shadow.status().mismatches).toBe(0);
-    observeBloodOrchestratorWaitStep({
+    await resolveBloodOrchestratorSchedule({
       nowMs: 11_000,
       nextStartAtMs: 61_000,
       cycleInFlight: false,
       trackedPositions: 2,
       shuttingDown: false,
-      action: "risk_subtick",
-      wakeAtMs: 21_000,
-      runRiskSubTick: true,
+      scanIntervalMs: 60_000,
+      riskSubTickMs: 10_000,
     });
     observeBloodOrchestratorHeartbeat({
       nowMs: 21_000,

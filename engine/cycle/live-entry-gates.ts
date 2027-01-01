@@ -72,9 +72,9 @@ import {
 } from "../sol-bid-research.js";
 import { evaluateTaEnterBlocked } from "./blood-ta-enter-guard.js";
 import {
-  observeBloodOrchestratorCandidateGate,
-  observeBloodOrchestratorEnterQuality,
-  observeBloodOrchestratorWeightedScore,
+  resolveBloodOrchestratorCandidateGate,
+  resolveBloodOrchestratorEnterQuality,
+  resolveBloodOrchestratorWeightedScore,
 } from "./blood-orchestrator-shadow.js";
 import { candidateGateInputFromContext } from "../blood-candidate-gates.js";
 import { evaluateWeightedScoreOracle } from "../blood-weighted-score.js";
@@ -1107,17 +1107,22 @@ export function createEntryGateHelpers(
     if (enterGateRejected) return Effect.succeed(true);
     return Effect.gen(function* () {
       // The per-gate firing verdicts are handed to the Blood enter-quality
-      // assembly (a no-op unless PRISM_BLOOD_ORCHESTRATOR=shadow); the live
-      // order and short-circuit are unchanged.
+      // assembly: primary mode applies the Blood verdict
+      // (PRISM_BLOOD_ORCHESTRATOR=primary, canary paper only), shadow mode
+      // compares it, off leaves the TS verdict. A Blood error or mismatch
+      // falls back to the TS verdict with a warning and a counter.
       const firedGates = emptyEnterQualityGates();
-      const rejectOn = (gate: keyof EnterQualityGates): boolean => {
-        firedGates[gate] = true;
-        observeBloodOrchestratorEnterQuality({
-          input: firedGates,
-          tsVerdict: evaluateEnterQualityOracle(firedGates),
+      const rejectOn = (gate: keyof EnterQualityGates): Effect.Effect<boolean, never> =>
+        Effect.gen(function* () {
+          firedGates[gate] = true;
+          const tsVerdict = evaluateEnterQualityOracle(firedGates);
+          const applied = yield* failOpenPromise(
+            "cycle.enter-quality-blood-primary",
+            () => resolveBloodOrchestratorEnterQuality({ input: firedGates, tsVerdict }),
+            () => tsVerdict,
+          );
+          return applied.action === "REJECT";
         });
-        return true;
-      };
       // [runner-drift-gate] a drift-exempt market-runner candidate that is
       // itself a sustained decliner is rejected with an explicit audit row.
       // The runner lane's dip-ladder premise is buying the shakeout WITHIN
@@ -1174,9 +1179,9 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkRunnerDriftGate()) return rejectOn("runner-drift-gate");
+      if (yield* checkRunnerDriftGate()) return yield* rejectOn("runner-drift-gate");
 
-      if (yield* checkRegimeEnterGate()) return rejectOn("regime-gate");
+      if (yield* checkRegimeEnterGate()) return yield* rejectOn("regime-gate");
 
       // [ta-gate] bear-lane ENTER damper (ta-signals.ts): a known
       // extended top (Bollinger %B>=1 + Supertrend down) or broken Fib
@@ -1272,7 +1277,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkTaEnterGate()) return rejectOn("ta-gate");
+      if (yield* checkTaEnterGate()) return yield* rejectOn("ta-gate");
 
       // [drift-gate] negative-drift ENTER rejection — a pool trending DOWN
       // hard (net active-bin drift below MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS
@@ -1319,7 +1324,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkDriftEnterGate()) return rejectOn("drift-gate");
+      if (yield* checkDriftEnterGate()) return yield* rejectOn("drift-gate");
 
       // [falling-knife-gate] NORMAL-lane cold-ring guard. The drift gate above
       // needs the recent-bin ring; on a cold ring it fails OPEN, so a pool
@@ -1395,7 +1400,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkNormalFallingKnifeGate()) return rejectOn("falling-knife-gate");
+      if (yield* checkNormalFallingKnifeGate()) return yield* rejectOn("falling-knife-gate");
 
       // [overextension-gate] opt-in 1h vertical-pump ENTER guard
       // (`ENTRY_MAX_1H_PUMP_PCT`, default 0 = inert). The DB snapshot series
@@ -1455,7 +1460,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkEntryOverextensionGate()) return rejectOn("overextension-gate");
+      if (yield* checkEntryOverextensionGate()) return yield* rejectOn("overextension-gate");
 
       // [fee-il-gate] hard ENTER floor — expected fees must beat IL. Active
       // only when IL protection is enabled. feeIlRatio is never null
@@ -1512,7 +1517,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkFeeIlEnterGate()) return rejectOn("fee-il-gate");
+      if (yield* checkFeeIlEnterGate()) return yield* rejectOn("fee-il-gate");
 
       // [fee-volatility-gate] fee yield vs the IL of a one-sigma adverse move
       // at the pool's OBSERVED per-cycle volatility, priced over the expected
@@ -1582,7 +1587,7 @@ export function createEntryGateHelpers(
         });
       }
 
-      if (yield* checkFeeVolatilityGate()) return rejectOn("fee-volatility-gate");
+      if (yield* checkFeeVolatilityGate()) return yield* rejectOn("fee-volatility-gate");
 
       // [lvr-gate] continuous concentrated-liquidity LVR hurdle: a tight band's
       // curvature makes continuous arbitrage bleed σ²/8 × the concentration
@@ -1591,13 +1596,15 @@ export function createEntryGateHelpers(
       // Shipped default 0 returns before measuring; modeled fees / unknown
       // volatility / unusable model inputs fail open.
       if ((yield* evaluateLvrFeeHurdleGate(rt, frame)).blocked) {
-        return rejectOn("lvr-gate");
+        return yield* rejectOn("lvr-gate");
       }
-      observeBloodOrchestratorEnterQuality({
-        input: firedGates,
-        tsVerdict: evaluateEnterQualityOracle(firedGates),
-      });
-      return false;
+      const tsVerdict = evaluateEnterQualityOracle(firedGates);
+      const applied = yield* failOpenPromise(
+        "cycle.enter-quality-blood-primary",
+        () => resolveBloodOrchestratorEnterQuality({ input: firedGates, tsVerdict }),
+        () => tsVerdict,
+      );
+      return applied.action === "REJECT";
     });
   }
   // Modeled/fabricated fee/IL (feeIlRatioKnown=false — gecko's binStep
@@ -1724,27 +1731,40 @@ export function createEntryGateHelpers(
       // the edge-quantized pool context (#889 Slice 1); live keeps only the
       // audit-row vocabulary and the would-be-confidence suffix.
       const verdict = evaluateEnterCandidateVerdict(frame.quantized, candidateKernel);
-      observeBloodOrchestratorCandidateGate({
-        input: candidateGateInputFromContext(frame.quantized),
-        tsVerdict: {
-          passed: verdict.failures.length === 0,
-          failures: verdict.failures.map((failure) => failure.leg),
-        },
-      });
-      // The composite ordering (candidate-gate preempts the weighted-score
-      // leg; strict quantized ppm comparison) is handed to the Blood
-      // weighted-score assembly (a no-op unless
-      // PRISM_BLOOD_ORCHESTRATOR=shadow); the live verdict is unchanged.
+      // Candidate-gate and weighted-score verdicts come from the Blood
+      // assemblies in primary mode (PRISM_BLOOD_ORCHESTRATOR=primary, canary
+      // paper only), the TS oracle otherwise; a Blood error or mismatch falls
+      // back to the TS verdict with a warning and a counter.
+      const tsGateVerdict = {
+        passed: verdict.failures.length === 0,
+        failures: verdict.failures.map((failure) => failure.leg),
+      };
+      const appliedGate = yield* failOpenPromise(
+        "cycle.candidate-gate-blood-primary",
+        () =>
+          resolveBloodOrchestratorCandidateGate({
+            input: candidateGateInputFromContext(frame.quantized),
+            tsVerdict: tsGateVerdict,
+          }),
+        () => tsGateVerdict,
+      );
       const weightedScoreOrdering = {
         candidateGatesPassed: verdict.failures.length === 0,
         entryScorePpm: verdict.entryScorePpm,
         thresholdPpm: frame.quantized.policy.weightedEntryScoreThresholdPpm,
       };
-      observeBloodOrchestratorWeightedScore({
-        input: weightedScoreOrdering,
-        tsVerdict: evaluateWeightedScoreOracle(weightedScoreOrdering),
-      });
-      if (!verdict.passed) {
+      const tsWeightedScoreVerdict = evaluateWeightedScoreOracle(weightedScoreOrdering);
+      const appliedWeightedScore = yield* failOpenPromise(
+        "cycle.weighted-score-blood-primary",
+        () =>
+          resolveBloodOrchestratorWeightedScore({
+            input: weightedScoreOrdering,
+            tsVerdict: tsWeightedScoreVerdict,
+          }),
+        () => tsWeightedScoreVerdict,
+      );
+      const candidatePassed = appliedGate.passed && appliedWeightedScore.action === "PASS";
+      if (!candidatePassed) {
         const detail =
           verdict.tag === "[weighted-score]"
             ? `[weighted-score] score ${(verdict.entryScore ?? Number.NaN).toFixed(3)} <= threshold ${rt.config.weightedEntryScoreThreshold} (would-be conf ${resolveNormalEntryConfidence(frame.momentumMetrics, rt.config.entryMomentumReferenceBins, rt.config.entryMomentumConfBoost).toFixed(2)})`

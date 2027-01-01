@@ -1,0 +1,5 @@
+---
+"prism-liquidity-agent": minor
+---
+
+Add the Blood orchestration S5 primary mode (`PRISM_BLOOD_ORCHESTRATOR=primary`): the S4a–S4h decision assemblies (candidate-gate, exit-ladder, exit-ordering, enter-quality, enter-skip, rebalance-lane, launch-lane, weighted-score) and the scheduler next-wake plan now drive the orchestrated tick on the canary paper service only. The mode is scope-guarded (`primary` refuses to start and logs a fallback to the TS path whenever `paperTrading` is false) and rolls back with one flag flip to `shadow`/unset. Every Blood verdict is cross-checked against the retained TS oracle; any protocol error, timeout, child crash or mismatch logs a warning, increments the `fallbacks` counter and returns the TS verdict, never a hard stop. Default off/shadow behaviour is unchanged; TS keeps secrets, signing, tx submission, RPC/TLS, HTTPS feeds and the SQLite ledger writer. Amends the AGENTS.md source-of-truth rule for this canary paper scope only and records the S5 status in `docs/blood-orchestration-design.md`.

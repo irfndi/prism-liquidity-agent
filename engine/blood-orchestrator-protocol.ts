@@ -5,7 +5,10 @@
  * worker `serve` protocol: one JSON object per line over the child's stdio.
  *
  * Default-off: the supervisor only spawns the child when
- * `PRISM_BLOOD_ORCHESTRATOR=shadow`; with the flag unset nothing changes.
+ * `PRISM_BLOOD_ORCHESTRATOR=shadow` (shadow-compare, TS authoritative) or
+ * `PRISM_BLOOD_ORCHESTRATOR=primary` (slice S5: the decision assemblies and
+ * scheduler plan drive the canary paper tick, TS oracle retained as the
+ * fallback); with the flag unset nothing changes.
  * Keys, signing, tx submission, RPC/TLS, HTTPS feeds and the SQLite ledger
  * writer stay TypeScript; Blood receives a redacted input document and
  * returns a decision document.
@@ -16,14 +19,15 @@ import type { JsonValue } from "./types.js";
 const BLOOD_ORCHESTRATOR_FLAG = "PRISM_BLOOD_ORCHESTRATOR";
 export const BLOOD_ORCHESTRATOR_PROTOCOL_VERSION = 1;
 
-export type BloodOrchestratorMode = "off" | "shadow";
+export type BloodOrchestratorMode = "off" | "shadow" | "primary";
 
 export interface BloodOrchestratorModeResult {
   readonly mode: BloodOrchestratorMode;
   readonly issues: readonly string[];
 }
 
-/** Only `shadow` opts in; `primary` is reserved for slice 5 and refused. */
+/** `shadow` opts into shadow comparison; `primary` (slice S5) makes the Blood
+ *  assemblies authoritative on the canary paper service; anything else stays off. */
 export function bloodOrchestratorModeFromEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): BloodOrchestratorModeResult {
@@ -35,10 +39,12 @@ export function bloodOrchestratorModeFromEnv(
   }
   if (normalized === "shadow")
     return { mode: "shadow", issues: [] } satisfies BloodOrchestratorModeResult;
+  if (normalized === "primary")
+    return { mode: "primary", issues: [] } satisfies BloodOrchestratorModeResult;
   return {
     mode: "off",
     issues: [
-      `${BLOOD_ORCHESTRATOR_FLAG}=${JSON.stringify(raw)} is not an allowed mode in slice 1 (only "shadow"; "primary" is reserved); staying off`,
+      `${BLOOD_ORCHESTRATOR_FLAG}=${JSON.stringify(raw)} is not an allowed mode (allowed: "shadow", "primary"); staying off`,
     ],
   } satisfies BloodOrchestratorModeResult;
 }

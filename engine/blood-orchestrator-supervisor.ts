@@ -461,7 +461,7 @@ export class BloodOrchestratorSupervisor {
 
   status(): BloodOrchestratorStatus {
     return {
-      enabled: this.config.mode === "shadow",
+      enabled: this.config.mode !== "off",
       mode: this.config.mode,
       circuitOpen: this.circuitOpen,
       restarts: this.restartCount,
@@ -609,7 +609,7 @@ export class BloodOrchestratorSupervisor {
     if (this.closed) {
       throw new BloodOrchestratorError("unavailable", "Blood orchestrator is closed");
     }
-    if (this.config.mode !== "shadow") {
+    if (this.config.mode === "off") {
       throw new BloodOrchestratorError("disabled", "Blood orchestrator flag is off");
     }
     if (this.ready && this.liveChild() !== null) {
