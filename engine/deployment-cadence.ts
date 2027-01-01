@@ -92,7 +92,7 @@ export interface IdleBookReport {
 const HOUR_MS = 3_600_000;
 
 /** First `[gate]` bracket of an ENTER rejection reasoning line, e.g. "fee-il-gate". */
-export function parseEntryGate(reasoning: string | null | undefined): string | null {
+function parseEntryGate(reasoning: string | null | undefined): string | null {
   if (!reasoning) return null;
   const match = /^\[([a-z0-9-]+)\]/.exec(reasoning);
   return match?.[1] ?? null;
@@ -102,10 +102,7 @@ export function parseEntryGate(reasoning: string | null | undefined): string | n
  * Category for one rejected ENTER row. `null` gate = "quality" (an unparsed
  * rejection is still a blocked entry; do not credit it to cadence).
  */
-export function classifyDeploymentGate(
-  gate: string | null,
-  reasoning: string,
-): DeploymentGateCategory {
+function classifyDeploymentGate(gate: string | null, reasoning: string): DeploymentGateCategory {
   if (gate === null) return "quality";
   if (gate === "cooldown-gate") {
     // Only the generic post-exit re-entry cooldown is tuning surface; the

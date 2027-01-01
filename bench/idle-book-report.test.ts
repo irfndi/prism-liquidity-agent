@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   buildIdleBookReport,
-  classifyDeploymentGate,
-  parseEntryGate,
   type DeploymentEnterRejection,
   type DeploymentPositionInterval,
 } from "../engine/deployment-cadence.js";
@@ -12,36 +10,56 @@ const T0 = 1_800_000_000_000;
 
 describe("deployment cadence analysis", () => {
   it("parses the first gate tag and classifies cadence vs safety cooldowns", () => {
-    expect(parseEntryGate("[expected-profit] [risk-reward] net below floor")).toBe(
-      "expected-profit",
-    );
-    expect(parseEntryGate("[cooldown-gate] Re-entry cooldown after exit (churn throttle)")).toBe(
-      "cooldown-gate",
-    );
-    expect(parseEntryGate("no bracket here")).toBeNull();
-    expect(
-      classifyDeploymentGate(
-        "cooldown-gate",
-        "[cooldown-gate] Re-entry cooldown after exit (churn throttle) — cooldown active for 1h",
-      ),
-    ).toBe("cadence");
-    expect(
-      classifyDeploymentGate(
-        "cooldown-gate",
-        "[cooldown-gate] Loss-cap exit — cooldown active for 12h",
-      ),
-    ).toBe("safety");
-    expect(
-      classifyDeploymentGate(
-        "cooldown-gate",
-        "[cooldown-gate] [pool-pnl-kill-switch-consec] pool 2 consecutive priced losses",
-      ),
-    ).toBe("safety");
-    expect(classifyDeploymentGate("churn-guard", "[churn-guard] cap reached")).toBe("cadence");
-    expect(classifyDeploymentGate("entry-backoff", "[entry-backoff] retry soon")).toBe("cadence");
-    expect(classifyDeploymentGate("lane-cap", "[lane-cap] lane full")).toBe("capacity");
-    expect(classifyDeploymentGate("wallet-reserve", "[wallet-reserve] low SOL")).toBe("sizing");
-    expect(classifyDeploymentGate("fee-il-gate", "[fee-il-gate] Fee/IL 0.9 < 1.2")).toBe("quality");
+    const rejections: DeploymentEnterRejection[] = [
+      { timestampMs: T0, poolAddress: "p", reasoning: "no bracket here" },
+      {
+        timestampMs: T0 + 1,
+        poolAddress: "p",
+        reasoning:
+          "[cooldown-gate] Re-entry cooldown after exit (churn throttle) — cooldown active",
+      },
+      {
+        timestampMs: T0 + 2,
+        poolAddress: "p",
+        reasoning: "[cooldown-gate] Loss-cap exit — cooldown active for 12h",
+      },
+      {
+        timestampMs: T0 + 3,
+        poolAddress: "p",
+        reasoning: "[cooldown-gate] [pool-pnl-kill-switch-consec] pool 2 consecutive priced losses",
+      },
+      { timestampMs: T0 + 4, poolAddress: "p", reasoning: "[churn-guard] cap reached" },
+      { timestampMs: T0 + 5, poolAddress: "p", reasoning: "[entry-backoff] retry soon" },
+      { timestampMs: T0 + 6, poolAddress: "p", reasoning: "[lane-cap] lane full" },
+      { timestampMs: T0 + 7, poolAddress: "p", reasoning: "[wallet-reserve] low SOL" },
+      {
+        timestampMs: T0 + 8,
+        poolAddress: "p",
+        reasoning: "[fee-il-gate] Fee/IL 0.9 < 1.2",
+      },
+    ];
+    const report = buildIdleBookReport({
+      positions: [],
+      rejections,
+      windowStartMs: T0,
+      windowEndMs: T0 + HOUR,
+    });
+    expect(report.rejectionsByGate).toMatchObject({
+      unparsed: 1,
+      "cooldown-gate": 3,
+      "churn-guard": 1,
+      "entry-backoff": 1,
+      "lane-cap": 1,
+      "wallet-reserve": 1,
+      "fee-il-gate": 1,
+    });
+    expect(report.rejectionsByCategory).toMatchObject({
+      quality: 2,
+      cadence: 3,
+      safety: 2,
+      capacity: 1,
+      sizing: 1,
+    });
   });
 
   it("measures flat/1/2-slot occupancy across a window and ignores out-of-window rows", () => {
