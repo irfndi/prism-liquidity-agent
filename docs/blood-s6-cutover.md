@@ -50,10 +50,13 @@ true, paper book, isolated config/data dirs). Unit start 2027-01-01T10:55:35Z, P
 | Window `[WARN]` lines | 255, none from `BloodOrchestratorSupervisor` — 110 RPC rotation, 51 RPC degraded window, 63 safety-screening rejects, 17 batch-account 403s, 93 `429 Too Many Requests` retries, rest venue/gecko noise |
 
 Reading: the primary path is live on the canary paper tick — 553 scheduler
-round-trips and 1,326 applied Blood verdicts across the S4a–S4h assemblies with
-zero mismatches, zero fallbacks, zero aborts, zero child/unit restarts and a closed
-circuit, at 6.4 MiB RSS against a 300 MiB unit cap, and the ledger still reconciles
-(reported == adjusted, 0 drift) with two real paper closes in the window.
+round-trips and 1,326 applied primary Blood verdicts with zero mismatches, zero
+fallbacks, zero aborts, zero child/unit restarts and a closed circuit, at 6.4 MiB
+RSS against a 300 MiB unit cap, and the ledger still reconciles (reported ==
+adjusted, 0 drift) with two real paper closes in the window. `primaryDecisions`
+is the **aggregate** of every applied primary dispatch: the eight S4a–S4h assembly
+verdicts plus each scheduler-plan round-trip (`resolveSchedule`). It is not a
+per-assembly count (see §1.1).
 
 ### 1.1 What the evidence covers, and what is still missing
 
@@ -62,11 +65,14 @@ circuit, at 6.4 MiB RSS against a 300 MiB unit cap, and the ledger still reconci
 1. **~19.8 h of the 24 h window** — the remaining soak until 2027-01-02T10:55:35Z.
    A zero-mismatch attestation over 24 h does not exist yet.
 2. **Per-assembly decision mix.** `bloodOrchestrator.primaryDecisions` is a single
-   aggregate; the status exposes no per-assembly (candidate-gate / exit-ladder /
+   aggregate — it counts every applied primary dispatch, the eight S4a–S4h
+   assembly verdicts **and** each scheduler-plan round-trip (`resolveSchedule`) —
+   and the status exposes no per-assembly (candidate-gate / exit-ladder /
    exit-ordering / enter-quality / enter-skip / rebalance-lane / launch-lane /
-   weighted-score) counts. Proving every assembly was exercised under primary needs
-   a per-label counter or a decision-mix read; today only an aggregate plus the
-   kernel-level family map is available.
+   weighted-score) counts. Proving every assembly was exercised under primary
+   needs a per-label counter or a decision-mix read; today only that aggregate
+   plus the kernel-level family map is available, and the aggregate cannot stand
+   in for per-assembly proof.
 3. **Cadence parity over a full day.** `p95TickMs` is bounded (4.82 ms) and ticks
    advance, but cycles/day and start-to-start drift are not measured in this
    read-only pass.
@@ -123,11 +129,13 @@ window.
 `circuitOpen` never true; and every family slated for deletion shows
 `calls > 0`, `mismatches == 0`, `fallbacks == 0` in `bloodKernel.families`.
 
-**G3 — The primary path demonstrably ran.** `primaryDecisions > 0`, every one of the
-eight assemblies exercised at least once (needs G2.1 below: a per-assembly counter
-or decision-mix read), at least one EXIT decision and one close produced under
-primary, and cadence parity measured (`cycles/day` within tolerance, boundary
-`p95TickMs` bounded, no start-to-start drift).
+**G3 — The primary path demonstrably ran.** `primaryDecisions > 0`, **every one of
+the eight assemblies exercised at least once under primary — proven by a
+per-assembly counter or an equivalent decision-mix read, never by the aggregate
+`primaryDecisions` alone** (see §7 item 1: that counter must exist before the
+window closes), at least one EXIT decision and one close produced under primary,
+and cadence parity measured (`cycles/day` within tolerance, boundary `p95TickMs`
+bounded, no start-to-start drift).
 
 **G4 — `bsqlite` single-writer proof.** Crash / transaction / WAL / backup tests
 prove writer parity; the ledger fixture is byte-identical before and after a
@@ -145,10 +153,21 @@ not a blocker for the S4a–S4h / glue retirements.
 amended for exactly the retired module list (S5's canary-paper exception currently
 covers only `PRISM_BLOOD_ORCHESTRATOR=primary`; it does not authorize deletions).
 
-**G7 — Pre-merge verification.** `bun run verify:blood` (fixture parity, negative
-controls, Lean/TLA+), `bun run blood:probe --json` OK for every family affected,
-`bun run check:pr`, `bun run docs:audit`, `bun run format:check` green; a changeset;
-a record-and-replay cycle capture diffed TS vs Blood byte-identical.
+**G7 — Pre-merge verification.** The Blood parity suite, the Lean and TLA+ proofs
+and the probe, each named because none of them runs the others:
+
+- `bun run verify:blood` with `BLOOD_PARITY_REQUIRED=1` (fixture parity + negative
+  controls; without a Blood toolchain it prints `SKIP` and exits 0, so the gate
+  requires a non-skipped run — CI's `blood-parity` job is that proof);
+- `bun run verify:lean` **and** `bun run verify:tla` (or `bun run verify`), which
+  `verify:blood` and `check:pr` do not run;
+- `bun run blood:probe --json` OK for every kernel family affected — note the probe
+  covers the kernel families only (55 names in `engine/blood-kernel-probe.ts`); the
+  eight S4 assembly names are **not** probed, so the assembly gate is the soak
+  counters (G3) plus the fixture parity, and an assembly probe is an open item
+  (§7 item 4);
+- `bun run check:pr`, `bun run docs:audit`, `bun run format:check` green; a
+  changeset; a record-and-replay cycle capture diffed TS vs Blood byte-identical.
 
 ## 4. What would be deleted, per module
 
@@ -157,9 +176,9 @@ retained TS oracle + tests are excluded from the deletion.
 
 | Module / surface | Today | S6 action | Retained |
 | --- | --- | --- | --- |
-| `engine/cycle/market-gate-kernel-batch.ts` (NDJSON batch dispatch) | TS builds the market-gate batch request, Blood answers | delete the NDJSON request/response builder; the orchestrator batch is the in-process path | TS oracle + fixture test |
-| `engine/blood-*-kernels.ts` host glue (60 files, ~20.0k LOC; 10 of them inside `engine/cycle/`, 2,074 LOC) | one NDJSON round-trip per family | delete the NDJSON glue path where the family is Blood-primary; the supervisor keeps one stdio channel | pure TS oracle per family + `bench/blood-*` parity tests |
-| `engine/cycle/blood-orchestrator-shadow.ts` (1,763 LOC) | shadow + primary glue, fallback wrappers | shrink to the host boundary (spawn, protocol, telemetry); the TS-oracle fallback wrapper stays only while G2 is being proven, then the apply path calls Blood directly | supervisor, protocol schemas, telemetry |
+| `engine/cycle/market-gate-kernel-batch.ts` (NDJSON batch dispatch) | TS builds the market-gate batch request and dispatches it through the kernel worker; the orchestrator only receives a captured compare copy (`captureBloodOrchestratorShadowBatch`) and returns nothing to the ranking caller in `engine/cycle/scan-universe.ts` | **not in this S6 slice** — the orchestrator is compare-only for this batch and is not started when the flag is unset; an authoritative orchestrator replacement for the ranking callers (including the flag-unset mode) must land and be verified first | kernel-worker dispatch stays until then |
+| `engine/blood-*-kernels.ts` host glue (60 files, ~20.0k LOC; 10 of them inside `engine/cycle/`, 2,074 LOC) | one NDJSON round-trip per family | delete the NDJSON glue path **only where every caller has a named, verified replacement** (the family has a TypeScript twin and the orchestrator/worker path serves it); keep the dispatch for Blood-primary families with no TypeScript twin — e.g. `engine/blood-epoch-kernels.ts` (`epoch`) dispatches through `runBloodKernelBatchPrimary` with no TS twin and returns no-signal values when the kernel is unavailable, so its callers (`engine/epoch-regression.ts`, `engine/deploy-epochs.ts`) have no other path | pure TS oracle per family where one exists + `bench/blood-*` parity tests |
+| `engine/cycle/blood-orchestrator-shadow.ts` (1,763 LOC) | shadow + primary glue, fallback wrappers | shrink to the host boundary (spawn, protocol, telemetry) **only if the flag-only rollback is kept wired and tested** — today `shadow`/off return the TS verdict supplied by that same path, so removing the fallback wiring removes the flag rollback; otherwise the module stays and the rollback is a revert (§5) | supervisor, protocol schemas, telemetry |
 | `engine/cycle/live-entry-gates.ts` / `live-enter-quality-gates.ts` gate-ordering precedence | TS precedence body + Blood override at the 3 call sites | delete the duplicated precedence constants/ordering once Blood owns the verdict | TS oracle (`engine/blood-enter-quality.ts`, `-enter-skip`, `-candidate-gates`, `-weighted-score`) |
 | `engine/cycle/live-exit-evaluation.ts` exit-ladder/ordering precedence | TS ladder body + Blood override | same: delete the duplicated ordering body | TS oracle (`engine/blood-exit-ladder.ts`, `-exit-ordering`) |
 | `engine/cycle/live-rebalance-evaluation.ts` / `live-exit-launch.ts` branch precedence | TS branch body + Blood override | same | TS oracle (`engine/blood-rebalance-lane.ts`, `-launch-lane`) |
@@ -170,15 +189,21 @@ retained TS oracle + tests are excluded from the deletion.
 
 ## 5. Rollback
 
-- **Flag rollback (minutes, no code change):** set `PRISM_BLOOD_ORCHESTRATOR=shadow`
+- **Flag rollback (minutes, no code change) — valid only while the TS-oracle
+  fallback wiring is still in the tree:** set `PRISM_BLOOD_ORCHESTRATOR=shadow`
   (or unset) in `40-blood-orchestrator-primary.conf` (canary only), then
-  `systemctl --user daemon-reload` and restart the service. The TS oracle path
-  resumes automatically — this is the rollback that has been in place since S5 and
-  never needs a revert.
+  `systemctl --user daemon-reload` and restart the service. Today the `shadow`/off
+  modes return the verdict supplied by the TS path itself
+  (`engine/cycle/blood-orchestrator-shadow.ts` primary/shadow branches), so the
+  flip works only while that wiring exists. An S6 deletion that removes the TS
+  precedence body **must first preserve and test the flag-only path** (a shadow/off
+  run that still computes the TS verdict) or it forfeits the flag rollback.
 - **Module rollback (S6):** the TS oracle and its `bench/blood-*.test.ts` fixtures stay
-  in the tree, so reverting a retired module restores the TS path by wiring, not a
-  rewrite. Any S6 PR must keep the revert one squash-revert away: `git revert` of
-  the S6 commit restores the TS precedence body without touching data.
+  in the tree, but retaining the oracle does not reconnect it. Where S6 removed the
+  TS precedence body, the rollback is `git revert` of the S6 commit — one squash
+  revert restores the TS precedence body without touching data — and the PR body
+  must say so. Where S6 preserved the flag-only path, the flip above remains the
+  first rollback.
 - **Ledger safety:** TS is the only ledger writer at every step, so no rollback path
   needs a data repair.
 
@@ -189,8 +214,10 @@ A TS cycle module may be deleted **only** when all of the following are true:
 1. **The 24 h soak is complete** (G1) with zero mismatches, zero fallbacks, zero
    aborts, zero restarts and a circuit that never opened (G2).
 2. **Every family and every assembly the module implements has run under the soak
-   and matched** (G2 + G3) — per-family counters, per-assembly counts, a replay
-   capture diff, and `bun run blood:probe --json` OK for the family.
+   and matched** (G2 + G3) — per-family counters, per-assembly counts from a
+   per-assembly counter or decision-mix read (the aggregate `primaryDecisions`
+   never satisfies this), a replay capture diff, and `bun run blood:probe --json`
+   OK for every kernel family concerned.
 3. **The module has no residual responsibility on the TS side** — it is a
    duplicate of a Blood verdict, not the host boundary. Anything that touches
    keys, signing, RPC/TLS, HTTPS feeds, alerts or the SQLite writer stays (G5).
@@ -208,9 +235,17 @@ keeps TS as the fallback and the cross-check.
 ## 7. Open items for the S6 approval decision
 
 1. Per-assembly decision counters (G3): add the 8 assembly labels to the
-   `bloodOrchestrator` status before the soak window ends, or accept the aggregate
-   plus the family map for the gate.
-2. Per-read parity oracle + `bsqlite` writer proof (G4) for the 42 cycle reads.
-3. Owner sign-off on the `AGENTS.md` amendment (G6).
-4. Answer the "who owns the settlement lane after S6" boundary question — it stays
+   `bloodOrchestrator` status before the soak window closes. The aggregate
+   `primaryDecisions` (which also counts schedule plans) plus the kernel family
+   map cannot attest that each assembly ran, so no aggregate fallback is offered.
+2. Assembly probe coverage: `bun run blood:probe` accepts only the kernel families
+   in `engine/blood-kernel-probe.ts`; the eight S4 assembly names are rejected as
+   unknown, so an assembly probe (or a named check that covers them) is needed
+   before the G7 probe line applies to those retirements.
+3. Per-read parity oracle + `bsqlite` writer proof (G4) for the 42 cycle reads.
+4. Owner sign-off on the `AGENTS.md` amendment (G6).
+5. Flag-only rollback proof: an S6 deletion that removes a TS precedence body must
+   ship a test proving `PRISM_BLOOD_ORCHESTRATOR=shadow`/unset still yields the TS
+   verdict, or the rollback is the revert and the PR body must say so.
+6. Answer the "who owns the settlement lane after S6" boundary question — it stays
    TS by the crypto/TLS gate either way.
