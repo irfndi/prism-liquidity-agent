@@ -25,7 +25,7 @@ export const EXIT_LADDER_GATES = EXIT_LADDER_GATE_TAGS;
 export type ExitLadderGate = (typeof EXIT_LADDER_GATES)[number];
 
 /** Confidence the live EXIT decision carries for each winning gate, in ppm. */
-export const EXIT_LADDER_CONFIDENCE_PPM: Readonly<Record<ExitLadderGate, number>> = {
+const EXIT_LADDER_CONFIDENCE_PPM: Readonly<Record<ExitLadderGate, number>> = {
   "wave-riding": 1_000_000,
   "volume-authenticity": 800_000,
   "fee-decay": 800_000,

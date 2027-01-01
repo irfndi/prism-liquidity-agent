@@ -224,9 +224,46 @@ const EXIT_ORDERING_OUTCOME_TAGS = [
   "scale-in",
 ] as const;
 
+/** Every outcome tag the exit-ordering assembly can carry. */
+export type BloodOrchestratorExitOrderingOutcome = (typeof EXIT_ORDERING_OUTCOME_TAGS)[number];
+
+/** Confidence the live exit ordering carries for each outcome tag, in ppm —
+ *  the one tag → confidence table the wire verdict check and the TS oracle
+ *  share (Blood mirrors it in `exit_ordering_kernels.blood`). */
+export const EXIT_ORDERING_CONFIDENCE_PPM: Readonly<
+  Record<(typeof EXIT_ORDERING_OUTCOME_TAGS)[number], number>
+> = {
+  "bonus-stage": 1_000_000,
+  lifecycle: 1_000_000,
+  "ta-exhaustion": 1_000_000,
+  "ta-profit-lock": 1_000_000,
+  w15: 1_000_000,
+  "il-dominance": 1_000_000,
+  "loss-cap": 1_000_000,
+  tremor: 1_000_000,
+  "thesis-break": 1_000_000,
+  dust: 1_000_000,
+  "tvl-drop": 850_000,
+  age: 1_000_000,
+  "wave-riding": 1_000_000,
+  "volume-authenticity": 800_000,
+  "fee-decay": 800_000,
+  "fee-death": 700_000,
+  "fee-il": 750_000,
+  "yield-regression": 1_000_000,
+  "trailing-tp": 1_000_000,
+  "trailing-stop": 800_000,
+  "scale-in": 1_000_000,
+};
+
 const deterministicExitGateSchema = z.enum(DETERMINISTIC_EXIT_GATE_TAGS);
 const exitOrderingOutcomeSchema = z.enum(EXIT_ORDERING_OUTCOME_TAGS);
 
+// The orchestrator child is untrusted: the verdict must be internally
+// consistent (a HOLD carries no winner/confidence, an EXIT/REBALANCE winner
+// carries its own confidence from the shared tag table and, for a gate tag,
+// appears in the matching firing list) or the frame is rejected as a protocol
+// error.
 const exitOrderingVerdictSchema = z
   .object({
     key: z.string(),
@@ -237,12 +274,19 @@ const exitOrderingVerdictSchema = z
     economic_fired: z.array(exitLadderGateSchema),
   })
   .refine(
-    (verdict) =>
-      verdict.winner === null
-        ? verdict.action === "HOLD" && verdict.confidence_ppm === 0
-        : verdict.winner === "scale-in"
-          ? verdict.action === "REBALANCE" && verdict.confidence_ppm === 1_000_000
-          : verdict.action === "EXIT",
+    (verdict) => {
+      if (verdict.winner === null) {
+        return verdict.action === "HOLD" && verdict.confidence_ppm === 0;
+      }
+      if (verdict.confidence_ppm !== EXIT_ORDERING_CONFIDENCE_PPM[verdict.winner]) return false;
+      if (verdict.winner === "scale-in") return verdict.action === "REBALANCE";
+      if (verdict.action !== "EXIT") return false;
+      if (verdict.winner === "bonus-stage") return true;
+      return (
+        verdict.deterministic_fired.some((gate) => gate === verdict.winner) ||
+        verdict.economic_fired.some((gate) => gate === verdict.winner)
+      );
+    },
     { message: "exit-ordering verdict is internally inconsistent" },
   );
 

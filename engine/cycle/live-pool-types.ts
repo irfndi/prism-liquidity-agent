@@ -290,6 +290,12 @@ export interface LivePoolFrame {
   ) => Effect.Effect<AgentDecision | null, never>;
   conf1PositionExit: (pos: PositionRecord, reasoning: string) => AgentDecision;
   maybePositionLossCapExit: (pos: PositionRecord) => Effect.Effect<AgentDecision | null, never>;
+  /**
+   * Deterministic exit chain. When `gatesOut` is passed it is mutated in place
+   * with the firing gate(s) as the chain walks (pass a fresh map from
+   * `emptyDeterministicExitGates()`) — it feeds the exit-ordering shadow and
+   * never changes the returned decision.
+   */
   checkDeterministicExits: (
     pos: PositionRecord,
     faLifecycle: LifecycleExit | null,
@@ -314,6 +320,12 @@ export interface LivePoolFrame {
     launchLifecycle: LifecycleExit | null,
     bonusActive: boolean,
   ) => Effect.Effect<AgentDecision | null, Error>;
+  /**
+   * First firing economic exit. When `gatesOut` is passed it is mutated in
+   * place with the firing gate (pass a fresh map from `emptyExitLadderGates()`)
+   * — it feeds the exit-ordering shadow and never changes the returned
+   * decision.
+   */
   firstEconomicExit: (
     pos: PositionRecord,
     gatesOut?: ExitLadderGates,

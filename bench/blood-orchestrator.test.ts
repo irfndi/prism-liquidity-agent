@@ -850,6 +850,47 @@ describe("blood orchestrator exit-ordering decision assembly (S4c)", () => {
     ).toThrow(/failed the v1 schema/);
   });
 
+  it("rejects a verdict whose confidence or firing list contradicts its winner", () => {
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "exit_ordering_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "tvl-drop",
+              action: "EXIT",
+              confidence_ppm: 0,
+              deterministic_fired: ["tvl-drop"],
+              economic_fired: [],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+    expect(() =>
+      parseBloodOrchestratorLine(
+        JSON.stringify({
+          type: "exit_ordering_verdicts",
+          v: 1,
+          seq: 1,
+          results: [
+            {
+              key: "k",
+              winner: "wave-riding",
+              action: "EXIT",
+              confidence_ppm: 1_000_000,
+              deterministic_fired: [],
+              economic_fired: [],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/failed the v1 schema/);
+  });
+
   it("fails closed when the exit-ordering request aborts", async () => {
     const supervisor = new BloodOrchestratorSupervisor({
       binary: childBinary,

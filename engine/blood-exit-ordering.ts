@@ -15,11 +15,12 @@
  */
 import {
   DETERMINISTIC_EXIT_GATE_TAGS,
+  EXIT_ORDERING_CONFIDENCE_PPM,
   type BloodOrchestratorExitOrderingInput,
+  type BloodOrchestratorExitOrderingOutcome,
 } from "./blood-orchestrator-protocol.js";
 import {
   EXIT_LADDER_GATES,
-  EXIT_LADDER_CONFIDENCE_PPM,
   type ExitLadderGate,
   type ExitLadderGates,
 } from "./blood-exit-ladder.js";
@@ -33,25 +34,8 @@ export type DeterministicExitGate = (typeof DETERMINISTIC_EXIT_GATES)[number];
 
 export type DeterministicExitGates = Record<DeterministicExitGate, boolean>;
 
-/** Confidence the live deterministic EXIT carries for each winning gate, in
- *  ppm. Every gate is a confidence-1 capital-protection exit except the TVL
- *  velocity exit (confidence 0.85). */
-const DETERMINISTIC_EXIT_CONFIDENCE_PPM: Readonly<Record<DeterministicExitGate, number>> = {
-  lifecycle: 1_000_000,
-  "ta-exhaustion": 1_000_000,
-  "ta-profit-lock": 1_000_000,
-  w15: 1_000_000,
-  "il-dominance": 1_000_000,
-  "loss-cap": 1_000_000,
-  tremor: 1_000_000,
-  "thesis-break": 1_000_000,
-  dust: 1_000_000,
-  "tvl-drop": 850_000,
-  age: 1_000_000,
-};
-
 /** Every outcome the assembled exit ordering can carry. */
-type ExitOrderingOutcome = "bonus-stage" | DeterministicExitGate | ExitLadderGate | "scale-in";
+type ExitOrderingOutcome = BloodOrchestratorExitOrderingOutcome;
 
 export interface ExitOrderingInput {
   /** Bonus stage invalidated/expired: a forced confidence-1 EXIT. */
@@ -123,7 +107,7 @@ function decideOrderingOutcome(
     return {
       winner: deterministicWinner,
       action: "EXIT",
-      confidencePpm: DETERMINISTIC_EXIT_CONFIDENCE_PPM[deterministicWinner],
+      confidencePpm: EXIT_ORDERING_CONFIDENCE_PPM[deterministicWinner],
     };
   }
   if (input.bonusActive || input.makerUnwindActive) {
@@ -134,7 +118,7 @@ function decideOrderingOutcome(
     return {
       winner: economicWinner,
       action: "EXIT",
-      confidencePpm: EXIT_LADDER_CONFIDENCE_PPM[economicWinner],
+      confidencePpm: EXIT_ORDERING_CONFIDENCE_PPM[economicWinner],
     };
   }
   if (input.scaleIn) return { winner: "scale-in", action: "REBALANCE", confidencePpm: 1_000_000 };
