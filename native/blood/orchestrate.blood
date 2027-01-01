@@ -17,6 +17,15 @@
 // kind, risk sub-tick slicing and guard, heartbeat staleness, overrun and
 // integer cycles/day). Still pure integer state: no clock beyond the injected
 // `tickStartedAtMs`, no writes, no config reads.
+//
+// Slice S3 adds the read-only ledger input path: when the supervisor sends a
+// resolved `ledgerPath` in `scheduler_config`, each tick opens the ledger
+// through `orchestrator_ledger` (bsqlite reader constructor, closed after the
+// read) and echoes the ledger-derived inputs back in
+// `tick_decisions.decisions.ledgerInputs`. There is no write handle, no
+// migration and no schema change — the single writer stays TypeScript — and a
+// missing or unreadable database simply omits `ledgerInputs` (fail open, TS
+// authoritative).
 namespace orchestrator
 
 const PROTOCOL_VERSION: i64 = 1
@@ -60,6 +69,7 @@ pub struct Envelope {
     pub batch: Option<TickBatch>,
     pub applied: Option<bool>,
     pub drainDeadlineMs: Option<i64>,
+    pub ledgerPath: Option<str>,
 }
 
 pub struct SchedulerState {
@@ -76,6 +86,7 @@ pub struct SchedulerState {
     pub ticks: i64,
     pub cycles: i64,
     pub shutdown: bool,
+    pub ledger_path: Option<str>,
 }
 
 pub struct SchedulePlan {
@@ -104,6 +115,7 @@ pub fn new_state() -> SchedulerState {
         ticks: 0,
         cycles: 0,
         shutdown: false,
+        ledger_path: .None,
     }
 }
 
@@ -167,6 +179,7 @@ fn tick_decisions_line(
     ticks: i64,
     cycles: i64,
     schedule: Option<SchedulePlan>,
+    ledger_inputs: Option<str>,
 ) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"type\":\"tick_decisions\",\"v\":")
@@ -198,6 +211,13 @@ fn tick_decisions_line(
             out.push_str(",\"cyclesPerDayMicro\":")
             push_i64(mut out, plan.cycles_per_day_micro)
             out.push_str("}")
+        },
+        .None => {},
+    }
+    match ledger_inputs {
+        .Some(doc) => {
+            out.push_str(",\"ledgerInputs\":")
+            out.push_str(doc)
         },
         .None => {},
     }
@@ -365,7 +385,7 @@ fn plan_schedule(
     }
 }
 
-fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
+fn handle_tick(mut state: SchedulerState, env: Envelope) -> str needs { std.sys.Fs } {
     let seq = match env.seq {
         .Some(value) => value,
         .None => return aborted_line(0, "invalid_input"),
@@ -454,6 +474,10 @@ fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
     let next_start = anchor
     let next_ticks = state.ticks + 1
     let next_cycles = if is_risk { state.cycles } else { state.cycles + 1 }
+    let ledger_inputs: Option<str> = match state.ledger_path {
+        .Some(path) => orchestrator_ledger.read_inputs(path),
+        .None => .None,
+    }
     let line = match env.batch {
         .Some(batch) => {
             let batch_json = match run_batch(batch) {
@@ -471,6 +495,7 @@ fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
                 next_ticks,
                 next_cycles,
                 schedule,
+                ledger_inputs,
             )
         },
         .None => tick_decisions_line(
@@ -484,6 +509,7 @@ fn handle_tick(mut state: SchedulerState, env: Envelope) -> str {
             next_ticks,
             next_cycles,
             schedule,
+            ledger_inputs,
         ),
     }
     if line.len() == 0 {
@@ -526,6 +552,15 @@ fn handle_config(mut state: SchedulerState, env: Envelope) -> str {
     if risk_sub_tick >= interval {
         return aborted_line(0, "invalid_input")
     }
+    match env.ledgerPath {
+        .Some(path) => {
+            if std.text.trim(path).len() == 0 {
+                return aborted_line(0, "invalid_input")
+            }
+            state.ledger_path = .Some(path.clone())
+        },
+        .None => {},
+    }
     state.configured = true
     state.scan_interval_ms = interval
     state.first_tick_at_ms = first_tick
@@ -561,7 +596,7 @@ fn handle_applied(mut state: SchedulerState, env: Envelope, rejected: bool) -> s
 
 /// Handle one NDJSON line. Returns the response line ("" when the line is a
 /// no-output acknowledgement or an ignored stale seq).
-pub fn handle_line(mut state: SchedulerState, line: str) -> str {
+pub fn handle_line(mut state: SchedulerState, line: str) -> str needs { std.sys.Fs } {
     let trimmed = std.text.trim(line)
     if trimmed.is_empty() {
         return aborted_line(0, "invalid_input")
@@ -610,7 +645,7 @@ fn write_line(text: str) -> bool needs { std.sys.Stdio } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-pub fn orchestrate_main() -> u8 needs { std.sys.Stdio } {
+pub fn orchestrate_main() -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     if !write_line(ready_line()) {
         return 1
     }

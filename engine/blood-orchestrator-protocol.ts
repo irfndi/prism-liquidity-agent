@@ -60,6 +60,7 @@ const schedulerConfigSchema = z.object({
   firstTickAtMs: z.number().int().nonnegative(),
   resumeSeq: z.number().int().nonnegative(),
   riskSubTickMs: z.number().int().nonnegative(),
+  ledgerPath: z.string().min(1).optional(),
 });
 
 const batchItemSchema = z.object({
@@ -91,6 +92,17 @@ const tickScheduleSchema = z.object({
   cyclesPerDayMicro: z.number().int().nonnegative(),
 });
 
+// The ledger read model mirrors the orchestrator-v1 camelCase convention (not
+// the snake_case kernel documents) so the wire contract stays one casing.
+const orchestratorLedgerInputsSchema = z.object({
+  schemaVersion: z.number().int().nonnegative(),
+  activePositions: z.number().int().nonnegative(),
+  pendingClosePositions: z.number().int().nonnegative(),
+  closedPositions: z.number().int().nonnegative(),
+  realizedPnlUsdMicro: z.number().int(),
+  lastHeartbeatAtMs: z.number().int().nonnegative().nullable(),
+});
+
 const tickSchedulerStateSchema = z.object({
   nextStartAtMs: z.number().int().nonnegative(),
   cycleInFlight: z.boolean(),
@@ -110,6 +122,7 @@ const tickDecisionsSchema = z.object({
     tickStartedAtMs: z.number().int().nonnegative(),
     kernelBatch: z.boolean(),
     schedule: tickScheduleSchema.optional(),
+    ledgerInputs: orchestratorLedgerInputsSchema.optional(),
   }),
   batch: z.object({ results: z.array(batchResultSchema) }).optional(),
   nextState: z.object({
@@ -142,6 +155,7 @@ export type BloodOrchestratorMessage = z.infer<typeof bloodOrchestratorMessageSc
 export type BloodOrchestratorBatchItem = z.infer<typeof batchItemSchema>;
 export type BloodOrchestratorSchedulerState = z.infer<typeof tickSchedulerStateSchema>;
 export type BloodOrchestratorSchedule = z.infer<typeof tickScheduleSchema>;
+export type BloodOrchestratorLedgerInputs = z.infer<typeof orchestratorLedgerInputsSchema>;
 
 class BloodOrchestratorProtocolError extends Error {
   readonly reason: string;
@@ -202,10 +216,22 @@ export function buildSchedulerConfig(input: {
   readonly firstTickAtMs: number;
   readonly resumeSeq: number;
   readonly riskSubTickMs: number;
+  readonly ledgerPath?: string | null | undefined;
 }): BloodOrchestratorSchedulerConfig {
-  return schedulerConfigSchema.parse({
+  // An empty path is normalized to absent here; Blood rejects an empty
+  // `ledgerPath` on the wire as `invalid_input`, so only this builder can send it.
+  const ledgerPath =
+    input.ledgerPath === undefined || input.ledgerPath === null || input.ledgerPath.length === 0
+      ? undefined
+      : input.ledgerPath;
+  const config: BloodOrchestratorSchedulerConfig = {
     type: "scheduler_config",
     v: BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
-    ...input,
-  });
+    scanIntervalMs: input.scanIntervalMs,
+    firstTickAtMs: input.firstTickAtMs,
+    resumeSeq: input.resumeSeq,
+    riskSubTickMs: input.riskSubTickMs,
+  };
+  if (ledgerPath !== undefined) config.ledgerPath = ledgerPath;
+  return schedulerConfigSchema.parse(config);
 }

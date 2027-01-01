@@ -375,6 +375,7 @@ const schemas = {
           "circuitOpen",
           "restarts",
           "rejectedPending",
+          "oracleUnavailable",
         ],
         properties: {
           enabled: { type: "boolean" },
@@ -387,6 +388,7 @@ const schemas = {
           circuitOpen: { type: "boolean" },
           restarts: { type: "integer", minimum: 0 },
           rejectedPending: { type: "integer", minimum: 0 },
+          oracleUnavailable: { type: "integer", minimum: 0 },
         },
       },
       endpoints: { type: "array", items: { type: "string" } },

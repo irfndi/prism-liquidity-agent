@@ -219,6 +219,7 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
         circuitOpen: bool(),
         restarts: num({ minimum: 0, integer: true }),
         rejectedPending: num({ minimum: 0, integer: true }),
+        oracleUnavailable: num({ minimum: 0, integer: true }),
       }),
       endpoints: arr({ items: str() }),
     },
