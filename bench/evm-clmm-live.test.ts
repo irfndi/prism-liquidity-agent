@@ -541,6 +541,7 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
       if (state.ownerOfReverts) throw new Error("execution reverted: nonexistent token");
       return state.positionOwner;
     },
+    readNpmOwnerStatus: async () => (state.ownerOfReverts ? "missing" : "owned"),
     waitForReceipt: async (txHash) => {
       const receipt = state.extraReceipts.get(txHash) ?? state.receipts.get(txHash);
       if (receipt === undefined) throw new Error("no receipt recorded");

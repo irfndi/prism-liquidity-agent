@@ -105,12 +105,15 @@ export interface EvmCanaryTradePatch {
 }
 
 export interface EvmCanaryDailyCaps {
-  /** ENTER-capable rows (open/closed) whose `opened_at` is inside the day. */
+  /** Broadcast/position attempts whose `opened_at` is inside the day. */
   readonly entriesToday: number;
   /** Measured gas for today's rows; null when a relevant row's gas is unmeasured. */
   readonly gasUsdToday: number | null;
-  /** Sum of priced losing closes dated today (positive magnitude). */
-  readonly realizedLossUsdToday: number;
+  /**
+   * Sum of priced losing closes dated today (positive magnitude); null when
+   * any close today has an unmeasured realized PnL.
+   */
+  readonly realizedLossUsdToday: number | null;
 }
 
 export interface EvmCanaryLedger {
@@ -129,6 +132,10 @@ export interface EvmCanaryLedger {
     chain: EvmCanaryChain,
     sinceMs: number,
   ) => Effect.Effect<ReadonlyArray<EvmCanaryTradeRecord>, Error>;
+  /** One row by id (operator `prism evm lane resolve`); null when absent. */
+  readonly getEvmCanaryTrade: (
+    tradeId: string,
+  ) => Effect.Effect<EvmCanaryTradeRecord | null, Error>;
   readonly getLatestClosedEvmCanaryTradeForPool: (
     chain: EvmCanaryChain,
     poolAddress: string,
@@ -340,6 +347,18 @@ export function createEvmCanaryLedger(db: Database): EvmCanaryLedger {
           ),
         catch: toError,
       }),
+    getEvmCanaryTrade: (tradeId) =>
+      Effect.try({
+        try: () => {
+          const rows = queryTrades(
+            db,
+            `${SELECT_COLUMNS} FROM evm_canary_trades WHERE trade_id = ? LIMIT 1`,
+            tradeId,
+          );
+          return rows[0] ?? null;
+        },
+        catch: toError,
+      }),
     getLatestClosedEvmCanaryTradeForPool: (chain, poolAddress) =>
       Effect.try({
         try: () => {
@@ -391,11 +410,18 @@ export function createEvmCanaryLedger(db: Database): EvmCanaryLedger {
   };
 }
 
+/** A row that attempted a broadcast/position today (matches `AttemptEnter`). */
+function rowIsEntryAttemptToday(row: EvmCanaryTradeRecord, utcDayStartMs: number): boolean {
+  if (row.openedAtMs < utcDayStartMs) return false;
+  if (row.status === "pending") return row.openTxHash !== null;
+  return true;
+}
+
 /**
  * Gas contribution for one row: `undefined` = not counted (outside the day or
- * a pending unmeasured deposit), `null` = unknown (fails the ENTER cap closed),
- * otherwise measured USD. A failed row with NULL gas landed no transaction, so
- * it contributes a measured 0 rather than poisoning the cap forever.
+ * a pending unmeasured deposit), `null` = unknown (fails the ENTER projection
+ * closed), otherwise measured USD. Any failed/closed/open row today with NULL
+ * gas makes the day unknown — never 0.
  */
 function rowGasContribution(
   row: EvmCanaryTradeRecord,
@@ -405,23 +431,24 @@ function rowGasContribution(
   const closedToday = row.closedAtMs !== null && row.closedAtMs >= utcDayStartMs;
   if (!openedToday && !closedToday) return undefined;
   if (row.status === "pending") return undefined;
-  if (row.liveGasUsd !== null) return row.liveGasUsd;
-  return row.status === "failed" ? 0 : null;
+  return row.liveGasUsd;
 }
 
-function rowIsPricedLossClosedToday(row: EvmCanaryTradeRecord, utcDayStartMs: number): boolean {
-  if (row.closedAtMs === null || row.closedAtMs < utcDayStartMs) return false;
-  if (row.liveNetPnlUsd === null || !Number.isFinite(row.liveNetPnlUsd)) return false;
-  return row.liveNetPnlUsd < 0;
+function rowIsClosedToday(row: EvmCanaryTradeRecord, utcDayStartMs: number): boolean {
+  return row.closedAtMs !== null && row.closedAtMs >= utcDayStartMs;
 }
 
 /**
- * UTC-day caps from ledger rows (never in-memory counters): entries count
- * ENTER-capable rows opened today, gas sums measured gas for rows opened or
- * closed today, and realized loss sums priced losing closes dated today. A
- * relevant row with NULL gas makes `gasUsdToday` null so the lane can fail the
- * ENTER cap closed instead of under-counting spend.
+ * UTC-day caps from ledger rows (never in-memory counters).
+ *
+ * Entries count every broadcast/position attempt today (open, closed, failed,
+ * and pending WITH a mint hash), so failed attempts cannot bypass the daily
+ * entry budget. Gas sums measured gas for rows opened or closed today; any
+ * relevant NULL makes `gasUsdToday` null (unknown, fail closed) instead of 0.
+ * Realized loss sums priced losing closes today; any close with an unmeasured
+ * PnL makes `realizedLossUsdToday` null so the loss cap arms on unknown too.
  */
+// oxlint-disable-next-line complexity -- UTC-day entry/gas/loss derivation over row statuses.
 export function summarizeEvmCanaryDay(
   rows: ReadonlyArray<EvmCanaryTradeRecord>,
   utcDayStartMs: number,
@@ -429,22 +456,24 @@ export function summarizeEvmCanaryDay(
   let entriesToday = 0;
   let gasKnown = true;
   let gasUsdToday = 0;
+  let lossKnown = true;
   let realizedLossUsdToday = 0;
   for (const row of rows) {
-    if (row.openedAtMs >= utcDayStartMs && (row.status === "open" || row.status === "closed")) {
-      entriesToday += 1;
-    }
+    if (rowIsEntryAttemptToday(row, utcDayStartMs)) entriesToday += 1;
     const gas = rowGasContribution(row, utcDayStartMs);
     if (gas === null) gasKnown = false;
     else if (gas !== undefined) gasUsdToday += gas;
-    if (rowIsPricedLossClosedToday(row, utcDayStartMs) && row.liveNetPnlUsd !== null) {
-      realizedLossUsdToday += -row.liveNetPnlUsd;
+    if (!rowIsClosedToday(row, utcDayStartMs)) continue;
+    if (row.liveNetPnlUsd === null || !Number.isFinite(row.liveNetPnlUsd)) {
+      lossKnown = false;
+      continue;
     }
+    if (row.liveNetPnlUsd < 0) realizedLossUsdToday += -row.liveNetPnlUsd;
   }
   return {
     entriesToday,
     gasUsdToday: gasKnown ? gasUsdToday : null,
-    realizedLossUsdToday,
+    realizedLossUsdToday: lossKnown ? realizedLossUsdToday : null,
   };
 }
 

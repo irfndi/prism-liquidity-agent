@@ -7,7 +7,7 @@
  *
  * Boundaries:
  *  - the lane never opens a second position while one is open or `pending`;
- *  - EXIT is sovereign: age, measured loss, a two-tick below-range break or an
+ *  - EXIT is sovereign: age, measured loss, a two-tick adverse-side break or an
  *    externally vanished position close even when the lane is disabled or its
  *    daily caps are exhausted;
  *  - daily caps are derived from the ledger (UTC day), never from memory;
@@ -72,11 +72,13 @@ export interface EvmCanaryTickDeps {
   readonly port: EvmClmmLivePort;
   readonly nonceManager: EvmSequentialNonceManager;
   /**
-   * Consecutive below-`tickLower` observation counter per trade, process-local
-   * by design: a restart re-arms the two-tick confirmation instead of acting
-   * on a single post-restart observation.
+   * Consecutive ADVERSE-side observation counter per trade, process-local by
+   * design: a restart re-arms the two-tick confirmation instead of acting on a
+   * single post-restart observation. The adverse side is `tick < tickLower`
+   * when the settlement quote is token1 and `tick > tickUpper` when it is
+   * token0 (the single-sided band sits above spot in that case).
    */
-  readonly belowLowerStreak: Map<string, number>;
+  readonly adverseStreak: Map<string, number>;
 }
 
 export type EvmCanaryTickDecision = "idle" | "hold" | "recover" | "open" | "close" | "error";
@@ -239,17 +241,13 @@ function readMarket(
   });
 }
 
-function isMissingPositionError(message: string): boolean {
-  return /revert|nonexistent|invalid token|does not exist|no owner/iu.test(message);
-}
-
 function observePosition(
   deps: EvmCanaryTickDeps,
   trade: EvmCanaryTradeRecord,
 ): Effect.Effect<EvmCanaryPositionObservation, never> {
   // oxlint-disable-next-line complexity -- owner/position/slot/decimals reconciliation + streak bookkeeping.
   return Effect.gen(function* () {
-    const resetStreak = () => deps.belowLowerStreak.set(trade.tradeId, 0);
+    const resetStreak = () => deps.adverseStreak.set(trade.tradeId, 0);
     if (trade.tokenId === null) {
       resetStreak();
       return {
@@ -268,15 +266,24 @@ function observePosition(
       } satisfies EvmCanaryPositionObservation;
     }
     const npm = EVM_CLMM_CONTRACTS[deps.policy.chain].nonfungiblePositionManager;
-    const owner = yield* attempt(() => deps.port.readNpmOwner(npm, tokenId));
+    const owner = yield* attempt(() => deps.port.readNpmOwnerStatus(npm, tokenId));
     if (!owner.ok) {
       resetStreak();
-      return isMissingPositionError(owner.error)
-        ? ({ kind: "missing" } satisfies EvmCanaryPositionObservation)
-        : ({
-            kind: "read-failed",
-            reason: owner.error,
-          } satisfies EvmCanaryPositionObservation);
+      return {
+        kind: "read-failed",
+        reason: owner.error,
+      } satisfies EvmCanaryPositionObservation;
+    }
+    if (owner.value === "missing") {
+      resetStreak();
+      return { kind: "missing" } satisfies EvmCanaryPositionObservation;
+    }
+    if (owner.value === "unknown") {
+      resetStreak();
+      return {
+        kind: "read-failed",
+        reason: "owner status unknown (transport failure or an undecodable revert)",
+      } satisfies EvmCanaryPositionObservation;
     }
     const reads = yield* Effect.all(
       [
@@ -313,9 +320,11 @@ function observePosition(
           quoteIsToken0,
         })
       : null;
-    const below = slot0.value.tick < position.value.tickLower;
-    const previous = deps.belowLowerStreak.get(trade.tradeId) ?? 0;
-    deps.belowLowerStreak.set(trade.tradeId, below ? previous + 1 : 0);
+    const adverse = quoteIsToken0
+      ? slot0.value.tick > position.value.tickUpper
+      : slot0.value.tick < position.value.tickLower;
+    const previous = deps.adverseStreak.get(trade.tradeId) ?? 0;
+    deps.adverseStreak.set(trade.tradeId, adverse ? previous + 1 : 0);
     return {
       kind: "tracked",
       markUsd: value === null ? null : value.totalUsd,
@@ -475,6 +484,17 @@ function executeOpen(
         maxGasUsd: deps.policy.maxGasUsd,
         port: deps.port,
         nonceManager: deps.nonceManager,
+        onMintBroadcast: async (txHash) => {
+          // Promise boundary: the executor is promise-based, so the hash is
+          // persisted through the ledger's Effect API BEFORE the receipt wait.
+          const persisted = await Effect.runPromise(
+            updateTrade(deps, tradeId, {
+              openTxHash: txHash,
+              notes: `intent=pre-broadcast mint; broadcast=${txHash}; receipt pending`,
+            }),
+          );
+          if (!persisted.ok) throw new Error(persisted.error);
+        },
       }),
     );
     if (!opened.ok) {
@@ -553,7 +573,7 @@ function executeOpen(
       return baseResult(
         nowMs,
         "open",
-        `opened ${result.tokenId} but ledger update failed; pending row blocks further entries`,
+        `opened ${result.tokenId} but ledger update failed; the pending row keeps the mint hash for next-tick recovery`,
         state.caps,
         {
           ...state,
@@ -758,7 +778,7 @@ function executeClose(
         closeTxHash: null,
         notes: `external close: position ${trade.tokenId ?? "unknown"} no longer exists on chain; realized PnL unmeasured (NULL)`,
       });
-      deps.belowLowerStreak.delete(trade.tradeId);
+      deps.adverseStreak.delete(trade.tradeId);
       return baseResult(
         nowMs,
         "close",
@@ -857,7 +877,7 @@ function executeClose(
       closeTxHash,
       notes: `closed (${action.reason}); collected=${result.collected === null ? "unmeasured" : `token0=${result.collected.amount0},token1=${result.collected.amount1}`}`,
     });
-    deps.belowLowerStreak.delete(trade.tradeId);
+    deps.adverseStreak.delete(trade.tradeId);
     return baseResult(nowMs, "close", `closed (${action.reason})`, state.caps, {
       ...state,
       openCount: Math.max(0, state.openCount - 1),
@@ -904,13 +924,6 @@ export function runEvmCanaryTick(
   // oxlint-disable-next-line complexity -- one tick: ledger reads, reconciliation, decision dispatch.
   return Effect.gen(function* () {
     const policy = deps.policy;
-    if (policy.paperTrading) {
-      return finish(
-        baseResult(nowMs, "idle", "PAPER_TRADING=true; EVM live lane idle", EMPTY_CAPS, {
-          code: "paper-mode",
-        }),
-      );
-    }
     const open = yield* readLedger(() => deps.ledger.listOpenEvmCanaryTrades(policy.chain));
     if (!open.ok) {
       return finish(
@@ -941,11 +954,20 @@ export function runEvmCanaryTick(
       );
     }
     const caps = summarizeEvmCanaryDay(day.value, utcDayStartMs(nowMs));
-    if (open.value.length === 0 && pending.value.length === 0 && !policy.enabled) {
+    const active = open.value.length + pending.value.length > 0;
+    // Paper mode / a disabled lane may not ENTER, but an open position still
+    // exits: the observation + close path below runs before this idle return.
+    if (!active && (policy.paperTrading || !policy.enabled)) {
       return finish(
-        baseResult(nowMs, "idle", "EVM_LIVE_ENABLED=false; nothing open to exit", caps, {
-          code: "lane-disabled",
-        }),
+        baseResult(
+          nowMs,
+          "idle",
+          policy.paperTrading
+            ? "PAPER_TRADING=true; EVM live lane idle"
+            : "EVM_LIVE_ENABLED=false; nothing open to exit",
+          caps,
+          { code: policy.paperTrading ? "paper-mode" : "lane-disabled" },
+        ),
       );
     }
     const activity = yield* collectPoolActivity(deps);
@@ -964,7 +986,7 @@ export function runEvmCanaryTick(
       observations.push({
         trade,
         observation,
-        belowLowerStreak: deps.belowLowerStreak.get(trade.tradeId) ?? 0,
+        adverseStreak: deps.adverseStreak.get(trade.tradeId) ?? 0,
       });
     }
     const pendingStates: EvmCanaryPendingTradeState[] = pending.value.map((trade) => ({
@@ -1013,6 +1035,25 @@ export function runEvmCanaryTick(
     if (trade === undefined) {
       return finish(
         baseResult(nowMs, "error", `open trade ${action.tradeId} disappeared`, caps, counts),
+      );
+    }
+    // A close needs the native price to price its gas ceiling. Surface the
+    // block loudly instead of idling silently; the row stays open and retries
+    // as soon as the operator configures a price.
+    if (action.reason !== "external-vanish" && !(policy.nativePriceUsd > 0)) {
+      return finish(
+        baseResult(
+          nowMs,
+          "idle",
+          `close blocked: EVM_LIVE_NATIVE_PRICE_USD is unset for ${trade.tradeId} (${action.reason})`,
+          caps,
+          {
+            ...counts,
+            code: "close-blocked-no-price",
+            tradeId: trade.tradeId,
+            poolAddress: trade.poolAddress,
+          },
+        ),
       );
     }
     return finish(yield* executeClose(deps, action, trade, counts, nowMs));

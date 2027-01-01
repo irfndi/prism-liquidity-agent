@@ -20,6 +20,7 @@
  */
 import {
   BaseError,
+  ContractFunctionRevertedError,
   ExecutionRevertedError,
   RawContractError,
   createPublicClient,
@@ -150,6 +151,13 @@ export interface EvmClmmReadPort {
   readNpmPosition(npmAddress: string, tokenId: bigint): Promise<EvmNpmPositionState>;
   /** ERC-721 owner; rejects for a tokenId that does not exist. */
   readNpmOwner(npmAddress: string, tokenId: bigint): Promise<string>;
+  /**
+   * Structured ERC-721 existence probe. `missing` is proven from the decoded
+   * `ERC721NonexistentToken` revert (or its selector), never from transport
+   * text; a transport failure is `unknown`, so a real outage is never mistaken
+   * for an externally closed position.
+   */
+  readNpmOwnerStatus(npmAddress: string, tokenId: bigint): Promise<"owned" | "missing" | "unknown">;
   waitForReceipt(txHash: string, replacement?: EvmReceiptReplacementHint): Promise<EvmTxReceipt>;
 }
 
@@ -199,6 +207,30 @@ const NPM_POSITIONS_ABI = parseAbi([
 ]);
 
 const NPM_OWNER_ABI = parseAbi(["function ownerOf(uint256 tokenId) view returns (address)"]);
+/** OpenZeppelin ERC-721 `ERC721NonexistentToken(uint256)` selector. */
+const ERC721_NONEXISTENT_TOKEN_SELECTOR = "0x7e273289";
+
+/** Classify an `ownerOf` failure structurally (decoded revert data only). */
+// oxlint-disable-next-line complexity -- structured error-chain walk (viem wraps reverts in causes).
+function ownerStatusFromError(cause: unknown): "missing" | "unknown" {
+  let current: Error | undefined = cause instanceof Error ? cause : undefined;
+  for (let depth = 0; depth < 8 && current !== undefined; depth += 1) {
+    if (current instanceof ContractFunctionRevertedError) {
+      if (current.data?.errorName === "ERC721NonexistentToken") return "missing";
+      const raw = current.raw ?? current.signature;
+      if (
+        raw !== undefined &&
+        raw.slice(0, 10).toLowerCase() === ERC721_NONEXISTENT_TOKEN_SELECTOR
+      ) {
+        return "missing";
+      }
+      return "unknown";
+    }
+    const next: unknown = current.cause;
+    current = next instanceof Error ? next : undefined;
+  }
+  return "unknown";
+}
 
 const FACTORY_ABI = parseAbi([
   "function getPool(address tokenA, address tokenB, uint24 fee) view returns (address pool)",
@@ -532,6 +564,23 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
           args: [tokenId],
         }),
       );
+    },
+
+    async readNpmOwnerStatus(
+      npmAddress: string,
+      tokenId: bigint,
+    ): Promise<"owned" | "missing" | "unknown"> {
+      try {
+        await publicClient.readContract({
+          address: requireAddress(npmAddress),
+          abi: NPM_OWNER_ABI,
+          functionName: "ownerOf",
+          args: [tokenId],
+        });
+        return "owned";
+      } catch (cause) {
+        return ownerStatusFromError(cause);
+      }
     },
 
     async waitForReceipt(txHash: string, hint?: EvmReceiptReplacementHint): Promise<EvmTxReceipt> {

@@ -7,6 +7,10 @@
  * the quote is token0. Every band edge is aligned onto the pool's tick spacing
  * and validated against the full tick range, so a collapsed, crossing or
  * non-finite band fails closed instead of producing an unusable mint.
+ *
+ * Exits must mirror that geometry: the resting (all-quote) state is
+ * `tick < tickLower` when the quote is token1 and `tick > tickUpper` when it is
+ * token0; the ADVERSE (100% volatile base) side is the opposite edge.
  */
 
 export interface BelowSpotTicksInput {

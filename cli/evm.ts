@@ -1,9 +1,12 @@
+import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
 import { Command } from "commander";
 import * as Effect from "effect/Effect";
 import { EVM_BASE_BSC_CHAINS } from "../engine/chains/evm-base-bsc.js";
 import { ConfigLive, ConfigService, type AppConfig } from "../engine/config-service.js";
 import {
   EVM_CANARY_PROTOCOL_BY_CHAIN,
+  createEvmCanaryLedger,
   readEvmCanaryLedgerSnapshotReadOnly,
   summarizeEvmCanaryDay,
   type EvmCanaryChain,
@@ -65,6 +68,12 @@ type EvmErrorCode =
   | "wallet_missing"
   | "rpc_missing"
   | "invalid_option"
+  | "not_found"
+  | "not_pending"
+  | "ambiguous_broadcast"
+  | "position_exists"
+  | "owner_unknown"
+  | "ledger_unavailable"
   | "evm_error";
 
 interface EvmErrorEnvelope {
@@ -622,6 +631,8 @@ interface EvmLanePositionView {
   readonly liveGasUsd: number | null;
   readonly openTxHash: string | null;
   readonly closeTxHash: string | null;
+  /** Pending with no tokenId and no mint hash: needs `prism evm lane resolve`. */
+  readonly needsResolution: boolean;
 }
 
 interface EvmLaneStatusPayload {
@@ -636,12 +647,13 @@ interface EvmLaneStatusPayload {
   readonly today: {
     readonly entries: number;
     readonly gasUsd: number | null;
-    readonly realizedLossUsd: number;
+    readonly realizedLossUsd: number | null;
   };
   readonly positions: {
     readonly open: ReadonlyArray<EvmLanePositionView>;
     readonly pending: ReadonlyArray<EvmLanePositionView>;
   };
+  readonly strandedPendingCount: number;
   readonly readiness: {
     readonly rpcConfigured: boolean;
     readonly rpcEnvKey: string;
@@ -671,6 +683,8 @@ function lanePositionView(trade: EvmCanaryTradeRecord): EvmLanePositionView {
     liveGasUsd: trade.liveGasUsd,
     openTxHash: trade.openTxHash,
     closeTxHash: trade.closeTxHash,
+    needsResolution:
+      trade.status === "pending" && trade.tokenId === null && trade.openTxHash === null,
   };
 }
 
@@ -689,14 +703,18 @@ function latestActivityByPool(
 function dailyCapBlockers(caps: EvmCanaryDailyCaps, view: EvmCanaryCapsView): string[] {
   const blockers: string[] = [];
   if (caps.entriesToday >= view.maxDailyEntries) blockers.push("daily-entry-cap");
-  if (caps.gasUsdToday === null || caps.gasUsdToday >= view.maxDailyGasUsd) {
+  if (caps.gasUsdToday === null) blockers.push("daily-gas-unknown");
+  else if (caps.gasUsdToday + view.maxGasUsd > view.maxDailyGasUsd) {
     blockers.push("daily-gas-cap");
   }
-  const lossBreached =
-    view.maxDailyLossUsd === 0
-      ? caps.realizedLossUsdToday > 0
-      : caps.realizedLossUsdToday >= view.maxDailyLossUsd;
-  if (lossBreached) blockers.push("daily-loss-cap");
+  if (caps.realizedLossUsdToday === null) blockers.push("daily-loss-unknown");
+  else {
+    const lossBreached =
+      view.maxDailyLossUsd === 0
+        ? caps.realizedLossUsdToday > 0
+        : caps.realizedLossUsdToday >= view.maxDailyLossUsd;
+    if (lossBreached) blockers.push("daily-loss-cap");
+  }
   return blockers;
 }
 
@@ -764,6 +782,10 @@ function buildLaneStatus(config: AppConfig, nowMs: number): EvmLaneStatusPayload
   if (ledgerError !== null) blockers.push("ledger-unavailable");
   if (open.length > 0) blockers.push("position-open");
   if (pending.length > 0) blockers.push("pending-recovery");
+  if (pending.some((position) => position.needsResolution)) blockers.push("pending-unresolvable");
+  if ((open.length > 0 || pending.length > 0) && capsView.nativePriceUsd <= 0) {
+    blockers.push("close-blocked-no-price");
+  }
   blockers.push(...dailyCapBlockers(caps, capsView));
 
   const cooldownMs = capsView.entryCooldownMs;
@@ -797,6 +819,7 @@ function buildLaneStatus(config: AppConfig, nowMs: number): EvmLaneStatusPayload
       realizedLossUsd: caps.realizedLossUsdToday,
     },
     positions: { open, pending },
+    strandedPendingCount: pending.filter((position) => position.needsResolution).length,
     readiness: {
       rpcConfigured: rpc.url !== null,
       rpcEnvKey: rpc.envKey,
@@ -858,7 +881,12 @@ function printLaneHuman(payload: EvmLaneStatusPayload): void {
   }
   for (const position of payload.positions.pending) {
     console.log(
-      `    - PENDING ${position.tradeId} ${position.poolAddress} mint ${position.openTxHash ?? "unknown"} (recovery blocks new entries)`,
+      `    - PENDING ${position.tradeId} ${position.poolAddress} mint ${position.openTxHash ?? "unknown"}${position.needsResolution ? ` — NEEDS RESOLUTION (no mint hash): prism evm lane resolve ${position.tradeId}` : " (recovery blocks new entries)"}`,
+    );
+  }
+  if (payload.strandedPendingCount > 0) {
+    console.log(
+      `  Stranded pending rows: ${payload.strandedPendingCount} (no tokenId/hash; use 'prism evm lane resolve <tradeId>')`,
     );
   }
   console.log(
@@ -890,6 +918,138 @@ async function evmLaneStatus(options: EvmCommandOptions): Promise<void> {
     printLaneHuman(payload);
   }
   if (!payload.ok) process.exitCode = 1;
+}
+
+interface EvmLaneResolveResult {
+  readonly ok: true;
+  readonly tradeId: string;
+  readonly status: "failed";
+  readonly reason: string;
+}
+
+/**
+ * `prism evm lane resolve <tradeId>` — operator escape hatch for a pending row
+ * that cannot recover automatically (no mint hash). It only ever marks a row
+ * FAILED, and only after proving no position exists: either nothing was
+ * broadcast (no hash, no tokenId), or `ownerOf` structurally reports the token
+ * as nonexistent. A recorded mint hash without a tokenId is left untouched
+ * (the mint may have landed) — reconcile it on chain first.
+ */
+// oxlint-disable-next-line complexity -- operator resolve: storage, ownership proof and refusal branches.
+async function evmLaneResolve(tradeIdRaw: string, options: EvmCommandOptions): Promise<void> {
+  const json = options.json === true;
+  const tradeId = tradeIdRaw.trim();
+  if (tradeId.length === 0) {
+    emitEvmError(json, "invalid_option", "tradeId is required");
+    process.exitCode = 1;
+    return;
+  }
+  let config: AppConfig;
+  try {
+    config = await Effect.runPromise(Effect.provide(ConfigService, ConfigLive));
+  } catch (cause) {
+    emitEvmError(json, "evm_error", errorText(cause));
+    process.exitCode = 1;
+    return;
+  }
+  if (!existsSync(config.sqliteDbPath)) {
+    emitEvmError(json, "ledger_unavailable", `EVM canary ledger not found: ${config.sqliteDbPath}`);
+    process.exitCode = 1;
+    return;
+  }
+  let db: Database | null = null;
+  try {
+    db = new Database(config.sqliteDbPath);
+    const ledger = createEvmCanaryLedger(db);
+    const trade = await Effect.runPromise(ledger.getEvmCanaryTrade(tradeId));
+    if (trade === null) {
+      emitEvmError(json, "not_found", `pending trade ${tradeId} was not found`);
+      process.exitCode = 1;
+      return;
+    }
+    if (trade.status !== "pending") {
+      emitEvmError(
+        json,
+        "not_pending",
+        `trade ${tradeId} is ${trade.status}; only pending rows resolve`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    let reason: string;
+    if (trade.tokenId !== null) {
+      let tokenId: bigint;
+      try {
+        tokenId = BigInt(trade.tokenId);
+      } catch {
+        emitEvmError(json, "not_pending", `trade ${tradeId} tokenId is not an integer`);
+        process.exitCode = 1;
+        return;
+      }
+      const rpc = rpcUrlFor(trade.chain);
+      if (rpc.url === null) {
+        emitEvmError(
+          json,
+          "rpc_missing",
+          `${rpc.envKey} is not configured; cannot prove the position is gone`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const port = createViemEvmExecutionPort({ chain: trade.chain, rpcUrl: rpc.url });
+      const ownerStatus = await port.readNpmOwnerStatus(
+        EVM_CLMM_CONTRACTS[trade.chain].nonfungiblePositionManager,
+        tokenId,
+      );
+      if (ownerStatus === "owned") {
+        emitEvmError(
+          json,
+          "position_exists",
+          `token ${trade.tokenId} still has an owner on chain; refusing to mark failed`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      if (ownerStatus === "unknown") {
+        emitEvmError(
+          json,
+          "owner_unknown",
+          `ownerOf(${trade.tokenId}) could not be decided; refusing to guess`,
+        );
+        process.exitCode = 1;
+        return;
+      }
+      reason = `ownerOf(${trade.tokenId}) reports the token does not exist`;
+    } else if (trade.openTxHash !== null) {
+      emitEvmError(
+        json,
+        "ambiguous_broadcast",
+        `trade ${tradeId} recorded mint hash ${trade.openTxHash}; it may have landed. Reconcile that mint on chain before resolving.`,
+      );
+      process.exitCode = 1;
+      return;
+    } else {
+      reason = "no mint hash or tokenId was recorded; no position can exist for this attempt";
+    }
+    await Effect.runPromise(
+      ledger.updateEvmCanaryTrade(tradeId, {
+        status: "failed",
+        notes: `manually resolved: ${reason}`,
+      }),
+    );
+    const result: EvmLaneResolveResult = { ok: true, tradeId, status: "failed", reason };
+    if (json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(`Resolved ${tradeId} -> failed (${reason}).`);
+      console.log("No transaction was signed or broadcast.");
+    }
+  } catch (cause) {
+    emitEvmError(json, "evm_error", errorText(cause));
+    process.exitCode = 1;
+  } finally {
+    db?.close();
+  }
 }
 
 async function evmDryRun(options: EvmDryRunOptions): Promise<void> {
@@ -962,13 +1122,23 @@ export const evmCommand = new Command("evm")
   )
   .addCommand(
     new Command("lane")
-      .description("Autonomous EVM micro-canary lane (read-only inspection)")
+      .description("Autonomous EVM micro-canary lane (inspection + operator recovery; never signs)")
       .addCommand(
         new Command("status")
           .description("Show lane readiness, caps and open/pending positions (never signs)")
           .option("--json", "Machine-readable JSON output")
           .action(async (options: EvmCommandOptions) => {
             await evmLaneStatus(options);
+          })
+          .exitOverride(),
+      )
+      .addCommand(
+        new Command("resolve")
+          .description("Mark a pending row FAILED after proving no position exists (never signs)")
+          .argument("<tradeId>", "Pending trade id")
+          .option("--json", "Machine-readable JSON output")
+          .action(async (tradeId: string, options: EvmCommandOptions) => {
+            await evmLaneResolve(tradeId, options);
           })
           .exitOverride(),
       )

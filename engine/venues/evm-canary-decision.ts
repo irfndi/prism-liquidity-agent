@@ -54,8 +54,12 @@ export type EvmCanaryPositionObservation =
 export interface EvmCanaryOpenPositionState {
   readonly trade: EvmCanaryTradeRecord;
   readonly observation: EvmCanaryPositionObservation;
-  /** Consecutive ticks whose price sat strictly below `tickLower`. */
-  readonly belowLowerStreak: number;
+  /**
+   * Consecutive ticks on the ADVERSE side of the band: strictly below
+   * `tickLower` when the settlement quote is token1, strictly above
+   * `tickUpper` when it is token0 (the resting side flips with the band).
+   */
+  readonly adverseStreak: number;
 }
 
 export interface EvmCanaryPendingTradeState {
@@ -77,7 +81,7 @@ export interface EvmCanaryDecisionState {
   readonly poolActivity: ReadonlyArray<EvmCanaryPoolActivity>;
 }
 
-export type EvmCanaryCloseReason = "max-hold" | "loss-cap" | "below-range" | "external-vanish";
+export type EvmCanaryCloseReason = "max-hold" | "loss-cap" | "adverse-range" | "external-vanish";
 
 export type EvmCanaryIdleCode =
   | "paper-mode"
@@ -86,8 +90,11 @@ export type EvmCanaryIdleCode =
   | "invalid-config"
   | "pending-without-hash"
   | "native-price-unset"
+  | "close-blocked-no-price"
   | "daily-entry-cap"
+  | "daily-gas-unknown"
   | "daily-gas-cap"
+  | "daily-loss-unknown"
   | "daily-loss-cap"
   | "cooldown"
   | "ledger-unavailable";
@@ -170,20 +177,22 @@ function decideOpenExit(
       reason: "external-vanish",
     };
   }
-  if (observation.kind === "read-failed") {
-    return {
-      kind: "hold",
-      tradeId: trade.tradeId,
-      poolAddress: trade.poolAddress,
-      reason: `chain-read-unavailable: ${observation.reason}`,
-    };
-  }
+  // The timebox needs no position read: closing by tokenId works even while
+  // the mark is unreadable, so a read failure can never wedge the lane.
   if (nowMs - trade.openedAtMs > policy.maxHoldMs) {
     return {
       kind: "close",
       tradeId: trade.tradeId,
       poolAddress: trade.poolAddress,
       reason: "max-hold",
+    };
+  }
+  if (observation.kind === "read-failed") {
+    return {
+      kind: "hold",
+      tradeId: trade.tradeId,
+      poolAddress: trade.poolAddress,
+      reason: `chain-read-unavailable: ${observation.reason}`,
     };
   }
   const mark = observation.markUsd;
@@ -200,22 +209,22 @@ function decideOpenExit(
       reason: "loss-cap",
     };
   }
-  if (position.belowLowerStreak >= 2) {
+  if (position.adverseStreak >= 2) {
     return {
       kind: "close",
       tradeId: trade.tradeId,
       poolAddress: trade.poolAddress,
-      reason: "below-range",
+      reason: "adverse-range",
     };
   }
-  const belowLower = observation.currentTick < observation.tickLower;
   return {
     kind: "hold",
     tradeId: trade.tradeId,
     poolAddress: trade.poolAddress,
-    reason: belowLower
-      ? "below-range (first observation; second consecutive tick exits)"
-      : "holding (in range or above range within tolerance)",
+    reason:
+      position.adverseStreak === 1
+        ? "adverse-range (first observation; second consecutive tick exits)"
+        : "holding (inside the band or on the resting side)",
   };
 }
 
@@ -265,12 +274,22 @@ function enterGateIdle(
       `today's entries ${state.caps.entriesToday} reached EVM_LIVE_MAX_DAILY_ENTRIES ${policy.maxDailyEntries}`,
     );
   }
-  if (state.caps.gasUsdToday === null || state.caps.gasUsdToday >= policy.maxDailyGasUsd) {
+  if (state.caps.gasUsdToday === null) {
+    return idle(
+      "daily-gas-unknown",
+      "today's gas is unmeasured; the ENTER gas projection fails closed",
+    );
+  }
+  if (state.caps.gasUsdToday + policy.maxGasUsd > policy.maxDailyGasUsd) {
     return idle(
       "daily-gas-cap",
-      state.caps.gasUsdToday === null
-        ? "today's gas is unmeasured; the ENTER gas cap fails closed"
-        : `today's gas $${state.caps.gasUsdToday.toFixed(4)} reached EVM_LIVE_MAX_DAILY_GAS_USD ${policy.maxDailyGasUsd}`,
+      `today's gas $${state.caps.gasUsdToday.toFixed(4)} plus this entry's $${policy.maxGasUsd} gas ceiling exceeds EVM_LIVE_MAX_DAILY_GAS_USD ${policy.maxDailyGasUsd}`,
+    );
+  }
+  if (state.caps.realizedLossUsdToday === null) {
+    return idle(
+      "daily-loss-unknown",
+      "today's realized loss is unmeasured; the ENTER loss cap fails closed",
     );
   }
   if (dailyLossCapBreached(state.caps.realizedLossUsdToday, policy.maxDailyLossUsd)) {
@@ -291,6 +310,10 @@ export function decideEvmCanaryAction(
   policy: EvmCanaryPolicy,
   nowMs: number,
 ): EvmCanaryAction {
+  // EXIT sovereignty: an open position is evaluated before paper mode and
+  // every ENTER gate. Paper mode only stops new entries/recovery.
+  const open = state.openPositions[0];
+  if (open !== undefined) return decideOpenExit(open, policy, nowMs);
   if (policy.paperTrading) {
     return idle("paper-mode", "PAPER_TRADING=true; the EVM live lane stays idle");
   }
@@ -315,8 +338,6 @@ export function decideEvmCanaryAction(
       previousMintTxHash: pending.recoveryHash,
     };
   }
-  const open = state.openPositions[0];
-  if (open !== undefined) return decideOpenExit(open, policy, nowMs);
   const gate = enterGateIdle(state, policy);
   if (gate !== null) return gate;
   const pool = nextPool(policy, state, nowMs);

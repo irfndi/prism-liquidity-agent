@@ -1092,6 +1092,14 @@ export interface EvmMicroCanaryOpenInput {
   readonly paperShadow?: EvmTradeSnapshot | null | undefined;
   readonly shadowTolerance?: EvmShadowDriftTolerance | undefined;
   /**
+   * Invoked immediately after the mint transaction hash is known and BEFORE
+   * the receipt is awaited. A crash-safe caller persists the hash here so an
+   * interrupted wait can recover via `previousMintTxHash` instead of minting a
+   * second position. Callback failures are best-effort: the hash still travels
+   * in the success/failure envelope.
+   */
+  readonly onMintBroadcast?: ((txHash: string) => Promise<void>) | undefined;
+  /**
    * Hash of a mint an earlier attempt of THIS open may have broadcast before
    * the process crashed. When set, recovery runs first and the open never
    * mints twice: a landed mint returns that position (tokenId, range and
@@ -1111,6 +1119,8 @@ interface GuardedStepInput {
   readonly isExit: boolean;
   readonly to: Address;
   readonly data: string;
+  /** Called with the broadcast hash before the receipt wait (mint only). */
+  readonly onBroadcast?: ((txHash: string) => Promise<void>) | undefined;
 }
 
 type GuardedStepOutcome =
@@ -1169,6 +1179,14 @@ async function runGuardedStep(input: GuardedStepInput): Promise<GuardedStepOutco
       submitted: submitted.submitted,
       attemptedNonce: submitted.nonce,
     };
+  }
+  if (input.onBroadcast !== undefined) {
+    try {
+      await input.onBroadcast(submitted.txHash);
+    } catch {
+      // Persistence is best-effort at this boundary: the hash is still
+      // returned in the outcome so the caller can reconcile it.
+    }
   }
   const signerAddress = input.port.signerAddress;
   let receipt: EvmTxReceipt;
@@ -1630,6 +1648,7 @@ async function executeOpen(
     isExit: false,
     to: plan.context.contracts.nonfungiblePositionManager,
     data: plan.mintCalldata,
+    onBroadcast: input.onMintBroadcast,
   });
   if (!mint.ok) {
     return failure("mint", mint.reason, {

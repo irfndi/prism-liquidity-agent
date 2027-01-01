@@ -78,9 +78,11 @@ function runLoop(
   deps: Parameters<typeof runEvmCanaryTick>[0],
   intervalMs: number,
   isShuttingDown: () => boolean,
+  hasWork: () => Effect.Effect<boolean, never>,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     while (!isShuttingDown()) {
+      if (!(yield* hasWork())) return;
       yield* runEvmCanaryTick(deps, Date.now());
       if (isShuttingDown()) return;
       yield* Effect.sleep(intervalMs);
@@ -93,16 +95,35 @@ function runLoop(
  * (after one actionable log line) whenever the environment cannot run it.
  */
 export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect<void, never> {
+  // oxlint-disable-next-line complexity -- startup gate: ledger rows, paper/disabled, RPC/signer readiness.
   return Effect.gen(function* () {
     const policy = evmCanaryPolicyFromConfig(rt.config);
-    if (policy.paperTrading) {
-      logger.info("[evm-lane] idle: PAPER_TRADING=true (EVM live lane never runs in paper mode)", {
-        chain: policy.chain,
+    // SAFETY: DbApi.db is the bun:sqlite Database opened by DbLive (the
+    // service contract always exposes it); the lane owns no connection and
+    // never closes it.
+    const ledger = createEvmCanaryLedger(rt.db.db as Database);
+    // An open/pending row must be reconciled even when the lane is disabled,
+    // in paper mode, pool-less or missing a gas price: exit sovereignty comes
+    // before every ENTER gate.
+    const open = yield* readLedgerRows(() => ledger.listOpenEvmCanaryTrades(policy.chain));
+    const pending = yield* readLedgerRows(() => ledger.listPendingEvmCanaryTrades(policy.chain));
+    if (!open.ok || !pending.ok) {
+      logger.warn("[evm-lane] idle: ledger unavailable at startup", {
+        error: open.ok ? (pending.ok ? "" : pending.error) : open.error,
       });
       return;
     }
-    if (!policy.enabled && policy.pools.length === 0) return;
-    if (policy.nativePriceUsd <= 0) {
+    const hasActive = open.value.length + pending.value.length > 0;
+    if (!hasActive) {
+      if (policy.paperTrading) {
+        logger.info("[evm-lane] idle: PAPER_TRADING=true (no open position to exit)", {
+          chain: policy.chain,
+        });
+        return;
+      }
+      if (!policy.enabled || policy.pools.length === 0) return;
+    }
+    if (!hasActive && policy.nativePriceUsd <= 0) {
       logger.warn(
         "[evm-lane] idle: EVM_LIVE_NATIVE_PRICE_USD is unset; gas cannot be priced and no transaction is sent",
         { chain: policy.chain },
@@ -114,12 +135,16 @@ export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect
       logger.warn("[evm-lane] idle: RPC URL is not configured (URL never logged)", {
         chain: policy.chain,
         envKey: rpc.envKey,
+        hasActive,
       });
       return;
     }
     const loaded = loadEvmLocalAccount({ live: true });
     if (!loaded.ok) {
-      logger.warn("[evm-lane] idle: local EVM signer unavailable", { error: loaded.error });
+      logger.warn("[evm-lane] idle: local EVM signer unavailable", {
+        error: loaded.error,
+        hasActive,
+      });
       return;
     }
     let port;
@@ -135,11 +160,6 @@ export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect
       });
       return;
     }
-    // SAFETY: DbApi.db is the bun:sqlite Database opened by DbLive (the
-    // service contract always exposes it); the lane owns no connection and
-    // never closes it.
-    const rawDb = rt.db.db as Database;
-    const ledger = createEvmCanaryLedger(rawDb);
     const chainId = EVM_LIVE_SETTLEMENT_TOKENS[policy.chain].chainId;
     const nonceManager = createSequentialNonceManager({
       chainId,
@@ -151,10 +171,23 @@ export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect
       chain: policy.chain,
       chainId,
       enabled: policy.enabled,
+      paperTrading: policy.paperTrading,
       pools: policy.pools.length,
+      hasActive,
       scanIntervalMs: intervalMs,
       nativePriceUsd: policy.nativePriceUsd,
     });
+    const hasWork = () =>
+      policy.enabled && !policy.paperTrading && policy.pools.length > 0
+        ? Effect.succeed(true)
+        : Effect.gen(function* () {
+            const rows = yield* readLedgerRows(() => ledger.listOpenEvmCanaryTrades(policy.chain));
+            const pendingRows = yield* readLedgerRows(() =>
+              ledger.listPendingEvmCanaryTrades(policy.chain),
+            );
+            if (!rows.ok || !pendingRows.ok) return true;
+            return rows.value.length + pendingRows.value.length > 0;
+          });
     rt.evmCanaryLaneFiber = yield* Effect.forkChild(
       runLoop(
         {
@@ -162,10 +195,11 @@ export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect
           ledger,
           port,
           nonceManager,
-          belowLowerStreak: new Map<string, number>(),
+          adverseStreak: new Map<string, number>(),
         },
         intervalMs,
         () => rt.shuttingDown,
+        hasWork,
       ),
     );
   }).pipe(
@@ -174,5 +208,17 @@ export function forkEvmCanaryLane(rt: EvmCanarySchedulingRuntime): Effect.Effect
         logger.warn("[evm-lane] scheduling failed (fail-open)", { error: String(cause) });
       }),
     ),
+  );
+}
+
+function readLedgerRows<T>(
+  run: () => Effect.Effect<T, Error>,
+): Effect.Effect<
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string },
+  never
+> {
+  return run().pipe(
+    Effect.map((value) => ({ ok: true as const, value })),
+    Effect.catch((error) => Effect.succeed({ ok: false as const, error: error.message })),
   );
 }
