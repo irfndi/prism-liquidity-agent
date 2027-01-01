@@ -7,7 +7,7 @@ const releaseWorkflow = readFileSync(
   "utf8",
 );
 
-const BLOOD_MACOS_ARM64_SHA256 = "f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86";
+const BLOOD_MACOS_ARM64_SHA256 = "302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed";
 
 // Gates that must succeed before a release may publish. build-darwin-arm64 is
 // deliberately absent: macOS runner starvation must never block a Linux
@@ -91,15 +91,15 @@ describe("build-darwin-arm64 decoupling", () => {
     }
   });
 
-  it("keeps the pinned Blood 0.0.29 macOS archive and SHA-256 intact", () => {
+  it("keeps the pinned Blood 0.0.30 macOS archive and SHA-256 intact", () => {
     const bundles = jobBlock("build-bundles");
     const darwin = jobBlock("build-darwin-arm64");
     // The blocking job block still records the moved row's unchanged pin.
-    expect(bundles).toContain("blood-0.0.29-macos-arm64.tar.gz");
+    expect(bundles).toContain("blood-0.0.30-macos-arm64.tar.gz");
     expect(bundles).toContain(`blood_sha256: ${BLOOD_MACOS_ARM64_SHA256}`);
     // The sibling job verifies that exact archive against the same digest.
-    expect(darwin).toContain("BLOOD_PIN: 0.0.29");
-    expect(darwin).toContain("BLOOD_ARCHIVE: blood-0.0.29-macos-arm64.tar.gz");
+    expect(darwin).toContain("BLOOD_PIN: 0.0.30");
+    expect(darwin).toContain("BLOOD_ARCHIVE: blood-0.0.30-macos-arm64.tar.gz");
     expect(darwin).toContain(`BLOOD_SHA256: ${BLOOD_MACOS_ARM64_SHA256}`);
   });
 });
