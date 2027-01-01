@@ -30,6 +30,24 @@ import type {
 } from "../engine/venues/evm-clmm-result.js";
 import type { EvmMicroCanaryDryRunInput } from "../engine/venues/evm-clmm-live.js";
 import { utcDayStartMs } from "../engine/venues/evm-canary-lane.js";
+import { EVM_CLMM_CHAINS } from "../engine/venues/evm-clmm-paper-eval.js";
+import {
+  EVM_DISCOVERY_DEFAULT_THRESHOLDS,
+  fetchEvmPoolDiscovery,
+  fetchEvmPoolOhlcv,
+  fetchEvmTokenDecimals,
+  type EvmDiscoveryOhlcvTimeframe,
+  type EvmDiscoveryRankedCandidate,
+  type EvmDiscoveryReport,
+  type EvmDiscoveryThresholds,
+} from "../engine/venues/evm-pool-discovery.js";
+import type { EvmCanaryPolicy } from "../engine/venues/evm-canary-decision.js";
+import {
+  evaluateEvmPaperShadow,
+  type EvmPaperShadowEvaluation,
+  type EvmPaperShadowObservation,
+  type EvmPaperShadowPool,
+} from "../engine/venues/evm-paper-shadow.js";
 import { EVM_CLMM_CONTRACTS, createViemEvmExecutionPort } from "../engine/venues/evm-viem-port.js";
 
 /**
@@ -76,6 +94,7 @@ type EvmErrorCode =
   | "position_exists"
   | "owner_unknown"
   | "ledger_unavailable"
+  | "discovery_unavailable"
   | "evm_error";
 
 interface EvmErrorEnvelope {
@@ -1123,6 +1142,536 @@ async function evmDryRun(options: EvmDryRunOptions): Promise<void> {
   if (!result.ok) process.exitCode = 1;
 }
 
+// ---------------------------------------------------------------------------
+// discover + paper-shadow (read-only evidence; never enables live entries)
+// ---------------------------------------------------------------------------
+
+interface EvmDiscoverOptions extends EvmCommandOptions {
+  readonly limit?: string | undefined;
+  readonly minLiquidityUsd?: string | undefined;
+  readonly minVolumeUsd?: string | undefined;
+}
+
+interface EvmPaperShadowOptions extends EvmDiscoverOptions {
+  readonly pools?: string | undefined;
+  readonly interval?: string | undefined;
+  readonly bars?: string | undefined;
+}
+
+interface EvmDiscoverPayload {
+  readonly ok: boolean;
+  readonly chain: EvmChainKey;
+  readonly fetchedAtMs: number;
+  readonly thresholds: EvmDiscoveryThresholds;
+  readonly sources: EvmDiscoveryReport["sources"];
+  readonly candidates: ReadonlyArray<EvmDiscoveryRankedCandidate>;
+  readonly allowlistCandidates: ReadonlyArray<string>;
+  readonly note: string;
+}
+
+const EVM_DISCOVERY_NOTE =
+  "read-only discovery — EVM_LIVE_ENABLED is unchanged and EVM_LIVE_POOLS is never written; copy allowlistCandidates into the allowlist yourself";
+
+const EVM_PAPER_SHADOW_NOTE =
+  "read-only paper shadow — market data fetched from GeckoTerminal, no signing, no RPC, no ledger write; EVM_LIVE_ENABLED is unchanged";
+
+interface DiscoverArgs {
+  readonly chain: EvmChainKey;
+  readonly limit: number;
+  readonly thresholds: EvmDiscoveryThresholds;
+}
+
+type DiscoverArgsResult =
+  | { readonly ok: true; readonly value: DiscoverArgs }
+  | { readonly ok: false; readonly code: EvmErrorCode; readonly message: string };
+
+function nonNegativeOption(
+  raw: string | undefined,
+  flag: string,
+  fallback: number,
+): NumericOptionResult {
+  const parsed = numericOption(raw, flag, fallback);
+  if (!parsed.ok) return parsed;
+  if (parsed.value < 0) return { ok: false, message: `${flag} must be >= 0` };
+  return parsed;
+}
+
+function positiveIntegerOption(
+  raw: string | undefined,
+  flag: string,
+  fallback: number,
+): NumericOptionResult {
+  const parsed = numericOption(raw, flag, fallback);
+  if (!parsed.ok) return parsed;
+  if (!Number.isSafeInteger(parsed.value) || parsed.value < 1) {
+    return { ok: false, message: `${flag} must be a positive integer` };
+  }
+  return parsed;
+}
+
+function discoverArgsFrom(options: EvmDiscoverOptions): DiscoverArgsResult {
+  const chain = parseChain(options.chain);
+  if (chain === null) {
+    return {
+      ok: false,
+      code: "invalid_chain",
+      message: `unknown chain "${options.chain ?? ""}" (expected base or bsc)`,
+    };
+  }
+  const limit = positiveIntegerOption(options.limit, "--limit", 10);
+  if (!limit.ok) return { ok: false, code: "invalid_option", message: limit.message };
+  const minLiquidity = nonNegativeOption(
+    options.minLiquidityUsd,
+    "--min-liquidity-usd",
+    EVM_DISCOVERY_DEFAULT_THRESHOLDS.minLiquidityUsd,
+  );
+  if (!minLiquidity.ok) {
+    return { ok: false, code: "invalid_option", message: minLiquidity.message };
+  }
+  const minVolume = nonNegativeOption(
+    options.minVolumeUsd,
+    "--min-volume-usd",
+    EVM_DISCOVERY_DEFAULT_THRESHOLDS.minVolume24hUsd,
+  );
+  if (!minVolume.ok) return { ok: false, code: "invalid_option", message: minVolume.message };
+  return {
+    ok: true,
+    value: {
+      chain,
+      limit: limit.value,
+      thresholds: {
+        minLiquidityUsd: minLiquidity.value,
+        minVolume24hUsd: minVolume.value,
+      },
+    },
+  };
+}
+
+function describeSourceFailures(sources: EvmDiscoveryReport["sources"]): string {
+  return sources
+    .filter((source) => !source.ok)
+    .map((source) => `${source.source}${source.error === null ? "" : ` (${source.error})`}`)
+    .join("; ");
+}
+
+function printDiscoverHuman(payload: EvmDiscoverPayload): void {
+  console.log(`EVM CLMM discovery (${payload.chain}) — read-only, nothing enabled`);
+  console.log(
+    `  Thresholds: liquidity >= $${payload.thresholds.minLiquidityUsd}, 24h volume >= $${payload.thresholds.minVolume24hUsd}`,
+  );
+  console.log(
+    `  Sources: ${payload.sources.map((source) => `${source.source}=${source.ok ? `${source.candidateCount} candidates` : `failed${source.error === null ? "" : ` (${source.error})`}`}`).join(", ")}`,
+  );
+  if (payload.candidates.length === 0) {
+    console.log("  No candidate survived the allowlist/filter discipline.");
+    return;
+  }
+  for (const candidate of payload.candidates) {
+    const fee = candidate.feeTierPct === null ? "fee ?" : `${candidate.feeTierPct}%`;
+    const spacing =
+      candidate.tickSpacing === null ? "spacing ?" : `spacing ${candidate.tickSpacing}`;
+    console.log(
+      `  #${candidate.rank} ${candidate.poolAddress} ${candidate.protocol} ${candidate.base.symbol ?? "?"}/${candidate.quote.symbol ?? "?"} quoteIsToken0=${String(candidate.quoteIsToken0)} liquidity=$${candidate.liquidityUsd.toFixed(0)} vol24h=$${candidate.volume24hUsd.toFixed(0)} ${fee} ${spacing} score=${candidate.score}`,
+    );
+  }
+  console.log(`  Allowlist candidates: ${payload.allowlistCandidates.join(",")}`);
+  console.log(`  Note: ${payload.note}`);
+}
+
+async function evmDiscover(options: EvmDiscoverOptions): Promise<void> {
+  const json = options.json === true;
+  const args = discoverArgsFrom(options);
+  if (!args.ok) {
+    emitEvmError(json, args.code, args.message);
+    process.exitCode = 1;
+    return;
+  }
+  const report = await fetchEvmPoolDiscovery({
+    chain: args.value.chain,
+    thresholds: args.value.thresholds,
+  });
+  if (!report.sources.some((source) => source.ok)) {
+    emitEvmError(
+      json,
+      "discovery_unavailable",
+      `no discovery provider responded: ${describeSourceFailures(report.sources) || "unknown error"}`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  const candidates = report.ranked.slice(0, args.value.limit);
+  const payload: EvmDiscoverPayload = {
+    ok: true,
+    chain: args.value.chain,
+    fetchedAtMs: report.fetchedAtMs,
+    thresholds: report.thresholds,
+    sources: report.sources,
+    candidates,
+    allowlistCandidates: candidates.map((candidate) => candidate.poolAddress),
+    note: EVM_DISCOVERY_NOTE,
+  };
+  if (json) console.log(JSON.stringify(payload, null, 2));
+  else printDiscoverHuman(payload);
+}
+
+interface PreparedPaperPool {
+  readonly pool: EvmPaperShadowPool;
+  readonly observations: ReadonlyArray<EvmPaperShadowObservation>;
+  readonly bars: number;
+}
+
+interface SkippedPaperPool {
+  readonly poolAddress: string;
+  readonly reason: string;
+}
+
+interface PaperShadowPrepareContext {
+  readonly chain: EvmChainKey;
+  readonly interval: EvmDiscoveryOhlcvTimeframe;
+  readonly bars: number;
+  readonly skipped: SkippedPaperPool[];
+}
+
+function settlementPriceUsdFor(candidate: EvmDiscoveryRankedCandidate): number {
+  const { basePriceUsd, basePriceSettlement } = candidate;
+  if (
+    basePriceUsd !== null &&
+    basePriceSettlement !== null &&
+    basePriceUsd > 0 &&
+    basePriceSettlement > 0
+  ) {
+    const price = basePriceUsd / basePriceSettlement;
+    if (Number.isFinite(price) && price > 0) return price;
+  }
+  return 1;
+}
+
+function candidateStaticSkipReason(candidate: EvmDiscoveryRankedCandidate): string | null {
+  if (candidate.tickSpacing === null) return "tick-spacing-unknown";
+  if (candidate.feeTierPct === null) return "fee-tier-unknown";
+  if (candidate.basePriceSettlement === null) return "settlement-price-unknown";
+  return null;
+}
+
+function paperObservationsFor(
+  candidate: EvmDiscoveryRankedCandidate,
+  bars: ReadonlyArray<{
+    readonly atMs: number;
+    readonly closeUsd: number;
+    readonly volumeQuote: number;
+  }>,
+  settlementPriceUsd: number,
+): ReadonlyArray<EvmPaperShadowObservation> {
+  const observations: EvmPaperShadowObservation[] = [];
+  for (const bar of bars) {
+    const basePriceSettlement = bar.closeUsd / settlementPriceUsd;
+    if (!Number.isFinite(basePriceSettlement) || basePriceSettlement <= 0) continue;
+    observations.push({
+      atMs: bar.atMs,
+      poolAddress: candidate.poolAddress,
+      basePriceSettlement,
+      volumeUsd: bar.volumeQuote * settlementPriceUsd,
+    });
+  }
+  return observations;
+}
+
+async function preparePaperPool(
+  candidate: EvmDiscoveryRankedCandidate,
+  context: PaperShadowPrepareContext,
+): Promise<PreparedPaperPool | null> {
+  const skip = (reason: string): null => {
+    context.skipped.push({ poolAddress: candidate.poolAddress, reason });
+    return null;
+  };
+  const staticReason = candidateStaticSkipReason(candidate);
+  if (staticReason !== null) return skip(staticReason);
+  const baseDecimals = await fetchEvmTokenDecimals({
+    chain: context.chain,
+    tokenAddress: candidate.base.address,
+  });
+  if (baseDecimals === null) return skip("base-token-decimals-unavailable");
+  const series = await fetchEvmPoolOhlcv({
+    chain: context.chain,
+    poolAddress: candidate.poolAddress,
+    timeframe: context.interval,
+    limit: context.bars,
+  });
+  if (series === null || series.bars.length === 0) return skip("ohlcv-unavailable");
+  const observations = paperObservationsFor(
+    candidate,
+    series.bars,
+    settlementPriceUsdFor(candidate),
+  );
+  if (observations.length === 0) return skip("ohlcv-unusable");
+  const tickSpacing = candidate.tickSpacing;
+  const feeTierPct = candidate.feeTierPct;
+  if (tickSpacing === null || feeTierPct === null) return skip("discovery-metadata-missing");
+  return {
+    pool: {
+      poolAddress: candidate.poolAddress,
+      chain: context.chain,
+      protocol: candidate.protocol,
+      quoteIsToken0: candidate.quoteIsToken0,
+      baseDecimals,
+      settlementDecimals: EVM_LIVE_SETTLEMENT_TOKENS[context.chain].decimals,
+      tickSpacing,
+      baseSymbol: candidate.base.symbol,
+      quoteSymbol: candidate.quote.symbol,
+      liquidityUsd: candidate.liquidityUsd,
+      volume24hUsd: candidate.volume24hUsd,
+      feeTierPct,
+    },
+    observations,
+    bars: series.bars.length,
+  };
+}
+
+function paperPolicyFromConfig(
+  config: AppConfig,
+  chain: EvmChainKey,
+  pools: ReadonlyArray<string>,
+): EvmCanaryPolicy {
+  const caps = evmCanaryCapsFromConfig(config);
+  return {
+    // The paper-shadow decision table ignores the live readiness gates; these
+    // mirror config for transparency and never enable a live entry.
+    enabled: config.evmLiveEnabled === true,
+    paperTrading: config.paperTrading === true,
+    chain,
+    pools,
+    maxSizeUsd: caps.maxSizeUsd,
+    maxGasUsd: caps.maxGasUsd,
+    maxHoldMs: caps.maxHoldMs,
+    entryCooldownMs: caps.entryCooldownMs,
+    maxDailyEntries: caps.maxDailyEntries,
+    maxDailyLossUsd: caps.maxDailyLossUsd,
+    maxDailyGasUsd: caps.maxDailyGasUsd,
+    exitLossPct: caps.exitLossPct,
+    lowerDropPct: caps.rangeLowerDropPct,
+    upperDropPct: caps.rangeUpperDropPct,
+    nativePriceUsd: caps.nativePriceUsd,
+  };
+}
+
+interface EvmPaperShadowPayload {
+  readonly ok: boolean;
+  readonly chain: EvmChainKey;
+  readonly interval: EvmDiscoveryOhlcvTimeframe;
+  readonly bars: number;
+  readonly discovery: {
+    readonly fetchedAtMs: number;
+    readonly sources: EvmDiscoveryReport["sources"];
+  };
+  readonly pools: ReadonlyArray<EvmPaperShadowPool & { readonly bars: number }>;
+  readonly skipped: ReadonlyArray<SkippedPaperPool>;
+  readonly paperShadow: EvmPaperShadowEvaluation;
+  readonly note: string;
+}
+
+function usdOrNa(value: number | null): string {
+  return value === null ? "n/a" : `$${value.toFixed(4)}`;
+}
+
+function printPaperShadowPools(evaluation: Extract<EvmPaperShadowEvaluation, { ok: true }>): void {
+  console.log(
+    `  Pools: ${evaluation.pools.map((pool) => `#${pool.rank} ${pool.poolAddress}${pool.selected ? ` (${pool.entries} entries)` : " (not selected)"}`).join(", ") || "none"}`,
+  );
+  console.log(
+    `  Totals: ${evaluation.totals.entries} entries, ${evaluation.totals.closed} closed, ${evaluation.totals.wins} wins / ${evaluation.totals.losses} losses, gas $${evaluation.totals.gasUsd.toFixed(4)}, fees ${usdOrNa(evaluation.totals.feesUsd)}, net PnL ${usdOrNa(evaluation.totals.netPnlUsd)}`,
+  );
+}
+
+function printPaperShadowEntries(
+  evaluation: Extract<EvmPaperShadowEvaluation, { ok: true }>,
+): void {
+  for (const entry of evaluation.entries) {
+    console.log(
+      `    - ${entry.poolAddress} quoteIsToken0=${String(entry.quoteIsToken0)} ticks [${entry.tickLower},${entry.tickUpper}] entry $${entry.entryPriceSettlement} exit ${entry.exitPriceSettlement === null ? "n/a" : `$${entry.exitPriceSettlement}`} reason ${entry.exitReason ?? "open"} principal ${usdOrNa(entry.principalPnlUsd)} net ${usdOrNa(entry.netPnlUsd)}`,
+    );
+  }
+  if (evaluation.idleCodes.length > 0) {
+    console.log(
+      `  Idle codes: ${evaluation.idleCodes.map((entry) => `${entry.code}=${entry.count}`).join(", ")}`,
+    );
+  }
+  for (const warning of evaluation.warnings) console.log(`  Warning: ${warning}`);
+}
+
+function printPaperShadowHuman(payload: EvmPaperShadowPayload): void {
+  console.log(
+    `EVM CLMM paper shadow (${payload.chain}, ${payload.interval} bars x${payload.bars})`,
+  );
+  console.log(`  Note: ${payload.note}`);
+  if (payload.skipped.length > 0) {
+    console.log(
+      `  Skipped: ${payload.skipped.map((entry) => `${entry.poolAddress} (${entry.reason})`).join(", ")}`,
+    );
+  }
+  if (!payload.paperShadow.ok) {
+    console.log(
+      `  Rejected (${payload.paperShadow.rejection}): ${payload.paperShadow.reasons.join("; ")}`,
+    );
+    return;
+  }
+  printPaperShadowPools(payload.paperShadow);
+  printPaperShadowEntries(payload.paperShadow);
+}
+
+interface PaperCandidateSelection {
+  readonly candidates: ReadonlyArray<EvmDiscoveryRankedCandidate>;
+  readonly fetchedAtMs: number;
+  readonly sources: EvmDiscoveryReport["sources"];
+}
+
+async function selectPaperCandidates(
+  options: EvmPaperShadowOptions,
+  args: DiscoverArgs,
+  skipped: SkippedPaperPool[],
+): Promise<PaperCandidateSelection | null> {
+  const report = await fetchEvmPoolDiscovery({
+    chain: args.chain,
+    thresholds: args.thresholds,
+  });
+  if (!report.sources.some((source) => source.ok)) {
+    emitEvmError(
+      options.json === true,
+      "discovery_unavailable",
+      `no discovery provider responded: ${describeSourceFailures(report.sources) || "unknown error"}`,
+    );
+    return null;
+  }
+  const requested = (options.pools ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+  const candidates =
+    requested.length === 0
+      ? report.ranked.slice(0, args.limit)
+      : requested.flatMap((poolAddress) => {
+          const match = report.ranked.find((candidate) => candidate.poolAddress === poolAddress);
+          if (match === undefined) {
+            skipped.push({ poolAddress, reason: "not-in-discovery-ranking" });
+            return [];
+          }
+          return [match];
+        });
+  return { candidates, fetchedAtMs: report.fetchedAtMs, sources: report.sources };
+}
+
+interface PaperShadowRunArgs {
+  readonly args: DiscoverArgs;
+  readonly interval: EvmDiscoveryOhlcvTimeframe;
+  readonly bars: number;
+}
+
+type PaperShadowRunArgsResult =
+  | { readonly ok: true; readonly value: PaperShadowRunArgs }
+  | { readonly ok: false; readonly code: EvmErrorCode; readonly message: string };
+
+function paperShadowRunArgs(options: EvmPaperShadowOptions): PaperShadowRunArgsResult {
+  const args = discoverArgsFrom(options);
+  if (!args.ok) return args;
+  const intervalRaw = (options.interval ?? "hour").trim().toLowerCase();
+  if (intervalRaw !== "hour" && intervalRaw !== "day") {
+    return { ok: false, code: "invalid_option", message: "--interval must be hour or day" };
+  }
+  const bars = positiveIntegerOption(options.bars, "--bars", 24);
+  if (!bars.ok) return { ok: false, code: "invalid_option", message: bars.message };
+  return {
+    ok: true,
+    value: { args: args.value, interval: intervalRaw, bars: bars.value },
+  };
+}
+
+async function preparePaperPools(
+  candidates: ReadonlyArray<EvmDiscoveryRankedCandidate>,
+  context: PaperShadowPrepareContext,
+): Promise<ReadonlyArray<PreparedPaperPool>> {
+  const prepared: PreparedPaperPool[] = [];
+  for (const candidate of candidates) {
+    const pool = await preparePaperPool(candidate, context);
+    if (pool !== null) prepared.push(pool);
+  }
+  return prepared;
+}
+
+async function loadConfigOrEmit(json: boolean): Promise<AppConfig | null> {
+  try {
+    return await Effect.runPromise(Effect.provide(ConfigService, ConfigLive));
+  } catch (cause) {
+    emitEvmError(json, "evm_error", errorText(cause));
+    return null;
+  }
+}
+
+async function evmPaperShadow(options: EvmPaperShadowOptions): Promise<void> {
+  const json = options.json === true;
+  const runArgs = paperShadowRunArgs(options);
+  if (!runArgs.ok) {
+    emitEvmError(json, runArgs.code, runArgs.message);
+    process.exitCode = 1;
+    return;
+  }
+  const { args, interval, bars } = runArgs.value;
+  const skipped: SkippedPaperPool[] = [];
+  const selection = await selectPaperCandidates(options, args, skipped);
+  if (selection === null) {
+    process.exitCode = 1;
+    return;
+  }
+  const config = await loadConfigOrEmit(json);
+  if (config === null) {
+    process.exitCode = 1;
+    return;
+  }
+  const prepared = await preparePaperPools(selection.candidates, {
+    chain: args.chain,
+    interval,
+    bars,
+    skipped,
+  });
+  if (prepared.length === 0) {
+    emitEvmError(
+      json,
+      "discovery_unavailable",
+      `no candidate could be prepared for the paper shadow (${skipped.map((entry) => `${entry.poolAddress}:${entry.reason}`).join(", ") || "empty discovery"})`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  const pools = prepared.map((entry) => entry.pool);
+  const observations = prepared
+    .flatMap((entry) => entry.observations)
+    .slice()
+    .sort((left, right) => left.atMs - right.atMs);
+  const chainGas = EVM_CLMM_CHAINS[args.chain].defaultGasUsd;
+  const evaluation = evaluateEvmPaperShadow({
+    policy: paperPolicyFromConfig(
+      config,
+      args.chain,
+      pools.map((pool) => pool.poolAddress),
+    ),
+    pools,
+    observations,
+    gasUsd: { openUsd: chainGas.mintUsd, closeUsd: chainGas.closeUsd },
+  });
+  const payload: EvmPaperShadowPayload = {
+    ok: evaluation.ok,
+    chain: args.chain,
+    interval,
+    bars,
+    discovery: { fetchedAtMs: selection.fetchedAtMs, sources: selection.sources },
+    pools: prepared.map((entry) => ({ ...entry.pool, bars: entry.bars })),
+    skipped,
+    paperShadow: evaluation,
+    note: EVM_PAPER_SHADOW_NOTE,
+  };
+  if (json) console.log(JSON.stringify(payload, null, 2));
+  else printPaperShadowHuman(payload);
+  if (!evaluation.ok) process.exitCode = 1;
+}
+
 export const evmCommand = new Command("evm")
   .description("Inspect and dry-run the Base/BSC EVM CLMM micro-canary executor")
   .addCommand(
@@ -1179,6 +1728,38 @@ export const evmCommand = new Command("evm")
           })
           .exitOverride(),
       )
+      .exitOverride(),
+  )
+  .addCommand(
+    new Command("discover")
+      .description("Read-only Base/BSC CLMM pool discovery + ranking (never enables live entries)")
+      .option("--chain <chain>", "Chain: base or bsc (default base)")
+      .option("--limit <n>", "Maximum ranked candidates to return (default 10)")
+      .option("--min-liquidity-usd <usd>", "Minimum measured pool liquidity in USD")
+      .option("--min-volume-usd <usd>", "Minimum measured 24h volume in USD")
+      .option("--json", "Machine-readable JSON output")
+      .action(async (options: EvmDiscoverOptions) => {
+        await evmDiscover(options);
+      })
+      .exitOverride(),
+  )
+  .addCommand(
+    new Command("paper-shadow")
+      .description("Read-only paper-shadow evaluation of the EVM lane over real market data")
+      .option("--chain <chain>", "Chain: base or bsc (default base)")
+      .option(
+        "--pools <addresses>",
+        "Comma-separated pool addresses (default: top ranked discovery)",
+      )
+      .option("--limit <n>", "Top ranked candidates to evaluate (default 3)")
+      .option("--interval <hour|day>", "OHLCV bar size (default hour)")
+      .option("--bars <n>", "OHLCV bars to evaluate (default 24)")
+      .option("--min-liquidity-usd <usd>", "Minimum measured pool liquidity in USD")
+      .option("--min-volume-usd <usd>", "Minimum measured 24h volume in USD")
+      .option("--json", "Machine-readable JSON output")
+      .action(async (options: EvmPaperShadowOptions) => {
+        await evmPaperShadow(options);
+      })
       .exitOverride(),
   )
   // Subcommands do not inherit the root exitOverride; this makes usage errors

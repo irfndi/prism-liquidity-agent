@@ -239,13 +239,23 @@ function nextPool(
   return null;
 }
 
+interface EnterGateMode {
+  /**
+   * Live readiness gates (`EVM_LIVE_ENABLED`, native gas price) apply to the
+   * live lane only; the paper-shadow table models the same caps and simulator
+   * gas schedule without pretending a live broadcast is possible.
+   */
+  readonly requireLiveReadiness: boolean;
+}
+
 /** ENTER capability gates (everything except the per-pool cooldown). */
 // oxlint-disable-next-line complexity -- ordered fail-closed ENTER gate list.
 function enterGateIdle(
   state: EvmCanaryDecisionState,
   policy: EvmCanaryPolicy,
+  mode: EnterGateMode,
 ): EvmCanaryAction | null {
-  if (!policy.enabled) {
+  if (mode.requireLiveReadiness && !policy.enabled) {
     return idle("lane-disabled", "EVM_LIVE_ENABLED=false; no new position opens");
   }
   if (policy.pools.length === 0) {
@@ -262,7 +272,7 @@ function enterGateIdle(
   ) {
     return idle("invalid-config", "lane size/gas/exit/range configuration is invalid");
   }
-  if (!isMeasuredPositive(policy.nativePriceUsd)) {
+  if (mode.requireLiveReadiness && !isMeasuredPositive(policy.nativePriceUsd)) {
     return idle(
       "native-price-unset",
       "set EVM_LIVE_NATIVE_PRICE_USD to price the gas ceiling; the lane never invents a native price",
@@ -338,8 +348,35 @@ export function decideEvmCanaryAction(
       previousMintTxHash: pending.recoveryHash,
     };
   }
-  const gate = enterGateIdle(state, policy);
+  const gate = enterGateIdle(state, policy, { requireLiveReadiness: true });
   if (gate !== null) return gate;
+  return openActionFor(policy, state, nowMs);
+}
+
+/**
+ * Paper-shadow decision table: the same EXIT ladder, ENTER caps and per-pool
+ * cooldown as `decideEvmCanaryAction`, without the live-only readiness gates
+ * (`EVM_LIVE_ENABLED`, paper mode and the gas-pricing native price). A paper
+ * run is offline evidence: it may open a simulated position while the live lane
+ * is disabled, and it never touches a wallet, RPC or ledger.
+ */
+export function decideEvmCanaryPaperAction(
+  state: EvmCanaryDecisionState,
+  policy: EvmCanaryPolicy,
+  nowMs: number,
+): EvmCanaryAction {
+  const open = state.openPositions[0];
+  if (open !== undefined) return decideOpenExit(open, policy, nowMs);
+  const gate = enterGateIdle(state, policy, { requireLiveReadiness: false });
+  if (gate !== null) return gate;
+  return openActionFor(policy, state, nowMs);
+}
+
+function openActionFor(
+  policy: EvmCanaryPolicy,
+  state: EvmCanaryDecisionState,
+  nowMs: number,
+): EvmCanaryAction {
   const pool = nextPool(policy, state, nowMs);
   if (pool === null) {
     return idle(
