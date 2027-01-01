@@ -5,6 +5,7 @@ import { AdapterService, ConfigService, DbService } from "../engine/services.js"
 import {
   buildReportAnalyticsWithLedger,
   type ReportAnalytics,
+  type ReportAnalyticsLedgerView,
 } from "../engine/report-analytics.js";
 import { formatReportFeeEfficiencyLines } from "../engine/report-book-economics.js";
 import { formatMarketStageStatusLines } from "../engine/market-stage-telemetry.js";
@@ -207,6 +208,21 @@ function printHumanReport(report: ReportAnalytics, charts: boolean): void {
   }
 }
 
+/**
+ * The report's ledger read already carries every open and closed row; only a
+ * pending-close row (in neither set) needs the row read.
+ */
+function ledgerPosition(
+  view: ReportAnalyticsLedgerView,
+  positionId: string,
+): PositionRecord | null {
+  return (
+    view.openPositions.find((candidate) => candidate.positionId === positionId) ??
+    view.closedPositions.find((candidate) => candidate.positionId === positionId) ??
+    null
+  );
+}
+
 async function loadReport(opts: ReportCommandOptions, card: CardRequest): Promise<LoadedReport> {
   const dbPath = resolveCliDbPath();
   const program = buildCliPortfolioLayer(dbPath);
@@ -237,12 +253,7 @@ async function loadReport(opts: ReportCommandOptions, card: CardRequest): Promis
       }
       if (wantsCard && card.kind === "position") {
         const positionId = card.positionId ?? "";
-        // The report's ledger read already carries every open and closed row;
-        // only a pending-close row (in neither set) falls back to the row read.
-        const row =
-          view.openPositions.find((candidate) => candidate.positionId === positionId) ??
-          view.closedPositions.find((candidate) => candidate.positionId === positionId) ??
-          (yield* db.getPosition(positionId));
+        const row = ledgerPosition(view, positionId) ?? (yield* db.getPosition(positionId));
         if (row === null) {
           return yield* Effect.fail(
             new Error(`position "${positionId}" not found in the local ledger (open or closed)`),
