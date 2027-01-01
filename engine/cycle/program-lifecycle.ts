@@ -25,6 +25,11 @@ import { runHeartbeatWatch } from "./heartbeat-watch.js";
 import { removeShutdownListeners } from "./shutdown-stage.js";
 import { reconcilePositions } from "./position-reconcile.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
+import {
+  bloodOrchestratorShadowEnabled,
+  startBloodOrchestratorShadow,
+  stopBloodOrchestratorShadow,
+} from "./blood-orchestrator-shadow.js";
 
 function poolLookupCauseChain(error: Error): Error[] {
   const chain: Error[] = [];
@@ -124,6 +129,16 @@ export function runLiveProgramLifecycle(
   rt: LiveProgramRuntime,
 ): Effect.Effect<void, Error, EntryPrepService> {
   return Effect.gen(function* () {
+    // Default-off Blood shadow scheduler (PRISM_BLOOD_ORCHESTRATOR=shadow):
+    // with the flag unset no child spawns and the TS loop is authoritative.
+    const orchestratorShadow = bloodOrchestratorShadowEnabled()
+      ? startBloodOrchestratorShadow({
+          scanIntervalMs: rt.config.scanIntervalMs,
+          riskSubTickMs: riskWatchdogSliceMs(rt),
+          firstTickAtMs: Date.now() + rt.config.scanIntervalMs,
+          resumeSeq: 0,
+        })
+      : null;
     // ─── Run initial cycle and schedule ────────────────────────────────────────
 
     // Hydrate the last completed sweep time from persisted metadata so a
@@ -387,6 +402,7 @@ export function runLiveProgramLifecycle(
           yield* waitForNextCycle(rt, nextStartAtMs);
           if (rt.shuttingDown) break;
           const startedAtMs = Date.now();
+          orchestratorShadow?.beginTick({ tickStartedAtMs: startedAtMs, reason: "interval" });
           rt.cycleInFlight = true;
           yield* rt.runScheduledCycle.pipe(
             Effect.ensuring(
@@ -395,6 +411,7 @@ export function runLiveProgramLifecycle(
               }),
             ),
           );
+          void orchestratorShadow?.finishTick();
           const elapsedMs = Date.now() - startedAtMs;
           if (elapsedMs > rt.config.scanIntervalMs) {
             logger.warn(
@@ -421,6 +438,9 @@ export function runLiveProgramLifecycle(
       Effect.ensuring(
         Effect.gen(function* () {
           yield* Fiber.interrupt(heartbeatWatchFiber);
+          yield* Effect.tryPromise(() => stopBloodOrchestratorShadow()).pipe(
+            Effect.catch(() => Effect.void),
+          );
           removeShutdownListeners(rt);
         }),
       ),

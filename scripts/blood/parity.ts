@@ -90,6 +90,7 @@ import { capitalPolicy } from "./parity-capital-policy.js";
 import { netEv } from "./parity-net-ev.js";
 import { quoteAllowlist } from "./parity-quote-allowlist.js";
 import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
+import { orchestratorParityRuns } from "./parity-orchestrator.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
 import {
   compareUsdMicroTimes,
@@ -1841,6 +1842,7 @@ const venueScorecardDammSel =
   requested.length === 0 || requested.includes("venue-scorecard-damm-ledger");
 const epochAttributionSel =
   requested.length === 0 || requested.includes("epoch-attribution-ledger");
+const orchestratorSel = requested.length === 0 || requested.includes("orchestrator");
 if (
   selected.length === 0 &&
   selectedFrames.length === 0 &&
@@ -1859,7 +1861,8 @@ if (
   !scorecardSel &&
   !venueScorecardSel &&
   !venueScorecardDammSel &&
-  !epochAttributionSel
+  !epochAttributionSel &&
+  !orchestratorSel
 ) {
   process.stderr.write(`no such kernel family: ${requested.join(", ")}\n`);
   process.exit(2);
@@ -1920,6 +1923,12 @@ for (const check of ledgerParityRuns(bin, ledgerFixture, {
   ok = report(check.label, check.diffs) && ok;
 }
 
+if (orchestratorSel) {
+  for (const check of await orchestratorParityRuns(bin)) {
+    ok = report(check.label, check.diffs) && ok;
+  }
+}
+
 if (ok) {
   const ids = [
     ...selected.map((f) => f.id),
@@ -1940,6 +1949,7 @@ if (ok) {
     ...(venueScorecardSel ? ["venue-scorecard-ledger"] : []),
     ...(venueScorecardDammSel ? ["venue-scorecard-damm-ledger"] : []),
     ...(epochAttributionSel ? ["epoch-attribution-ledger"] : []),
+    ...(orchestratorSel ? ["orchestrator"] : []),
   ];
   process.stdout.write(`OK: ${ids.join(" + ")} agree across TS and Blood\n`);
   process.exit(0);
