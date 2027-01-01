@@ -284,6 +284,10 @@ describe("migration v67 evm_canary_trades", () => {
         "open_tx_hash",
         "close_tx_hash",
         "notes",
+        "pre_mint_gas_usd",
+        "entry_gas_usd",
+        "close_gas_usd",
+        "last_close_attempt_at",
       ]);
       expect(indexNames(db, "evm_canary_trades")).toContain("idx_evm_canary_trades_chain_status");
       expect(db.query("SELECT MAX(version) AS version FROM _migrations").get()).toEqual({

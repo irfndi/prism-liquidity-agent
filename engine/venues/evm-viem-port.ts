@@ -20,6 +20,7 @@
  */
 import {
   BaseError,
+  ContractFunctionRevertedError,
   ExecutionRevertedError,
   RawContractError,
   createPublicClient,
@@ -43,6 +44,7 @@ import type {
   EvmTxExecutionPort,
 } from "./evm-live-guardrails.js";
 import { replacementRejection } from "./evm-tx-replacement.js";
+import { evmOwnerStatusFromRevert } from "./evm-owner-status.js";
 
 export interface EvmClmmContracts {
   readonly chainId: number;
@@ -133,6 +135,11 @@ export interface EvmClmmReadPort {
   readErc20Allowance(token: string, owner: string, spender: string): Promise<bigint>;
   readErc20Balance(token: string, owner: string): Promise<bigint>;
   readNativeBalance(owner: string): Promise<bigint>;
+  /**
+   * ERC-20 decimals. Required so every read port can value a position; a port
+   * that cannot answer must reject rather than guess a scale.
+   */
+  readErc20Decimals(token: string): Promise<number>;
   readPoolSlot0(poolAddress: string): Promise<EvmPoolSlot0>;
   readPoolMeta(poolAddress: string): Promise<EvmPoolMeta>;
   /** Canonical pool for `(token0, token1, fee)` per the CLMM factory. */
@@ -145,6 +152,13 @@ export interface EvmClmmReadPort {
   readNpmPosition(npmAddress: string, tokenId: bigint): Promise<EvmNpmPositionState>;
   /** ERC-721 owner; rejects for a tokenId that does not exist. */
   readNpmOwner(npmAddress: string, tokenId: bigint): Promise<string>;
+  /**
+   * Structured ERC-721 existence probe. `missing` is proven from the decoded
+   * `ERC721NonexistentToken` revert (or its selector), never from transport
+   * text; a transport failure is `unknown`, so a real outage is never mistaken
+   * for an externally closed position.
+   */
+  readNpmOwnerStatus(npmAddress: string, tokenId: bigint): Promise<"owned" | "missing" | "unknown">;
   waitForReceipt(txHash: string, replacement?: EvmReceiptReplacementHint): Promise<EvmTxReceipt>;
 }
 
@@ -194,6 +208,25 @@ const NPM_POSITIONS_ABI = parseAbi([
 ]);
 
 const NPM_OWNER_ABI = parseAbi(["function ownerOf(uint256 tokenId) view returns (address)"]);
+
+/** Classify an `ownerOf` failure structurally (decoded revert data only). */
+// oxlint-disable-next-line complexity -- structured error-chain walk (viem wraps reverts in causes).
+function ownerStatusFromError(cause: unknown, chain: EvmLiveChainKey): "missing" | "unknown" {
+  let current: Error | undefined = cause instanceof Error ? cause : undefined;
+  for (let depth = 0; depth < 8 && current !== undefined; depth += 1) {
+    if (current instanceof ContractFunctionRevertedError) {
+      return evmOwnerStatusFromRevert({
+        chain,
+        errorName: current.data?.errorName ?? null,
+        reason: current.reason ?? null,
+        raw: current.raw ?? current.signature ?? null,
+      });
+    }
+    const next: unknown = current.cause;
+    current = next instanceof Error ? next : undefined;
+  }
+  return "unknown";
+}
 
 const FACTORY_ABI = parseAbi([
   "function getPool(address tokenA, address tokenB, uint24 fee) view returns (address pool)",
@@ -421,6 +454,20 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
       );
     },
 
+    async readErc20Decimals(token: string): Promise<number> {
+      const decimals = await readOrThrow("token decimals read", () =>
+        publicClient.readContract({
+          address: requireAddress(token),
+          abi: erc20Abi,
+          functionName: "decimals",
+        }),
+      );
+      if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > 36) {
+        throw new Error("evm token decimals read returned an unusable value");
+      }
+      return decimals;
+    },
+
     async readNativeBalance(owner: string): Promise<bigint> {
       return readOrThrow("native balance read", () =>
         publicClient.getBalance({ address: requireAddress(owner) }),
@@ -513,6 +560,23 @@ export function createViemEvmExecutionPort(options: EvmViemPortOptions): EvmViem
           args: [tokenId],
         }),
       );
+    },
+
+    async readNpmOwnerStatus(
+      npmAddress: string,
+      tokenId: bigint,
+    ): Promise<"owned" | "missing" | "unknown"> {
+      try {
+        await publicClient.readContract({
+          address: requireAddress(npmAddress),
+          abi: NPM_OWNER_ABI,
+          functionName: "ownerOf",
+          args: [tokenId],
+        });
+        return "owned";
+      } catch (cause) {
+        return ownerStatusFromError(cause, options.chain);
+      }
     },
 
     async waitForReceipt(txHash: string, hint?: EvmReceiptReplacementHint): Promise<EvmTxReceipt> {

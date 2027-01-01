@@ -69,6 +69,7 @@ export interface ConfigLoadHelpers {
     raw: string,
     envName: string,
   ) => Configurable<Array<string>>;
+  readonly parseEvmAddressList: (raw: string, envName: string) => Configurable<Array<string>>;
   readonly parseCopySignalV2FeedId: (raw: string, envName: string) => Configurable<string>;
   readonly parseAutonomousTokenMode: (raw: string) => Configurable<AutonomousTokenMode>;
   readonly loadWalletPrivateKey: () => Configurable<string>;

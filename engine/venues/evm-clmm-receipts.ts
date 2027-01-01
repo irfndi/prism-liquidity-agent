@@ -16,6 +16,11 @@ const ZERO_TOPIC: Hex = "0x00000000000000000000000000000000000000000000000000000
 // IncreaseLiquidity(uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)
 const INCREASE_LIQUIDITY_TOPIC: Hex =
   "0x3067048beee31b25b2f1681f88dac838c8bba36af25bfb2b7cf7473a5847e35f";
+// Collect(uint256 indexed tokenId, address recipient, uint256 amount0, uint256 amount1)
+const COLLECT_TOPIC: Hex = "0x40d0efd1a53d60ecbf40971b9daf7dc90178c3aadc7aab1765632738fa8b8f01";
+// DecreaseLiquidity(uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1)
+const DECREASE_LIQUIDITY_TOPIC: Hex =
+  "0x26f6a048ee9138f2c0ce266f322cb99228e8d619ae2bff30c67f8dcf9d2377b4";
 
 function hexWord(value: string | undefined): bigint | null {
   if (value === undefined || !/^0x[0-9a-fA-F]+$/u.test(value)) return null;
@@ -73,4 +78,57 @@ export function increaseLiquidityAmounts(
     return { amount0, amount1 };
   }
   return null;
+}
+
+/**
+ * Sum matching event amounts for one tokenId across receipts. Returns null when
+ * no log matches (unmeasured, never a fabricated zero).
+ */
+// oxlint-disable-next-line complexity -- receipt log filtering: address/topic/tokenId/data shape.
+function sumEventAmounts(
+  receipts: ReadonlyArray<EvmTxReceipt>,
+  npmAddress: Address,
+  tokenId: bigint,
+  topic: Hex,
+): { readonly amount0: bigint; readonly amount1: bigint } | null {
+  const npm = npmAddress.toLowerCase();
+  let collected: { amount0: bigint; amount1: bigint } | null = null;
+  for (const receipt of receipts) {
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== npm) continue;
+      if (log.topics[0]?.toLowerCase() !== topic) continue;
+      if (hexWord(log.topics[1]) !== tokenId) continue;
+      const body = log.data.slice(2);
+      if (body.length < 192) continue;
+      const amount0 = hexWord(`0x${body.slice(64, 128)}`);
+      const amount1 = hexWord(`0x${body.slice(128, 192)}`);
+      if (amount0 === null || amount1 === null) continue;
+      collected ??= { amount0: 0n, amount1: 0n };
+      collected = {
+        amount0: collected.amount0 + amount0,
+        amount1: collected.amount1 + amount1,
+      };
+    }
+  }
+  return collected;
+}
+
+/**
+ * Sum the `(amount0, amount1)` an NPM close transferred to the recipient, from
+ * the Collect events across one or more close receipts. Falls back to the
+ * DecreaseLiquidity events only when no Collect log is present (a burn without
+ * collect leaves the tokens owed, so the collect leg is the cash evidence).
+ *
+ * Null when no matching log exists: an unmeasured withdrawal stays unknown
+ * rather than a fabricated zero.
+ */
+export function collectAmounts(
+  receipts: ReadonlyArray<EvmTxReceipt>,
+  npmAddress: Address,
+  tokenId: bigint,
+): { readonly amount0: bigint; readonly amount1: bigint } | null {
+  return (
+    sumEventAmounts(receipts, npmAddress, tokenId, COLLECT_TOPIC) ??
+    sumEventAmounts(receipts, npmAddress, tokenId, DECREASE_LIQUIDITY_TOPIC)
+  );
 }

@@ -8,6 +8,7 @@ import type { AppConfig } from "../config-service.js";
 import type { PositionRecord } from "../db-service.js";
 import { errorReporter } from "../error-reporter.js";
 import { interruptOrcaPaperRefreshLoop } from "../orca-paper-refresh-loop.js";
+import { drainEvmCanaryLaneFiber } from "./evm-canary-loop.js";
 import {
   SHUTDOWN_DRAIN_DEADLINE_MS,
   interruptEngineFibers,
@@ -36,6 +37,7 @@ export interface ShutdownSignalState {
   readonly raydiumPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   readonly orcaPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
   readonly dlmmProPaperRefreshTaskFiber: Fiber.Fiber<void, never> | null;
+  readonly evmCanaryLaneFiber: Fiber.Fiber<void, never> | null;
 }
 
 export interface ShutdownSignalBinding {
@@ -83,6 +85,9 @@ function handleShutdownSignal(state: ShutdownSignalState, signal: string): void 
           yield* interruptOrcaPaperRefreshLoop(state.raydiumPaperRefreshTaskFiber);
           yield* interruptOrcaPaperRefreshLoop(state.orcaPaperRefreshTaskFiber);
           yield* interruptOrcaPaperRefreshLoop(state.dlmmProPaperRefreshTaskFiber);
+          // Bounded graceful drain: let an in-flight mint/close finish its final
+          // ledger write, then force-interrupt (recoverable from the pending row).
+          yield* drainEvmCanaryLaneFiber(state.evmCanaryLaneFiber);
         }),
       // Compute the status INSIDE the callback: the drain may have closed a
       // position after this handler was installed, so both the count and the

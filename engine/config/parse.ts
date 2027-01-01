@@ -504,6 +504,38 @@ export function parsePctList(
   return values.length > 0 ? values : [...fallback];
 }
 
+const EVM_ADDRESS_LIST_RE = /^0x[0-9a-fA-F]{40}$/;
+const EVM_ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+
+export interface EvmPoolAddressListParse {
+  readonly ok: boolean;
+  /** Lower-cased, de-duplicated addresses (empty when any entry is invalid). */
+  readonly addresses: ReadonlyArray<string>;
+  readonly invalid: ReadonlyArray<string>;
+}
+
+/**
+ * Parse a comma-separated EVM pool allowlist (`EVM_LIVE_POOLS`). The lane acts
+ * only on operator-named pools, so an invalid/malformed entry fails the whole
+ * list (closed), never a partial allowlist. Addresses are lower-cased for
+ * stable comparison; the zero address is refused.
+ */
+export function parseEvmPoolAddressList(raw: string): EvmPoolAddressListParse {
+  const entries = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  const invalid = entries.filter(
+    (entry) => !EVM_ADDRESS_LIST_RE.test(entry) || entry.toLowerCase() === EVM_ZERO_ADDRESS,
+  );
+  if (invalid.length > 0) return { ok: false, addresses: [], invalid };
+  return {
+    ok: true,
+    addresses: [...new Set(entries.map((entry) => entry.toLowerCase()))],
+    invalid: [],
+  };
+}
+
 /**
  * Parse a comma-separated lane-name list (e.g. HOLDER_CLUSTER_STRICT_LANES).
  * Blank entries are dropped; an empty list means "no strict lanes" (the

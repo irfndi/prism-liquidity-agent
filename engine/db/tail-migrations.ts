@@ -211,3 +211,74 @@ export const evmCanaryTradesMigration = {
     `);
   },
 } as const;
+
+/**
+ * Query indexes for the autonomous lane's hot reads (v68).
+ *
+ * `(chain, pool_address, status, closed_at DESC, trade_id)` serves the
+ * latest-per-pool window function and the per-pool cooldown lookup: the lane
+ * reads every configured pool in ONE query, partitioned by `pool_address`.
+ *
+ * `listEvmCanaryTradesSince` filters `opened_at >= day OR closed_at >= day`.
+ * SQLite's OR optimization can only use one index per arm, and the existing
+ * `(chain, status, opened_at)` index cannot serve either arm because `status`
+ * sits between `chain` and the timestamp. Two narrow `(chain, <time>)` indexes
+ * are cheaper than rewriting the query as a UNION (which would duplicate the
+ * row mapping and still need both scans), and they keep the UTC-day cap read
+ * bounded as the ledger grows.
+ */
+export const evmCanaryTradeQueryIndexesMigration = {
+  version: 68,
+  name: "evm_canary_trades_query_indexes",
+  up: (db: Database) => {
+    if (!hasTable(db, "evm_canary_trades")) return;
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_evm_canary_trades_chain_pool
+        ON evm_canary_trades (chain, pool_address, status, closed_at DESC, trade_id);
+      CREATE INDEX IF NOT EXISTS idx_evm_canary_trades_chain_opened
+        ON evm_canary_trades (chain, opened_at);
+      CREATE INDEX IF NOT EXISTS idx_evm_canary_trades_chain_closed
+        ON evm_canary_trades (chain, closed_at);
+    `);
+  },
+} as const;
+
+/**
+ * Pre-mint gas already paid on a pending mint (v69). The autonomous lane's
+ * `onMintBroadcast` hook persists the approval gas here BEFORE the receipt
+ * wait, so recovery can add the recovered mint's gas once instead of either
+ * losing the approvals or double-counting a mint whose logs were unreadable.
+ * Legacy rows stay NULL and recovery keeps the total unknown (fail-closed).
+ */
+export const evmCanaryPreMintGasMigration = {
+  version: 69,
+  name: "evm_canary_trades_pre_mint_gas",
+  up: (db: Database) => {
+    if (!hasTable(db, "evm_canary_trades")) return;
+    if (hasColumn(db, "evm_canary_trades", "pre_mint_gas_usd")) return;
+    db.exec("ALTER TABLE evm_canary_trades ADD COLUMN pre_mint_gas_usd REAL");
+  },
+} as const;
+
+/**
+ * Time-scoped gas components (v70): `entry_gas_usd` + `close_gas_usd` keep the
+ * UTC-day gas cap from re-charging entry gas when a position closes on a later
+ * day. `live_gas_usd` stays the lifetime total used for realized PnL. Legacy
+ * rows keep NULL components and the day read fails closed for them.
+ */
+export const evmCanaryGasComponentsMigration = {
+  version: 70,
+  name: "evm_canary_gas_components",
+  up: (db: Database) => {
+    if (!hasTable(db, "evm_canary_trades")) return;
+    if (!hasColumn(db, "evm_canary_trades", "entry_gas_usd")) {
+      db.exec("ALTER TABLE evm_canary_trades ADD COLUMN entry_gas_usd REAL");
+    }
+    if (!hasColumn(db, "evm_canary_trades", "close_gas_usd")) {
+      db.exec("ALTER TABLE evm_canary_trades ADD COLUMN close_gas_usd REAL");
+    }
+    if (!hasColumn(db, "evm_canary_trades", "last_close_attempt_at")) {
+      db.exec("ALTER TABLE evm_canary_trades ADD COLUMN last_close_attempt_at INTEGER");
+    }
+  },
+} as const;

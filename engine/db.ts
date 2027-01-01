@@ -20,7 +20,12 @@ import {
 } from "./db/tail-migrations.js";
 import { settlementJobsLastValidBlockHeightMigration } from "./db/tail-migrations.js";
 import { paperPositionsPeakEquityMigration } from "./db/tail-migrations.js";
-import { evmCanaryTradesMigration } from "./db/tail-migrations.js";
+import {
+  evmCanaryGasComponentsMigration,
+  evmCanaryPreMintGasMigration,
+  evmCanaryTradeQueryIndexesMigration,
+  evmCanaryTradesMigration,
+} from "./db/tail-migrations.js";
 import { snapshotBeforePendingMigrations } from "./db/pre-migration-snapshot.js";
 import { chmodDbFiles, ensurePrivateDbFile } from "./db/file-permissions.js";
 import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "./harness-contracts.js";
@@ -457,4 +462,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   positionEventsEnterFeeIndexMigration,
   paperPositionsPeakEquityMigration,
   evmCanaryTradesMigration,
+  evmCanaryTradeQueryIndexesMigration,
+  evmCanaryPreMintGasMigration,
+  evmCanaryGasComponentsMigration,
 ];

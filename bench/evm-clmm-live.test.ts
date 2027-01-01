@@ -45,21 +45,23 @@ import {
   type BelowSpotTicks,
   type BelowSpotTicksInput,
   type EvmClmmLivePort,
-  type EvmMicroCanaryApprovalOutcome,
-  type EvmMicroCanaryApprovalPlanView,
-  type EvmMicroCanaryApproveStepView,
-  type EvmMicroCanaryCloseAction,
-  type EvmMicroCanaryCloseSuccess,
-  type EvmMicroCanaryDryRunSuccess,
-  type EvmMicroCanaryExecutionStage,
-  type EvmMicroCanaryFailure,
-  type EvmMicroCanaryGasView,
-  type EvmMicroCanaryOpenSuccess,
-  type EvmMicroCanaryPlanStage,
-  type EvmMicroCanaryPoolView,
-  type EvmMicroCanarySettlementView,
-  type EvmMicroCanaryStage,
 } from "../engine/venues/evm-clmm-live.js";
+import type {
+  EvmMicroCanaryApprovalOutcome,
+  EvmMicroCanaryApprovalPlanView,
+  EvmMicroCanaryApproveStepView,
+  EvmMicroCanaryCloseAction,
+  EvmMicroCanaryCloseSuccess,
+  EvmMicroCanaryDryRunSuccess,
+  EvmMicroCanaryExecutionStage,
+  EvmMicroCanaryFailure,
+  EvmMicroCanaryGasView,
+  EvmMicroCanaryOpenSuccess,
+  EvmMicroCanaryPlanStage,
+  EvmMicroCanaryPoolView,
+  EvmMicroCanarySettlementView,
+  EvmMicroCanaryStage,
+} from "../engine/venues/evm-clmm-result.js";
 import {
   evmAmount0Delta,
   evmAmount1Delta,
@@ -528,6 +530,10 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
     },
     readErc20Allowance: async () => state.allowanceAtomic,
     readErc20Balance: async () => state.quoteBalanceAtomic,
+    readErc20Decimals: async (token) => {
+      const normalized = token.toLowerCase();
+      return normalized === WETH.toLowerCase() || normalized === WBNB.toLowerCase() ? 18 : 6;
+    },
     readNativeBalance: async () => state.nativeBalanceWei,
     readPoolSlot0: async () => state.slot0,
     readPoolMeta: async () => state.pool,
@@ -537,6 +543,7 @@ function createFakePort(overrides: Partial<FakePortState> = {}): FakePort {
       if (state.ownerOfReverts) throw new Error("execution reverted: nonexistent token");
       return state.positionOwner;
     },
+    readNpmOwnerStatus: async () => (state.ownerOfReverts ? "missing" : "owned"),
     waitForReceipt: async (txHash) => {
       const receipt = state.extraReceipts.get(txHash) ?? state.receipts.get(txHash);
       if (receipt === undefined) throw new Error("no receipt recorded");
@@ -764,6 +771,32 @@ describe("dryRunMicroCanaryOpen", () => {
     const result = await dryRunMicroCanaryOpen({ ...BASE_DRY_RUN, port });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.stage).toBe("funding");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Entry gas budget
+// ---------------------------------------------------------------------------
+
+describe("openMicroCanaryPosition entry gas budget", () => {
+  it("allows approvals plus the mint exactly at the budget boundary", async () => {
+    const { port } = createFakePort();
+    const result = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      entryGasBudgetUsd: 0.36,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("does not send the mint when the remaining budget is below its estimate", async () => {
+    const { port, state } = createFakePort();
+    const result = await openMicroCanaryPosition({
+      ...baseOpenInput(port),
+      entryGasBudgetUsd: 0.27,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.stage).toBe("mint");
+    expect(state.sent.map((tx) => tx.data.slice(0, 10))).toEqual([APPROVE_SELECTOR]);
   });
 });
 
