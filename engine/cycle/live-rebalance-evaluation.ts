@@ -1332,8 +1332,10 @@ export function createRebalanceEvaluationHelpers(
         Effect.gen(function* () {
           if (branch !== null) firedLaneBranches[branch] = true;
           const tsVerdict = evaluateRebalanceLaneOracle(firedLaneBranches);
-          const applied = yield* Effect.promise(() =>
-            resolveBloodOrchestratorRebalanceLane({ input: firedLaneBranches, tsVerdict }),
+          const applied = yield* failOpenPromise(
+            "cycle.rebalance-lane-blood-primary",
+            () => resolveBloodOrchestratorRebalanceLane({ input: firedLaneBranches, tsVerdict }),
+            () => tsVerdict,
           );
           if (branch === null) return decision;
           return applied.action === "NONE" ? null : decision;

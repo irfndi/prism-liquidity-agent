@@ -16,6 +16,7 @@ import {
   type EnterSkipGate,
 } from "../blood-enter-skip.js";
 import { resolveBloodOrchestratorEnterSkip } from "./blood-orchestrator-shadow.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { valueBinsUsd } from "../fee-capture.js";
 import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
@@ -132,11 +133,11 @@ export function runEnterQualityGates(
     ): Effect.Effect<{ done: boolean } | null, never> {
       return Effect.gen(function* () {
         firedSkipGates[gate] = true;
-        const applied = yield* Effect.promise(() =>
-          resolveBloodOrchestratorEnterSkip({
-            input: firedSkipGates,
-            tsVerdict: evaluateEnterSkipOracle(firedSkipGates),
-          }),
+        const tsVerdict = evaluateEnterSkipOracle(firedSkipGates);
+        const applied = yield* failOpenPromise(
+          "cycle.enter-skip-blood-primary",
+          () => resolveBloodOrchestratorEnterSkip({ input: firedSkipGates, tsVerdict }),
+          () => tsVerdict,
         );
         if (applied.action !== "SKIP") return null;
         yield* rt.audit
@@ -458,11 +459,11 @@ export function runEnterQualityGates(
     if (paperFeeIlMemoryGate) return paperFeeIlMemoryGate;
     const crowdingGate = yield* checkBinCrowdingEnter();
     if (crowdingGate) return crowdingGate;
-    yield* Effect.promise(() =>
-      resolveBloodOrchestratorEnterSkip({
-        input: firedSkipGates,
-        tsVerdict: evaluateEnterSkipOracle(firedSkipGates),
-      }),
+    const tsSkipVerdict = evaluateEnterSkipOracle(firedSkipGates);
+    yield* failOpenPromise(
+      "cycle.enter-skip-blood-primary",
+      () => resolveBloodOrchestratorEnterSkip({ input: firedSkipGates, tsVerdict: tsSkipVerdict }),
+      () => tsSkipVerdict,
     );
     return { done: false };
   });

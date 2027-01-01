@@ -210,7 +210,7 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
       }),
       bloodOrchestrator: obj({
         enabled: bool(),
-        mode: str({ enum: ["off", "shadow"] }),
+        mode: str({ enum: ["off", "shadow", "primary"] }),
         ticks: num({ minimum: 0, integer: true }),
         mismatches: num({ minimum: 0, integer: true }),
         aborts: num({ minimum: 0, integer: true }),
@@ -220,6 +220,8 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
         restarts: num({ minimum: 0, integer: true }),
         rejectedPending: num({ minimum: 0, integer: true }),
         oracleUnavailable: num({ minimum: 0, integer: true }),
+        primaryDecisions: num({ minimum: 0, integer: true }),
+        fallbacks: num({ minimum: 0, integer: true }),
       }),
       endpoints: arr({ items: str() }),
     },

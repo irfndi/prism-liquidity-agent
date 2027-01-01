@@ -1115,11 +1115,11 @@ export function createEntryGateHelpers(
       const rejectOn = (gate: keyof EnterQualityGates): Effect.Effect<boolean, never> =>
         Effect.gen(function* () {
           firedGates[gate] = true;
-          const applied = yield* Effect.promise(() =>
-            resolveBloodOrchestratorEnterQuality({
-              input: firedGates,
-              tsVerdict: evaluateEnterQualityOracle(firedGates),
-            }),
+          const tsVerdict = evaluateEnterQualityOracle(firedGates);
+          const applied = yield* failOpenPromise(
+            "cycle.enter-quality-blood-primary",
+            () => resolveBloodOrchestratorEnterQuality({ input: firedGates, tsVerdict }),
+            () => tsVerdict,
           );
           return applied.action === "REJECT";
         });
@@ -1598,11 +1598,11 @@ export function createEntryGateHelpers(
       if ((yield* evaluateLvrFeeHurdleGate(rt, frame)).blocked) {
         return yield* rejectOn("lvr-gate");
       }
-      const applied = yield* Effect.promise(() =>
-        resolveBloodOrchestratorEnterQuality({
-          input: firedGates,
-          tsVerdict: evaluateEnterQualityOracle(firedGates),
-        }),
+      const tsVerdict = evaluateEnterQualityOracle(firedGates);
+      const applied = yield* failOpenPromise(
+        "cycle.enter-quality-blood-primary",
+        () => resolveBloodOrchestratorEnterQuality({ input: firedGates, tsVerdict }),
+        () => tsVerdict,
       );
       return applied.action === "REJECT";
     });
@@ -1735,25 +1735,33 @@ export function createEntryGateHelpers(
       // assemblies in primary mode (PRISM_BLOOD_ORCHESTRATOR=primary, canary
       // paper only), the TS oracle otherwise; a Blood error or mismatch falls
       // back to the TS verdict with a warning and a counter.
-      const appliedGate = yield* Effect.promise(() =>
-        resolveBloodOrchestratorCandidateGate({
-          input: candidateGateInputFromContext(frame.quantized),
-          tsVerdict: {
-            passed: verdict.failures.length === 0,
-            failures: verdict.failures.map((failure) => failure.leg),
-          },
-        }),
+      const tsGateVerdict = {
+        passed: verdict.failures.length === 0,
+        failures: verdict.failures.map((failure) => failure.leg),
+      };
+      const appliedGate = yield* failOpenPromise(
+        "cycle.candidate-gate-blood-primary",
+        () =>
+          resolveBloodOrchestratorCandidateGate({
+            input: candidateGateInputFromContext(frame.quantized),
+            tsVerdict: tsGateVerdict,
+          }),
+        () => tsGateVerdict,
       );
       const weightedScoreOrdering = {
         candidateGatesPassed: verdict.failures.length === 0,
         entryScorePpm: verdict.entryScorePpm,
         thresholdPpm: frame.quantized.policy.weightedEntryScoreThresholdPpm,
       };
-      const appliedWeightedScore = yield* Effect.promise(() =>
-        resolveBloodOrchestratorWeightedScore({
-          input: weightedScoreOrdering,
-          tsVerdict: evaluateWeightedScoreOracle(weightedScoreOrdering),
-        }),
+      const tsWeightedScoreVerdict = evaluateWeightedScoreOracle(weightedScoreOrdering);
+      const appliedWeightedScore = yield* failOpenPromise(
+        "cycle.weighted-score-blood-primary",
+        () =>
+          resolveBloodOrchestratorWeightedScore({
+            input: weightedScoreOrdering,
+            tsVerdict: tsWeightedScoreVerdict,
+          }),
+        () => tsWeightedScoreVerdict,
       );
       const candidatePassed = appliedGate.passed && appliedWeightedScore.action === "PASS";
       if (!candidatePassed) {

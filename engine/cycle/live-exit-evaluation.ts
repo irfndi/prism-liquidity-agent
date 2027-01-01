@@ -1381,11 +1381,11 @@ export function createExitEvaluationHelpers(
           break;
         }
       }
-      const applied = yield* Effect.promise(() =>
-        resolveBloodOrchestratorExitLadder({
-          input: { gates },
-          tsVerdict: evaluateExitLadderOracle({ gates }),
-        }),
+      const tsVerdict = evaluateExitLadderOracle({ gates });
+      const applied = yield* failOpenPromise(
+        "cycle.exit-ladder-blood-primary",
+        () => resolveBloodOrchestratorExitLadder({ input: { gates }, tsVerdict }),
+        () => tsVerdict,
       );
       return applied.action === "EXIT" ? decision : null;
     });
@@ -1426,8 +1426,10 @@ export function createExitEvaluationHelpers(
             poolStateFresh: frame.poolStateFresh,
           };
           const tsVerdict = evaluateExitOrderingOracle(ordering);
-          const applied = yield* Effect.promise(() =>
-            resolveBloodOrchestratorExitOrdering({ input: ordering, tsVerdict }),
+          const applied = yield* failOpenPromise(
+            "cycle.exit-ordering-blood-primary",
+            () => resolveBloodOrchestratorExitOrdering({ input: ordering, tsVerdict }),
+            () => tsVerdict,
           );
           return applied.action === "HOLD" ? null : decision;
         });

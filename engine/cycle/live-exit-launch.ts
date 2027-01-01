@@ -222,8 +222,10 @@ export function createLaunchExitHelpers(
     ): Effect.Effect<LifecycleExit | null, never> =>
       Effect.gen(function* () {
         const tsVerdict = evaluateLaunchLaneOracle(firedLaneBranches);
-        const applied = yield* Effect.promise(() =>
-          resolveBloodOrchestratorLaunchLane({ input: firedLaneBranches, tsVerdict }),
+        const applied = yield* failOpenPromise(
+          "cycle.launch-lane-blood-primary",
+          () => resolveBloodOrchestratorLaunchLane({ input: firedLaneBranches, tsVerdict }),
+          () => tsVerdict,
         );
         return applied.action === "NONE" ? null : decision;
       });
@@ -448,8 +450,10 @@ export function createLaunchExitHelpers(
           laneBranches[winner ? "scale-in-winner" : "scale-in-runner"] = true;
         }
         const tsVerdict = evaluateLaunchLaneOracle(laneBranches);
-        return yield* Effect.promise(() =>
-          resolveBloodOrchestratorLaunchLane({ input: laneBranches, tsVerdict }),
+        return yield* failOpenPromise(
+          "cycle.launch-lane-blood-primary",
+          () => resolveBloodOrchestratorLaunchLane({ input: laneBranches, tsVerdict }),
+          () => tsVerdict,
         );
       });
 

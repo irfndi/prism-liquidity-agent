@@ -20,6 +20,8 @@ import {
   TX_HISTORY_LAST_TS_KEY,
 } from "../tx-history-reconcile.js";
 import { checkForAutoUpdate } from "../update-check.js";
+import { planOrchestratorSchedule } from "../blood-orchestrator-scheduler.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { logger } from "./cycle-support.js";
 import { CYCLE_HEALTH_METADATA_KEY } from "../cycle-health.js";
 import { runHeartbeatWatch } from "./heartbeat-watch.js";
@@ -119,16 +121,30 @@ function waitForNextCycle(
       // primary mode (PRISM_BLOOD_ORCHESTRATOR=primary, canary paper only) and
       // from the TS oracle otherwise; a Blood error or mismatch falls back to
       // the TS plan.
-      const plan = yield* Effect.promise(() =>
-        resolveBloodOrchestratorSchedule({
-          nowMs,
-          nextStartAtMs,
-          cycleInFlight: rt.cycleInFlight,
-          trackedPositions: rt.trackedPositions.size,
-          shuttingDown: rt.shuttingDown,
-          scanIntervalMs: rt.config.scanIntervalMs,
-          riskSubTickMs: riskWatchdogSliceMs(rt),
-        }),
+      const scheduleRequest = {
+        nowMs,
+        nextStartAtMs,
+        cycleInFlight: rt.cycleInFlight,
+        trackedPositions: rt.trackedPositions.size,
+        shuttingDown: rt.shuttingDown,
+        scanIntervalMs: rt.config.scanIntervalMs,
+        riskSubTickMs: riskWatchdogSliceMs(rt),
+      };
+      const plan = yield* failOpenPromise(
+        "cycle.blood-schedule-primary",
+        () => resolveBloodOrchestratorSchedule(scheduleRequest),
+        () =>
+          planOrchestratorSchedule({
+            nowMs,
+            scanIntervalMs: scheduleRequest.scanIntervalMs,
+            riskSubTickMs: scheduleRequest.riskSubTickMs,
+            nextStartAtMs,
+            cycleInFlight: scheduleRequest.cycleInFlight,
+            trackedPositions: scheduleRequest.trackedPositions,
+            lastHeartbeatAtMs: null,
+            cycleElapsedMs: null,
+            shuttingDown: scheduleRequest.shuttingDown,
+          }),
       );
       if (plan.kind === "stop" || plan.kind === "run_interval") return;
       const sleepMs = plan.wakeAtMs - nowMs;
