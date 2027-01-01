@@ -41,17 +41,19 @@ function resolveMarketGateKernelDecisions(
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   }).pipe(
     Effect.map((result) => {
-      const jsonValue = z.json();
-      const tsResult: Record<string, z.infer<typeof jsonValue>> = {};
-      for (const [key, value] of Object.entries(result)) tsResult[key] = jsonValue.parse(value);
-      captureBloodOrchestratorShadowBatch({
-        items: batch.requests.map((request) => ({
-          key: request.key,
-          family: request.task.family,
-          args: JSON.stringify(request.task.args),
-          parse: (raw: string) => jsonValue.parse(request.task.schema.parse(JSON.parse(raw))),
-        })),
-        tsResult,
+      captureBloodOrchestratorShadowBatch(() => {
+        const jsonValue = z.json();
+        const tsResult: Record<string, z.infer<typeof jsonValue>> = {};
+        for (const [key, value] of Object.entries(result)) tsResult[key] = jsonValue.parse(value);
+        return {
+          items: batch.requests.map((request) => ({
+            key: request.key,
+            family: request.task.family,
+            args: JSON.stringify(request.task.args),
+            parse: (raw: string) => jsonValue.parse(request.task.schema.parse(JSON.parse(raw))),
+          })),
+          tsResult,
+        };
       });
       return batch.decode(result);
     }),

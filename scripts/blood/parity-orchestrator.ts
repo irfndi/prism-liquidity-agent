@@ -21,7 +21,10 @@ import {
   buildOrchestratorMarketGateBatch,
   type OrchestratorFixture,
 } from "./gen-orchestrator-fixtures.js";
-import { runBloodEntryBatch } from "../../engine/blood-entry-kernels.js";
+import {
+  parseBloodOrchestratorLine,
+  type BloodOrchestratorMessage,
+} from "../../engine/blood-orchestrator-protocol.js";
 import { createBloodKernelWorker } from "../../engine/blood-kernels-worker.js";
 
 interface LineQueue {
@@ -122,13 +125,19 @@ class OrchestratorChild {
     this.child.stdin.write(text);
   }
 
-  async nextLine(timeoutMs = 5_000): Promise<Record<string, unknown> | null> {
+  async nextMessage(
+    timeoutMs = 5_000,
+  ): Promise<
+    | { readonly ok: true; readonly message: BloodOrchestratorMessage }
+    | { readonly ok: false; readonly detail: string }
+    | null
+  > {
     const line = await this.lines.next(timeoutMs);
     if (line === null || line.trim().length === 0) return null;
     try {
-      return JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      return { type: "__invalid_json__", raw: line };
+      return { ok: true, message: parseBloodOrchestratorLine(line) };
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -167,8 +176,40 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
   const worker = createBloodKernelWorker({ binary: bin });
   let expectedDecoded: unknown = null;
   try {
-    const expectedResult = await runBloodEntryBatch(batch.requests, { worker });
-    expectedDecoded = batch.decode(expectedResult);
+    const outcomes = await worker.requestBatch(
+      batch.requests.map((request) => ({ family: request.task.family, args: request.task.args })),
+    );
+    if (outcomes.length !== batch.requests.length) {
+      diffs.push(
+        `TS blood batch dispatch returned ${outcomes.length} outcomes for ${batch.requests.length} requests`,
+      );
+    } else {
+      const resultMap: Record<string, unknown> = {};
+      let decodedOk = true;
+      for (let index = 0; index < outcomes.length; index += 1) {
+        const request = batch.requests[index];
+        const outcome = outcomes[index];
+        if (request === undefined || outcome === undefined) {
+          diffs.push(`TS blood batch outcome ${index} is missing`);
+          decodedOk = false;
+          continue;
+        }
+        if (!outcome.ok) {
+          diffs.push(
+            `TS blood batch item ${request.key} failed: ${outcome.error.code} ${outcome.error.message}`,
+          );
+          decodedOk = false;
+          continue;
+        }
+        try {
+          resultMap[request.key] = request.task.schema.parse(JSON.parse(outcome.result));
+        } catch {
+          diffs.push(`TS blood batch item ${request.key} result did not parse`);
+          decodedOk = false;
+        }
+      }
+      if (decodedOk) expectedDecoded = batch.decode(resultMap);
+    }
   } catch (error) {
     diffs.push(
       `TS blood batch dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -177,14 +218,18 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
 
   const child = new OrchestratorChild(bin);
   try {
-    const ready = await child.nextLine();
-    if (ready === null) {
+    const readyResponse = await child.nextMessage();
+    if (readyResponse === null) {
       diffs.push(`orchestrator did not emit ready (stderr: ${child.stderrTail})`);
       return diffs;
     }
+    if (!readyResponse.ok) {
+      diffs.push(`orchestrator ready failed v1 validation: ${readyResponse.detail}`);
+      return diffs;
+    }
+    const ready = readyResponse.message;
     if (
       ready.type !== "orchestrator_ready" ||
-      ready.v !== 1 ||
       ready.mode !== "shadow" ||
       ready.stateVersion !== 1 ||
       canonical(ready.capabilities) !== canonical({ tls: "disabled" })
@@ -211,11 +256,18 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
         state: { fixture: true },
         ...(tick.batch === undefined ? {} : { batch: tick.batch }),
       });
-      const decision = await child.nextLine();
-      if (decision === null) {
+      const decisionResponse = await child.nextMessage();
+      if (decisionResponse === null) {
         diffs.push(`tick ${tick.seq}: no tick_decisions response`);
         break;
       }
+      if (!decisionResponse.ok) {
+        diffs.push(
+          `tick ${tick.seq}: tick_decisions failed v1 validation: ${decisionResponse.detail}`,
+        );
+        break;
+      }
+      const decision = decisionResponse.message;
       if (decision.type !== "tick_decisions") {
         diffs.push(`tick ${tick.seq}: expected tick_decisions, got ${canonical(decision)}`);
         break;
@@ -227,9 +279,8 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
           `tick ${tick.seq}: nextStartAtMs ${String(decision.nextStartAtMs)} !== ${tick.expectedNextStartAtMs}`,
         );
       }
-      const decisions = decision.decisions as Record<string, unknown> | undefined;
+      const decisions = decision.decisions;
       if (
-        decisions === undefined ||
         decisions.kind !== "shadow" ||
         decisions.tickStartedAtMs !== tick.tickStartedAtMs ||
         decisions.kernelBatch !== tick.expectBatch
@@ -237,10 +288,7 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
         diffs.push(`tick ${tick.seq}: decisions mismatch ${canonical(decision.decisions)}`);
       }
       if (tick.expectBatch) {
-        const decisionBatch = decision.batch as
-          | { results?: Array<{ key: string; family: string; ok: boolean; result?: string }> }
-          | undefined;
-        const results = decisionBatch?.results ?? [];
+        const results = decision.batch?.results ?? [];
         if (results.length !== batch.requests.length) {
           diffs.push(
             `tick ${tick.seq}: batch result count ${results.length} !== ${batch.requests.length}`,
@@ -281,23 +329,33 @@ async function orchestratorDiffs(bin: string): Promise<Diff[]> {
     }
 
     child.send({ type: "tick_inputs", v: 1, seq: 99 });
-    const malformed = await child.nextLine();
-    if (
-      malformed === null ||
-      malformed.type !== "tick_aborted" ||
-      malformed.reason !== "invalid_input"
+    const malformedResponse = await child.nextMessage();
+    if (malformedResponse === null) {
+      diffs.push("malformed tick_inputs got no response");
+    } else if (!malformedResponse.ok) {
+      diffs.push(`malformed tick_inputs reply failed v1 validation: ${malformedResponse.detail}`);
+    } else if (
+      malformedResponse.message.type !== "tick_aborted" ||
+      malformedResponse.message.reason !== "invalid_input"
     ) {
-      diffs.push(`malformed tick_inputs did not fail closed: ${canonical(malformed)}`);
+      diffs.push(
+        `malformed tick_inputs did not fail closed: ${canonical(malformedResponse.message)}`,
+      );
     }
 
     child.sendRaw("not-json\n");
-    const malformedJson = await child.nextLine();
-    if (
-      malformedJson === null ||
-      malformedJson.type !== "tick_aborted" ||
-      malformedJson.reason !== "invalid_input"
+    const malformedJsonResponse = await child.nextMessage();
+    if (malformedJsonResponse === null) {
+      diffs.push("malformed JSON line got no response");
+    } else if (!malformedJsonResponse.ok) {
+      diffs.push(`malformed JSON reply failed v1 validation: ${malformedJsonResponse.detail}`);
+    } else if (
+      malformedJsonResponse.message.type !== "tick_aborted" ||
+      malformedJsonResponse.message.reason !== "invalid_input"
     ) {
-      diffs.push(`malformed JSON line did not fail closed: ${canonical(malformedJson)}`);
+      diffs.push(
+        `malformed JSON line did not fail closed: ${canonical(malformedJsonResponse.message)}`,
+      );
     }
 
     child.send({ type: "shutdown", v: 1, reason: "parity", drainDeadlineMs: 100 });
@@ -314,7 +372,10 @@ async function unknownFamilyDiffs(bin: string): Promise<Diff[]> {
   const diffs: Diff[] = [];
   const child = new OrchestratorChild(bin);
   try {
-    await child.nextLine();
+    const ready = await child.nextMessage();
+    if (ready === null || !ready.ok || ready.message.type !== "orchestrator_ready") {
+      diffs.push(`unknown-family child did not emit valid ready: ${canonical(ready)}`);
+    }
     child.send({
       type: "scheduler_config",
       v: 1,
@@ -333,9 +394,16 @@ async function unknownFamilyDiffs(bin: string): Promise<Diff[]> {
       state: {},
       batch: { items: [{ key: "bad", family: "not-a-family", args: "{}" }] },
     });
-    const aborted = await child.nextLine();
-    if (aborted?.type !== "tick_aborted" || aborted.reason !== "invalid_input") {
-      diffs.push(`unknown family did not fail closed: ${canonical(aborted)}`);
+    const abortedResponse = await child.nextMessage();
+    if (abortedResponse === null) {
+      diffs.push("unknown family got no response");
+    } else if (!abortedResponse.ok) {
+      diffs.push(`unknown family reply failed v1 validation: ${abortedResponse.detail}`);
+    } else if (
+      abortedResponse.message.type !== "tick_aborted" ||
+      abortedResponse.message.reason !== "invalid_input"
+    ) {
+      diffs.push(`unknown family did not fail closed: ${canonical(abortedResponse.message)}`);
     }
     child.send({ type: "shutdown", v: 1, reason: "parity", drainDeadlineMs: 100 });
     await child.exited(3_000);

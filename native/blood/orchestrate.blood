@@ -326,21 +326,23 @@ fn handle_config(mut state: SchedulerState, env: Envelope) -> str {
     ""
 }
 
-fn handle_applied(mut state: SchedulerState, env: Envelope) -> str {
+fn handle_applied(mut state: SchedulerState, env: Envelope, rejected: bool) -> str {
     let seq = match env.seq {
         .Some(value) => value,
         .None => return aborted_line(0, "invalid_input"),
     }
     if state.pending_seq is .Some(pending) && pending == seq {
-        let applied = match env.applied {
-            .Some(value) => value,
-            .None => true,
-        }
-        if applied {
-            state.last_committed_seq = seq
+        if rejected {
             state.pending_seq = .None
             state.pending_line = .None
         } else {
+            let applied = match env.applied {
+                .Some(value) => value,
+                .None => true,
+            }
+            if applied {
+                state.last_committed_seq = seq
+            }
             state.pending_seq = .None
             state.pending_line = .None
         }
@@ -362,14 +364,28 @@ pub fn handle_line(mut state: SchedulerState, line: str) -> str {
         .Some(value) => value,
         .None => return aborted_line(0, "invalid_input"),
     }
+    let version = match env.v {
+        .Some(value) => value,
+        .None => return aborted_line(0, "invalid_input"),
+    }
+    if version != PROTOCOL_VERSION {
+        let seq = match env.seq {
+            .Some(value) => value,
+            .None => 0,
+        }
+        return aborted_line(seq, "invalid_input")
+    }
     if kind == "scheduler_config" {
         return handle_config(mut state, env)
     }
     if kind == "tick_inputs" {
         return handle_tick(mut state, env)
     }
-    if kind == "tick_applied" || kind == "tick_rejected" {
-        return handle_applied(mut state, env)
+    if kind == "tick_applied" {
+        return handle_applied(mut state, env, false)
+    }
+    if kind == "tick_rejected" {
+        return handle_applied(mut state, env, true)
     }
     if kind == "shutdown" {
         state.shutdown = true

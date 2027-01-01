@@ -4394,5 +4394,6 @@ with the flag unset no child spawns and the TS loop is byte-identical.
   behaviours with a fake child; the real binary path skips cleanly when the
   Blood toolchain is absent.
 
-Rollback: unset `PRISM_BLOOD_ORCHESTRATOR` (no protocol, binary or config change
-is required; no live behaviour changes).
+Rollback: remove `PRISM_BLOOD_ORCHESTRATOR` from the engine's launch environment
+and restart the engine (no protocol, binary or config change is required; no
+live behaviour changes).

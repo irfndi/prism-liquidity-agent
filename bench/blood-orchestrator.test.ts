@@ -291,7 +291,7 @@ describe("blood orchestrator shadow glue", () => {
     expect(shadow).not.toBeNull();
     if (shadow === null) return;
     shadow.beginTick({ tickStartedAtMs: 1000, reason: "interval" });
-    shadow.captureBatch({
+    shadow.captureBatch(() => ({
       items: [
         {
           key: "market-gate",
@@ -301,13 +301,13 @@ describe("blood orchestrator shadow glue", () => {
         },
       ],
       tsResult: { "market-gate": [{ name: "ok", key: "market-gate" }] },
-    });
+    }));
     await shadow.finishTick();
     expect(shadow.status().mismatches).toBe(0);
     expect(shadow.status().ticks).toBe(1);
 
     shadow.beginTick({ tickStartedAtMs: 61_000, reason: "interval" });
-    shadow.captureBatch({
+    shadow.captureBatch(() => ({
       items: [
         {
           key: "market-gate",
@@ -317,7 +317,7 @@ describe("blood orchestrator shadow glue", () => {
         },
       ],
       tsResult: { "market-gate": [{ name: "different", key: "market-gate" }] },
-    });
+    }));
     await shadow.finishTick();
     expect(shadow.status().mismatches).toBe(1);
     await stopBloodOrchestratorShadow();
@@ -329,7 +329,7 @@ describe("blood orchestrator shadow glue", () => {
       env: {},
     });
     expect(shadow).toBeNull();
-    captureBloodOrchestratorShadowBatch({ items: [], tsResult: {} });
+    captureBloodOrchestratorShadowBatch(() => ({ items: [], tsResult: {} }));
     await stopBloodOrchestratorShadow();
     expect(bloodOrchestratorShadowStats({})).toMatchObject({ enabled: false, mode: "off" });
   });

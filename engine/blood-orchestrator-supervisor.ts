@@ -50,6 +50,7 @@ const DEFAULT_MAX_RESTARTS = 5;
 const DEFAULT_CIRCUIT_RESET_MS = 30_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 500;
 const DEFAULT_MAX_STDERR_BYTES = 2_048;
+const MAX_OUTPUT_FRAME_BYTES = 4 * 1024 * 1024;
 
 const DEFAULT_CHILD_ENV_KEYS = [
   "PATH",
@@ -350,7 +351,7 @@ function collectSecretValues(
 export class BloodOrchestratorSupervisor {
   private readonly explicitBinary: string | null | undefined;
   private readonly env: Readonly<Record<string, string | undefined>>;
-  private readonly config: BloodOrchestratorSupervisorConfig;
+  private config: BloodOrchestratorSupervisorConfig;
   private readonly correlationIdValue: string;
   private readonly logSink: ((line: string) => void) | undefined;
   private readonly nowMs: () => number;
@@ -597,6 +598,28 @@ export class BloodOrchestratorSupervisor {
     };
   }
 
+  /** Apply a hot-reloaded cadence; the next tick restarts the child with it. */
+  reconfigureCadence(scanIntervalMs: number, riskSubTickMs: number): void {
+    const nextInterval =
+      Number.isInteger(scanIntervalMs) && scanIntervalMs > 0
+        ? scanIntervalMs
+        : this.config.scanIntervalMs;
+    const nextRisk =
+      Number.isInteger(riskSubTickMs) && riskSubTickMs >= 0 && riskSubTickMs < nextInterval
+        ? riskSubTickMs
+        : 0;
+    if (nextInterval === this.config.scanIntervalMs && nextRisk === this.config.riskSubTickMs) {
+      return;
+    }
+    this.config = { ...this.config, scanIntervalMs: nextInterval, riskSubTickMs: nextRisk };
+    this.ready = false;
+    this.retireChild(this.child);
+    this.log("info", "blood_orchestrator_cadence_reconfigured", {
+      scanIntervalMs: nextInterval,
+      riskSubTickMs: nextRisk,
+    });
+  }
+
   private async openChild(): Promise<void> {
     const now = this.nowMs();
     if (this.circuitOpenUntil !== null) {
@@ -630,7 +653,7 @@ export class BloodOrchestratorSupervisor {
       buildSchedulerConfig({
         scanIntervalMs: this.config.scanIntervalMs,
         firstTickAtMs: this.config.firstTickAtMs,
-        resumeSeq: this.config.resumeSeq,
+        resumeSeq: this.lastCommittedSeq,
         riskSubTickMs: this.config.riskSubTickMs,
       }),
     );
@@ -710,6 +733,7 @@ export class BloodOrchestratorSupervisor {
         if (this.pending?.kind !== "ready") return;
         this.pending = null;
         this.rejectedPendingCount += 1;
+        this.recordCrash("readiness timeout");
         this.retireChild(child);
         reject(
           new BloodOrchestratorError(
@@ -737,22 +761,28 @@ export class BloodOrchestratorSupervisor {
     this.onStderr?.(this.redact(this.stderrTail));
   }
 
+  private protocolError(message: string): void {
+    this.stdoutBuffer = "";
+    this.failPending(new BloodOrchestratorError("protocol_error", message));
+    this.retireChild(this.child);
+    this.recordCrash("protocol_error");
+  }
+
   private onStdout(chunk: string): void {
     this.stdoutBuffer += chunk;
     let newlineAt = this.stdoutBuffer.indexOf("\n");
     while (newlineAt !== -1) {
       const line = this.stdoutBuffer.slice(0, newlineAt);
       this.stdoutBuffer = this.stdoutBuffer.slice(newlineAt + 1);
+      if (Buffer.byteLength(line, "utf8") > MAX_OUTPUT_FRAME_BYTES) {
+        this.protocolError(`orchestrator output line exceeded ${MAX_OUTPUT_FRAME_BYTES} bytes`);
+        return;
+      }
       if (line.trim().length > 0) this.handleLine(line);
       newlineAt = this.stdoutBuffer.indexOf("\n");
     }
-    if (this.stdoutBuffer.length > 65_536) {
-      this.stdoutBuffer = "";
-      this.failPending(
-        new BloodOrchestratorError("protocol_error", "orchestrator output line exceeded 64 KiB"),
-      );
-      this.retireChild(this.child);
-      this.recordCrash("protocol_error");
+    if (Buffer.byteLength(this.stdoutBuffer, "utf8") > MAX_OUTPUT_FRAME_BYTES) {
+      this.protocolError(`orchestrator output line exceeded ${MAX_OUTPUT_FRAME_BYTES} bytes`);
     }
   }
 
@@ -844,6 +874,17 @@ export class BloodOrchestratorSupervisor {
     });
   }
 
+  private failDecision(
+    code: BloodOrchestratorErrorCode,
+    detail: string,
+    seq: number,
+    crashDetail: string,
+  ): never {
+    this.retireChild(this.child);
+    this.recordCrash(crashDetail);
+    throw new BloodOrchestratorError(code, detail, seq);
+  }
+
   /**
    * Run one orchestrator tick: send `tick_inputs`, await `tick_decisions`,
    * validate seq + start-to-start cadence, acknowledge with `tick_applied`,
@@ -897,25 +938,28 @@ export class BloodOrchestratorSupervisor {
     }
     const decisions = message.decisions;
     if (decisions.seq !== input.seq) {
-      throw new BloodOrchestratorError(
+      this.failDecision(
         "protocol_error",
         `orchestrator answered seq ${decisions.seq} for seq ${input.seq}`,
         input.seq,
+        "protocol_error",
       );
     }
     const expectedNext = input.tickStartedAtMs + this.config.scanIntervalMs;
     if (decisions.nextStartAtMs !== expectedNext) {
-      throw new BloodOrchestratorError(
+      this.failDecision(
         "cadence_mismatch",
         `orchestrator nextStartAtMs ${decisions.nextStartAtMs} !== tickStartedAtMs + scanIntervalMs (${expectedNext})`,
         input.seq,
+        "cadence_mismatch",
       );
     }
     if (decisions.decisions.tickStartedAtMs !== input.tickStartedAtMs) {
-      throw new BloodOrchestratorError(
+      this.failDecision(
         "protocol_error",
         "orchestrator decisions tickStartedAtMs does not echo the tick input",
         input.seq,
+        "protocol_error",
       );
     }
     try {

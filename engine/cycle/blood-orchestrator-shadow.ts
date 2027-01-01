@@ -27,6 +27,7 @@ import {
 import { createLogger } from "../logger.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
+const MAX_PENDING_SHADOW_TICKS = 2;
 
 export interface BloodOrchestratorShadowBatch {
   readonly items: readonly (BloodOrchestratorBatchItem & {
@@ -114,11 +115,15 @@ interface BloodOrchestratorShadowOptions {
 
 class BloodOrchestratorShadow {
   private readonly supervisor: BloodOrchestratorSupervisor;
-  private readonly configDigest: string;
+  private configDigest: string;
   private readonly stateVersion: number;
+  private readonly digestResumeSeq: number;
+  private scanIntervalMs: number;
+  private riskSubTickMs: number;
   private seq: number;
   private current: CapturedTick | null = null;
   private chain: Promise<void> = Promise.resolve();
+  private pendingTicks = 0;
   private mismatchCount = 0;
   private closing = false;
 
@@ -126,6 +131,9 @@ class BloodOrchestratorShadow {
     this.supervisor = options.supervisor;
     this.seq = options.resumeSeq;
     this.stateVersion = options.stateVersion ?? 1;
+    this.digestResumeSeq = options.resumeSeq;
+    this.scanIntervalMs = options.scanIntervalMs;
+    this.riskSubTickMs = options.riskSubTickMs;
     this.configDigest = configDigestOf({
       scanIntervalMs: options.scanIntervalMs,
       riskSubTickMs: options.riskSubTickMs,
@@ -146,10 +154,29 @@ class BloodOrchestratorShadow {
   }
 
   /** Attach the market-scan admission batch the TS path dispatched this tick. */
-  captureBatch(batch: BloodOrchestratorShadowBatch): void {
+  captureBatch(prepare: () => BloodOrchestratorShadowBatch): void {
     if (this.current === null) return;
+    const batch = prepare();
     if (batch.items.length === 0) return;
     this.current.batch = batch;
+  }
+
+  /** Apply a hot-reloaded cadence; the next tick restarts the child with it. */
+  updateCadence(input: { readonly scanIntervalMs: number; readonly riskSubTickMs: number }): void {
+    if (
+      input.scanIntervalMs === this.scanIntervalMs &&
+      input.riskSubTickMs === this.riskSubTickMs
+    ) {
+      return;
+    }
+    this.scanIntervalMs = input.scanIntervalMs;
+    this.riskSubTickMs = input.riskSubTickMs;
+    this.configDigest = configDigestOf({
+      scanIntervalMs: this.scanIntervalMs,
+      riskSubTickMs: this.riskSubTickMs,
+      resumeSeq: this.digestResumeSeq,
+    });
+    this.supervisor.reconfigureCadence(this.scanIntervalMs, this.riskSubTickMs);
   }
 
   /**
@@ -161,8 +188,22 @@ class BloodOrchestratorShadow {
     const tick = this.current;
     this.current = null;
     if (tick === null) return Promise.resolve();
+    if (this.closing || this.pendingTicks >= MAX_PENDING_SHADOW_TICKS) {
+      tick.batch = null;
+      if (!this.closing) {
+        logger.warn("Blood orchestrator shadow tick dropped (queue full; TS path authoritative)", {
+          pendingTicks: this.pendingTicks,
+        });
+      }
+      return Promise.resolve();
+    }
+    this.pendingTicks += 1;
     const run = this.chain.then(() => this.dispatch(tick));
-    this.chain = run.catch(() => undefined);
+    this.chain = run
+      .catch(() => undefined)
+      .finally(() => {
+        this.pendingTicks = Math.max(0, this.pendingTicks - 1);
+      });
     return run;
   }
 
@@ -295,8 +336,17 @@ export function startBloodOrchestratorShadow(options: {
   return activeShadow;
 }
 
-export function captureBloodOrchestratorShadowBatch(batch: BloodOrchestratorShadowBatch): void {
-  activeShadow?.captureBatch(batch);
+export function captureBloodOrchestratorShadowBatch(
+  prepare: () => BloodOrchestratorShadowBatch,
+): void {
+  activeShadow?.captureBatch(prepare);
+}
+
+export function updateBloodOrchestratorShadowCadence(input: {
+  readonly scanIntervalMs: number;
+  readonly riskSubTickMs: number;
+}): void {
+  activeShadow?.updateCadence(input);
 }
 
 export async function stopBloodOrchestratorShadow(): Promise<void> {
