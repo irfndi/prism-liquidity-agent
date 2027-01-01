@@ -6,6 +6,7 @@
 import * as Effect from "effect/Effect";
 
 import { positionsForPool } from "../execution-helpers.js";
+import { evaluatePaperEntryQualityGate } from "./paper-entry-quality-gate.js";
 import { valueBinsUsd } from "../fee-capture.js";
 import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
@@ -310,6 +311,23 @@ export function runEnterQualityGates(
       });
     }
 
+    function checkPaperEntryQualityGate(): Effect.Effect<{ done: boolean } | null, never> {
+      return Effect.gen(function* () {
+        if (decision.action !== "ENTER") return null;
+        if (rt.config.paperTrading !== true) return null;
+        const verdict = evaluatePaperEntryQualityGate({
+          paperTrading: rt.config.paperTrading,
+          confidence: decision.confidence,
+          metrics: frame.metrics,
+        });
+        if (!verdict.blocked) return null;
+        return yield* skipForQualityGate(
+          verdict.reason,
+          `Entry skipped for ${frame.poolAddress}: ${verdict.reason} — default-off paper-only entry quality gate.`,
+        );
+      });
+    }
+
     function resolveGateValuedBins(): Effect.Effect<ReadonlyArray<ValuedBinUsd> | null, never> {
       if (
         frame.cycleBinArray == null ||
@@ -344,6 +362,8 @@ export function runEnterQualityGates(
     if (siblingGate) return siblingGate;
     const dynamicFeeGate = yield* checkDynamicFeeRegimeEnter();
     if (dynamicFeeGate) return dynamicFeeGate;
+    const paperQualityGate = yield* checkPaperEntryQualityGate();
+    if (paperQualityGate) return paperQualityGate;
     const crowdingGate = yield* checkBinCrowdingEnter();
     if (crowdingGate) return crowdingGate;
     return { done: false };
