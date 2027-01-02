@@ -10,7 +10,7 @@
 
 ## Install and run
 
-- One-liner (supported agent path): `curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | PRISM_SKIP_SETUP=1 bash`
+- One-liner (supported agent path): `curl -fsSL https://prism.irfndi.workers.dev/install.sh | PRISM_SKIP_SETUP=1 bash`
 - Configure (non-interactive, secrets via env never argv): `SOLANA_RPC_URL=... prism setup --non-interactive` or `HELIUS_API_KEY=... prism setup --non-interactive`
 - Verify: `prism doctor` (exit 1 on any FAIL)
 - Run paper: `prism dev` — Run live: `PAPER_TRADING=false prism dev` (wallet key required)

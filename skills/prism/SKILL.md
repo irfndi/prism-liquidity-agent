@@ -48,7 +48,7 @@ New to Prism? The one-line, pasteable end-user onboarding playbook is START.md.
 Use the supported installer path (works from any shell, including non-TTY agent shells):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfandi/prism-liquidity-agent/main/scripts/install.sh | PRISM_SKIP_SETUP=1 bash
+curl -fsSL https://prism.irfndi.workers.dev/install.sh | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
 
 # Configure — secrets via env, never argv (argv lands in ps/history):

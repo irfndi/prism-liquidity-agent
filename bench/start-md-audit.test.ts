@@ -60,7 +60,7 @@ function prismCommandClaims(text: string): string[] {
 const ALLOWED_URLS = new Set([
   "https://github.com/irfndi/prism-liquidity-agent",
   "https://github.com/irfndi/prism-liquidity-agent.git",
-  "https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/START.md",
+  "https://prism.irfndi.workers.dev/START.md",
 ]);
 
 const FORBIDDEN_SECRET_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -124,9 +124,7 @@ describe("START.md agent onboarding playbook", () => {
   it("stays inside the one-paste budget and carries the paste prompt", () => {
     const text = readStart();
     expect(text.trimEnd().split("\n").length).toBeLessThanOrEqual(180);
-    expect(text).toContain(
-      "set up https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/START.md",
-    );
+    expect(text).toContain("set up https://prism.irfndi.workers.dev/START.md");
   });
 
   it("keeps every required playbook section", () => {

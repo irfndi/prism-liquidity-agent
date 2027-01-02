@@ -294,7 +294,7 @@ prism status --message   # chat-ready markdown; forward it yourself
 ## Quick start
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
+curl -fsSL https://prism.irfndi.workers.dev/install.sh \
   | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
 

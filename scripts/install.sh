@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-liner installer for prism-liquidity-agent.
-# Usage: curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
+# Usage: curl -fsSL https://prism.irfndi.workers.dev/install.sh | bash
 set -euo pipefail
 
 export HOME="${HOME:-/tmp}"
