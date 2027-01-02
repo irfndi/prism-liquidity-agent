@@ -120,12 +120,19 @@ async function fetchUpstreamAsset(asset: UpstreamAsset): Promise<string | null> 
   }
 }
 
+const ASSET_SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+};
+
 function assetErrorResponse(message: string): Response {
   return new Response(`${message}\n`, {
     status: 502,
     headers: {
       "Content-Type": "text/plain; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
+      ...ASSET_SECURITY_HEADERS,
       "Cache-Control": "no-store",
     },
   });
@@ -137,6 +144,7 @@ async function serveUpstreamAsset(asset: UpstreamAsset, requireShebang: boolean,
       status: 405,
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
+        ...ASSET_SECURITY_HEADERS,
         Allow: "GET, HEAD",
         "Cache-Control": "no-store",
       },
@@ -152,7 +160,7 @@ async function serveUpstreamAsset(asset: UpstreamAsset, requireShebang: boolean,
     status: 200,
     headers: {
       "Content-Type": asset.contentType,
-      "X-Content-Type-Options": "nosniff",
+      ...ASSET_SECURITY_HEADERS,
       "Cache-Control": `public, max-age=${ASSET_CACHE_SECONDS}`,
     },
   });
@@ -1038,8 +1046,15 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
       return await handleRequest(request, env);
-    } catch (err) {
-      return new Response("Internal error", { status: 500 });
+    } catch {
+      return new Response("Internal error\n", {
+        status: 500,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+        },
+      });
     }
   },
 } satisfies ExportedHandler<Env>;

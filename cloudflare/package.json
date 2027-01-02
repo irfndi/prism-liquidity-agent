@@ -16,6 +16,8 @@
     "deploy": "bun run build:workers && bun run --cwd infra deploy",
     "deploy:web": "bun run migrations:web && wrangler deploy --config wrangler.web.toml",
     "migrations:web": "wrangler d1 migrations apply prism-db --remote --config wrangler.web.toml",
+    "verify:web": "bun run scripts/verify-prism-web.ts",
+    "test:web": "vitest run workers/web/index.test.ts scripts/verify-prism-web.test.ts",
     "plan": "bun run build:workers && bun run --cwd infra plan",
     "typecheck": "tsc --noEmit && bun run --cwd infra typecheck"
   },
