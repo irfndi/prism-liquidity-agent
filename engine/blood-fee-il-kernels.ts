@@ -57,8 +57,6 @@ export interface FeeIlKernelDeps {
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
 }
 
-/** Opaque pool label used only to make domain/unavailability warnings
- *  attributable; never part of the kernel row. */
 export interface FeeIlKernelInput {
   readonly model: FeeIlModelFacts | null | undefined;
   readonly feesMeasured: boolean;
@@ -67,6 +65,8 @@ export interface FeeIlKernelInput {
   readonly ilProtectionEnabled: boolean;
   readonly minFeeIlRatioPpb: bigint;
   readonly candidateThresholdPpb: bigint;
+  /** Opaque pool label used only to make domain/unavailability warnings
+   *  attributable; never part of the kernel row. */
   readonly label?: string | undefined;
 }
 

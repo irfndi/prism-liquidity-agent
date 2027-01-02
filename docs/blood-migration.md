@@ -3377,9 +3377,9 @@ live paths.
   fabricates a price-bps reading or fires the high-vol gate); `effective_cycles_for_duration`
   fails **SAFE** to the shared 2-cycle floor (the documented invalid-cadence fallback, never
   extending an exit-confirmation window).
-- **Kept as frozen oracle:** `native/blood/fixtures/fee-il-cases.json` (253 rows) and
-  `native/blood/fixtures/config-units-cases.json` (881 rows) are unchanged;
-  `scripts/blood/parity.ts`, `scripts/blood/parity-config-units.ts` and the two generators
+- **Kept as frozen oracle:** `native/blood/fixtures/fee-il-cases.json` (253 rows, including
+  the micro-USD cutoff rows) and `native/blood/fixtures/config-units-cases.json` (881 rows)
+  stay generator-owned; `scripts/blood/parity.ts`, `scripts/blood/parity-config-units.ts` and the two generators
   reproduce them byte-for-byte from the frozen `scripts/blood/oracle-fee-il.ts` and
   `scripts/blood/oracle-config-units.ts`; the test-only serve shim answers both families.
 
