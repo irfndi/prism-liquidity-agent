@@ -623,6 +623,26 @@ export interface AppConfigCore {
    * SOLC +14.9%.
    */
   readonly entryMax1hPumpPct?: number;
+  /**
+   * Opt-in volume-acceleration ENTER floor (`ENTRY_MIN_VOLUME_ACCEL_RATIO`,
+   * default 0 = off, bounded 0..20): the pool's measured 1h volume must cover
+   * this multiple of its 24h average hourly pace
+   * (`vol1h >= ratio × vol24h / 24`). Exact integer cross-multiplication in
+   * the `vol-accel-lp-tier` kernel; an unknown 1h volume or a zero 24h base
+   * fails OPEN, and the gate only ever rejects/shrinks an ENTER (EXIT and
+   * REBALANCE never read it). Lean `vol_accel_lp_tier`, Blood
+   * `vol-accel-lp-tier`.
+   */
+  readonly entryMinVolumeAccelRatio?: number;
+  /**
+   * Opt-in LP-wallet-count tiering (`ENTRY_LP_WALLET_TIERING_ENABLED`,
+   * default false = off): a known count `< 20` skips the ENTER
+   * (`[lp-wallet-tier]`), `20..49` halves the finalized ticket (5000 bps) and
+   * `>= 50` keeps it full. Strictly fail-open: the Data API payloads carry no
+   * LP-wallet count today, so an unknown count leaves the entry untouched.
+   * Shrink-only — never inflates a ticket, never blocks EXIT.
+   */
+  readonly entryLpWalletTieringEnabled?: boolean;
   readonly entryMomentumConfBoost?: number;
   readonly entryMomentumReferenceBins?: number;
   readonly entryMomentumScoreWeight?: number;

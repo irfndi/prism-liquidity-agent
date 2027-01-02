@@ -16,6 +16,9 @@ on:
   pull_request:
     paths:
       - "native/blood/**"
+      - "engine/vol-accel-lp-tier.ts"
+      - "scripts/blood/gen-vol-accel-lp-tier-fixtures.ts"
+      - "scripts/blood/parity-vol-accel-lp-tier.ts"
       - "scripts/blood/**"
       - "bench/blood-runtime-wire-contract.test.ts"
       - "engine/blood-clmm-paper-kernels.ts"

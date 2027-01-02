@@ -1,0 +1,188 @@
+// Volume acceleration + LP-wallet tiering integer kernel (vol-accel-lp-tier
+// family).
+//
+// Three oracles must agree:
+// - TS oracle: `evaluateVolAccelLpTierTs` in `engine/vol-accel-lp-tier.ts`
+// - Lean twins in `native/lean/PrismFormal/Kernels.lean`:
+//   `lp_wallet_tier`, `volume_accel_ok`, `vol_accel_lp_tier`
+//   (laws in `Laws.lean`)
+// - this file
+//
+// Host projection: provider USD volumes are quantized to integer micro-USD
+// (`round(usd * 1e6)`, non-finite = unknown); the configured ratio is
+// projected to basis points (`round(ratio * 10000)`, clamped >= 0, 0 = off).
+// Volume cross-multiplication is `vol1h * 24 * 10000 >= minAccelBps * vol24h`
+// in 128-bit integer space, so it has no division and no float drift.
+// Reason codes: 0 no restriction, 1 volume acceleration below the floor,
+// 2 LP-wallet count below the skip floor, 3 LP-wallet tier reduced the ticket.
+// The multiplier is ALWAYS <= 10000: this gate only ever shrinks a ticket.
+namespace vol_accel_lp_tier_kernels
+
+const LP_SKIP_BELOW: u64 = 20
+const LP_REDUCED_BELOW: u64 = 50
+const LP_SKIP_MULTIPLIER_BPS: u64 = 0
+const LP_REDUCED_MULTIPLIER_BPS: u64 = 5000
+const LP_FULL_MULTIPLIER_BPS: u64 = 10000
+/// 24 hours × 10000 basis points: the one-entry hourly pace scale.
+const VOLUME_ACCEL_SCALE: u64 = 240000
+
+@derive(Copy)
+struct Wide {
+    pub hi: u64,
+    pub lo: u64,
+}
+
+fn mul_wide(a: u64, b: u64) -> Wide {
+    let a0 = a & 0xffffffff
+    let a1 = a >> 32
+    let b0 = b & 0xffffffff
+    let b1 = b >> 32
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let sum1 = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+    let c1 = sum1 & 0xffffffff
+    let sum2 = (sum1 >> 32) + (p01 >> 32) + (p10 >> 32) + (p11 & 0xffffffff)
+    let c2 = sum2 & 0xffffffff
+    let sum3 = (sum2 >> 32) + (p11 >> 32)
+    let lo = (p00 & 0xffffffff) | (c1 << 32)
+    let hi = (sum3 << 32) | c2
+    Wide { hi: hi, lo: lo }
+}
+
+fn wide_leq(left: Wide, right: Wide) -> bool {
+    left.hi < right.hi || (left.hi == right.hi && left.lo <= right.lo)
+}
+
+@derive(Copy)
+pub struct Verdict {
+    pub allow: bool,
+    pub size_multiplier_bps: u64,
+    pub reason_code: u64,
+}
+
+/// LP-wallet tier before the volume check: `< 20` skips, `20..49` halves the
+/// ticket, `>= 50` is full size. Unknown count or a disabled tier is inert.
+pub fn lp_wallet_tier(enabled: bool, known: bool, count: u64) -> Verdict {
+    if !enabled || !known {
+        return Verdict { allow: true, size_multiplier_bps: LP_FULL_MULTIPLIER_BPS, reason_code: 0 }
+    }
+    if count < LP_SKIP_BELOW {
+        return Verdict { allow: false, size_multiplier_bps: LP_SKIP_MULTIPLIER_BPS, reason_code: 2 }
+    }
+    if count < LP_REDUCED_BELOW {
+        return Verdict {
+            allow: true,
+            size_multiplier_bps: LP_REDUCED_MULTIPLIER_BPS,
+            reason_code: 3,
+        }
+    }
+    Verdict { allow: true, size_multiplier_bps: LP_FULL_MULTIPLIER_BPS, reason_code: 0 }
+}
+
+/// Exact cross-multiplied volume acceleration: the 1h pace must cover
+/// `vol24h / 24`. `min_accel_bps` 0 disables; an unknown 1h volume or a zero
+/// 24h base passes (fail-open).
+pub fn volume_accel_ok(
+    min_accel_bps: u64,
+    vol1h_known: bool,
+    vol1h_micro_usd: u64,
+    vol24h_micro_usd: u64,
+) -> bool {
+    if min_accel_bps == 0 || !vol1h_known || vol24h_micro_usd == 0 {
+        return true
+    }
+    let lhs = mul_wide(vol1h_micro_usd, VOLUME_ACCEL_SCALE)
+    let rhs = mul_wide(min_accel_bps, vol24h_micro_usd)
+    wide_leq(rhs, lhs)
+}
+
+/// ENTER admission + shrink-only multiplier. The structural LP tier runs
+/// first; a passed tier then faces the volume acceleration floor. A volume
+/// rejection keeps the full multiplier because nothing is sized.
+pub fn vol_accel_lp_tier(
+    min_accel_bps: u64,
+    vol1h_known: bool,
+    vol1h_micro_usd: u64,
+    vol24h_micro_usd: u64,
+    lp_tier_enabled: bool,
+    lp_count_known: bool,
+    lp_wallet_count: u64,
+) -> Verdict {
+    let tier = lp_wallet_tier(lp_tier_enabled, lp_count_known, lp_wallet_count)
+    if !tier.allow {
+        return tier
+    }
+    if volume_accel_ok(min_accel_bps, vol1h_known, vol1h_micro_usd, vol24h_micro_usd) {
+        return tier
+    }
+    Verdict { allow: false, size_multiplier_bps: LP_FULL_MULTIPLIER_BPS, reason_code: 1 }
+}
+
+@derive(std.Json)
+pub struct Case {
+    pub name: str,
+    pub min_accel_bps: u64,
+    pub vol1h_known: bool,
+    pub vol1h_micro_usd: u64,
+    pub vol24h_micro_usd: u64,
+    pub lp_tier_enabled: bool,
+    pub lp_count_known: bool,
+    pub lp_wallet_count: u64,
+    pub expected_allow: bool,
+    pub expected_size_multiplier_bps: u64,
+    pub expected_reason_code: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<Case>,
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: Case, mut out: std.bytes.Bytes) {
+    let verdict = vol_accel_lp_tier(
+        c.min_accel_bps,
+        c.vol1h_known,
+        c.vol1h_micro_usd,
+        c.vol24h_micro_usd,
+        c.lp_tier_enabled,
+        c.lp_count_known,
+        c.lp_wallet_count,
+    )
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"allow\":")
+    push_bool(mut out, verdict.allow)
+    out.push_str(",\"size_multiplier_bps\":")
+    out.push_u64(verdict.size_multiplier_bps)
+    out.push_str(",\"reason_code\":")
+    out.push_u64(verdict.reason_code)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

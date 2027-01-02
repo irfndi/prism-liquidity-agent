@@ -215,6 +215,7 @@ export function parseMeteoraPoolStats<T>(raw: T): MeteoraPoolStats | null {
     name: readString(report.name) ?? "",
     tvlUsd: core.tvl,
     volume24hUsd: core.volume24h,
+    volume1hUsd: readWindow(report.volume, "1h"),
     fees24hUsd: core.fees24h,
     apr: core.apr,
     apy: readNumber(report.apy) ?? 0,
@@ -279,6 +280,11 @@ export function datapiTokenMetadataHints(
   return hints;
 }
 
+/** Optional list-row volume window as an explicit null (unknown) value. */
+function volumeWindowOrNull(value: number | undefined): number | null {
+  return value === undefined ? null : value;
+}
+
 /**
  * Synthesize detail-shaped stats from a universe LIST row (BR7). The list
  * payload and the detail payload are the same Data API pool object, so the
@@ -300,6 +306,7 @@ export function datapiStatsFromDiscovered(row: DiscoveredPool): MeteoraPoolStats
     name: "",
     tvlUsd: row.tvlUsd,
     volume24hUsd: row.volume24hUsd,
+    volume1hUsd: volumeWindowOrNull(row.volume1hUsd),
     fees24hUsd: row.fees24hUsd,
     apr: row.apr,
     apy: 0,

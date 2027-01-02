@@ -7612,3 +7612,84 @@ test "ata-reclaim both dust ceilings refuse above the line and allow at it" {
     let at_line = ata_reclaim_case(true, true, 500_000, 30_000, false, false, true, false, false, false, true)
     assert ata_reclaim_kernels.verdict_code(at_line) == 0
 }
+
+// Volume acceleration + LP-wallet tiering (vol-accel-lp-tier family): replay
+// the Lean laws `vol_accel_lp_tier_*` in Laws.lean plus boundary pins.
+test "vol-accel-lp-tier default-off is inert" {
+    let verdict = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        0, true, 0, 2_400_000_000, false, true, 5,
+    )
+    assert verdict.allow
+    assert verdict.size_multiplier_bps == 10_000
+    assert verdict.reason_code == 0
+}
+
+test "vol-accel-lp-tier lp-wallet tiers are exact" {
+    let skip = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        0, true, 100_000_000, 2_400_000_000, true, true, 19,
+    )
+    assert !skip.allow
+    assert skip.size_multiplier_bps == 0
+    assert skip.reason_code == 2
+    let reduced20 = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        0, true, 100_000_000, 2_400_000_000, true, true, 20,
+    )
+    assert reduced20.allow
+    assert reduced20.size_multiplier_bps == 5_000
+    assert reduced20.reason_code == 3
+    let reduced49 = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        0, true, 100_000_000, 2_400_000_000, true, true, 49,
+    )
+    assert reduced49.size_multiplier_bps == 5_000
+    let full50 = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        0, true, 100_000_000, 2_400_000_000, true, true, 50,
+    )
+    assert full50.allow
+    assert full50.size_multiplier_bps == 10_000
+    assert full50.reason_code == 0
+    let unknown = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        0, true, 100_000_000, 2_400_000_000, true, false, 5,
+    )
+    assert unknown.allow
+    assert unknown.size_multiplier_bps == 10_000
+}
+
+test "vol-accel-lp-tier volume floor is exact and fail-open" {
+    let at_floor = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        10_000, true, 100_000_000, 2_400_000_000, false, false, 0,
+    )
+    assert at_floor.allow
+    assert at_floor.size_multiplier_bps == 10_000
+    let below = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        10_000, true, 99_999_999, 2_400_000_000, false, false, 0,
+    )
+    assert !below.allow
+    assert below.size_multiplier_bps == 10_000
+    assert below.reason_code == 1
+    let unknown = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        10_000, false, 0, 2_400_000_000, false, false, 0,
+    )
+    assert unknown.allow
+    let zero_base = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        10_000, true, 0, 0, false, false, 0,
+    )
+    assert zero_base.allow
+    let off = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        0, true, 0, 2_400_000_000, false, false, 0,
+    )
+    assert off.allow
+}
+
+test "vol-accel-lp-tier wide cross-multiplication stays exact" {
+    // The left product (x240000) overflows u64 for a max-safe 1h volume and
+    // must still compare exactly against a tiny 24h base.
+    let large = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        10_000, true, 9_007_199_254_740_991, 1, false, false, 0,
+    )
+    assert large.allow
+    // The right product (x200000) overflows u64 for a max-safe 24h base.
+    let large_reject = vol_accel_lp_tier_kernels.vol_accel_lp_tier(
+        200_000, true, 0, 9_007_199_254_740_991, false, false, 0,
+    )
+    assert !large_reject.allow
+}

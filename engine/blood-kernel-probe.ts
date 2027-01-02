@@ -72,6 +72,7 @@ import {
 import { advancePositionRangeStatsPrimary } from "./blood-range-stats-kernels.js";
 import { evaluatePromotionReadinessPrimary } from "./promotion-readiness.js";
 import { evaluateTaEnterBlocked } from "./cycle/blood-ta-enter-guard.js";
+import { evaluateVolAccelLpTier, VOL_ACCEL_LP_TIER_REASON } from "./vol-accel-lp-tier.js";
 import { isMaxPositionAgeBreached } from "./max-position-age.js";
 import {
   computeCooldownArmKernel,
@@ -88,6 +89,7 @@ import type { TaSignal } from "./ta-signals.js";
 export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "exit-ta-guards",
   "volume-auth",
+  "vol-accel-lp-tier",
   "bin-utilization",
   "market-gate",
   "downtrend-guard",
@@ -310,6 +312,26 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
         ]),
       ],
       deps,
+    );
+  },
+  "vol-accel-lp-tier": async (deps) => {
+    const evaluation = await evaluateVolAccelLpTier(
+      {
+        minAccelBps: 10_000,
+        vol1hKnown: true,
+        vol1hMicroUsd: 100_000_000,
+        vol24hMicroUsd: 2_400_000_000,
+        lpTierEnabled: false,
+        lpCountKnown: false,
+        lpWalletCount: 0,
+      },
+      deps,
+    );
+    return (
+      evaluation.source === "blood" &&
+      evaluation.verdict.allow &&
+      evaluation.verdict.sizeMultiplierBps === 10_000 &&
+      evaluation.verdict.reasonCode === VOL_ACCEL_LP_TIER_REASON.none
     );
   },
   "bin-utilization": async (deps) => {

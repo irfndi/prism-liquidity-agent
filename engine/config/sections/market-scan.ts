@@ -613,6 +613,19 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     // ENTER when the measured ~1h price change exceeds this ceiling in percent
     // points (8 = +8%). 0 = off, bounded 0..200.
     const entryMax1hPumpPct = yield* validatedNumber("ENTRY_MAX_1H_PUMP_PCT", 0, 0, 200);
+    // Wave A G7: volume acceleration (`vol1h / (vol24h / 24)`) and LP-wallet
+    // count tiering ENTER gates (both default-off). The ratio is in human
+    // units (1 = the 24h average hourly pace); the kernel projects it to bps.
+    const entryMinVolumeAccelRatio = yield* validatedNumber(
+      "ENTRY_MIN_VOLUME_ACCEL_RATIO",
+      0,
+      0,
+      20,
+    );
+    const entryLpWalletTieringEnabled = yield* validatedBoolean(
+      "ENTRY_LP_WALLET_TIERING_ENABLED",
+      false,
+    );
     const entryMomentumConfBoost = yield* validatedNumber("ENTRY_MOMENTUM_CONF_BOOST", 0, 0.05);
     const entryMomentumReferenceBins = yield* validatedNumber(
       "ENTRY_MOMENTUM_REFERENCE_BINS",
@@ -908,6 +921,8 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       normalLaneFallingKnifeDropPct,
       fallingKnifeHysteresisPct,
       fallingKnifeCooldownMs,
+      entryMinVolumeAccelRatio,
+      entryLpWalletTieringEnabled,
       entryMax1hPumpPct,
       entryMomentumConfBoost,
       entryMomentumReferenceBins,

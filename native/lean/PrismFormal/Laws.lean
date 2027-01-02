@@ -8648,3 +8648,74 @@ theorem ata_dust_burn_usd_ceiling_pin_refuses :
     ata_dust_burn_verdict true true 0 500000 30001 30000
       false false true false false false true = 11 := by
   decide
+
+/-! ## Volume acceleration + LP-wallet tiering (vol-accel-lp-tier family) -/
+
+/-- Default-off inertness: both switches off always allow at full size. -/
+theorem vol_accel_lp_tier_default_off (vol1h vol24h : Nat) (known : Bool) (count : Nat) :
+    (vol_accel_lp_tier 0 true vol1h vol24h false known count) =
+      { allow := true, sizeMultiplierBps := 10000, reasonCode := 0 } := by
+  simp [vol_accel_lp_tier, lp_wallet_tier, volume_accel_ok]
+
+theorem vol_accel_lp_tier_default_off_unknown_volume (vol24h : Nat) (count : Nat) :
+    (vol_accel_lp_tier 0 false 0 vol24h false false count).allow = true := by
+  simp [vol_accel_lp_tier, lp_wallet_tier, volume_accel_ok]
+
+/-- Unknown LP-wallet count never skips or shrinks, even with the tier on. -/
+theorem vol_accel_lp_tier_unknown_lp_full (minAccel : Nat) (vol1hKnown : Bool)
+    (vol1h vol24h : Nat) (count : Nat) :
+    (vol_accel_lp_tier minAccel vol1hKnown vol1h vol24h true false count).sizeMultiplierBps =
+      10000 := by
+  by_cases hv : volume_accel_ok minAccel vol1hKnown vol1h vol24h
+  · simp [vol_accel_lp_tier, lp_wallet_tier, hv]
+  · simp [vol_accel_lp_tier, lp_wallet_tier, hv]
+
+/-- An unknown 1h volume never rejects on the volume leg. -/
+theorem vol_accel_lp_tier_unknown_volume_allows (minAccel : Nat) (vol24h : Nat) (count : Nat) :
+    (vol_accel_lp_tier minAccel false 0 vol24h false false count).allow = true := by
+  simp [vol_accel_lp_tier, lp_wallet_tier, volume_accel_ok]
+
+/-- A zero 24h volume base never rejects on the volume leg. -/
+theorem vol_accel_lp_tier_zero_base_allows (minAccel : Nat) (vol1h : Nat) (count : Nat) :
+    (vol_accel_lp_tier minAccel true vol1h 0 false false count).allow = true := by
+  simp [vol_accel_lp_tier, lp_wallet_tier, volume_accel_ok]
+
+/-- The LP tier multiplier never exceeds full size. -/
+theorem lp_wallet_tier_multiplier_bounded (enabled known : Bool) (count : Nat) :
+    (lp_wallet_tier enabled known count).sizeMultiplierBps ≤ 10000 := by
+  unfold lp_wallet_tier
+  repeat' split
+  all_goals simp
+
+/-- Shrink-only sizing safety: the gate can never inflate a ticket. -/
+theorem vol_accel_lp_tier_multiplier_bounded
+    (minAccel : Nat) (vol1hKnown : Bool) (vol1h vol24h : Nat)
+    (enabled known : Bool) (count : Nat) :
+    (vol_accel_lp_tier minAccel vol1hKnown vol1h vol24h enabled known count).sizeMultiplierBps ≤
+      10000 := by
+  cases enabled <;> cases known <;>
+    by_cases h20 : count < 20 <;>
+    by_cases h50 : count < 50 <;>
+    by_cases hv : volume_accel_ok minAccel vol1hKnown vol1h vol24h <;>
+    simp [vol_accel_lp_tier, lp_wallet_tier, h20, h50, hv]
+
+/-- Concrete boundaries: default-off, tier exactness (10 skip, 20 and 49
+half, 50 full), unknown count fail-open, and the exact cross-multiplied
+volume floor (a 1.0x ratio at 100 micro-USD/hour passes; 99 rejects). -/
+theorem vol_accel_lp_tier_pins :
+    (vol_accel_lp_tier 0 true 0 2400 false true 5).reasonCode = 0 ∧
+    (vol_accel_lp_tier 0 true 100 2400 true true 75).sizeMultiplierBps = 10000 ∧
+    (vol_accel_lp_tier 0 true 100 2400 true true 10).allow = false ∧
+    (vol_accel_lp_tier 0 true 100 2400 true true 10).reasonCode = 2 ∧
+    (vol_accel_lp_tier 0 true 100 2400 true true 20).sizeMultiplierBps = 5000 ∧
+    (vol_accel_lp_tier 0 true 100 2400 true true 20).reasonCode = 3 ∧
+    (vol_accel_lp_tier 0 true 100 2400 true true 49).sizeMultiplierBps = 5000 ∧
+    (vol_accel_lp_tier 0 true 100 2400 true true 50).sizeMultiplierBps = 10000 ∧
+    (vol_accel_lp_tier 0 true 100 2400 true true 50).reasonCode = 0 ∧
+    (vol_accel_lp_tier 0 true 100 2400 true false 5).sizeMultiplierBps = 10000 ∧
+    (vol_accel_lp_tier 10000 true 100 2400 false true 75).allow = true ∧
+    (vol_accel_lp_tier 10000 true 99 2400 false true 75).allow = false ∧
+    (vol_accel_lp_tier 10000 true 99 2400 false true 75).reasonCode = 1 ∧
+    (vol_accel_lp_tier 10000 false 0 2400 false true 75).allow = true ∧
+    (vol_accel_lp_tier 10000 true 0 0 false true 75).allow = true := by
+  decide

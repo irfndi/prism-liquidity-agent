@@ -50,6 +50,7 @@ import {
   frozenTaExhaustionPnlGateSatisfied as taExhaustionPnlGateSatisfied,
 } from "../scripts/blood/oracle-ta-profit-floor.js";
 import { frozenEvaluateFallingKnifeHysteresis as evaluateFallingKnifeHysteresis } from "../scripts/blood/oracle-falling-knife.js";
+import { evaluateVolAccelLpTierOracle } from "../scripts/blood/oracle-vol-accel-lp-tier.js";
 import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../scripts/blood/oracle-replay-normal-bidask.js";
 import { fractionToBps } from "../engine/downtrend-entry-guard.js";
 import {
@@ -10870,6 +10871,48 @@ describe("guarded sub-dust burn verdict (ata_dust_burn_verdict)", () => {
       expect(lean, `verdict code for ${String(v.dustLamports)}/${String(v.dustUsdMicros)}`).toBe(
         BigInt(expected.code),
       );
+    }
+  });
+});
+
+describe("volume acceleration + LP-wallet tiering (vol_accel_lp_tier)", () => {
+  it("matches the frozen fixture rows and the Lean twin", () => {
+    interface Row {
+      name: string;
+      min_accel_bps: number;
+      vol1h_known: boolean;
+      vol1h_micro_usd: number;
+      vol24h_micro_usd: number;
+      lp_tier_enabled: boolean;
+      lp_count_known: boolean;
+      lp_wallet_count: number;
+      expected_allow: boolean;
+      expected_size_multiplier_bps: number;
+      expected_reason_code: number;
+    }
+    const lb = (value: boolean): string => (value ? "True{}" : "False{}");
+    // SAFETY: the committed fixture is generated with this exact case shape; each
+    // parsed row is re-checked against the frozen oracle in the loop below.
+    const fixtures = JSON.parse(
+      readFileSync(
+        new URL("../native/blood/fixtures/vol-accel-lp-tier-cases.json", import.meta.url),
+        "utf8",
+      ),
+    ) as { readonly cases: ReadonlyArray<Row> };
+    expect(fixtures.cases.length).toBeGreaterThan(0);
+    for (const c of fixtures.cases) {
+      const ts = evaluateVolAccelLpTierOracle(c);
+      expect(ts.allow, `${c.name} ts allow`).toBe(c.expected_allow);
+      expect(ts.sizeMultiplierBps, `${c.name} ts multiplier`).toBe(c.expected_size_multiplier_bps);
+      expect(ts.reasonCode, `${c.name} ts reason`).toBe(c.expected_reason_code);
+      const lean = runLeanText(
+        `K.vol_accel_lp_tier(${c.min_accel_bps}n, ${lb(c.vol1h_known)}, ${c.vol1h_micro_usd}n, ${c.vol24h_micro_usd}n, ${lb(c.lp_tier_enabled)}, ${lb(c.lp_count_known)}, ${c.lp_wallet_count}n)`,
+      );
+      expect(lean, c.name).toBe(
+        `${String(c.expected_allow)}|${c.expected_size_multiplier_bps}|${c.expected_reason_code}`,
+      );
+      // Shrink-only safety: the kernel can never inflate a ticket.
+      expect(c.expected_size_multiplier_bps, `${c.name} shrink-only`).toBeLessThanOrEqual(10_000);
     }
   });
 });

@@ -3964,3 +3964,51 @@ def ata_dust_burn_verdict
   else if dust_lamports > max_dust_lamports then 10
   else if dust_usd_micros > max_dust_usd_micros then 11
   else 0
+
+/-! ## Volume acceleration + LP-wallet tiering (vol-accel-lp-tier family) -/
+
+/-- ENTER admission verdict for the volume-acceleration + LP-wallet tiering
+gate. `reasonCode`: 0 no restriction, 1 volume acceleration below the floor,
+2 LP-wallet count below the skip floor, 3 LP-wallet tier reduced the ticket.
+`sizeMultiplierBps` is always at most 10000 (the gate only shrinks). -/
+structure VolAccelLpTierResult where
+  allow : Bool
+  sizeMultiplierBps : Nat
+  reasonCode : Nat
+  deriving DecidableEq, Repr
+
+/-- LP-wallet tier before the volume check: `< 20` skips (multiplier 0),
+`20 .. 49` halves the ticket, `>= 50` is full size. An unknown count or a
+disabled tier is inert: allow at 10000 bps. -/
+def lp_wallet_tier (enabled known : Bool) (count : Nat) : VolAccelLpTierResult :=
+  if !enabled || !known then
+    { allow := true, sizeMultiplierBps := 10000, reasonCode := 0 }
+  else if count < 20 then
+    { allow := false, sizeMultiplierBps := 0, reasonCode := 2 }
+  else if count < 50 then
+    { allow := true, sizeMultiplierBps := 5000, reasonCode := 3 }
+  else
+    { allow := true, sizeMultiplierBps := 10000, reasonCode := 0 }
+
+/-- Exact cross-multiplied volume acceleration check: the 1h pace one entry
+requires is `vol24h / 24`, so `vol1h * 24 * 10000 >= minAccelBps * vol24h`
+(no division, no float drift). `minAccelBps = 0` disables the check; an
+unknown 1h volume or a zero 24h base passes (fail-open). -/
+def volume_accel_ok
+    (min_accel_bps : Nat) (vol1h_known : Bool)
+    (vol1h_micro_usd vol24h_micro_usd : Nat) : Bool :=
+  min_accel_bps == 0 || !vol1h_known || vol24h_micro_usd == 0 ||
+    decide (min_accel_bps * vol24h_micro_usd ≤ vol1h_micro_usd * 24 * 10000)
+
+/-- ENTER admission + shrink-only size multiplier. The structural LP tier
+runs first; a passed tier then faces the volume acceleration floor. A
+volume rejection keeps the full multiplier (nothing is sized). -/
+def vol_accel_lp_tier
+    (min_accel_bps : Nat) (vol1h_known : Bool)
+    (vol1h_micro_usd vol24h_micro_usd : Nat)
+    (lp_tier_enabled lp_count_known : Bool) (lp_wallet_count : Nat) :
+    VolAccelLpTierResult :=
+  let tier := lp_wallet_tier lp_tier_enabled lp_count_known lp_wallet_count
+  if !tier.allow then tier
+  else if volume_accel_ok min_accel_bps vol1h_known vol1h_micro_usd vol24h_micro_usd then tier
+  else { allow := false, sizeMultiplierBps := 10000, reasonCode := 1 }

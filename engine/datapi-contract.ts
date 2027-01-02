@@ -14,6 +14,20 @@ export interface MeteoraPoolStats {
   readonly name: string;
   readonly tvlUsd: number;
   readonly volume24hUsd: number;
+  /**
+   * Data API rolling 1h volume in USD (`volume["1h"]`). Optional: absent rows
+   * (legacy fixtures, a payload that omits the window) are UNKNOWN, never
+   * zero — the volume-acceleration ENTER gate (`ENTRY_MIN_VOLUME_ACCEL_RATIO`)
+   * fails open on unknown 1h volume instead of rejecting a cold pool.
+   */
+  readonly volume1hUsd?: number | null;
+  /**
+   * Pool LP-wallet count when a provider supplies one. The Meteora list and
+   * detail payloads carry NO LP-wallet count today, so this is normally
+   * absent and the `ENTRY_LP_WALLET_TIERING_ENABLED` tier stays inert
+   * (strict fail-open). Never fabricate it from holders or another proxy.
+   */
+  readonly lpWalletCount?: number | null;
   readonly fees24hUsd: number;
   readonly apr: number;
   readonly apy: number;

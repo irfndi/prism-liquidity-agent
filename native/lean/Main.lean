@@ -2271,6 +2271,19 @@ private def runKernel : String → List String → Option String
       return toString (ata_dust_burn_verdict enabled valuationKnown dustLamports
         maxDustLamports dustUsdMicros maxDustUsdMicros isMajor isFrozen token2022Safe
         inOpenPosition inActiveSettlement inPendingFeeConversion isBotManaged)
+  -- Volume acceleration + LP-wallet tiering ENTER gate integer kernel.
+  | "vol_accel_lp_tier", [a, b, c, d, e, f, g] => do
+      let minAccelBps ← parseNat a
+      let vol1hKnown ← parseBool b
+      let vol1hMicroUsd ← parseNat c
+      let vol24hMicroUsd ← parseNat d
+      let lpTierEnabled ← parseBool e
+      let lpCountKnown ← parseBool f
+      let lpWalletCount ← parseNat g
+      let result :=
+        vol_accel_lp_tier minAccelBps vol1hKnown vol1hMicroUsd vol24hMicroUsd
+          lpTierEnabled lpCountKnown lpWalletCount
+      return s!"{result.allow}|{result.sizeMultiplierBps}|{result.reasonCode}"
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

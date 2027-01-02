@@ -24,6 +24,14 @@ import {
 } from "../exit-impact.js";
 import { NEW_BIN_ARRAY_RENT_TAG } from "../entry-bin-array-rent.js";
 import { deriveExitImpactMaxPct } from "../config/derived-policy.js";
+import {
+  evaluateVolAccelLpTier,
+  evaluateVolAccelLpTierTs,
+  minVolumeAccelBps,
+  projectVolAccelLpTierInput,
+  volAccelLpTierEnterEffect,
+} from "../vol-accel-lp-tier.js";
+import { failOpenPromise } from "../promise-seam.js";
 import { feesMeasuredOf } from "../fee-known-replay.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
 import { hotWindowDayKey } from "../hot-window.js";
@@ -568,6 +576,90 @@ export function createDecisionExecutionHelpers(
         });
       }
 
+      // Volume acceleration + LP-wallet tiering (ENTER-only, default-off).
+      // Runs on the FINALIZED ticket (post risk-cap/allocation/SOL resize),
+      // before the exit-impact probe so the probe quotes the shrunk size.
+      // Unknown 1h volume / LP-wallet count fails OPEN; the LP tier is
+      // shrink-only (<= 10000 bps) so it never raises a ticket. EXIT and
+      // REBALANCE never reach this tail branch.
+      function checkVolAccelLpTierGate(): Effect.Effect<{ done: boolean }, never> {
+        return Effect.gen(function* () {
+          if (decision.action !== "ENTER") return { done: false };
+          const minAccelBps = minVolumeAccelBps(rt.config.entryMinVolumeAccelRatio);
+          if (minAccelBps === 0 && rt.config.entryLpWalletTieringEnabled !== true) {
+            return { done: false };
+          }
+          const input = projectVolAccelLpTierInput(
+            {
+              minVolumeAccelRatio: rt.config.entryMinVolumeAccelRatio,
+              lpWalletTieringEnabled: rt.config.entryLpWalletTieringEnabled,
+            },
+            {
+              volume1hUsd: frame.datapiStats?.volume1hUsd,
+              volume24hUsd: frame.datapiStats?.volume24hUsd ?? frame.pool.volume24hUsd,
+              lpWalletCount: frame.datapiStats?.lpWalletCount,
+            },
+          );
+          const fallback = evaluateVolAccelLpTierTs(input);
+          const evaluation = yield* failOpenPromise(
+            "cycle.vol-accel-lp-tier-blood",
+            () => evaluateVolAccelLpTier(input),
+            () => ({ verdict: fallback, source: "fallback" as const }),
+          );
+          const effect = volAccelLpTierEnterEffect({
+            action: decision.action,
+            verdict: evaluation.verdict,
+            input,
+            positionSizeUsd: decision.positionSizeUsd,
+          });
+          if (effect.kind === "skip") {
+            const reason = effect.reason;
+            yield* rt.audit
+              .recordDecision({
+                timestamp: Date.now(),
+                cycleId: frame.cycleId,
+                poolAddress: frame.poolAddress,
+                action: "ENTER",
+                confidence: decision.confidence,
+                reasoning: reason,
+                metrics: frame.metrics,
+                riskResult: { approved: false, reason },
+                executed: false,
+                paperTrading: rt.config.paperTrading,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* rt.memory
+              .upsert({
+                category: "warning",
+                content: `Entry skipped for ${frame.poolAddress}: ${reason}`,
+                poolAddress: frame.poolAddress,
+              })
+              .pipe(Effect.catch(() => Effect.void));
+            yield* finalizeAppliedProposalOrBlock(
+              rt.db,
+              unconsumedBlockedProposalSet(rt),
+              appliedQueuedProposalId,
+              false,
+              decision.action,
+            );
+            frame.finalDecisions.push(decision);
+            return { done: true };
+          }
+          if (effect.kind === "shrink") {
+            const sizeUsd = decision.positionSizeUsd;
+            decision.positionSizeUsd = effect.sizeUsd;
+            decision.reasoning += ` ${effect.note}`;
+            logger.info(effect.note, {
+              pool: frame.poolAddress,
+              sizeUsd,
+              shrunkUsd: effect.sizeUsd,
+              lpWalletCount: input.lpWalletCount,
+            });
+          }
+          return { done: false };
+        });
+      }
+
       // Price a successful probe's measured exit shortfall into the lane's
       // economic gate. Returns true when the measured quote turned the entry
       // uneconomic (the caller treats that as a capacity-style skip).
@@ -862,6 +954,19 @@ export function createDecisionExecutionHelpers(
 
       const solBidBandGate = yield* checkSolBidBandGate();
       if (solBidBandGate.done)
+        return {
+          done: true,
+          executed: false,
+          executionError: undefined,
+          executionSkipped: false,
+          movedLiveFunds: false,
+          pendingVerification: false,
+          positionIds: [],
+          targetPool,
+        };
+
+      const volAccelLpTierGate = yield* checkVolAccelLpTierGate();
+      if (volAccelLpTierGate.done)
         return {
           done: true,
           executed: false,

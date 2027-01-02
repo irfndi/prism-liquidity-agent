@@ -228,6 +228,19 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     default: 0,
   },
   {
+    envKey: "ENTRY_MIN_VOLUME_ACCEL_RATIO",
+    kind: "number",
+    field: "entryMinVolumeAccelRatio",
+    min: 0,
+    max: 20,
+    default: 0,
+  },
+  {
+    envKey: "ENTRY_LP_WALLET_TIERING_ENABLED",
+    kind: "boolean",
+    field: "entryLpWalletTieringEnabled",
+  },
+  {
     envKey: "MIN_ENTRY_SIZE_PCT",
     kind: "number",
     field: "minEntrySizePct",
