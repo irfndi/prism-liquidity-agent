@@ -88,6 +88,18 @@ export interface AuditRow {
   /** Settlement actualization provenance stamped on the EXIT event. */
   readonly actualizedToUsd?: number | null | undefined;
   readonly actualizedToSol?: number | null | undefined;
+  /** Residual modeled cost the actualization wrote to force the identity exact. */
+  readonly actualizedResidualUsd?: number | null | undefined;
+  /** True when that residual is negative (the sale beat the spot booking). */
+  readonly actualizedNegativeResidual?: boolean | null | undefined;
+  /** Claim-time fee accrual a conversion-lineage settlement sale replaced (F4). */
+  readonly feeConversionLineageUsd?: number | null | undefined;
+  /** Pre-swap gross value of every confirmed settlement job for this position. */
+  readonly settlementSaleGrossUsd?: number | null | undefined;
+  /** Confirmed settlement jobs backing that gross. */
+  readonly settlementConfirmedJobs?: number | null | undefined;
+  /** Direct-leg (native SOL + stablecoin) proceeds stored on the close. */
+  readonly directLegProceedsUsd?: number | null | undefined;
   /** ENTER fill proof (false = unverified zero-fill; null/absent = legacy/unknown). */
   readonly entryFillVerified?: boolean | null | undefined;
   /** EXIT/ENTER event metadata `kind` (e.g. "tx_history_backfill"). */
@@ -107,7 +119,50 @@ type AuditFinding = {
   /** Economic vs quarantined ledger classification (additive). */
   readonly classification?: "economic" | "quarantined";
   readonly quarantineReason?: QuarantineReason | null;
+  /**
+   * How the identity was satisfied. `measured` re-derived the figure from
+   * independently recorded legs; `actualization-residual` rows had
+   * `modeledCostsUsd` rewritten to the residual that makes the identity exact,
+   * so their `ok` is forced rather than observed (F5) — they are reported
+   * separately by `PnlAudit.actualization` instead of hiding inside the
+   * trusted total.
+   */
+  readonly identitySource?: "measured" | "actualization-residual";
 };
+
+/**
+ * Actualized-row segregation (F5). Settlement actualization rewrites the EXIT
+ * `modeledCostsUsd` to the residual that closes the PnL identity, which makes
+ * `counts.drift` tautological for those rows — including rows whose residual
+ * went negative. This block reports them beside the independently verified
+ * population instead of letting a forced zero drift read as evidence.
+ */
+interface ActualizationAudit {
+  /** Rows carrying `settlementActualized` provenance. */
+  readonly actualizedRows: number;
+  /** Actualized rows whose residual is negative beyond the audit epsilon. */
+  readonly negativeResidualRows: number;
+  /** Actualized rows with a stored residual (identity forced by the write). */
+  readonly residualForcedRows: number;
+  /** `ok` rows whose identity was re-derived from measured legs. */
+  readonly independentlyVerifiedRows: number;
+  /** Realized total over actualized rows (forced identities). */
+  readonly actualizedUsd: number;
+  /** Sum of the (negative) residuals behind `negativeResidualRows`. */
+  readonly negativeResidualUsd: number;
+  /** Realized total over independently verified rows. */
+  readonly independentlyVerifiedUsd: number;
+  /** Rows whose sale replaced a claim-time fee-conversion accrual (F4). */
+  readonly lineageRows: number;
+  /** Claim-time accrual those sales replaced. */
+  readonly lineageBookedUsd: number;
+  /** Actualized rows with enough stored evidence to cross-check the sale. */
+  readonly crossCheckedRows: number;
+  /** Cross-checked rows whose sale gross disagrees with the spot withdrawal. */
+  readonly crossCheckMismatches: number;
+  /** Largest positive sale gross over the spot leg observed (double-count smell). */
+  readonly maxSaleExcessUsd: number | null;
+}
 
 export interface PnlAudit {
   readonly closedCount: number;
@@ -123,6 +178,8 @@ export interface PnlAudit {
   readonly quarantined: LedgerQuarantineSummary;
   /** Closed rows classified economic (the population trusted totals describe). */
   readonly economicClosedCount: number;
+  /** Actualized-residual segregation: forced vs independently verified rows. */
+  readonly actualization: ActualizationAudit;
 }
 
 /**
@@ -166,6 +223,16 @@ function isRentUnaccounted(row: AuditRow): boolean {
   if (row.positionPubKey === null || row.closedAt === null) return false;
   if (row.closedAt < RENT_BASIS_EPOCH_MS) return false;
   return !hasMeasuredEntryOverhead(row.entryOverheadUsd);
+}
+
+/**
+ * A row whose realized was written by settlement actualization has an identity
+ * forced by the residual rewrite; everything else re-derives from measured
+ * legs. Detection is provenance-based (the stamped `settlementActualized`
+ * figure), so it survives rows whose residual happens to be zero.
+ */
+function identitySourceOf(row: AuditRow): "measured" | "actualization-residual" {
+  return row.actualizedToUsd != null ? "actualization-residual" : "measured";
 }
 
 function nonFiniteUsdField(row: AuditRow): string | null {
@@ -304,6 +371,131 @@ function postFieldFinding(row: AuditRow): AuditFinding | null {
   return actualizationDrift(row) ?? solTwinDrift(row);
 }
 
+/** Finite value or null (an absent/NaN field is unknown evidence, not zero). */
+function finiteOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? value : null;
+}
+
+/** The evidence a sale-vs-withdrawal cross-check needs, or null when incomplete. */
+interface SaleCrossCheckEvidence {
+  readonly withdrawnUsd: number;
+  readonly entryOverheadUsd: number;
+  readonly directLegUsd: number;
+  readonly saleGrossUsd: number;
+}
+
+function saleCrossCheckEvidence(row: AuditRow): SaleCrossCheckEvidence | null {
+  if (row.actualizedToUsd == null || (row.settlementConfirmedJobs ?? 0) <= 0) return null;
+  const withdrawnUsd = finiteOrNull(row.withdrawnUsd);
+  const entryOverheadUsd = finiteOrNull(row.entryOverheadUsd);
+  const directLegUsd = finiteOrNull(row.directLegProceedsUsd);
+  const saleGrossUsd = finiteOrNull(row.settlementSaleGrossUsd);
+  if (withdrawnUsd === null || entryOverheadUsd === null || directLegUsd === null) return null;
+  if (saleGrossUsd === null || directLegUsd < 0) return null;
+  if (!hasMeasuredEntryOverhead(entryOverheadUsd)) return null;
+  return { withdrawnUsd, entryOverheadUsd, directLegUsd, saleGrossUsd };
+}
+
+/**
+ * Sale-vs-withdrawal cross-check for an actualized row: every confirmed
+ * settlement job's pre-swap gross (output + execution cost) against the spot
+ * value of the non-direct leg the exit recorded. A folded orphan sale, a
+ * re-booked fee-conversion accrual, or a partial group inflates the sale
+ * side; this is the only non-tautological check available once the residual
+ * has been forced. Returns null when the stored evidence is incomplete.
+ */
+function crossCheckActualizedSale(
+  row: AuditRow,
+): { readonly expectedUsd: number; readonly gapUsd: number } | null {
+  const evidence = saleCrossCheckEvidence(row);
+  if (evidence === null) return null;
+  const expectedUsd = Math.max(
+    0,
+    evidence.withdrawnUsd + evidence.entryOverheadUsd - evidence.directLegUsd,
+  );
+  return { expectedUsd, gapUsd: evidence.saleGrossUsd - expectedUsd };
+}
+
+/** Cross-check tolerance: a dollar floor plus a share of the spot withdrawal. */
+const CROSS_CHECK_MIN_USD = 1;
+const CROSS_CHECK_RATIO = 0.1;
+
+function crossCheckMismatched(crossCheck: {
+  readonly expectedUsd: number;
+  readonly gapUsd: number;
+}): boolean {
+  const tolerance = Math.max(
+    CROSS_CHECK_MIN_USD,
+    Math.abs(crossCheck.expectedUsd) * CROSS_CHECK_RATIO,
+  );
+  return Math.abs(crossCheck.gapUsd) > tolerance;
+}
+
+/** One economic row's actualization facts (actualization-only fields stay null otherwise). */
+interface ActualizationRowFacts {
+  readonly realizedUsd: number;
+  readonly actualized: boolean;
+  readonly residualUsd: number | null;
+  readonly negativeResidual: boolean;
+  readonly lineageUsd: number | null;
+  readonly crossCheck: { readonly expectedUsd: number; readonly gapUsd: number } | null;
+}
+
+function actualizationRowFacts(row: AuditRow, finding: AuditFinding): ActualizationRowFacts {
+  const actualized = finding.identitySource === "actualization-residual";
+  return {
+    realizedUsd: row.realizedPnlUsd ?? 0,
+    actualized,
+    residualUsd: actualized ? finiteOrNull(row.actualizedResidualUsd) : null,
+    negativeResidual: actualized && row.actualizedNegativeResidual === true,
+    lineageUsd: finiteOrNull(row.feeConversionLineageUsd),
+    crossCheck: actualized ? crossCheckActualizedSale(row) : null,
+  };
+}
+
+function sumNumbers(values: readonly number[]): number {
+  return values.reduce((sum, value) => sum + value, 0);
+}
+
+function actualizationAudit(
+  rows: readonly AuditRow[],
+  findings: readonly AuditFinding[],
+): ActualizationAudit {
+  const byId = new Map(findings.map((finding) => [finding.positionId, finding]));
+  const facts: ActualizationRowFacts[] = [];
+  for (const row of rows) {
+    const finding = byId.get(row.positionId);
+    if (finding?.status !== "ok") continue;
+    facts.push(actualizationRowFacts(row, finding));
+  }
+  const actualized = facts.filter((entry) => entry.actualized);
+  const verified = facts.filter((entry) => !entry.actualized);
+  const crossChecked = actualized
+    .map((entry) => entry.crossCheck)
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const residuals = actualized
+    .map((entry) => entry.residualUsd)
+    .filter((entry): entry is number => entry !== null);
+  const saleExcesses = crossChecked.map((entry) => entry.gapUsd).filter((gap) => gap > 0);
+  const lineage = facts
+    .map((entry) => entry.lineageUsd)
+    .filter((entry): entry is number => entry !== null && entry > 0);
+  return {
+    actualizedRows: actualized.length,
+    negativeResidualRows: actualized.filter((entry) => entry.negativeResidual).length,
+    residualForcedRows: residuals.length,
+    independentlyVerifiedRows: verified.length,
+    actualizedUsd: sumNumbers(actualized.map((entry) => entry.realizedUsd)),
+    negativeResidualUsd: sumNumbers(residuals.filter((value) => value < 0)),
+    independentlyVerifiedUsd: sumNumbers(verified.map((entry) => entry.realizedUsd)),
+    lineageRows: lineage.length,
+    lineageBookedUsd: sumNumbers(lineage),
+    crossCheckedRows: crossChecked.length,
+    crossCheckMismatches: crossChecked.filter(crossCheckMismatched).length,
+    maxSaleExcessUsd: saleExcesses.length === 0 ? null : Math.max(...saleExcesses),
+  };
+}
+
 export function auditRow(row: AuditRow): AuditFinding {
   const classification = classifyLedgerRow({
     depositedUsd: row.depositedUsd,
@@ -345,6 +537,7 @@ export function auditRow(row: AuditRow): AuditFinding {
   };
   return {
     ...finding,
+    ...(finding.status === "ok" ? { identitySource: identitySourceOf(row) } : undefined),
     classification: "economic",
     quarantineReason: null,
   };
@@ -470,6 +663,7 @@ export function auditRows(rows: readonly AuditRow[]): PnlAudit {
     adjustedUsd: trusted,
     quarantined,
     economicClosedCount: rows.length - quarantined.count,
+    actualization: actualizationAudit(rows, findings),
   };
 }
 
@@ -579,6 +773,33 @@ function rowToAuditRow(r: PositionDbRow): AuditRow {
   };
 }
 
+/** Stored direct-leg proceeds expression (NULL on a pre-v39 database). */
+function directLegProceedsExpr(db: Database): string {
+  return columnExists(db, "positions", "settlement_direct_leg_proceeds_usd")
+    ? "p.settlement_direct_leg_proceeds_usd"
+    : "NULL";
+}
+
+/** Does a table exist? (Pre-migration databases predate settlement jobs.) */
+function tableExists(db: Database, table: string): boolean {
+  const key = `${table}.*`;
+  let cache = columnPresence.get(db);
+  if (cache === undefined) {
+    cache = new Map();
+    columnPresence.set(db, cache);
+  }
+  const cached = cache.get(key);
+  if (cached !== undefined) return cached;
+  // SAFETY: sqlite_master projects one `name` TEXT column for a matched table;
+  // `.get` returns null when no row matches the bound table name.
+  const row = db
+    .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { name?: string } | null;
+  const exists = row?.name !== undefined;
+  cache.set(key, exists);
+  return exists;
+}
+
 function queryClosedPositions(
   db: Database,
   whereClause: string,
@@ -678,9 +899,141 @@ function queryClosedPositions(
   return rows.map(rowToAuditRow);
 }
 
+/** Actualization/residual evidence the Blood kernel projection does not carry. */
+type ActualizationEvidence = Pick<
+  AuditRow,
+  | "actualizedResidualUsd"
+  | "actualizedNegativeResidual"
+  | "feeConversionLineageUsd"
+  | "settlementSaleGrossUsd"
+  | "settlementConfirmedJobs"
+  | "directLegProceedsUsd"
+>;
+
+/** Row shape of the bulk EXIT-metadata read (one row per closed position). */
+interface ExitEvidenceDbRow {
+  readonly position_id: string;
+  readonly settlement_direct_leg_proceeds_usd: number | null;
+  readonly actualized_residual_usd: number | null;
+  readonly actualized_negative_residual: number | null;
+  readonly fee_conversion_lineage_usd: number | null;
+}
+
+/** Row shape of the grouped confirmed-settlement-sale read. */
+interface SettlementSaleDbRow {
+  readonly position_id: string;
+  readonly confirmed_jobs: number | null;
+  readonly sale_gross_usd: number | null;
+}
+
+function evidenceOfRow(
+  exit: ExitEvidenceDbRow | undefined,
+  sale: SettlementSaleDbRow | undefined,
+): ActualizationEvidence {
+  return {
+    actualizedResidualUsd: exit?.actualized_residual_usd ?? null,
+    actualizedNegativeResidual:
+      exit?.actualized_negative_residual == null ? null : exit.actualized_negative_residual !== 0,
+    feeConversionLineageUsd: exit?.fee_conversion_lineage_usd ?? null,
+    settlementSaleGrossUsd: finiteOrNull(sale?.sale_gross_usd),
+    settlementConfirmedJobs: sale?.confirmed_jobs ?? null,
+    directLegProceedsUsd: null,
+  };
+}
+
+/**
+ * The actualization/residual evidence, read in TWO bulk queries and joined in
+ * memory by `position_id` — never a correlated subquery per closed row:
+ *
+ *  1. one LEFT JOIN of the closed positions onto their EXIT event (the partial
+ *     unique index makes EXIT at most one row per position), projecting the
+ *     actualization/lineage metadata;
+ *  2. one grouped aggregate over confirmed settlement jobs.
+ *
+ * Read by TS even when the Blood `ledger-audit` kernel supplies the primary
+ * rows: the kernel projection stays byte-compatible, and the segregation block
+ * that depends on this evidence is never silently empty on a deployment whose
+ * Blood binary is the primary read.
+ */
+function readActualizationEvidence(
+  db: Database,
+  sinceMs?: number,
+): Map<string, ActualizationEvidence> {
+  const overheadExpr = columnExists(db, "positions", "entry_overhead_usd")
+    ? "p.entry_overhead_usd"
+    : "NULL";
+  const directLegExpr = directLegProceedsExpr(db);
+  const closedFilter =
+    sinceMs === undefined
+      ? "p.closed_at IS NOT NULL"
+      : "p.closed_at IS NOT NULL AND p.closed_at >= ?";
+  const positionParams: ReadonlyArray<number> = sinceMs === undefined ? [] : [sinceMs];
+  // SAFETY: the SELECT projects exactly the aliases this function reads, each
+  // with the SQLite affinity its field declares (REAL money/JSON scalars,
+  // TEXT position id); absent optional columns arrive as NULL.
+  const positionRows = db
+    .query(
+      `SELECT p.position_id, ${overheadExpr} AS entry_overhead_usd,
+              ${directLegExpr} AS settlement_direct_leg_proceeds_usd,
+              json_extract(e.metadata, '$.settlementActualized.modeledCostsUsd') AS actualized_residual_usd,
+              json_extract(e.metadata, '$.settlementActualized.negativeResidual') AS actualized_negative_residual,
+              json_extract(e.metadata, '$.feeConversionLineage.bookedUsd') AS fee_conversion_lineage_usd
+         FROM positions p
+         LEFT JOIN position_events e
+                ON e.position_id = p.position_id AND e.event = 'EXIT'
+        WHERE ${closedFilter}
+        ORDER BY p.position_id, e.created_at, e.rowid`,
+    )
+    .all(...positionParams) as Array<ExitEvidenceDbRow>;
+  const saleByPosition = readSettlementSaleEvidence(db);
+  const evidence = new Map<string, ActualizationEvidence>();
+  for (const row of positionRows) {
+    // Later rows for one position (a legacy duplicate EXIT) never overwrite
+    // the first: the join is ordered by created_at, rowid.
+    if (evidence.has(row.position_id)) continue;
+    const sale = saleByPosition.get(row.position_id);
+    evidence.set(row.position_id, {
+      ...evidenceOfRow(row, sale),
+      directLegProceedsUsd: finiteOrNull(row.settlement_direct_leg_proceeds_usd),
+    });
+  }
+  return evidence;
+}
+
+/** Confirmed settlement sales per position, one grouped query (empty when absent). */
+function readSettlementSaleEvidence(db: Database): Map<string, SettlementSaleDbRow> {
+  if (!tableExists(db, "settlement_jobs")) return new Map();
+  // SAFETY: the SELECT projects the three declared aliases; `position_id` is
+  // TEXT and the aggregate/count are REAL/integer scalars.
+  const rows = db
+    .query(
+      `SELECT position_id,
+              COUNT(*) AS confirmed_jobs,
+              COALESCE(SUM(output_usd + execution_cost_usd), 0) AS sale_gross_usd
+         FROM settlement_jobs
+        WHERE status = 'confirmed'
+          AND output_usd IS NOT NULL AND execution_cost_usd IS NOT NULL
+        GROUP BY position_id`,
+    )
+    .all() as Array<SettlementSaleDbRow>;
+  return new Map(rows.map((row) => [row.position_id, row]));
+}
+
+/** Merge the bulk evidence onto one audit row (no-op for positions without it). */
+function withActualizationEvidence(
+  row: AuditRow,
+  evidence: ReadonlyMap<string, ActualizationEvidence>,
+): AuditRow {
+  const extra = evidence.get(row.positionId);
+  return extra === undefined ? row : { ...row, ...extra };
+}
+
 /** Read every closed position with the legs the audit needs (EXIT event joined). */
 export function readClosedPositions(db: Database): AuditRow[] {
-  return queryClosedPositions(db, "p.closed_at IS NOT NULL", []);
+  const evidence = readActualizationEvidence(db);
+  return queryClosedPositions(db, "p.closed_at IS NOT NULL", []).map((row) =>
+    withActualizationEvidence(row, evidence),
+  );
 }
 
 /**
@@ -698,8 +1051,11 @@ export function readClosedPositionsPrimary(
   deps: LedgerAuditKernelDeps = {},
 ): AuditRow[] {
   const kernelRows: readonly LedgerAuditDbRow[] | null = readLedgerAuditRowsKernel(dbPath, deps);
-  if (kernelRows !== null) return kernelRows.map(rowToAuditRow);
-  return readClosedPositions(db);
+  if (kernelRows === null) return readClosedPositions(db);
+  const evidence = readActualizationEvidence(db);
+  return kernelRows.map((kernelRow) =>
+    withActualizationEvidence(rowToAuditRow(kernelRow), evidence),
+  );
 }
 
 /**
@@ -709,7 +1065,10 @@ export function readClosedPositionsPrimary(
  * same cycle it writes — not months later via a manual `prism audit-pnl`.
  */
 export function readClosedPositionsSince(db: Database, sinceMs: number): AuditRow[] {
-  return queryClosedPositions(db, "p.closed_at IS NOT NULL AND p.closed_at >= ?", [sinceMs]);
+  const evidence = readActualizationEvidence(db, sinceMs);
+  return queryClosedPositions(db, "p.closed_at IS NOT NULL AND p.closed_at >= ?", [sinceMs]).map(
+    (row) => withActualizationEvidence(row, evidence),
+  );
 }
 
 /**

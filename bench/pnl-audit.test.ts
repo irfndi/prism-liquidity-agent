@@ -184,6 +184,148 @@ describe("auditRow", () => {
   });
 });
 
+describe("actualized-row segregation (F5)", () => {
+  function actualized(overrides: Partial<AuditRow> = {}): AuditRow {
+    return row({
+      realizedPnlUsd: 3,
+      withdrawnUsd: 22.88,
+      actualizedToUsd: 3,
+      actualizedResidualUsd: 0.4,
+      actualizedNegativeResidual: false,
+      ...overrides,
+    });
+  }
+
+  it("separates residual-forced rows from independently verified ones", () => {
+    const audit = auditRows([
+      actualized({ positionId: "actualized" }),
+      row({ positionId: "verified", withdrawnUsd: 19.88, realizedPnlUsd: 0 }),
+    ]);
+    expect(audit.findings.map((finding) => finding.identitySource)).toEqual([
+      "actualization-residual",
+      "measured",
+    ]);
+    // counts keep their historical meaning (Blood frame compatibility).
+    expect(audit.counts).toEqual({ ok: 2, drift: 0, unpriced: 0, "rent-unaccounted": 0 });
+    expect(audit.actualization).toMatchObject({
+      actualizedRows: 1,
+      residualForcedRows: 1,
+      negativeResidualRows: 0,
+      independentlyVerifiedRows: 1,
+      actualizedUsd: 3,
+      independentlyVerifiedUsd: 0,
+    });
+  });
+
+  it("reports negative residuals instead of letting forced zero drift hide them", () => {
+    const audit = auditRows([
+      actualized({
+        positionId: "neg",
+        actualizedResidualUsd: -0.7,
+        actualizedNegativeResidual: true,
+      }),
+    ]);
+    expect(audit.counts.drift).toBe(0);
+    expect(audit.actualization.negativeResidualRows).toBe(1);
+    expect(audit.actualization.negativeResidualUsd).toBeCloseTo(-0.7, 9);
+  });
+
+  it("cross-checks actualized proceeds against confirmed settlement job outputs", () => {
+    const matching = auditRows([
+      actualized({
+        positionId: "match",
+        withdrawnUsd: 22.88,
+        entryOverheadUsd: 3,
+        directLegProceedsUsd: 0,
+        settlementSaleGrossUsd: 25.88,
+        settlementConfirmedJobs: 2,
+      }),
+    ]);
+    expect(matching.actualization.crossCheckedRows).toBe(1);
+    expect(matching.actualization.crossCheckMismatches).toBe(0);
+
+    // The F4 shape: the confirmed sale covered more inventory than the close
+    // withdrew (a folded orphan / re-booked fee leg).
+    const excess = auditRows([
+      actualized({
+        positionId: "excess",
+        withdrawnUsd: 22.88,
+        entryOverheadUsd: 3,
+        directLegProceedsUsd: 0,
+        settlementSaleGrossUsd: 30,
+        settlementConfirmedJobs: 2,
+      }),
+    ]);
+    expect(excess.actualization.crossCheckMismatches).toBe(1);
+    expect(excess.actualization.maxSaleExcessUsd).toBeCloseTo(4.12, 9);
+  });
+
+  it("does not cross-check rows without a stored direct leg or confirmation evidence", () => {
+    const audit = auditRows([
+      actualized({
+        positionId: "no-direct",
+        directLegProceedsUsd: null,
+        settlementSaleGrossUsd: 30,
+        settlementConfirmedJobs: 2,
+      }),
+      actualized({
+        positionId: "no-jobs",
+        settlementSaleGrossUsd: 30,
+        settlementConfirmedJobs: 0,
+      }),
+    ]);
+    expect(audit.actualization.crossCheckedRows).toBe(0);
+    expect(audit.actualization.crossCheckMismatches).toBe(0);
+    expect(audit.actualization.maxSaleExcessUsd).toBeNull();
+  });
+
+  it("reads the lineage and settlement-sale evidence from the ledger", () => {
+    const db = new Database(":memory:");
+    db.exec(`
+      CREATE TABLE positions (
+        position_id TEXT PRIMARY KEY, closed_at INTEGER, position_pubkey TEXT,
+        deposited_usd REAL, realized_pnl_usd REAL, realized_pnl_sol REAL, entry_overhead_usd REAL,
+        cumulative_fees_claimed_usd REAL, cumulative_rewards_claimed_usd REAL,
+        settlement_direct_leg_proceeds_usd REAL
+      );
+      CREATE TABLE position_events (
+        id TEXT PRIMARY KEY, pool_address TEXT, position_id TEXT, event TEXT,
+        value_usd REAL, fees_usd REAL, metadata TEXT, created_at INTEGER
+      );
+      CREATE TABLE settlement_jobs (
+        id TEXT PRIMARY KEY, position_id TEXT, status TEXT,
+        output_usd REAL, execution_cost_usd REAL
+      );
+      INSERT INTO positions VALUES ('p1', ${AFTER_FIX}, 'pub', 20, -4.1, -0.041, 3, 0, 0, 0);
+      INSERT INTO position_events VALUES (
+        'e1', 'pool', 'p1', 'EXIT', 16, NULL,
+        '{"modeledCostsUsd":0.1,"settlementActualized":{"to":-4.1,"modeledCostsUsd":0.1,"negativeResidual":false},"feeConversionLineage":{"bookedUsd":0.98}}',
+        1
+      );
+      INSERT INTO settlement_jobs VALUES ('j1', 'p1', 'confirmed', 18, 1);
+      INSERT INTO settlement_jobs VALUES ('j2', 'p1', 'confirmed', 0.9, 0.1);
+      INSERT INTO settlement_jobs VALUES ('j3', 'p1', 'terminal', NULL, NULL);
+    `);
+    const rows = readClosedPositions(db);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.actualizedResidualUsd).toBeCloseTo(0.1, 9);
+    expect(rows[0]?.feeConversionLineageUsd).toBeCloseTo(0.98, 9);
+    expect(rows[0]?.settlementSaleGrossUsd).toBeCloseTo(20, 9);
+    expect(rows[0]?.settlementConfirmedJobs).toBe(2);
+    expect(rows[0]?.directLegProceedsUsd).toBe(0);
+    const audit = auditRows(rows);
+    expect(audit.counts.ok).toBe(1);
+    expect(audit.actualization).toMatchObject({
+      actualizedRows: 1,
+      lineageRows: 1,
+      crossCheckedRows: 1,
+    });
+    expect(audit.actualization.lineageBookedUsd).toBeCloseTo(0.98, 9);
+    expect(audit.actualization.maxSaleExcessUsd).toBeCloseTo(1, 9);
+    db.close();
+  });
+});
+
 describe("auditRows", () => {
   it("separates reported from adjusted PnL for rent-unaccounted rows", () => {
     const audit = auditRows([

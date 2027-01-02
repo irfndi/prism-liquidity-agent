@@ -11,6 +11,17 @@ export interface SettlementActualizationInput {
   readonly negativeResidual: boolean;
 }
 
+/**
+ * Claim-time fee accrual replaced by a conversion-lineage settlement sale.
+ * `pendingIds` are the terminal `fee_conversion_pending` rows whose unconverted
+ * inventory a confirmed group job sold; `bookedUsd` is the claim-time USD they
+ * still carry in `cumulative_fees_claimed_usd`.
+ */
+export interface FeeConversionLineageInput {
+  readonly pendingIds: ReadonlyArray<string>;
+  readonly bookedUsd: number;
+}
+
 /** Settlement finalization, settlement jobs, and fee-claim records. */
 export interface DbSettlementsApi {
   readonly finalizeSettlementGroup: (input: {
@@ -27,6 +38,15 @@ export interface DbSettlementsApi {
      * group. Normal finalization is latched on `finalized_at IS NULL`.
      */
     readonly refinalize?: boolean | undefined;
+    /**
+     * Fee-conversion lineage the sale just replaced: the terminal
+     * `fee_conversion_pending` rows whose inventory a confirmed settlement
+     * sale sold. The db layer consumes those rows (so they can never be
+     * lineaged twice), debits `cumulative_fees_claimed_usd` by `bookedUsd`
+     * (the claim-time accrual the sale proceeds now stand in for) and stamps
+     * `feeConversionLineage` provenance on the EXIT event.
+     */
+    readonly feeConversionLineage?: FeeConversionLineageInput | undefined;
     /**
      * Settlement actualization: the fully-confirmed group repriced a
      * non-null booked realized by more than the audit epsilon.
