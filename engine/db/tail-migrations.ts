@@ -325,10 +325,11 @@ export const evmCanaryGasComponentsMigration = {
  * - `systemone_budget_reservations`: `request_id` becomes `NOT NULL` so the
  *   `NOT IN` read arm can never be zeroed by a NULL key.
  *
- * Orphan references are never deleted silently: the original key is kept in
- * `schema_orphan_references` with the reason. The migration is guarded per
- * table/column so a partially migrated or legacy database is left intact, and
- * it verifies `PRAGMA foreign_key_check` before returning.
+ * Orphan references are never deleted silently: the original key and the full
+ * pre-transform row payload are kept in `schema_orphan_references` with the
+ * reason. The migration is guarded per table/column so a partially migrated
+ * or legacy database is left intact, and it verifies
+ * `PRAGMA foreign_key_check` before returning.
  */
 
 const POSITIONS_TARGET_COLUMNS = [
@@ -467,6 +468,22 @@ function sqliteHasForeignKey(db: Database, table: string): boolean {
   return rows.length > 0;
 }
 
+/** One `bun:sqlite` cell of a quarantined row. The four tables v72 quarantines
+ *  (`positions`, `settlement_jobs`, `systemone_verdicts`,
+ *  `systemone_budget_reservations`) are TEXT/INTEGER/REAL/NULL only — no BLOB
+ *  columns — so the payload serializes as plain JSON. */
+type QuarantineCell = string | number | null;
+
+/** A quarantined source row selected with `SELECT rowid AS rowid, *`. */
+type QuarantineSourceRow = Readonly<Record<string, QuarantineCell>> & { readonly rowid: number };
+
+/** Serialize a quarantined row for the payload: the integer `rowid` is already
+ *  carried by `row_id`/`ref_value`, and it is meaningless after the table
+ *  rebuild, so it is not duplicated. */
+function quarantineRowPayload(row: QuarantineSourceRow): string {
+  return JSON.stringify(Object.fromEntries(Object.entries(row).filter(([key]) => key !== "rowid")));
+}
+
 function quarantineOrphanReference(
   db: Database,
   table: string,
@@ -474,12 +491,13 @@ function quarantineOrphanReference(
   column: string,
   refValue: string,
   reason: string,
+  rowPayload: string,
 ): void {
   db.query(
     `INSERT OR IGNORE INTO schema_orphan_references
-       (table_name, row_id, column_name, ref_value, reason, quarantined_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(table, rowId, column, refValue, reason, Date.now());
+       (table_name, row_id, column_name, ref_value, reason, row_payload, quarantined_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(table, rowId, column, refValue, reason, rowPayload, Date.now());
 }
 
 interface CopyPlan {
@@ -513,10 +531,10 @@ function rebuildPositionsTable(db: Database): void {
   if (!hasTable(db, "positions") || !hasColumn(db, "positions", "position_id")) return;
   if (sqliteColumnIsNotNull(db, "positions", "position_id")) return;
 
-  // SAFETY: SELECT rowid projects the integer row identity of each positions row.
+  // SAFETY: SELECT projects rowid plus every positions column for the quarantine payload.
   const nullKeys = db
-    .query("SELECT rowid AS rowid FROM positions WHERE position_id IS NULL OR position_id = ''")
-    .all() as Array<{ rowid: number }>;
+    .query("SELECT rowid AS rowid, * FROM positions WHERE position_id IS NULL OR position_id = ''")
+    .all() as QuarantineSourceRow[];
   for (const row of nullKeys) {
     quarantineOrphanReference(
       db,
@@ -525,6 +543,7 @@ function rebuildPositionsTable(db: Database): void {
       "position_id",
       "",
       "null_primary_key",
+      quarantineRowPayload(row),
     );
   }
   db.exec("DELETE FROM positions WHERE position_id IS NULL OR position_id = ''");
@@ -660,20 +679,21 @@ function rebuildBudgetReservationsTable(db: Database): void {
   if (!hasColumn(db, "systemone_budget_reservations", "request_id")) return;
   if (sqliteColumnIsNotNull(db, "systemone_budget_reservations", "request_id")) return;
 
-  // SAFETY: SELECT projects the rowid and reserved_at_ms columns of the table.
+  // SAFETY: SELECT projects rowid plus every reservation column for the quarantine payload.
   const nullKeys = db
     .query(
-      "SELECT rowid AS rowid, reserved_at_ms AS reserved FROM systemone_budget_reservations WHERE request_id IS NULL OR request_id = ''",
+      "SELECT rowid AS rowid, * FROM systemone_budget_reservations WHERE request_id IS NULL OR request_id = ''",
     )
-    .all() as Array<{ rowid: number; reserved: number }>;
+    .all() as Array<QuarantineSourceRow & { readonly reserved_at_ms: number }>;
   for (const row of nullKeys) {
     quarantineOrphanReference(
       db,
       "systemone_budget_reservations",
-      `reserved:${row.reserved}:rowid:${row.rowid}`,
+      `reserved:${row.reserved_at_ms}:rowid:${row.rowid}`,
       "request_id",
       "",
       "null_primary_key",
+      quarantineRowPayload(row),
     );
   }
   db.exec("DELETE FROM systemone_budget_reservations WHERE request_id IS NULL OR request_id = ''");
@@ -701,23 +721,24 @@ function rebuildSystemOneVerdictsTable(db: Database): void {
   if (!hasColumn(db, "systemone_verdicts", "position_id")) return;
   if (sqliteHasForeignKey(db, "systemone_verdicts")) return;
 
-  // SAFETY: SELECT projects the integer id and TEXT position_id of each verdict row.
+  // SAFETY: SELECT projects rowid plus every verdict column for the quarantine payload.
   const orphanVerdicts = db
     .query(
-      `SELECT v.id AS id, v.position_id AS pos
+      `SELECT v.rowid AS rowid, v.*
          FROM systemone_verdicts v
         WHERE v.position_id IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.position_id = v.position_id)`,
     )
-    .all() as Array<{ id: number; pos: string }>;
+    .all() as Array<QuarantineSourceRow & { readonly id: number; readonly position_id: string }>;
   for (const row of orphanVerdicts) {
     quarantineOrphanReference(
       db,
       "systemone_verdicts",
       String(row.id),
       "position_id",
-      row.pos,
+      row.position_id,
       "position_row_missing",
+      quarantineRowPayload(row),
     );
   }
   // SAFETY: sqlite_sequence has at most one row per AUTOINCREMENT table with an integer seq.
@@ -829,10 +850,10 @@ function rebuildSettlementJobsTable(db: Database): void {
   if (!hasColumn(db, "settlement_jobs", "position_id")) return;
   if (sqliteColumns(db, "settlement_jobs").has("attribution_key")) return;
 
-  // SAFETY: SELECT rowid projects the integer row identity of each settlement job.
+  // SAFETY: SELECT projects rowid plus every settlement-job column for the quarantine payload.
   const nullIds = db
-    .query("SELECT rowid AS rowid FROM settlement_jobs WHERE id IS NULL OR id = ''")
-    .all() as Array<{ rowid: number }>;
+    .query("SELECT rowid AS rowid, * FROM settlement_jobs WHERE id IS NULL OR id = ''")
+    .all() as QuarantineSourceRow[];
   for (const row of nullIds) {
     quarantineOrphanReference(
       db,
@@ -841,29 +862,31 @@ function rebuildSettlementJobsTable(db: Database): void {
       "id",
       "",
       "null_primary_key",
+      quarantineRowPayload(row),
     );
   }
   db.exec("DELETE FROM settlement_jobs WHERE id IS NULL OR id = ''");
 
-  // SAFETY: SELECT projects the TEXT id and position_id of each settlement job.
+  // SAFETY: SELECT projects rowid plus every settlement-job column for the quarantine payload.
   const orphanJobs = db
     .query(
-      `SELECT j.id AS id, j.position_id AS pos
+      `SELECT j.rowid AS rowid, j.*
          FROM settlement_jobs j
         WHERE j.position_id IS NOT NULL
           AND j.position_id NOT LIKE 'orphan:%'
           AND j.position_id NOT LIKE 'rollback:%'
           AND NOT EXISTS (SELECT 1 FROM positions p WHERE p.position_id = j.position_id)`,
     )
-    .all() as Array<{ id: string; pos: string }>;
+    .all() as Array<QuarantineSourceRow & { readonly id: string; readonly position_id: string }>;
   for (const row of orphanJobs) {
     quarantineOrphanReference(
       db,
       "settlement_jobs",
       row.id,
       "position_id",
-      row.pos,
+      row.position_id,
       "position_row_missing",
+      quarantineRowPayload(row),
     );
   }
   // additive-guard: allow — SQLite-prescribed table-rebuild recipe (copy, drop, rename)
@@ -935,10 +958,14 @@ export const schemaIntegrityRebuildMigration = {
         column_name TEXT NOT NULL,
         ref_value TEXT NOT NULL,
         reason TEXT NOT NULL,
+        row_payload TEXT,
         quarantined_at INTEGER NOT NULL,
         PRIMARY KEY (table_name, row_id, column_name, ref_value)
       );
     `);
+    if (!hasColumn(db, "schema_orphan_references", "row_payload")) {
+      db.exec("ALTER TABLE schema_orphan_references ADD COLUMN row_payload TEXT");
+    }
     rebuildPositionsTable(db);
     ensurePositionsClosedFactView(db);
     rebuildBudgetReservationsTable(db);

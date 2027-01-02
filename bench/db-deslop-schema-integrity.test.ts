@@ -80,7 +80,7 @@ function hasForeignKey(db: Database, table: string, from: string, to: string): b
 
 // The pre-v72 migration chain exactly as engine/db.ts runs it (the live
 // ledger's schema at the version the audit was taken on).
-const V71_MIGRATIONS: ReadonlyArray<Migration> = [
+const PRE_V72_MIGRATIONS: ReadonlyArray<Migration> = [
   ...migrationsV001V020,
   ...migrationsV021V040,
   ...migrationsV041V055,
@@ -102,10 +102,17 @@ const V71_MIGRATIONS: ReadonlyArray<Migration> = [
   ledgerReadIndexesMigration,
 ].filter((migration) => migration.version < V72);
 
-function createV71Database(path: string): Database {
+function createDatabaseAt(path: string, upToVersion: number): Database {
   const db = new Database(path);
-  runMigrations(db, V71_MIGRATIONS);
+  runMigrations(
+    db,
+    PRE_V72_MIGRATIONS.filter((migration) => migration.version <= upToVersion),
+  );
   return db;
+}
+
+function createV71Database(path: string): Database {
+  return createDatabaseAt(path, 71);
 }
 
 function seedLegacyRows(db: Database): void {
@@ -163,15 +170,28 @@ type QuarantineRow = {
   column_name: string;
   ref_value: string;
   reason: string;
+  row_payload: string | null;
 };
 
 function quarantineRows(db: Database): QuarantineRow[] {
   // SAFETY: the SELECT projects exactly the typed quarantine-reference columns.
   return db
     .query(
-      "SELECT table_name, row_id, column_name, ref_value, reason FROM schema_orphan_references ORDER BY table_name, row_id",
+      "SELECT table_name, row_id, column_name, ref_value, reason, row_payload FROM schema_orphan_references ORDER BY table_name, row_id",
     )
     .all() as QuarantineRow[];
+}
+
+/** One JSON cell of a quarantined row payload (the tables v72 rebuilds are
+ *  TEXT/INTEGER/REAL/NULL only, so the payload decodes to primitives). */
+type QuarantinePayloadCell = string | number | boolean | null;
+
+function quarantinePayload(
+  row: QuarantineRow | undefined,
+): Readonly<Record<string, QuarantinePayloadCell>> {
+  expect(row?.row_payload).toEqual(expect.any(String));
+  // SAFETY: row_payload is written by the migration as JSON.stringify(row).
+  return JSON.parse(row?.row_payload ?? "{}") as Readonly<Record<string, QuarantinePayloadCell>>;
 }
 
 describe("v72 schema integrity migration on a live v71 ledger", () => {
@@ -221,6 +241,59 @@ describe("v72 schema integrity migration on a live v71 ledger", () => {
           reason: "null_primary_key",
         }),
       ]),
+    );
+
+    // Every quarantined row carries its pre-transform payload, so a forensic
+    // operator can recover the data SQLite's rebuilt constraints cannot keep.
+    expect(quarantinePayload(quarantined.find((row) => row.table_name === "positions"))).toEqual(
+      expect.objectContaining({
+        position_id: null,
+        pool_address: "pool-x",
+        timestamp: 1000,
+      }),
+    );
+    expect(
+      quarantinePayload(
+        quarantined.find((row) => row.table_name === "systemone_budget_reservations"),
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        request_id: null,
+        reserved_at_ms: 3,
+        logged_at: 4,
+      }),
+    );
+    expect(
+      quarantinePayload(quarantined.find((row) => row.table_name === "systemone_verdicts")),
+    ).toEqual(
+      expect.objectContaining({
+        timestamp: 20,
+        position_id: "pos-deleted-long-ago",
+      }),
+    );
+    expect(
+      quarantinePayload(
+        quarantined.find(
+          (row) => row.table_name === "settlement_jobs" && row.row_id === "job-orphan",
+        ),
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        id: "job-orphan",
+        position_id: "pos-deleted-long-ago",
+        status: "confirmed",
+      }),
+    );
+    expect(
+      quarantinePayload(
+        quarantined.find((row) => row.table_name === "settlement_jobs" && row.column_name === "id"),
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        id: null,
+        position_id: "pos-live",
+        status: "pending",
+      }),
     );
 
     // SAFETY: the SELECT projects exactly the typed close-fact view columns.
@@ -348,5 +421,38 @@ describe("v72 schema integrity migration on a live v71 ledger", () => {
     expect(columnNotNull(db, "systemone_budget_reservations", "request_id")).toBe(true);
     expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
     db.close();
+  });
+
+  it("upgrades the last shipped canary base (v63) and reopens the v72 ledger", () => {
+    // v63 is what `v0.31.3-canary.20270102T094212-fe7a59a1` runs: v64..v72 are
+    // still pending, so the real runner applies them to this ledger on open.
+    const legacy = createDatabaseAt(dbPath, 63);
+    expect(legacy.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 63 });
+    seedLegacyRows(legacy);
+    legacy.close();
+
+    const db = createDatabase(dbPath);
+    expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 72 });
+    const quarantined = quarantineRows(db);
+    // Every quarantine row keeps its pre-transform payload on the upgrade path
+    // too — not just on the v71 fixture.
+    expect(quarantinePayload(quarantined.find((row) => row.table_name === "positions"))).toEqual(
+      expect.objectContaining({ position_id: null, pool_address: "pool-x", timestamp: 1000 }),
+    );
+    expect(
+      quarantinePayload(
+        quarantined.find((row) => row.table_name === "settlement_jobs" && row.column_name === "id"),
+      ),
+    ).toEqual(expect.objectContaining({ id: null, position_id: "pos-live", status: "pending" }));
+    expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+
+    // Already-v72: reopening re-runs nothing (a shipped v72 ledger has no
+    // pending migration) and must not crash or duplicate quarantine rows.
+    db.close();
+    const reopened = createDatabase(dbPath);
+    expect(reopened.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 72 });
+    expect(quarantineRows(reopened)).toEqual(quarantined);
+    expect(reopened.query("PRAGMA foreign_key_check").all()).toEqual([]);
+    reopened.close();
   });
 });

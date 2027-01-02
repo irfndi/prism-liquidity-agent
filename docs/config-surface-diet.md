@@ -14,8 +14,8 @@ contract.
 
 | Measure | Count | Evidence |
 | --- | ---: | --- |
-| Known config keys (`KNOWN_CONFIG_KEYS`, `engine/config/fields.ts`) | 637 | `bun -e 'import {KNOWN_CONFIG_KEYS} from "./engine/config/fields.ts"; console.log(KNOWN_CONFIG_KEYS.length)'` |
-| Direct-env-read keys (`DIRECT_ENV_READ_CONFIG_KEYS`) | 6 | `BASE_RPC_URL`, `BSC_RPC_URL`, `EVM_PRIVATE_KEY`, `PRISM_CONFIG_DIR`, `PRISM_DATA_DIR`, `PRISM_VEC0_PATH` (no `AppConfig` field, read from `process.env`) |
+| Known config keys (`KNOWN_CONFIG_KEYS`, `engine/config/fields.ts`) | 640 | `bun -e 'import {KNOWN_CONFIG_KEYS} from "./engine/config/fields.ts"; console.log(KNOWN_CONFIG_KEYS.length)'` |
+| Direct-env-read keys (`DIRECT_ENV_READ_CONFIG_KEYS`) | 9 | `BASE_RPC_URL`, `BSC_RPC_URL`, `DEAD_CAT_BOUNCE_GUARD_ENABLED`, `EVM_PRIVATE_KEY`, `PRISM_AUDIT_LOG_MAX_FILES`, `PRISM_AUDIT_LOG_MAX_MB`, `PRISM_CONFIG_DIR`, `PRISM_DATA_DIR`, `PRISM_VEC0_PATH` (no `AppConfig` field, read from `process.env`) |
 | Retired keys (`RETIRED_CONFIG_KEYS`) | 21 | bidask-flip 6, support-range 7, idle-redeploy 4, Pyth 4 |
 | Known ∩ retired | 0 | `bench/config-surface-diet.test.ts` |
 | Shipped profiles (`profiles/*.toml`) | 5 | every key is in `KNOWN_CONFIG_KEYS`; 0 retired, 0 unknown |
@@ -43,7 +43,9 @@ finds **no** key whose effective value reaches zero non-config code:
   `KNOWN_CONFIG_KEYS` but have no loader read site: the EVM modules read them
   straight from `process.env`. They work, and since phase 3 the registry says
   so: `DIRECT_ENV_READ_CONFIG_KEYS` (`engine/config/fields.ts`) is the
-  explicit env-only direct-read contract for these three plus the boot-path
+  explicit env-only direct-read contract for these three, the market-scan
+  gate's `DEAD_CAT_BOUNCE_GUARD_ENABLED` and the log-rotation knobs
+  `PRISM_AUDIT_LOG_MAX_FILES`/`PRISM_AUDIT_LOG_MAX_MB`, plus the boot-path
   selectors `PRISM_CONFIG_DIR`, `PRISM_DATA_DIR` and `PRISM_VEC0_PATH`.
   `docs/environment.md` names the same set, and `bun run docs:audit` gates
   that every direct-env-read key is documented as a `process.env` read — no
@@ -117,7 +119,7 @@ pin a near-default value would start following the derivation.
    - left alone: the duplicate raw-env read in `engine/market-gate.ts` (needs
      the gate owner; it is a risk-gate file) and every retirement in step 4.
 5. **Shipped (phase 3, no behaviour change):** the read path of the six
-   direct-env-read env-only keys is now stated in the registry
+   direct-env-read env-only keys known at the time is stated in the registry
    (`DIRECT_ENV_READ_CONFIG_KEYS`, `engine/config/fields.ts`): `BASE_RPC_URL`,
    `BSC_RPC_URL`, `EVM_PRIVATE_KEY`, `PRISM_CONFIG_DIR`, `PRISM_DATA_DIR`,
    `PRISM_VEC0_PATH`. They stay in `KNOWN_CONFIG_KEYS`/`ENV_ONLY_KEYS` (typo
@@ -125,8 +127,11 @@ pin a near-default value would start following the derivation.
    `config.toml`/profiles/DB as before, and carry no `AppConfig` field.
    `scripts/docs-audit.ts` now rejects any doc that stops naming them as
    `process.env` reads, and `bench/config-surface-diet.test.ts` locks the set
-   and the no-phantom-field property. No key was retired in this phase: a
-   fresh dead-key trace still finds zero provably inert keys, the six
+   and the no-phantom-field property. The set has since grown to nine with the
+   operational direct reads `DEAD_CAT_BOUNCE_GUARD_ENABLED`,
+   `PRISM_AUDIT_LOG_MAX_FILES` and `PRISM_AUDIT_LOG_MAX_MB` (surface table
+   above); no key was retired in this phase: a fresh dead-key trace still
+   finds zero provably inert keys, the six
    deprecated aliases are still honored by live read sites, and every T1 pin
    still overrides its derivation — so step 4 retirements stay gated on the
    lane owners' call and, when taken, move keys to `RETIRED_CONFIG_KEYS`
