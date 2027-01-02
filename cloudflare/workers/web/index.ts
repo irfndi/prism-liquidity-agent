@@ -185,7 +185,7 @@ async function dashboard(env: Env, user: SessionUser): Promise<string> {
          SUM(CASE WHEN kind='page_view' AND path='/' THEN 1 ELSE 0 END) AS landing,
          SUM(CASE WHEN kind='page_view' AND path='/signup' THEN 1 ELSE 0 END) AS signup_views,
          SUM(CASE WHEN kind='login' THEN 1 ELSE 0 END) AS logins,
-         SUM(CASE WHEN kind='login_failed' THEN 1 ELSE 0 END) AS login_failed
+         SUM(CASE WHEN kind='login_failed' OR kind='login_rate_limited' THEN 1 ELSE 0 END) AS login_failed
        FROM web_events WHERE ${window}`,
     ).first<{ landing: number | null; signup_views: number | null; logins: number | null; login_failed: number | null }>(),
     env.DB.prepare(
@@ -202,7 +202,7 @@ async function dashboard(env: Env, user: SessionUser): Promise<string> {
   const funnelRows = [
     ["Landing page views", String(landing), ""],
     ["Signup form views", String(signupViews), `${pct(signupViews, landing)} of landing`],
-    ["Signups", String(signups14), `${pct(signups14, signupViews)} of signup views`],
+    ["Signups", String(signups14), `${pct(signups14, landing)} of landing`],
     ["Logins", String(logins14), ""],
   ]
     .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td class="muted">${r[2]}</td></tr>`)
@@ -296,13 +296,18 @@ export default {
         const row = await env.DB.prepare(`SELECT id, password_hash, salt FROM web_users WHERE email = ?`)
           .bind(email)
           .first<{ id: string; password_hash: string; salt: string }>();
-        if (!row) return html(authForm("login", "Invalid email or password."), { status: 401 });
+        if (!row) {
+          await trackEvent(env, "login_failed", null, request);
+          return html(authForm("login", "Invalid email or password."), { status: 401 });
+        }
         const failures = await env.DB.prepare(
           `SELECT COUNT(*) AS n FROM web_events WHERE kind = 'login_failed' AND user_id = ? AND created_at > datetime('now', '-10 minutes')`,
         )
           .bind(row.id)
           .first<{ n: number }>();
         if ((failures?.n ?? 0) >= 10) {
+          // distinct kind so the throttle window (which counts login_failed) is not extended by rejected retries
+          await trackEvent(env, "login_rate_limited", row.id, request);
           return html(authForm("login", "Too many attempts — try again in a few minutes."), { status: 429 });
         }
         const pwHash = await hashPassword(password, row.salt);
