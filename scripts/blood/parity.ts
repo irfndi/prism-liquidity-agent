@@ -14,9 +14,10 @@
 // Every fixture and every Blood answer is parsed by a zod schema per family, so the comparison
 // is between typed domain values, never between loose dictionaries.
 //
-// Usage: bun run scripts/blood/parity.ts [--build] [family...]
+// Usage: bun run scripts/blood/parity.ts [--build] [--fixture-only] [family...]
 //   BLOOD_BIN=/path/to/prism-blood-kernels   use an existing binary
 //   BLOOD_PARITY_REQUIRED=1                  skip becomes a failure
+//   --fixture-only                         check committed fixtures against TS oracles only
 
 import type { Diff } from "./parity-types.js";
 import { execFileSync } from "node:child_process";
@@ -1834,6 +1835,7 @@ function report(label: string, diffs: ReadonlyArray<Diff>): boolean {
   return false;
 }
 
+const fixtureOnly = process.argv.includes("--fixture-only");
 const requested = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const selected = FAMILIES.filter((f) => requested.length === 0 || requested.includes(f.id));
 const selectedFrames = FRAME_FAMILIES.filter(
@@ -1898,6 +1900,19 @@ for (const family of selected) {
     report(`${family.id} fixture staleness`, family.checkFixture(fixtures.get(family.id) ?? "")) &&
     ok;
 }
+if (fixtureOnly) {
+  if (ok) {
+    process.stdout.write(
+      `OK: ${selected.length} Blood fixture families match the current TypeScript oracles (Blood execution not run)\n`,
+    );
+    process.exit(0);
+  }
+  process.stderr.write(
+    "FAIL: Blood fixture drift detected. Update the TypeScript oracle, regenerated fixtures, Blood implementation, and parity evidence in the same PR; do not land a TS-only behavior change.\n",
+  );
+  process.exit(1);
+}
+
 const bin = resolveBinary(process.argv.includes("--build"));
 if (!bin) {
   const why = "no Blood binary and no `blood` on PATH";

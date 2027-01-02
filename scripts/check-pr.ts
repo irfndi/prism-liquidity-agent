@@ -11,7 +11,7 @@
  * Steps: toolchain, import boundaries, file-size ratchet, unused-export
  * audit, migration-version guard, lint + knip, format:check, docs:audit,
  * anti-slop rule tests (Node-only; skipped when node is absent), agent evals,
- * and the changeset gate against origin/main.
+ * Blood fixture staleness, and the changeset gate against origin/main.
  *
  * Usage:
  *   bun run scripts/check-pr.ts
@@ -110,6 +110,7 @@ const STEPS: readonly GateStep[] = [
   bunStep("docs:audit", ["--quiet"]),
   lintRulesStep(),
   bunStep("test:evals", ["--quiet"]),
+  bunStep("check:blood-fixtures"),
   changesetStep(),
 ];
 

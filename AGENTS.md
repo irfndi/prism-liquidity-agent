@@ -75,6 +75,7 @@ bun run knip          # dead-code audit (knip; shrink-only .knip-suppressions.js
 bun run verify:lean   # Lean 4 kernels + proofs (lake build)
 bun run verify:tla    # pure Everystate TLA+ (ZERO Java; fixed + negative controls)
 bun run verify:blood  # TS <-> Blood kernel parity (optional lane; skips without a Blood toolchain)
+bun run check:blood-fixtures # fast TS-oracle fixture staleness gate (local + required CI lint job)
 bun run blood:check-latest # read-only check vs latest anomalyco/blood release (--check exits 1 when behind)
 bun run verify        # full gate: toolchain, boundaries, lint/format/docs, Lean, tests, TLA+
 ```
@@ -91,7 +92,7 @@ Cloudflare is a separate Bun subproject with its own `package.json`;
 Run `bun run check:pr` before every push; it mirrors the fast CI checks
 (toolchain, import boundaries, file-size ratchet, unused-export audit,
 migration-version guard, lint + knip, format:check, docs:audit, anti-slop
-rule tests, agent evals, changeset gate). A red `check:pr` is a red PR.
+rule tests, agent evals, Blood fixture staleness, changeset gate). A red `check:pr` is a red PR.
 
 - **File-size ratchet:** a new production module is capped at 2,000 lines
   (`bun run check:file-size`); `engine/db.ts` is already at the cap, so split

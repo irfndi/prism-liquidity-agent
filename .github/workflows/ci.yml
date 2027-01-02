@@ -129,6 +129,13 @@ jobs:
       - name: Agent evals
         run: bun run test:evals --quiet
 
+      # Fast TS-oracle half of the Blood parity contract: no Blood toolchain is
+      # needed, but a behavior change that leaves committed fixtures stale fails
+      # the required lint job instead of drifting silently until the optional
+      # full Blood lane runs.
+      - name: Blood fixture staleness
+        run: bun run check:blood-fixtures
+
   # The suite is split across three parallel shards; each shard writes a blob
   # report carrying its raw coverage, and the required `test` job merges them
   # and enforces the istanbul thresholds in vitest.config.ts. Per-shard

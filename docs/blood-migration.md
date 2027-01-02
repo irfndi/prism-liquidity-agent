@@ -2703,7 +2703,11 @@ money in whole cents. The host keeps the float indicator projection
   all-guards-hold case returns the allow code.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
-  and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
+  and fails closed when `BLOOD_PARITY_REQUIRED=1`. `bun run check:blood-fixtures` runs the fast
+  fixture-only half of the same gate (`--fixture-only`) and is part of `bun run check:pr` and the
+  required CI lint job, so a TypeScript behavior change that makes committed Blood fixtures stale
+  fails before merge even on machines without a Blood toolchain; full Blood execution still
+  requires `verify:blood` or the Blood parity CI lane. Negative controls pass: mutating one tier
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
