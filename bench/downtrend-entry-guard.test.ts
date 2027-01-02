@@ -1,5 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Effect from "effect/Effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { gateAndRankMarketPoolsOracle } from "./market-gate-oracle-decisions.js";
+import { applyConfigTomlLayer } from "../engine/config-toml.js";
+import { reloadConfigSnapshotStrict } from "../engine/config-service.js";
 import {
   DEAD_CAT_BOUNCE_1H_MIN_BPS,
   DEAD_CAT_CHANGE24H_MAX_BPS,
@@ -460,14 +467,27 @@ describe("market-gate downtrend + mcap wiring", () => {
     ]);
   });
 
-  it("resolves DEAD_CAT_BOUNCE_GUARD_ENABLED (default true) and MARKET_SCAN_MIN_TOKEN_MCAP_USD", () => {
+  it("resolves the layered DEAD_CAT_BOUNCE_GUARD_ENABLED (default true) and MARKET_SCAN_MIN_TOKEN_MCAP_USD", () => {
+    // Layered AppConfig field: absent means enabled, an explicit false disables.
     expect(resolveMarketScanConfig(RESOLVER_BASE).deadCatBounceGuardEnabled).toBe(true);
+    expect(
+      resolveMarketScanConfig({ ...RESOLVER_BASE, deadCatBounceGuardEnabled: true })
+        .deadCatBounceGuardEnabled,
+    ).toBe(true);
+    expect(
+      resolveMarketScanConfig({ ...RESOLVER_BASE, deadCatBounceGuardEnabled: false })
+        .deadCatBounceGuardEnabled,
+    ).toBe(false);
 
-    process.env.DEAD_CAT_BOUNCE_GUARD_ENABLED = "false";
-    expect(resolveMarketScanConfig(RESOLVER_BASE).deadCatBounceGuardEnabled).toBe(false);
-
+    // A raw process.env pin no longer overrides the layered value: the loader
+    // owns env precedence now, so a stray env read here could silently flip an
+    // operator's config.toml `false` back to true.
     process.env.DEAD_CAT_BOUNCE_GUARD_ENABLED = "true";
-    expect(resolveMarketScanConfig(RESOLVER_BASE).deadCatBounceGuardEnabled).toBe(true);
+    expect(
+      resolveMarketScanConfig({ ...RESOLVER_BASE, deadCatBounceGuardEnabled: false })
+        .deadCatBounceGuardEnabled,
+    ).toBe(false);
+    delete process.env.DEAD_CAT_BOUNCE_GUARD_ENABLED;
 
     process.env.MARKET_SCAN_MIN_TOKEN_MCAP_USD = "1000000";
     expect(resolveMarketScanConfig(RESOLVER_BASE).minTokenMarketCapUsd).toBe(1_000_000);
@@ -481,11 +501,45 @@ describe("market-gate downtrend + mcap wiring", () => {
     expect(resolveMarketScanConfig(withCanonical).minTokenMarketCapUsd).toBe(750_000);
     process.env.MARKET_SCAN_MIN_TOKEN_MCAP_USD = "2000000";
     expect(resolveMarketScanConfig(withCanonical).minTokenMarketCapUsd).toBe(2_000_000);
+  });
 
-    delete process.env.DEAD_CAT_BOUNCE_GUARD_ENABLED;
-    expect(
-      resolveMarketScanConfig({ ...RESOLVER_BASE, deadCatBounceGuardEnabled: false })
-        .deadCatBounceGuardEnabled,
-    ).toBe(false);
+  it("honors DEAD_CAT_BOUNCE_GUARD_ENABLED = false from a config.toml layer", async () => {
+    // Regression (CodeRabbit): while the key was env-only, an operator's
+    // `DEAD_CAT_BOUNCE_GUARD_ENABLED = false` in config.toml was dropped by the
+    // loader and the gate silently fell back to enabled.
+    const dir = mkdtempSync(join(tmpdir(), "prism-dead-cat-toml-"));
+    try {
+      const tomlPath = join(dir, "config.toml");
+      writeFileSync(tomlPath, "# prism-config-version: 3\nDEAD_CAT_BOUNCE_GUARD_ENABLED = false\n");
+      const env: Record<string, string | undefined> = {};
+      applyConfigTomlLayer(dir, env);
+      expect(env.DEAD_CAT_BOUNCE_GUARD_ENABLED).toBe("false");
+
+      const cfg = await Effect.runPromise(
+        reloadConfigSnapshotStrict(env).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnvRecord(env, { preserveEmptyStrings: true }),
+          ),
+        ),
+      );
+      expect(cfg.deadCatBounceGuardEnabled).toBe(false);
+      // The layered value reaches the market gate, which is what the guard reads.
+      expect(resolveMarketScanConfig(cfg).deadCatBounceGuardEnabled).toBe(false);
+
+      // Default stays enabled when the key is absent.
+      const defaults = await Effect.runPromise(
+        reloadConfigSnapshotStrict({}).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnvRecord({}, { preserveEmptyStrings: true }),
+          ),
+        ),
+      );
+      expect(defaults.deadCatBounceGuardEnabled).toBe(true);
+      expect(resolveMarketScanConfig(defaults).deadCatBounceGuardEnabled).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

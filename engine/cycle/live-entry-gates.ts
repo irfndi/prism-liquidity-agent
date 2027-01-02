@@ -20,7 +20,11 @@ import { computeEntrySizeUsd, resolveEntrySizeActiveBinDepthFraction } from "../
 import { activeDepthCapUsdKernel } from "../blood-policy-gates.js";
 import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
-import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
+import {
+  DEFAULT_RUNNER_MIN_DRIFT_BINS,
+  runnerDriftGateRejects,
+  runnerDriftRejectionText,
+} from "../market-runner.js";
 import {
   evaluatePerPoolAllocationKernel,
   laneCapAllowsKernel,
@@ -1163,8 +1167,17 @@ export function createEntryGateHelpers(
             frame.known24hPriceChangePct !== null
               ? `known 24h change ${(frame.known24hPriceChangePct * 100).toFixed(1)}%`
               : "unknown";
+          // Distinct wording per cause: a falling knife (drift unknown) must
+          // not be reported as a floor breach it was never measured against.
+          const text = runnerDriftRejectionText({
+            netDriftBins: frame.netDriftBins,
+            runnerMinDriftBins: runnerFloor,
+            normalMinDriftBins: normalFloor,
+            knownKnife,
+            knifeReason,
+          });
           logger.info(
-            `[runner-drift-gate] Rejecting runner ENTER ${frame.poolAddress} — net drift ${frame.netDriftBins} bins below runner floor ${runnerFloor} and normal floor ${normalFloor}, ${knifeReason}`,
+            `[runner-drift-gate] Rejecting runner ENTER ${frame.poolAddress} — ${text.logDetail}`,
           );
           yield* rt.audit
             .recordDecision({
@@ -1173,11 +1186,11 @@ export function createEntryGateHelpers(
               poolAddress: frame.poolAddress,
               action: "ENTER",
               confidence: 0,
-              reasoning: `[runner-drift-gate] runner net drift ${frame.netDriftBins} bins below both the runner floor (${runnerFloor}) and the normal drift gate (${normalFloor}) — sustained decliner, not a dip${knownKnife ? `; drift unknown but ${knifeReason} on a non-major pool (falling knife)` : ""}`,
+              reasoning: text.reasoning,
               metrics: frame.metrics,
               riskResult: {
                 approved: false,
-                reason: `[runner-drift-gate] drift ${frame.netDriftBins} < ${runnerFloor} (runner) and < ${normalFloor} (normal)`,
+                reason: text.riskReason,
               },
               executed: false,
               paperTrading: rt.config.paperTrading,

@@ -73,8 +73,8 @@ export interface MarketGateConfig {
    *  0/absent disables; unknown mcap fails open like holders. */
   readonly minTokenMarketCapUsd?: number | undefined;
   /**
-   * Dead-cat-bounce / macro-downtrend chart guard (default true; env
-   * DEAD_CAT_BOUNCE_GUARD_ENABLED). Rejects a non-major leg with a known
+   * Dead-cat-bounce / macro-downtrend chart guard (default true; layered
+   * `DEAD_CAT_BOUNCE_GUARD_ENABLED`). Rejects a non-major leg with a known
    * 24h-high drawdown + red 24h trend or a sharp 1h green bounce inside a red
    * 24h trend. Absent means enabled; false leaves only the mcap floor active.
    */
@@ -1215,8 +1215,8 @@ interface MarketScanConfigSource {
   readonly marketScanMaxPoolsPerPair: number;
   readonly marketScanExcludeStablePairs?: boolean | undefined;
   readonly allowTransferFeeTokens?: boolean | undefined;
+  /** Layered `AppConfig.deadCatBounceGuardEnabled` (`DEAD_CAT_BOUNCE_GUARD_ENABLED`). */
   readonly deadCatBounceGuardEnabled?: boolean | undefined;
-  readonly marketScanDeadCatBounceGuardEnabled?: boolean | undefined;
 }
 
 /**
@@ -1247,19 +1247,6 @@ function resolveRunnerPresetConfig(enabled: boolean | undefined): RunnerPresetCo
   };
 }
 
-/** Parse a boolean env flag; undefined when unset or unrecognized. */
-function parseEnvBooleanFlag(raw: string | undefined): boolean | undefined {
-  if (raw === undefined) return undefined;
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") {
-    return true;
-  }
-  if (normalized === "0" || normalized === "false" || normalized === "no" || normalized === "off") {
-    return false;
-  }
-  return undefined;
-}
-
 /** Parse a finite non-negative numeric env override; undefined when unset/invalid. */
 function parseEnvNonNegativeNumber(raw: string | undefined): number | undefined {
   if (raw === undefined || raw.trim() === "") return undefined;
@@ -1267,15 +1254,13 @@ function parseEnvNonNegativeNumber(raw: string | undefined): number | undefined 
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-/** Dead-cat / macro-downtrend guard switch: env override > config field > true. */
+/** Dead-cat / macro-downtrend guard switch: the layered `AppConfig` field
+ *  (`DEAD_CAT_BOUNCE_GUARD_ENABLED` via the market-scan config section), absent
+ *  means enabled. Read from the layered value — never straight from
+ *  `process.env` — so a `config.toml`/profile/DB pin is honored instead of
+ *  being silently overridden by (or dropped in favor of) the env default. */
 function resolveDeadCatBounceGuardEnabled(config: MarketScanConfigSource): boolean {
-  const envFlag = parseEnvBooleanFlag(process.env.DEAD_CAT_BOUNCE_GUARD_ENABLED);
-  if (envFlag !== undefined) return envFlag;
-  if (config.deadCatBounceGuardEnabled === true) return true;
-  if (config.deadCatBounceGuardEnabled === false) return false;
-  if (config.marketScanDeadCatBounceGuardEnabled === true) return true;
-  if (config.marketScanDeadCatBounceGuardEnabled === false) return false;
-  return true;
+  return config.deadCatBounceGuardEnabled !== false;
 }
 
 /** Micro-cap floor: a positive MARKET_SCAN_MIN_TOKEN_MCAP_USD env alias wins;

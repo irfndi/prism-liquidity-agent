@@ -76,8 +76,7 @@ Tier 0 + formulas and only sees the rest when they ask for the research doc.
 
 One read-path exception is explicit in the registry: the env-only keys listed
 in `DIRECT_ENV_READ_CONFIG_KEYS` (`engine/config/fields.ts` — `BASE_RPC_URL`,
-`BSC_RPC_URL`, `EVM_PRIVATE_KEY`, the operational reads
-`DEAD_CAT_BOUNCE_GUARD_ENABLED` and the log-rotation knobs
+`BSC_RPC_URL`, `EVM_PRIVATE_KEY`, the log-rotation knobs
 `PRISM_AUDIT_LOG_MAX_FILES`/`PRISM_AUDIT_LOG_MAX_MB`, and the boot-path
 selectors `PRISM_CONFIG_DIR`, `PRISM_DATA_DIR`, `PRISM_VEC0_PATH`) are read
 straight from `process.env` at point of use with no `AppConfig` field, and the

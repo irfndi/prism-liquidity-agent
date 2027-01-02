@@ -10,6 +10,7 @@ import {
   lowestAprHeldPosition,
   resolveRotationRunnerSizeUsd,
   runnerDriftGateRejects,
+  runnerDriftRejectionText,
   shouldRotate,
 } from "../engine/market-runner.js";
 import { runnerNetAprPct } from "../engine/fee-capture.js";
@@ -176,6 +177,45 @@ describe("isMarketRunnerAprQualified + runnerDriftGateRejects", () => {
     expect(isMarketRunnerAprQualified({ ...base, enabled: false })).toBe(false);
     expect(isMarketRunnerAprQualified({ ...base, statsSource: "geckoterminal" })).toBe(false);
     expect(isMarketRunnerAprQualified({ ...base, feeAprPct: 300 })).toBe(false);
+  });
+
+  it("reports a known falling knife as a knife, never as a drift-floor breach", () => {
+    // Drift is UNKNOWN here (isKnownFallingKnife only fires when it is), so the
+    // audit row must not claim a floor the gate never measured against.
+    const knife = runnerDriftRejectionText({
+      netDriftBins: 0,
+      runnerMinDriftBins: -8,
+      normalMinDriftBins: -20,
+      knownKnife: true,
+      knifeReason: "known 24h change -31.4%",
+    });
+    expect(knife.reasoning).toContain("known falling knife");
+    expect(knife.reasoning).toContain("known 24h change -31.4%");
+    expect(knife.reasoning).toContain("no usable bin history");
+    expect(knife.reasoning).not.toContain("below both the runner floor");
+    expect(knife.riskReason).toContain("falling knife");
+    expect(knife.riskReason).toContain("drift unknown");
+    expect(knife.riskReason).not.toContain("drift 0 <");
+    expect(knife.logDetail).toContain("known falling knife");
+    expect(knife.logDetail).not.toContain("net drift");
+
+    // The decliner wording still names both floors.
+    const decliner = runnerDriftRejectionText({
+      netDriftBins: -21,
+      runnerMinDriftBins: -8,
+      normalMinDriftBins: -20,
+      knownKnife: false,
+      knifeReason: "unknown",
+    });
+    expect(decliner.reasoning).toContain("below both the runner floor (-8)");
+    expect(decliner.reasoning).toContain("normal drift gate (-20)");
+    expect(decliner.reasoning).not.toContain("known falling knife");
+    expect(decliner.riskReason).toBe(
+      "[runner-drift-gate] drift -21 < -8 (runner) and < -20 (normal)",
+    );
+    expect(decliner.logDetail).toBe(
+      "net drift -21 bins below runner floor -8 and normal floor -20",
+    );
   });
 });
 

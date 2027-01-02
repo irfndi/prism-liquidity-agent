@@ -132,6 +132,42 @@ export function runnerDriftGateRejects(input: {
   return input.netDriftBins < runnerFloor && input.netDriftBins < normalFloor;
 }
 
+/** Audit/log wording for a fired `[runner-drift-gate]`. The two causes are
+ *  different decisions and must never share floor wording: a sustained
+ *  decliner sits below BOTH drift floors, while a cold-start falling knife has
+ *  no usable bin history at all (`isKnownFallingKnife` only fires when drift is
+ *  unknown), so its drift number is not evidence and must not be presented as
+ *  a floor breach. */
+export interface RunnerDriftRejectionText {
+  /** Fragments for the `logger.info` line after the "—". */
+  readonly logDetail: string;
+  /** Full `[runner-drift-gate]` audit `reasoning`. */
+  readonly reasoning: string;
+  /** Full `[runner-drift-gate]` audit `riskResult.reason`. */
+  readonly riskReason: string;
+}
+
+export function runnerDriftRejectionText(input: {
+  readonly netDriftBins: number;
+  readonly runnerMinDriftBins: number;
+  readonly normalMinDriftBins: number;
+  readonly knownKnife: boolean;
+  readonly knifeReason: string;
+}): RunnerDriftRejectionText {
+  if (input.knownKnife) {
+    return {
+      logDetail: `known falling knife (${input.knifeReason} on a non-major pool, bin drift unknown)`,
+      reasoning: `[runner-drift-gate] known falling knife — ${input.knifeReason} over ~24h on a non-major pool with no usable bin history — falling through support, no dip entry`,
+      riskReason: `[runner-drift-gate] falling knife: ${input.knifeReason}; drift unknown (${input.netDriftBins} not evaluated against the ${input.runnerMinDriftBins}/${input.normalMinDriftBins} floors)`,
+    };
+  }
+  return {
+    logDetail: `net drift ${input.netDriftBins} bins below runner floor ${input.runnerMinDriftBins} and normal floor ${input.normalMinDriftBins}`,
+    reasoning: `[runner-drift-gate] runner net drift ${input.netDriftBins} bins below both the runner floor (${input.runnerMinDriftBins}) and the normal drift gate (${input.normalMinDriftBins}) — sustained decliner, not a dip`,
+    riskReason: `[runner-drift-gate] drift ${input.netDriftBins} < ${input.runnerMinDriftBins} (runner) and < ${input.normalMinDriftBins} (normal)`,
+  };
+}
+
 interface HeldPositionApr {
   /** Stable position identity; pool address is not unique with multi-position pools. */
   readonly positionId: string;

@@ -155,7 +155,6 @@ describe("config surface diet compatibility contract", () => {
     const expected = [
       "BASE_RPC_URL",
       "BSC_RPC_URL",
-      "DEAD_CAT_BOUNCE_GUARD_ENABLED",
       "EVM_PRIVATE_KEY",
       "PRISM_AUDIT_LOG_MAX_FILES",
       "PRISM_AUDIT_LOG_MAX_MB",
@@ -174,7 +173,6 @@ describe("config surface diet compatibility contract", () => {
   it("keeps the direct-env-read keys off the layered AppConfig (no phantom value)", async () => {
     vi.stubEnv("BASE_RPC_URL", "https://base-rpc.example.invalid");
     vi.stubEnv("BSC_RPC_URL", "https://bsc-rpc.example.invalid");
-    vi.stubEnv("DEAD_CAT_BOUNCE_GUARD_ENABLED", "false");
     vi.stubEnv("EVM_PRIVATE_KEY", `0x${"11".repeat(32)}`);
     vi.stubEnv("PRISM_AUDIT_LOG_MAX_FILES", "4");
     vi.stubEnv("PRISM_AUDIT_LOG_MAX_MB", "8");
@@ -182,7 +180,6 @@ describe("config surface diet compatibility contract", () => {
     for (const field of [
       "baseRpcUrl",
       "bscRpcUrl",
-      "deadCatBounceGuardEnabled",
       "evmPrivateKey",
       "prismAuditLogMaxFiles",
       "prismAuditLogMaxMb",
@@ -190,6 +187,21 @@ describe("config surface diet compatibility contract", () => {
     ]) {
       expect(field in cfg, field).toBe(false);
     }
+  });
+
+  it("keeps DEAD_CAT_BOUNCE_GUARD_ENABLED layered (a config.toml false must not be dropped)", async () => {
+    // Regression (CodeRabbit): as an env-only direct read, a config.toml
+    // `DEAD_CAT_BOUNCE_GUARD_ENABLED = false` was discarded and the guard
+    // silently re-enabled. It is a layered AppConfig field like
+    // EVM_SHADOW_PAPER_ENABLED, so the loader owns precedence.
+    expect(DIRECT_ENV_READ_CONFIG_KEYS.has("DEAD_CAT_BOUNCE_GUARD_ENABLED")).toBe(false);
+    expect(isEnvOnlyConfigKey("DEAD_CAT_BOUNCE_GUARD_ENABLED")).toBe(false);
+    expect(KNOWN_CONFIG_KEYS).toContain("DEAD_CAT_BOUNCE_GUARD_ENABLED");
+    const defaults = await loadConfig();
+    expect(defaults.deadCatBounceGuardEnabled).toBe(true);
+    vi.stubEnv("DEAD_CAT_BOUNCE_GUARD_ENABLED", "false");
+    const disabled = await loadConfig();
+    expect(disabled.deadCatBounceGuardEnabled).toBe(false);
   });
 
   it("keeps EVM_SHADOW_PAPER_ENABLED wired through the layered config, not direct env", async () => {

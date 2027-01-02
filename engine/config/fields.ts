@@ -708,7 +708,6 @@ export function isUrlConfigKey(key: string): boolean {
  *  direct-read slots are env-only. */
 const ENV_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "CLOUDFLARE_ACCOUNT_ID",
-  "DEAD_CAT_BOUNCE_GUARD_ENABLED",
   "OPENCODE_ORG_ID",
   "PRISM_AUDIT_LOG_MAX_FILES",
   "PRISM_AUDIT_LOG_MAX_MB",
@@ -743,10 +742,6 @@ export const DIRECT_ENV_READ_CONFIG_KEYS: ReadonlyMap<string, string> = new Map(
   [
     "BSC_RPC_URL",
     "BNB Smart Chain (EIP-155 56) read-only JSON-RPC endpoint, read from process.env by the EVM chain/keystore readers and the EVM CLI",
-  ],
-  [
-    "DEAD_CAT_BOUNCE_GUARD_ENABLED",
-    "dead-cat bounce guard switch, read from process.env by engine/market-gate.ts when resolving the market-scan gate",
   ],
   [
     "EVM_PRIVATE_KEY",
