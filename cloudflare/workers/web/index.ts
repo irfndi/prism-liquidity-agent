@@ -158,13 +158,13 @@ async function dashboard(env: Env, user: SessionUser): Promise<string> {
   const [web_users, signups, logins, views, myEvents] = await Promise.all([
     env.DB.prepare(`SELECT COUNT(*) AS n FROM web_users`).first<{ n: number }>(),
     env.DB.prepare(
-      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_users GROUP BY day ORDER BY day DESC LIMIT 14`,
+      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_users WHERE date(created_at) >= date('now', '-13 days') GROUP BY day ORDER BY day DESC LIMIT 14`,
     ).all<{ day: string; n: number }>(),
     env.DB.prepare(
-      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE kind='login' GROUP BY day ORDER BY day DESC LIMIT 14`,
+      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE kind='login' AND date(created_at) >= date('now', '-13 days') GROUP BY day ORDER BY day DESC LIMIT 14`,
     ).all<{ day: string; n: number }>(),
     env.DB.prepare(
-      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE kind='page_view' GROUP BY day ORDER BY day DESC LIMIT 14`,
+      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE kind='page_view' AND date(created_at) >= date('now', '-13 days') GROUP BY day ORDER BY day DESC LIMIT 14`,
     ).all<{ day: string; n: number }>(),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM web_events WHERE user_id = ?`).bind(user.id).first<{ n: number }>(),
   ]);
@@ -208,9 +208,17 @@ export default {
     if (url.pathname === "/signup" || url.pathname === "/login") {
       if (request.method === "GET") {
         if (user) return Response.redirect(new URL("/dashboard", request.url), 302);
-        return html(authForm(url.pathname === "login" ? "login" : "signup"));
+        return html(authForm(url.pathname === "/login" ? "login" : "signup"));
       }
       if (request.method === "POST") {
+        const fetchSite = request.headers.get("Sec-Fetch-Site");
+        const origin = request.headers.get("Origin");
+        const crossSite =
+          (fetchSite !== null && fetchSite !== "same-origin" && fetchSite !== "same-site" && fetchSite !== "none") ||
+          (origin !== null && new URL(origin).host !== url.host);
+        if (crossSite) {
+          return html(authForm(url.pathname === "/login" ? "login" : "signup", "Cross-site submissions are not allowed."), { status: 403 });
+        }
         const form = await request.formData();
         const email = String(form.get("email") ?? "").trim().toLowerCase();
         const password = String(form.get("password") ?? "");
@@ -237,14 +245,29 @@ export default {
           .bind(email)
           .first<{ id: string; password_hash: string; salt: string }>();
         if (!row) return html(authForm("login", "Invalid email or password."), { status: 401 });
+        const failures = await env.DB.prepare(
+          `SELECT COUNT(*) AS n FROM web_events WHERE kind = 'login_failed' AND user_id = ? AND created_at > datetime('now', '-10 minutes')`,
+        )
+          .bind(row.id)
+          .first<{ n: number }>();
+        if ((failures?.n ?? 0) >= 10) {
+          return html(authForm("login", "Too many attempts — try again in a few minutes."), { status: 429 });
+        }
         const pwHash = await hashPassword(password, row.salt);
-        if (pwHash !== row.password_hash) return html(authForm("login", "Invalid email or password."), { status: 401 });
+        if (pwHash !== row.password_hash) {
+          await trackEvent(env, "login_failed", row.id, request);
+          return html(authForm("login", "Invalid email or password."), { status: 401 });
+        }
         await trackEvent(env, "login", row.id, request);
         return finishLogin(env, row.id, request);
       }
     }
 
     if (url.pathname === "/logout") {
+      const fetchSite = request.headers.get("Sec-Fetch-Site");
+      if (fetchSite !== null && fetchSite !== "same-origin" && fetchSite !== "same-site" && fetchSite !== "none") {
+        return Response.redirect(new URL("/", request.url), 302);
+      }
       const cookie = request.headers.get("Cookie") ?? "";
       const match = cookie.match(/prism_session=([a-f0-9]{64})/);
       if (match) {

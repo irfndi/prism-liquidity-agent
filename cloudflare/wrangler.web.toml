@@ -2,6 +2,7 @@ name = "prism-web"
 main = "workers/web/index.ts"
 compatibility_date = "2026-07-20"
 compatibility_flags = ["nodejs_compat"]
+migrations_dir = "migrations-web"
 
 [[d1_databases]]
 binding = "DB"
