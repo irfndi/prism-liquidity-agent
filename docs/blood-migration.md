@@ -2894,6 +2894,20 @@ the response order always matches the request order. `bun run
 scripts/blood/bench-batch.ts [--items N] [--rounds N]` measures the batch
 round-trip latency (p50/p95/p99 and per-item cost).
 
+The clients (`engine/blood-kernels-worker.ts` and the opt-in
+`engine/blood-sidecar-supervisor.ts`) enforce that contract strictly: a batch
+response must declare and carry exactly one result per request item, in request
+order, with the matching family and exactly one of `result`/`error` per item.
+Unknown or duplicate request ids, omitted, extra or reordered items, a `count`
+that disagrees with `results`, a failed (`ok:false`) batch that carries results
+or a nonzero count, truncated frames and frames above the 4 MiB cap all fail
+closed as `protocol_error`; the client rejects every pending request and
+restarts the worker on the next call. Additive top-level response metadata is
+tolerated so a newer Blood release cannot cause a fail-closed outage, while the
+required correlation fields are still validated exactly. The stream handlers
+are scoped to the live child, so buffered output from a retired child can never
+settle or fail a replacement's requests.
+
 **Opt-in client (default off).** `engine/blood-kernels-worker.ts` starts one
 `serve` worker lazily when `PRISM_BLOOD_KERNEL_WORKER=1` (or `true`/`on`),
 dispatches requests with ids and a per-request timeout, fails pending requests

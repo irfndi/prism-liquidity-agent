@@ -14,14 +14,21 @@
  *
  * Skips cleanly when no Blood binary exists; `BLOOD_PARITY_REQUIRED=1` (CI
  * blood-parity) fails loudly instead of skipping.
+ *
+ * The negative half needs no Blood toolchain: a protocol-violator child is
+ * driven through both transports (worker + sidecar supervisor) to pin the
+ * strict failure contract — exact count/order/family correlation,
+ * unknown/duplicate request ids, extra fields, and truncated or oversized
+ * frames all fail closed as `protocol_error` and restart cleanly.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bloodBinaryPath } from "../engine/blood-binary-path.js";
+import { BLOOD_KERNEL_MAX_FRAME_BYTES } from "../engine/blood-kernel-protocol.js";
 import { evaluateClmmPaperVerdictRows } from "../engine/blood-clmm-paper-kernels.js";
 import {
   PROBED_BLOOD_KERNEL_FAMILIES,
@@ -32,6 +39,7 @@ import {
   type BloodKernelBatchItem,
   type BloodKernelBatchOutcome,
 } from "../engine/blood-kernels-worker.js";
+import { BloodSidecarSupervisor } from "../engine/blood-sidecar-supervisor.js";
 import { SOL_MINT, USDC_MINT } from "../engine/constants.js";
 import type { JsonValue } from "../engine/types.js";
 import {
@@ -218,6 +226,302 @@ async function captureProductionPayloads(): Promise<BloodKernelBatchItem[]> {
   }
   return captured;
 }
+
+const PROTOCOL_VIOLATOR = fileURLToPath(
+  new URL("./fixtures/blood-protocol-violator.ts", import.meta.url),
+);
+
+interface NegativeWireClient {
+  readonly restarts: number;
+  request(family: string, args: JsonValue): Promise<string>;
+  requestBatch(items: readonly BloodKernelBatchItem[]): Promise<BloodKernelBatchOutcome[]>;
+  close(): void;
+}
+
+interface NegativeTransport {
+  readonly name: string;
+  create(binary: string, env: Readonly<Record<string, string | undefined>>): NegativeWireClient;
+}
+
+const NEGATIVE_TRANSPORTS: readonly NegativeTransport[] = [
+  {
+    name: "worker",
+    create: (binary, env) => createBloodKernelWorker({ binary, env, requestTimeoutMs: 30_000 }),
+  },
+  {
+    name: "sidecar",
+    create: (binary, env) =>
+      new BloodSidecarSupervisor({
+        binary,
+        env,
+        log: () => undefined,
+        requestTimeoutMs: 30_000,
+        config: { restartBackoffMs: 0, maxRestartBackoffMs: 0 },
+      }),
+  },
+];
+
+const NEGATIVE_BATCH_ITEMS: readonly BloodKernelBatchItem[] = [
+  { family: "first-family", args: {} },
+  { family: "second-family", args: {} },
+];
+
+const BATCH_VIOLATIONS = [
+  { mode: "reordered", message: "family mismatch" },
+  { mode: "omitted-item", message: "count mismatch" },
+  { mode: "wrong-family", message: "family mismatch" },
+  { mode: "unknown-id", message: "uncorrelated response" },
+  { mode: "extra-trailing-item", message: "count mismatch" },
+  { mode: "extra-item-field", message: "protocol schema" },
+  { mode: "count-lie", message: "declared count mismatch" },
+  { mode: "failure-with-results", message: "failure carries results" },
+  { mode: "failure-count-lie", message: "declared count mismatch" },
+] as const;
+
+const FRAME_VIOLATIONS = [
+  { mode: "truncated-frame", message: "truncated response frame" },
+  { mode: "close-stdout", message: "truncated response frame" },
+  { mode: "oversized-frame", message: "output line exceeded" },
+  { mode: "oversized-line", message: "output line exceeded" },
+] as const;
+
+const SINGLE_VIOLATIONS = [
+  { mode: "unknown-id", message: "uncorrelated response" },
+  { mode: "wrong-family", message: "family mismatch" },
+] as const;
+
+function violationBaseEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  const path = process.env.PATH;
+  const home = process.env.HOME;
+  if (path !== undefined) env.PATH = path;
+  if (home !== undefined) env.HOME = home;
+  return env;
+}
+
+/**
+ * Generate a launcher for the protocol violator that injects its fixture-only
+ * configuration in its own process. The worker/sidecar child env is scrubbed
+ * by `bloodChildEnv` (W2 custody) and deliberately has no arbitrary passthrough,
+ * so the test binary itself — not the parent environment — carries the mode.
+ */
+function writeViolatorWrapper(dir: string, mode: string, statePath: string): string {
+  const label = statePath
+    .slice(statePath.lastIndexOf("/") + 1)
+    .replace(/\.state$/, "")
+    .replace(/[^A-Za-z0-9-]/g, "-");
+  if (mode === "close-stdout") {
+    // Bun's child keeps its stdout pipe open even after stdout.end()/close(1),
+    // so use a POSIX shell child that truly closes fd 1 and stays alive; the
+    // parent must observe stdout `end` with a partial frame still buffered.
+    const wrapper = join(dir, `${label}-close-stdout.sh`);
+    const script = `#!/bin/sh
+printf '%s' '{"id":"1","ok":true'
+exec 1>&-
+sleep 60
+`;
+    writeFileSync(wrapper, script, "utf8");
+    chmodSync(wrapper, 0o755);
+    return wrapper;
+  }
+  const wrapper = join(dir, `${label}-violator.ts`);
+  const source = `#!/usr/bin/env bun
+process.env.PRISM_BLOOD_PROTOCOL_VIOLATION = ${JSON.stringify(mode)};
+process.env.PRISM_BLOOD_PROTOCOL_VIOLATION_STATE = ${JSON.stringify(statePath)};
+process.env.PRISM_BLOOD_PROTOCOL_OVERSIZE_BYTES = ${JSON.stringify(String(BLOOD_KERNEL_MAX_FRAME_BYTES + 16))};
+await import(${JSON.stringify(PROTOCOL_VIOLATOR)});
+`;
+  writeFileSync(wrapper, source, "utf8");
+  chmodSync(wrapper, 0o755);
+  return wrapper;
+}
+
+function violationClient(
+  dir: string,
+  transport: NegativeTransport,
+  mode: string,
+  statePath: string,
+): NegativeWireClient {
+  return transport.create(writeViolatorWrapper(dir, mode, statePath), violationBaseEnv());
+}
+
+describe("Blood kernel strict wire validation (negative contract)", () => {
+  let dir = "";
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "blood-wire-negative-"));
+  });
+
+  afterAll(() => {
+    if (dir.length > 0) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function statePath(label: string): string {
+    return join(dir, `${label.replace(/[^A-Za-z0-9-]/g, "-")}.state`);
+  }
+
+  for (const transport of NEGATIVE_TRANSPORTS) {
+    describe(transport.name, () => {
+      for (const violation of BATCH_VIOLATIONS) {
+        it(`rejects a batch response with ${violation.mode}`, async () => {
+          const client = violationClient(
+            dir,
+            transport,
+            violation.mode,
+            statePath(`${transport.name}-${violation.mode}`),
+          );
+          try {
+            await expect(client.requestBatch(NEGATIVE_BATCH_ITEMS)).rejects.toMatchObject({
+              code: "protocol_error",
+              message: expect.stringContaining(violation.message),
+            });
+          } finally {
+            client.close();
+          }
+        });
+      }
+
+      it("rejects a duplicate correlation id without misattributing another batch", async () => {
+        const client = violationClient(
+          dir,
+          transport,
+          "duplicate-id",
+          statePath(`${transport.name}-duplicate-id`),
+        );
+        const firstItems: readonly BloodKernelBatchItem[] = [
+          { family: "duplicate-first", args: {} },
+          { family: "duplicate-second", args: {} },
+        ];
+        const secondItems: readonly BloodKernelBatchItem[] = [
+          { family: "other-first", args: {} },
+          { family: "other-second", args: {} },
+        ];
+        try {
+          // The first wire line in the child wins the violation (its response
+          // is written twice); concurrent callers are not guaranteed to
+          // dispatch in invocation order, so exactly one whole batch resolves
+          // and the duplicate rejects the other.
+          const settled = await Promise.allSettled([
+            client.requestBatch(firstItems),
+            client.requestBatch(secondItems),
+          ]);
+          const resolvedFamilies: string[][] = [];
+          const failures: unknown[] = [];
+          for (const entry of settled) {
+            if (entry.status === "fulfilled") {
+              resolvedFamilies.push(entry.value.map((outcome) => outcome.family));
+            } else {
+              failures.push(entry.reason);
+            }
+          }
+          expect(failures, failures.map((failure) => String(failure)).join(" | ")).toHaveLength(1);
+          expect(failures[0]).toMatchObject({
+            code: "protocol_error",
+            message: expect.stringContaining("uncorrelated response"),
+          });
+          expect(resolvedFamilies).toHaveLength(1);
+          expect([
+            firstItems.map((item) => item.family),
+            secondItems.map((item) => item.family),
+          ]).toContainEqual(resolvedFamilies[0]);
+        } finally {
+          client.close();
+        }
+      });
+
+      for (const violation of SINGLE_VIOLATIONS) {
+        it(`rejects a single response with ${violation.mode}`, async () => {
+          const client = violationClient(
+            dir,
+            transport,
+            violation.mode,
+            statePath(`${transport.name}-single-${violation.mode}`),
+          );
+          try {
+            await expect(client.request("single-family", {})).rejects.toMatchObject({
+              code: "protocol_error",
+              message: expect.stringContaining(violation.message),
+            });
+          } finally {
+            client.close();
+          }
+        });
+      }
+
+      it("tolerates additive top-level metadata on a single response", async () => {
+        const client = violationClient(
+          dir,
+          transport,
+          "extra-field",
+          statePath(`${transport.name}-single-extra-field`),
+        );
+        try {
+          const raw = await client.request("single-family", {});
+          expect(JSON.parse(raw)).toEqual([]);
+        } finally {
+          client.close();
+        }
+      });
+
+      it("tolerates additive top-level metadata on a batch response", async () => {
+        const client = violationClient(
+          dir,
+          transport,
+          "extra-field",
+          statePath(`${transport.name}-batch-extra-field`),
+        );
+        try {
+          const outcomes = await client.requestBatch(NEGATIVE_BATCH_ITEMS);
+          expect(outcomes.map((outcome) => outcome.family)).toEqual(
+            NEGATIVE_BATCH_ITEMS.map((item) => item.family),
+          );
+          expect(outcomes.every((outcome) => outcome.ok)).toBe(true);
+        } finally {
+          client.close();
+        }
+      });
+
+      for (const violation of FRAME_VIOLATIONS) {
+        it(`rejects a ${violation.mode} as a protocol error`, async () => {
+          const client = violationClient(
+            dir,
+            transport,
+            violation.mode,
+            statePath(`${transport.name}-${violation.mode}`),
+          );
+          try {
+            await expect(client.request("frame-family", {})).rejects.toMatchObject({
+              code: "protocol_error",
+              message: expect.stringContaining(violation.message),
+            });
+          } finally {
+            client.close();
+          }
+        });
+      }
+
+      it("restarts cleanly after a protocol violation and serves the next batch", async () => {
+        const client = violationClient(
+          dir,
+          transport,
+          "wrong-family",
+          statePath(`${transport.name}-restart-after-violation`),
+        );
+        try {
+          await expect(client.requestBatch(NEGATIVE_BATCH_ITEMS)).rejects.toMatchObject({
+            code: "protocol_error",
+          });
+          const outcomes = await client.requestBatch(NEGATIVE_BATCH_ITEMS);
+          expect(outcomes).toHaveLength(NEGATIVE_BATCH_ITEMS.length);
+          expect(outcomes.every((item) => item.ok)).toBe(true);
+          expect(client.restarts).toBe(1);
+        } finally {
+          client.close();
+        }
+      });
+    });
+  }
+});
 
 const preexisting = existingBinary();
 const toolchain = preexisting === null && hasBloodToolchain();
