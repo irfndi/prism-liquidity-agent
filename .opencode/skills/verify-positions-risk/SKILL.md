@@ -207,7 +207,7 @@ A check you have never seen fail proves nothing.
 | `bench/risk-exit-precedence.test.ts` | constructive real-function EXIT-precedence matrix (companion test) |
 | `engine/rebalance-count-cap.ts`, `engine/blood-rebalance-count-cap-kernels.ts`, `native/blood/rebalance_count_cap_kernels.blood`, `native/lean/PrismFormal/Kernels.lean`, `Laws.lean`, `bench/rebalance-count-cap.test.ts`, `bench/lean-parity.test.ts` | lifetime rebalance cap: Lean `rebalance_count_cap_blocked` laws, Blood `rebalance-count-cap` (85 rows), real-code cap matrix + EXIT sovereignty |
 
-Last confirmed in sync at commit: `e1024cb4`.
+Last confirmed in sync at commit: `69d341bb`.
 
 Blood W8 recheck (2026-12-25): the `policy-guards` family ports
 `lane_cap_allows` (138 lane-cap rows); `verify:blood` was green across all
