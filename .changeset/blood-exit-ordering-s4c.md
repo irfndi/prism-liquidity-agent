@@ -1,5 +1,0 @@
----
-"prism-liquidity-agent": patch
----
-
-Add the default-off shadow exit-ordering decision assembly (Blood orchestration slice S4c): the `exit-ordering` family in `native/blood/exit_ordering_kernels.blood` decides the deterministic capital-protection ladder precedence over the per-gate firing verdicts of `checkDeterministicExits` plus the `decidePositionExit` ordering (bonus-stage forced exit, bonus/maker-unwind suppression, the normal-lane economic ladder or its trailing-only cached branch, and the scale-in fallback): winning outcome tag, EXIT/REBALANCE/HOLD action, confidence in ppm and both ordered firing-gate lists. Adds a pure TS oracle (`engine/blood-exit-ordering.ts`), a generated 2,201-case fixture, a stateless `exit_ordering_inputs`/`exit_ordering_verdicts` orchestrator-v1 round-trip and a shadow compare at the live `decidePositionExit` call site. No live behaviour change: TypeScript stays authoritative, the flag stays `PRISM_BLOOD_ORCHESTRATOR=shadow` (default off), and keys/signing/RPC/TLS/HTTPS/ledger writes stay in TypeScript.

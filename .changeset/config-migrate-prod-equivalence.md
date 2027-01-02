@@ -1,5 +1,0 @@
----
-"prism-liquidity-agent": patch
----
-
-Harden `prism config migrate` for the v2→v3 rollout: activating `prism.toml` now pins eligible pre-migration Tier 1 snapshot values (round-trip thresholds, lane TVL floors, scan topology, min-ticket floor, loss stops, measured swap costs, SOL reserves) explicitly into `config.toml`, and pins the T1-13/T1-14 runtime policy outputs (`EXIT_IMPACT_MAX_PCT`, `TRAILING_STOP_PCT`) so the migration preserves the v2 exit policy instead of activating derivation. The runtime-only `tier0Active` and derivation-branch markers are excluded from the equivalence diff; residual deltas (such as `maxLossPct` when v2 never set `MAX_LOSS_PCT` and the preset supplies the envelope) remain visible and still require `--force` or operator action under `--verify-equivalent`. Adds a production-shaped v2 fixture integration test covering dry-run zero drift, secret isolation in `.env` (0600), pubkey-list array formatting, `config show` provenance, and deep-equal AppConfig before/after apply.
