@@ -93,14 +93,15 @@ const LANDING = `
 <p class="muted" style="text-align:center;padding-bottom:40px">Early access — free while in beta. Fees and profit sharing arrive with the strategy marketplace.</p>
 `;
 
-function authForm(mode: "login" | "signup", error?: string): string {
+function authForm(mode: "login" | "signup", error?: string, email?: string): string {
   const isLogin = mode === "login";
+  const emailAttr = email ? ` value="${escapeHtml(email)}"` : "";
   return page(isLogin ? "Sign in" : "Create account", `
 ${nav(false)}
 <form method="post" action="/${mode}">
   <h1>${isLogin ? "Sign in to Prism" : "Create your account"}</h1>
   <label for="email">Email</label>
-  <input id="email" name="email" type="email" required autocomplete="email">
+  <input id="email" name="email" type="email" required autocomplete="email"${emailAttr}>
   <label for="password">Password${isLogin ? "" : " (min 8 chars)"}</label>
   <input id="password" name="password" type="password" required autocomplete="${isLogin ? "current-password" : "new-password"}">
   ${error ? `<p class="error">${error}</p>` : ""}
@@ -207,8 +208,17 @@ export default {
 
     if (url.pathname === "/signup" || url.pathname === "/login") {
       if (request.method === "GET") {
-        if (user) return Response.redirect(new URL("/dashboard", request.url), 302);
-        return html(authForm(url.pathname === "/login" ? "login" : "signup"));
+        // Render a notice instead of redirecting: a hard redirect traps the
+        // browser Back button in a bounce loop (/dashboard -> /login -> /dashboard).
+        if (user)
+          return html(
+            page(
+              "Already signed in",
+              `${nav(true)}<h1 style="margin-top:40px">You're already signed in</h1><p class="muted">As ${escapeHtml(user.email)}.</p><p><a class="btn" href="/dashboard">Go to dashboard</a> <a class="btn secondary" href="/logout">Sign out</a></p>`,
+            ),
+            { headers: { "Cache-Control": "no-store" } },
+          );
+        return html(authForm(url.pathname === "/login" ? "login" : "signup"), { headers: { "Cache-Control": "no-store" } });
       }
       if (request.method === "POST") {
         const fetchSite = request.headers.get("Sec-Fetch-Site");
@@ -223,12 +233,16 @@ export default {
         const email = String(form.get("email") ?? "").trim().toLowerCase();
         const password = String(form.get("password") ?? "");
         const isLogin = url.pathname === "/login";
-        if (!email || !email.includes("@")) return html(authForm(isLogin ? "login" : "signup", "Enter a valid email."), { status: 400 });
-        if (!isLogin && password.length < 8) return html(authForm("signup", "Password must be at least 8 characters."), { status: 400 });
+        const noStore = { "Cache-Control": "no-store" };
+        if (!email || !email.includes("@"))
+          return html(authForm(isLogin ? "login" : "signup", "Enter a valid email.", email), { status: 400, headers: noStore });
+        if (!isLogin && password.length < 8)
+          return html(authForm("signup", "Password must be at least 8 characters.", email), { status: 400, headers: noStore });
 
         if (!isLogin) {
           const existing = await env.DB.prepare(`SELECT id FROM web_users WHERE email = ?`).bind(email).first();
-          if (existing) return html(authForm("signup", "That email is already registered — try signing in."), { status: 409 });
+          if (existing)
+            return html(authForm("signup", "That email is already registered — try signing in.", email), { status: 409, headers: noStore });
           const salt = randomHex(16);
           const pwHash = await hashPassword(password, salt);
           const userId = randomHex(16);
@@ -244,19 +258,19 @@ export default {
         const row = await env.DB.prepare(`SELECT id, password_hash, salt FROM web_users WHERE email = ?`)
           .bind(email)
           .first<{ id: string; password_hash: string; salt: string }>();
-        if (!row) return html(authForm("login", "Invalid email or password."), { status: 401 });
+        if (!row) return html(authForm("login", "Invalid email or password.", email), { status: 401, headers: noStore });
         const failures = await env.DB.prepare(
           `SELECT COUNT(*) AS n FROM web_events WHERE kind = 'login_failed' AND user_id = ? AND created_at > datetime('now', '-10 minutes')`,
         )
           .bind(row.id)
           .first<{ n: number }>();
         if ((failures?.n ?? 0) >= 10) {
-          return html(authForm("login", "Too many attempts — try again in a few minutes."), { status: 429 });
+          return html(authForm("login", "Too many attempts — try again in a few minutes.", email), { status: 429, headers: noStore });
         }
         const pwHash = await hashPassword(password, row.salt);
         if (pwHash !== row.password_hash) {
           await trackEvent(env, "login_failed", row.id, request);
-          return html(authForm("login", "Invalid email or password."), { status: 401 });
+          return html(authForm("login", "Invalid email or password.", email), { status: 401, headers: noStore });
         }
         await trackEvent(env, "login", row.id, request);
         return finishLogin(env, row.id, request);
@@ -280,7 +294,9 @@ export default {
     if (url.pathname === "/dashboard") {
       if (!user) return Response.redirect(new URL("/login", request.url), 302);
       await trackEvent(env, "page_view", user.id, request);
-      return html(await dashboard(env, user));
+      // no-store: after sign out the browser Back button must not resurrect
+      // the cached dashboard.
+      return html(await dashboard(env, user), { headers: { "Cache-Control": "no-store" } });
     }
 
     return html(page("Not found", `${nav(!!user)}<h1>404</h1><p>Page not found.</p>`), { status: 404 });
