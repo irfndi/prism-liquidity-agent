@@ -10,7 +10,10 @@ import {
 import type { DbApi, JsonValue } from "../services.js";
 import type { DirectLegAtomicLeg, DirectLegAtomics, SettlementJobRecord } from "../types.js";
 import type { PositionEventRow } from "../contracts/db-positions.js";
-import type { SettlementActualizationInput } from "../contracts/db-settlements.js";
+import type {
+  FeeConversionLineageInput,
+  SettlementActualizationInput,
+} from "../contracts/db-settlements.js";
 import { processOneSettlementJob } from "./settlement-execution.js";
 import { atomicUsd, type SettlementProcessorInput } from "./settlement-retry.js";
 
@@ -66,6 +69,82 @@ function effectiveSettlementRealized(
 
 /** Audit-identity epsilon (mirrors pnl-audit.ts): smaller diffs never revise. */
 const SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD = 0.05;
+
+/**
+ * Claim-time fee accrual replaced by a conversion-lineage settlement sale.
+ *
+ * `fee_conversion_pending` rows record claimed-fee tokens that stayed in the
+ * wallet unconverted. A TERMINAL row means the retry budget was spent, so the
+ * inventory is unaccounted and the orphan sweep is the only path that recovers
+ * it (active `pending`/`partial` rows are reserved from the sweep — see
+ * `orphan-settlement.ts`). When that recovery sale is attributed to the closed
+ * position, its proceeds are NOT new income: the claim already booked the same
+ * inventory at mint value. Counting both is the F4 double count ($0.98 of
+ * claim-time accrual plus $0.98 of sale proceeds on one position+mint).
+ *
+ * The sale therefore REPLACES the accrual: the group's realized credits the
+ * proceeds and drops `bookedUsd` from prior fees, so net PnL moves by exactly
+ * `proceeds − booked` (the conversion shortfall/gain), and the db layer debits
+ * the stored fee total by the replaced booking in the same transaction.
+ */
+interface ConversionLineage {
+  readonly pendingIds: ReadonlyArray<string>;
+  readonly bookedUsd: number;
+}
+
+const NO_CONVERSION_LINEAGE: ConversionLineage = { pendingIds: [], bookedUsd: 0 };
+
+/** Mints a confirmed, positive-output group job actually sold. */
+function confirmedSaleMints(jobs: ReadonlyArray<SettlementJobRecord>): Set<string> {
+  const mints = new Set<string>();
+  for (const job of jobs) {
+    if (job.status !== "confirmed" || !jobHasPositiveIntent(job)) continue;
+    if (job.outputUsd === null || !Number.isFinite(job.outputUsd) || job.outputUsd <= 0) continue;
+    mints.add(job.tokenMint);
+  }
+  return mints;
+}
+
+/**
+ * Terminal conversion-lineage rows this group's confirmed sales replaced, or
+ * null when the queue read failed (finalization defers: proceeding would risk
+ * re-booking the accrual the sale just replaced, which is exactly the defect
+ * this guards).
+ */
+function loadConversionLineage(
+  input: SettlementProcessorInput,
+  positionId: string,
+  jobs: ReadonlyArray<SettlementJobRecord>,
+): Effect.Effect<ConversionLineage | null, never> {
+  const listPending = input.db.listFeeConversionPending;
+  if (!listPending) return Effect.succeed(NO_CONVERSION_LINEAGE);
+  const saleMints = confirmedSaleMints(jobs);
+  if (saleMints.size === 0) return Effect.succeed(NO_CONVERSION_LINEAGE);
+  return listPending({ positionId }).pipe(
+    Effect.map((rows) => {
+      const pendingIds: string[] = [];
+      let bookedUsd = 0;
+      for (const row of rows) {
+        if (row.status !== "terminal" || !saleMints.has(row.mint)) continue;
+        if (row.estimatedUsd === null) continue;
+        if (!Number.isFinite(row.estimatedUsd) || row.estimatedUsd <= 0) continue;
+        pendingIds.push(row.id);
+        bookedUsd += row.estimatedUsd;
+      }
+      return pendingIds.length === 0 ? NO_CONVERSION_LINEAGE : { pendingIds, bookedUsd };
+    }),
+    Effect.catch((error) => {
+      logger.warn(
+        "[settlement-lineage] fee-conversion queue unavailable — deferring finalize so the replaced accrual cannot be booked twice",
+        {
+          position: positionId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return Effect.succeed(null);
+    }),
+  );
+}
 
 /**
  * Minimum share of the exit's non-direct withdrawn leg that tracked settlement
@@ -334,6 +413,17 @@ function skipSettlementActualization(
   return null;
 }
 
+/** True when the group must be revised even inside the audit epsilon. */
+function revisionRequired(
+  settlementRealizedPnlUsd: number,
+  bookedUsd: number,
+  force: boolean,
+): boolean {
+  return (
+    force || Math.abs(settlementRealizedPnlUsd - bookedUsd) > SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD
+  );
+}
+
 function planSettlementActualization(
   input: SettlementProcessorInput,
   position: ActualizationPosition,
@@ -344,12 +434,11 @@ function planSettlementActualization(
   priorRewardsUsd: number,
   priorSol: PriorSolCumulatives,
   groupGrossSaleUsd: number,
+  forceRevision: boolean,
 ): SettlementActualizationPlan | null {
   const bookedUsd = position.realizedPnlUsd;
   if (bookedUsd === null || settlementRealizedPnlUsd === null) return null;
-  if (Math.abs(settlementRealizedPnlUsd - bookedUsd) <= SETTLEMENT_ACTUALIZATION_MIN_DELTA_USD) {
-    return null;
-  }
+  if (!revisionRequired(settlementRealizedPnlUsd, bookedUsd, forceRevision)) return null;
   const overheadUnknown =
     position.positionPubKey !== null && !hasMeasuredEntryOverhead(position.entryOverheadUsd);
   if (overheadUnknown) return null;
@@ -732,6 +821,7 @@ function resolveFinalizeRealized(
   priorRewardsUsd: number,
   priorSol: PriorSolCumulatives,
   groupGrossSaleUsd: number,
+  forceRevision: boolean,
 ) {
   // AX-X actualization: a fully priced group reprices a booked figure
   // whose spot withdrawal never saw the sale slippage. Any other case
@@ -750,6 +840,7 @@ function resolveFinalizeRealized(
     priorRewardsUsd,
     priorSol,
     groupGrossSaleUsd,
+    forceRevision,
   );
   const effectiveRealizedPnlUsd = settlementActualization
     ? settlementActualization.toUsd
@@ -868,6 +959,7 @@ function buildFinalizeBase(
   resolved: ReturnType<typeof resolveFinalizeRealized>,
   repricedDirectLegUsd: number | null | undefined,
   refinalize: boolean,
+  lineage: FeeConversionLineageInput | undefined,
 ) {
   const base = {
     positionId,
@@ -876,6 +968,7 @@ function buildFinalizeBase(
     jobIds: jobs.map((job) => job.id),
     finalizedAt: input.now,
     signalSnapshotId: position.entrySignalSnapshotId,
+    ...(lineage === undefined ? undefined : { feeConversionLineage: lineage }),
   };
   const repriced =
     repricedDirectLegUsd === undefined
@@ -913,6 +1006,15 @@ function finalizeSettlementPosition(
     const events = loadedEvents.events;
     const { priorFeesUsd, priorRewardsUsd } = priorCumulativesFromEvents(position, events);
     const priorSol = priorSolCumulativesFromEvents(position, events, loadedEvents.ok);
+    // F4: a sale that recovered fee-conversion inventory replaces the
+    // claim-time accrual (see ConversionLineage). The group's realized credits
+    // the proceeds and drops the replaced booking from prior fees, and the db
+    // layer debits the same booking from the stored fee total, so the audit
+    // identity keeps re-deriving from the SAME numbers.
+    const lineage = yield* loadConversionLineage(input, positionId, jobs);
+    if (lineage === null) return;
+    const replacedFeesUsd = Math.min(priorFeesUsd, lineage.bookedUsd);
+    const priorFeesEffectiveUsd = Math.max(0, priorFeesUsd - replacedFeesUsd);
     const allJobsPriced = jobs.length > 0 && completeJobs.length === jobs.length;
     const outputUsd = completeJobs.reduce((sum, job) => sum + job.outputUsd, 0);
     const executionCostUsd = completeJobs.reduce((sum, job) => sum + job.executionCostUsd, 0);
@@ -927,7 +1029,7 @@ function finalizeSettlementPosition(
     const settlementRealizedPnlUsd = allJobsPriced
       ? settlementGroupRealizedUsd({
           position: effectivePosition,
-          priorFeesUsd,
+          priorFeesUsd: priorFeesEffectiveUsd,
           priorRewardsUsd,
           jobs: completeJobs,
           outputUsd,
@@ -935,16 +1037,31 @@ function finalizeSettlementPosition(
           closeCostsUsd,
         })
       : null;
+    // A replaced accrual always needs the revision written: the fee debit
+    // changes the stored fee total even when the sale matched the accrual to
+    // within the audit epsilon, so the residual (and the EXIT provenance) must
+    // be re-derived or the row would read as drift.
+    const lineageReplacesFees = replacedFeesUsd > 0;
     const resolved = resolveFinalizeRealized(
       input,
       effectivePosition,
       settlementRealizedPnlUsd,
       events,
-      priorFeesUsd,
+      priorFeesEffectiveUsd,
       priorRewardsUsd,
       priorSol,
       outputUsd + executionCostUsd,
+      lineageReplacesFees,
     );
+    // Only a figure the settlement actually produced may carry the debit: the
+    // booked spot figure stands with its original accrual (otherwise the
+    // stored fees and the stored realized would disagree by the booking).
+    const settlementProducedFigure =
+      resolved.settlementActualization !== null || position.realizedPnlUsd === null;
+    const lineageApplied =
+      lineageReplacesFees && settlementProducedFigure && resolved.effectiveRealizedPnlUsd !== null
+        ? { pendingIds: lineage.pendingIds, bookedUsd: replacedFeesUsd }
+        : undefined;
     const finalizeBase = buildFinalizeBase(
       input,
       positionId,
@@ -953,6 +1070,7 @@ function finalizeSettlementPosition(
       resolved,
       repricedDirectLegUsd,
       refinalize,
+      lineageApplied,
     );
     yield* persistSettlementFinalize(input, finalizeBase, resolved.settlementActualization);
   });

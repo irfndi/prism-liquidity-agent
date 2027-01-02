@@ -20,6 +20,20 @@ function audit(overrides: Partial<PnlAudit> = {}): PnlAudit {
       entries: [],
     },
     economicClosedCount: 1,
+    actualization: {
+      actualizedRows: 0,
+      negativeResidualRows: 0,
+      residualForcedRows: 0,
+      independentlyVerifiedRows: 0,
+      actualizedUsd: 0,
+      negativeResidualUsd: 0,
+      independentlyVerifiedUsd: 0,
+      lineageRows: 0,
+      lineageBookedUsd: 0,
+      crossCheckedRows: 0,
+      crossCheckMismatches: 0,
+      maxSaleExcessUsd: null,
+    },
     ...overrides,
   };
 }

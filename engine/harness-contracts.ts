@@ -924,6 +924,10 @@ export const CLI_ENVELOPE_CONTRACTS: Readonly<Record<CliEnvelopeCommand, Harness
         reportedUsd: num(),
         adjustedUsd: num(),
         applied: num(),
+        // Actualized-residual segregation (F5): forced vs independently
+        // verified rows, negative residuals, and the sale-vs-withdrawal
+        // cross-check. Additive — the frame document is unchanged.
+        actualization: optional(field("object")),
       },
     },
     report: {

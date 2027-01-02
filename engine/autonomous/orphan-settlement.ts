@@ -161,6 +161,65 @@ export function matchOrphanMintToClosedPosition(
 }
 
 /**
+ * Claimed-fee inventory that the `fee_conversion_pending` queue still owns,
+ * summed per mint. A `pending`/`partial` row is cash the ledger ALREADY booked
+ * as fee income at claim time and that the conversion retry still intends to
+ * sell — sweeping it here would book the same value twice (claim-time accrual
+ * plus settlement proceeds). `terminal` rows are deliberately absent: the
+ * retry budget is spent, so the inventory is unaccounted and the sweep is the
+ * only path that recovers it (the settlement finalizer then treats that sale
+ * as a replacement of the accrual — see `settlement-actualization.ts`).
+ *
+ * A failed read returns null (reservation UNKNOWN) and the caller defers the
+ * whole sweep: acting on an empty reservation would re-introduce the double
+ * count on a transient SQLite failure.
+ */
+function loadFeeConversionReservations(
+  input: OrphanSettlementSweepInput,
+): Effect.Effect<ReadonlyMap<string, bigint> | null, never> {
+  const listPending = input.db.listFeeConversionPending;
+  if (!listPending) return Effect.succeed(new Map<string, bigint>());
+  return listPending().pipe(
+    Effect.map((rows) => {
+      const reserved = new Map<string, bigint>();
+      for (const row of rows) {
+        if (row.status !== "pending" && row.status !== "partial") continue;
+        let amount: bigint;
+        try {
+          amount = BigInt(row.amountAtomic);
+        } catch {
+          continue;
+        }
+        if (amount <= 0n) continue;
+        reserved.set(row.mint, (reserved.get(row.mint) ?? 0n) + amount);
+      }
+      return reserved;
+    }),
+    Effect.catch((error) => {
+      logger.warn("Orphan settlement sweep deferred — fee-conversion queue unavailable", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return Effect.succeed(null);
+    }),
+  );
+}
+
+/**
+ * Wallet amount the sweep may sell for one holding: the balance minus the
+ * fee-conversion inventory the retry queue still owns. The remainder (genuine
+ * dust or claim residue beyond the queued amount) stays sweepable so a stale
+ * reservation never strands recoverable value.
+ */
+function unreservedHolding(
+  holding: { readonly amountAtomic: bigint; readonly decimals: number },
+  reservedAtomic: bigint | undefined,
+): { readonly amountAtomic: bigint; readonly decimals: number } | null {
+  if (reservedAtomic === undefined || reservedAtomic <= 0n) return holding;
+  const available = holding.amountAtomic - reservedAtomic;
+  return available > 0n ? { amountAtomic: available, decimals: holding.decimals } : null;
+}
+
+/**
  * Builds the sweep job for one wallet holding, or null when it must stay put
  * (direct-cash SOL/stablecoin, empty, owned by an active job, position-backed
  * without stranded-terminal evidence, or dust). A stranded-terminal row is
@@ -477,6 +536,48 @@ function sweepAttributionClosedPositions(
   );
 }
 
+interface OrphanSweepContext {
+  readonly holdings: ReadonlyMap<
+    string,
+    { readonly amountAtomic: bigint; readonly decimals: number }
+  >;
+  readonly activeJobMints: ReadonlySet<string>;
+  readonly positionBackedMints: ReadonlySet<string>;
+  readonly terminalByMint: ReadonlyMap<string, SettlementJobRecord>;
+  readonly prices: Readonly<Record<string, number>>;
+  readonly closedPositions: ReadonlyArray<OrphanAttributionPosition>;
+  readonly feeConversionReserved: ReadonlyMap<string, bigint>;
+}
+
+/** One pass over the wallet holdings, producing the create/revive plan per mint. */
+function buildOrphanSweepPlans(
+  input: OrphanSettlementSweepInput,
+  context: OrphanSweepContext,
+): OrphanSettlementPlan[] {
+  const plans: OrphanSettlementPlan[] = [];
+  for (const [mint, holding] of context.holdings) {
+    const sweepable = unreservedHolding(holding, context.feeConversionReserved.get(mint));
+    if (sweepable === null) continue;
+    const swept = nextOrphanSweepPlan(
+      mint,
+      sweepable,
+      context.activeJobMints,
+      context.positionBackedMints,
+      context.terminalByMint,
+      context.prices[mint] ?? 0,
+      input.walletAddress,
+      input.agentInstanceId,
+      input.settlementDustUsd,
+      input.settlementMaxPendingMs,
+      input.now,
+      input.stablecoinMints,
+      matchOrphanMintToClosedPosition(context.closedPositions, mint, input.now),
+    );
+    if (swept) plans.push(swept);
+  }
+  return plans;
+}
+
 /**
  * Issue #166: a SOL-funded entry that fails after the swap leaves the bought
  * token stranded in the wallet with no position and no recovery path once its
@@ -566,27 +667,19 @@ export function sweepOrphanSettlementPlans(
     const closedLedger = yield* sweepAttributionClosedPositions(input);
     if (!closedLedger.available) return [];
     const closedPositions = closedLedger.rows;
-    const plans: OrphanSettlementPlan[] = [];
-    for (const [mint, holding] of holdings) {
-      const attribution = matchOrphanMintToClosedPosition(closedPositions, mint, input.now);
-      const swept = nextOrphanSweepPlan(
-        mint,
-        holding,
-        activeJobMints,
-        positionBackedMints,
-        terminalByMint,
-        prices[mint] ?? 0,
-        input.walletAddress,
-        input.agentInstanceId,
-        input.settlementDustUsd,
-        input.settlementMaxPendingMs,
-        input.now,
-        input.stablecoinMints,
-        attribution,
-      );
-      if (swept) plans.push(swept);
-    }
-    return plans;
+    // Claimed-fee inventory still owned by the conversion retry queue is not
+    // unattributed orphan proceeds: the claim already booked it as fee income.
+    const feeConversionReserved = yield* loadFeeConversionReservations(input);
+    if (feeConversionReserved === null) return [];
+    return buildOrphanSweepPlans(input, {
+      holdings,
+      activeJobMints,
+      positionBackedMints,
+      terminalByMint,
+      prices,
+      closedPositions,
+      feeConversionReserved,
+    });
   });
 }
 

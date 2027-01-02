@@ -15,6 +15,8 @@
 # failed-ledger-read ENTER gate, failed existing-cooldown-read arm deferral),
 # SystemOneBudget (atomic check+reserve and local-refusal rollback),
 # SettlementLedger (failed ledger read creates no orphan job), the
+# fee-conversion lineage model (active claim inventory reserved from the orphan
+# sweep, a terminal sale replacing the claim-time booking exactly once), the
 # EXIT/HOLD/ROTATE policy model,
 # the RPC retry/circuit-breaker model, the circuit-breaker half-open trial
 # ownership model (stale completed execution cannot clear another probe's
@@ -421,6 +423,11 @@ run_must_fail SystemOneBudget.tla SystemOneBudgetBuggy.cfg "buggy System One spl
 
 run_must_pass SettlementLedger.tla SettlementLedgerFixed.cfg "SettlementLedgerFixed (failed ledger read creates no orphan job, readable empty ledger permits)"
 run_must_fail SettlementLedger.tla SettlementLedgerBuggy.cfg "buggy settlement ledger fallback" NoJobOnUnreadableLedger
+
+run_must_pass FeeConversionLineage.tla FeeConversionLineageFixed.cfg "FeeConversionLineageFixed (active fee inventory reserved, terminal sale replaces the claim booking once)"
+run_must_fail FeeConversionLineage.tla FeeConversionLineageSweepActiveBuggy.cfg "fee lineage sweeps still-queued claim inventory" PendingInventoryNeverSwept
+run_must_fail FeeConversionLineage.tla FeeConversionLineageSkipDebitBuggy.cfg "fee lineage double count (proceeds plus booking)" InventoryCountedOnce
+run_must_fail FeeConversionLineage.tla FeeConversionLineageDoubleDebitBuggy.cfg "fee lineage debit applied twice on refinalize" DebitAtMostOnce
 
 run_must_pass NetBleed.tla NetBleedFixed.cfg "NetBleedFixed (in-range, genuine observation, known strictly-negative signed net)"
 run_must_pass NetBleed.tla NetBleedWin.cfg "NetBleedWin (genuine in-range negative-carry runner eventually closes)"

@@ -1,5 +1,6 @@
 import type {
   DbSettlementsApi,
+  FeeConversionLineageInput,
   SettlementActualizationInput,
 } from "../contracts/db-settlements.js";
 import * as Effect from "effect/Effect";
@@ -191,6 +192,81 @@ function applySettlementActualization(
     deltaUsd,
     fields: actualizedClaimEventFields(db, input.positionId, exit),
   });
+}
+
+/**
+ * Consume conversion-lineage inventory inside the finalize transaction.
+ *
+ * A terminal `fee_conversion_pending` row is inventory the retry budget gave
+ * up on; when a confirmed settlement sale sold that inventory, the claim-time
+ * accrual it still carries was replaced by the sale proceeds. Three writes,
+ * atomically with the finalize:
+ *
+ *  1. transition the terminal rows to `converted` (amount 0) so a later
+ *     finalize can never lineage the same booking twice, and so the orphan
+ *     sweep stops reserving inventory that no longer exists;
+ *  2. debit `cumulative_fees_claimed_usd` by the replaced booking — the audit
+ *     identity `realized = withdrawn + priorFees + rewards − deposit − costs`
+ *     must keep holding against the STORED fee total, which is exactly why the
+ *     accrual has to leave the ledger when the proceeds take its place
+ *     (floored at 0: a booking already reduced by a conversion shortfall
+ *     cannot drive the fee total negative);
+ *  3. stamp `feeConversionLineage` on the EXIT event so the replacement is
+ *     visible next to the close facts it changed.
+ */
+function applyFeeConversionLineage(
+  db: Database,
+  input: {
+    readonly positionId: string;
+    readonly finalizedAt: number;
+    readonly lineage: FeeConversionLineageInput;
+  },
+): void {
+  const { lineage } = input;
+  if (lineage.bookedUsd <= 0) return;
+  let consumed = 0;
+  for (const id of lineage.pendingIds) {
+    consumed += runOne(
+      db,
+      `UPDATE fee_conversion_pending
+          SET status = 'converted', amount_atomic = '0', estimated_usd = 0, attempts = 0,
+              last_error = 'superseded by settlement sale', updated_at = ?, next_retry_at = 0,
+              claim_owner = NULL, claim_expires_at = NULL, tx_signature = NULL,
+              inflight_amount_atomic = NULL
+        WHERE id = ? AND status = 'terminal'`,
+      input.finalizedAt,
+      id,
+    );
+  }
+  runOne(
+    db,
+    "UPDATE positions SET cumulative_fees_claimed_usd = MAX(0, COALESCE(cumulative_fees_claimed_usd, 0) - ?) WHERE position_id = ?",
+    lineage.bookedUsd,
+    input.positionId,
+  );
+  const exit = queryOne<ExitEventDbRow>(
+    db,
+    `SELECT id, pool_address, position_pubkey, value_usd, price, metadata
+       FROM position_events
+      WHERE position_id = ? AND event = 'EXIT'
+      ORDER BY created_at ASC, rowid ASC LIMIT 1`,
+    input.positionId,
+  );
+  if (exit === null) return;
+  runOne(
+    db,
+    "UPDATE position_events SET metadata = ? WHERE id = ?",
+    serializeJson({
+      ...parseEventMetadata(exit.metadata),
+      feeConversionLineage: {
+        bookedUsd: lineage.bookedUsd,
+        pendingIds: [...lineage.pendingIds],
+        consumedRows: consumed,
+        at: input.finalizedAt,
+      },
+    }),
+    exit.id,
+  );
 }
 
 function parseSettlementJobStatus(
@@ -419,6 +495,17 @@ export function createSettlementStore(
                   input.signalSnapshotId,
                 );
               }
+            }
+            // The replaced claim-time accrual is debited in the same
+            // transaction that books the settlement figure (and before the
+            // EXIT provenance stamp below) so the stored fee total the audit
+            // re-derives from always matches the realized it is checked with.
+            if (input.feeConversionLineage) {
+              applyFeeConversionLineage(db, {
+                positionId: input.positionId,
+                finalizedAt: input.finalizedAt,
+                lineage: input.feeConversionLineage,
+              });
             }
             stampFinalizedSettlementJobs(db, input);
             // Finalization re-stamps observed labels when the initial close
