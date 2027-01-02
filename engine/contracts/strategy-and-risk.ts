@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type { EntryPrepError } from "../errors.js";
+import type { RebalanceCountCapVerdict } from "../rebalance-count-cap.js";
 import type {
   AgentDecision,
   BinArray,
@@ -230,6 +231,16 @@ export interface RiskContext {
    * fails cap-controlled ENTERs closed until a trustworthy snapshot exists.
    */
   readonly externalTokenExposureRequired?: boolean | undefined;
+  /**
+   * Precomputed lifetime rebalance-count-cap verdict
+   * (`MAX_REBALANCES_PER_POSITION`, default 0 = off) for this decision. The
+   * live decision tail counts the position's recorded REBALANCE rows and
+   * dispatches the integer kernel BEFORE `evaluateRisk`; the gate blocks only a
+   * REBALANCE whose lifetime count reached the armed cap. Absent (cap
+   * disabled, unwired/legacy caller, unreadable ledger) leaves the decision
+   * unchanged, and EXIT is never gated.
+   */
+  readonly rebalanceCapVerdict?: RebalanceCountCapVerdict | undefined;
 }
 
 export interface RiskResult {

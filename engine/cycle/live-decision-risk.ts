@@ -32,6 +32,8 @@ import {} from "./derived-money-audit.js";
 import { evaluateExpectedProfitGate, evaluateLaunchEntryNetGate } from "./entry-economic-gates.js";
 import { belowEnterMinTicketEffect } from "./entry-min-ticket.js";
 import { targetPositionId } from "./live-exit-settlement.js";
+import { resolveRebalanceCountCapVerdict } from "./rebalance-count-cap-gate.js";
+import { REBALANCE_COUNT_CAP_TAG } from "../rebalance-count-cap.js";
 import { createDecisionProposalHelpers } from "./live-decision-proposal.js";
 import { resolveEnterGatePlan, runEnterQualityGates } from "./live-enter-quality-gates.js";
 import { rwaMarketHoursEnterBlockReason } from "./rwa-market-hours-gate.js";
@@ -246,6 +248,11 @@ export function createDecisionRiskHelpers(
         // closed; a disabled lane stays zero-impact.
         externalTokenExposure: rt.dlmmProLiveOpenLegs,
         externalTokenExposureRequired: rt.config.dlmmProLiveEnabled === true,
+        // [max-rebalances] lifetime rebalance cap (default 0 = off): the count
+        // is the position's recorded REBALANCE rows, and the integer kernel
+        // (Blood shadow/fallback, TS authoritative) decides the verdict. Only
+        // a REBALANCE can be blocked; EXIT is never gated.
+        rebalanceCapVerdict: yield* resolveRebalanceCountCapVerdict(rt, decision, pos),
       };
       // Issue #148: the wallet safety pause is informational in shadow mode
       // (no-send by design) — it must never block a decision there.
@@ -274,6 +281,12 @@ export function createDecisionRiskHelpers(
       }
 
       if (!riskResult.approved) {
+        // [max-rebalances] is a lifetime structural rejection: surface it in
+        // the audit reasoning itself so the skip reason is greppable, not only
+        // inside the serialized riskResult.
+        if (riskResult.reason.startsWith(REBALANCE_COUNT_CAP_TAG)) {
+          decision.reasoning = `${riskResult.reason} — ${decision.reasoning}`;
+        }
         logger.warn("Risk engine rejected", {
           reason: riskResult.reason,
           pool: frame.poolAddress,

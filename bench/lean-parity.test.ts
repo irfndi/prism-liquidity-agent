@@ -63,6 +63,7 @@ import {
   DLMM_BIN_ARRAY_RENT_LAMPORTS,
   newBinArrayRentDecision,
 } from "../engine/entry-bin-array-rent.js";
+import { rebalanceCountCapVerdict } from "../engine/rebalance-count-cap.js";
 import type { TremorPositionState } from "../engine/tremor-exit.js";
 import {
   compoundAllocationHeadroomUsd,
@@ -1066,6 +1067,39 @@ describeIf("lean parity", () => {
     expect(runLeanNat("K.dlmm_bin_array_rent_lamports()")).toBe(
       BigInt(DLMM_BIN_ARRAY_RENT_LAMPORTS),
     );
+  });
+
+  it("rebalance-count-cap kernel matches the TS verdict (exit sovereignty, default off, enforced)", () => {
+    // Action codes are a fixed contract: 0 = EXIT, 1 = REBALANCE, 2 = ENTER,
+    // 3 = HOLD, 255 = unknown (asserted against the verdict projection below).
+    expect(runLeanNat("K.rebalance_cap_action_exit()")).toBe(0n);
+    expect(runLeanNat("K.rebalance_cap_action_rebalance()")).toBe(1n);
+    expect(runLeanNat("K.rebalance_cap_action_enter()")).toBe(2n);
+    expect(runLeanNat("K.rebalance_cap_action_hold()")).toBe(3n);
+    expect(runLeanNat("K.rebalance_cap_action_none()")).toBe(255n);
+    const actions = ["EXIT", "REBALANCE", "ENTER", "HOLD", "SETTLEMENT"] as const;
+    for (const action of actions) {
+      for (const count of [0, 1, 2, 4, 5, 9, 250]) {
+        for (const max of [0, 1, 3, 5, 10]) {
+          const verdict = rebalanceCountCapVerdict({
+            action,
+            rebalanceCount: count,
+            maxRebalances: max,
+          });
+          expect(
+            runLeanBool(
+              `K.rebalance_count_cap_blocked(${verdict.actionCode}n, ${count}n, ${max}n)`,
+            ),
+          ).toBe(verdict.blocked);
+        }
+      }
+    }
+    // Exit sovereignty: EXIT at/beyond any cap, never blocked.
+    expect(runLeanBool("K.rebalance_count_cap_blocked(0n, 500n, 1n)")).toBe(false);
+    // Default off: cap 0 never blocks even a very high count.
+    expect(runLeanBool("K.rebalance_count_cap_blocked(1n, 500n, 0n)")).toBe(false);
+    // Enforced at the boundary.
+    expect(runLeanBool("K.rebalance_count_cap_blocked(1n, 5n, 5n)")).toBe(true);
   });
 
   it("exit-impact kernel matches exceedsExitImpactPct (incl. boundaries + field vector)", () => {

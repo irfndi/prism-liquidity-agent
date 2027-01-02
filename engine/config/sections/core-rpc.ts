@@ -460,6 +460,16 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
     const paperUseLiveSolPrice = yield* validatedBoolean("PAPER_USE_LIVE_SOL_PRICE", true);
     const minBinUtilization = yield* validatedNumber("MIN_BIN_UTILIZATION", 0, 0.3, 1);
     const maxRebalanceRangeBins = yield* validatedNumber("MAX_REBALANCE_RANGE_BINS", 1, 200, 200);
+    // Lifetime per-position rebalance cap (0 = off, the default): a position
+    // whose recorded REBALANCE events reached this count is held instead of
+    // reshaped. EXIT is never gated. Bounded 0..1000 — the cap is a churn
+    // brake, not a range knob, and non-integer input floors at the kernel.
+    const maxRebalancesPerPosition = yield* validatedNumber(
+      "MAX_REBALANCES_PER_POSITION",
+      0,
+      0,
+      1_000,
+    );
     // Paper-only SOL deep-bid research lane (engine/sol-bid-research.ts). The
     // hard paper-only guard dies at config load when the switch is on outside
     // PAPER_TRADING — the research profile can never run a live strategy.
@@ -586,6 +596,7 @@ export function loadCoreRpcSection(helpers: ConfigLoadHelpers, isTest: boolean) 
         paperUseLiveSolPrice,
         minBinUtilization,
         maxRebalanceRangeBins,
+        maxRebalancesPerPosition,
         solBidResearchEnabled,
         solBidResearchDepthPct,
         solBidResearchExitSwapCostPct,

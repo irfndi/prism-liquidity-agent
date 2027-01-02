@@ -133,6 +133,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "MAX_POSITION_AGE_MS",
       "MAX_PRIORITY_FEE_LAMPORTS",
       "MAX_REBALANCE_RANGE_BINS",
+      "MAX_REBALANCES_PER_POSITION",
       "MAX_SINGLE_HOLDER_DUMP_IMPACT_PCT",
       "MAX_SWAP_PRICE_IMPACT_BPS",
       "MAX_SWAP_SLIPPAGE_BPS",

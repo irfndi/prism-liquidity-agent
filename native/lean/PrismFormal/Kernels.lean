@@ -228,6 +228,28 @@ never reaches this kernel as positive); EXIT/reclaim never consult it. -/
 def new_bin_array_rent_abort (enabled : Bool) (count : Nat) : Bool :=
   enabled && decide (0 < count)
 
+/-- Action codes for the lifetime rebalance-count cap: 0 = EXIT, 1 = REBALANCE,
+2 = ENTER, 3 = HOLD (255 = unknown). Only REBALANCE can ever be blocked, so
+EXIT keeps its sovereignty for every count/cap pair. -/
+def rebalance_cap_action_exit : Nat := 0
+
+def rebalance_cap_action_rebalance : Nat := 1
+
+def rebalance_cap_action_enter : Nat := 2
+
+def rebalance_cap_action_hold : Nat := 3
+
+def rebalance_cap_action_none : Nat := 255
+
+/-- Lifetime per-position rebalance-count cap (`MAX_REBALANCES_PER_POSITION`,
+default 0 = off): blocked iff the action is REBALANCE, the cap is armed
+(positive), and the lifetime REBALANCE count has reached it. EXIT (and every
+other action) is never blocked, and a zero cap never blocks. The host projects
+an unreadable ledger count as zero (fail open) before it reaches this kernel;
+the count itself is the number of recorded `event = 'REBALANCE'` ledger rows. -/
+def rebalance_count_cap_blocked (action_code count max_rebalances : Nat) : Bool :=
+  decide (action_code = 1) && decide (0 < max_rebalances) && decide (max_rebalances ≤ count)
+
 /-- Dynamic ticket floor: max(static floor, equity × pct in basis points).
 The percentage term is floored in Nat cents; `pct_bps = 0` preserves the
 static floor exactly. This is the minimum fed to `min_ticket_blocks`. -/

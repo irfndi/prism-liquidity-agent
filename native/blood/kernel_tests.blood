@@ -7735,3 +7735,43 @@ test "dev blocklist malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// Lifetime per-position rebalance-count cap (MAX_REBALANCES_PER_POSITION):
+// Lean `rebalance_count_cap_*` laws replayed in Blood.
+
+test "rebalance-count-cap blocks a REBALANCE at the armed cap" {
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 5, 5) == true
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 6, 5) == true
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 1, 1) == true
+}
+
+test "rebalance-count-cap allows a REBALANCE below the armed cap" {
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 4, 5) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 0, 1) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 998, 999) == false
+}
+
+test "rebalance-count-cap never blocks EXIT" {
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(0, 5, 5) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(0, 500, 1) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(0, 0, 0) == false
+}
+
+test "rebalance-count-cap leaves non-REBALANCE actions exempt" {
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(2, 7, 2) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(3, 2, 2) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(255, 99, 1) == false
+}
+
+test "rebalance-count-cap is inert while disabled (cap zero)" {
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 0, 0) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 5, 0) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 999, 0) == false
+}
+
+test "rebalance-count-cap never loosens as the count rises" {
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 3, 4) == false
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 4, 4) == true
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 5, 4) == true
+    assert rebalance_count_cap_kernels.rebalance_count_cap_blocked(1, 11, 4) == true
+}
