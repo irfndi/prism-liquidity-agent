@@ -2,7 +2,8 @@
  * Scale-invariant volatility units (Issue #888 Phase 2).
  *
  * The binary high-volatility gate used to compare raw active-bin stddev
- * against one global `VOLATILITY_EXIT_STDDEV` (default 5 bins). That number
+ * against one global raw-bin threshold (the retired `VOLATILITY_EXIT_STDDEV`
+ * key, default 5 bins). That number
  * is not portable across bin steps: 5 bins at binStep=1 is 0.05% of price,
  * while 5 bins at binStep=100 is 5.0% — a 100× skew.
  *
@@ -22,15 +23,12 @@
  * The `config-units` Blood family is the PRIMARY computation for the integer
  * conversion/comparison (Phase 4, no TypeScript twin). This module keeps only
  * the float projections at the ingestion boundary: quantizing bin stddev to
- * integer milli-bins, dividing the kernel's milli-bps back to float bps, and
- * the legacy raw-bin override comparison (verbatim float semantics).
+ * integer milli-bins and dividing the kernel's milli-bps back to float bps.
  *
  * Unknown/invalid inputs fail closed for the exit gate (return false/null —
- * the gate does not fire on values it cannot price). The legacy raw-bin
- * override (`legacyVolatilityExitStddev`, set explicitly through the
- * deprecated `VOLATILITY_EXIT_STDDEV` key) keeps the old `stddevBins >=
- * threshold` comparison verbatim so an explicit operator pin never silently
- * changes meaning.
+ * the gate does not fire on values it cannot price). The raw-bin
+ * `VOLATILITY_EXIT_STDDEV` override is retired (`RETIRED_CONFIG_KEYS`): the
+ * scale-invariant price-bps comparison is the only gate.
  */
 
 import {
@@ -102,22 +100,14 @@ export interface HighVolatilityConfigInput {
   readonly binStep: number;
   /** Normalized price-bps threshold (VOLATILITY_EXIT_PRICE_BPS). */
   readonly volatilityExitPriceBps?: number | undefined;
-  /** Explicit legacy raw-bin threshold (VOLATILITY_EXIT_STDDEV), if pinned. */
-  readonly volatilityExitStddev?: number | undefined;
 }
 
 /**
- * Resolve the effective high-volatility verdict for one pool.
- *
- * Explicit legacy override always wins (old raw-bin semantics verbatim, kept
- * in TypeScript — float comparison, not a unit conversion). Otherwise the
- * normalized price-bps threshold applies through the Blood kernel; a missing
- * `volatilityExitPriceBps` falls back to the documented 500 bps default.
+ * Resolve the effective high-volatility verdict for one pool through the
+ * normalized price-bps threshold; a missing `volatilityExitPriceBps` falls
+ * back to the documented 500 bps default.
  */
 export async function isHighVolatilityForPool(input: HighVolatilityConfigInput): Promise<boolean> {
-  if (input.volatilityExitStddev !== undefined) {
-    return input.stddevBins >= input.volatilityExitStddev;
-  }
   return isHighVolatilityPriceBps(
     input.stddevBins,
     input.binStep,

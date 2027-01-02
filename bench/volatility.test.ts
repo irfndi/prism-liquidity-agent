@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
   computeBinVolatilityStddev,
-  isHighVolatility,
   recommendBinRangeForVolatility,
 } from "../engine/strategy-service.js";
 
@@ -34,17 +33,6 @@ describe("computeBinVolatilityStddev (F2)", () => {
   it("treats outlier gracefully (does not divide by zero)", () => {
     const s = computeBinVolatilityStddev([0, 1, 2]);
     expect(Number.isFinite(s)).toBe(true);
-  });
-});
-
-describe("isHighVolatility (F2)", () => {
-  it("returns false below threshold", () => {
-    expect(isHighVolatility(2.5, 5)).toBe(false);
-  });
-
-  it("returns true at or above threshold", () => {
-    expect(isHighVolatility(5, 5)).toBe(true);
-    expect(isHighVolatility(7.2, 5)).toBe(true);
   });
 });
 

@@ -1,6 +1,5 @@
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
-import { MAX_RUNNER_CONFIRM_CYCLES } from "../../market-runner.js";
 import { DEFAULT_THESIS_BREAK_MIN_HOLD_MIN } from "../../thesis-break.js";
 import {
   DEFAULT_MARKET_STAGE_THIN_FEE_FLOOR_MULT,
@@ -124,9 +123,9 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const stopLossPctRaw = yield* validatedNumber("STOP_LOSS_PCT", 0, 0.15);
     const trailingStopExplicit = yield* configKeyProvided("TRAILING_STOP_PCT");
     const trailingStopPctRaw = yield* validatedNumber("TRAILING_STOP_PCT", 0, 0.1);
-    // Wall-clock confirmation/grace windows (ms) with derived effective cycles;
-    // explicit legacy *_CYCLES keys override verbatim and canonical *_MS keys
-    // outrank default-derived durations.
+    // Wall-clock confirmation/grace windows (ms) with derived effective
+    // cycles. The legacy *_CYCLES overrides are retired; only an explicit
+    // canonical *_MS key changes a window.
     const trailingStopDef = cycleKnobDefinition("trailingStopConfirm");
     const trailingStopConfirmMsRaw = yield* validatedNumber(
       "TRAILING_STOP_CONFIRM_MS",
@@ -134,22 +133,11 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       1_200_000,
       6_000_000,
     );
-    const trailingStopConfirmCyclesRaw = yield* validatedNumber(
-      "TRAILING_STOP_CONFIRM_CYCLES",
-      1,
-      2,
-      10,
-    );
     const trailingStopConfirmMsExplicit = yield* configKeyProvided("TRAILING_STOP_CONFIRM_MS");
-    const trailingStopConfirmCyclesExplicit = yield* configKeyProvided(
-      "TRAILING_STOP_CONFIRM_CYCLES",
-    );
     const trailingStopResolution = yield* resolveCycleKnobResolutionEffect({
       definition: trailingStopDef,
       msValue: trailingStopConfirmMsRaw,
       msProvided: trailingStopConfirmMsExplicit,
-      legacyCyclesValue: trailingStopConfirmCyclesRaw,
-      legacyProvided: trailingStopConfirmCyclesExplicit,
       scanIntervalMs,
     });
     const trailingStopConfirmMs = trailingStopResolution.durationMs;
@@ -157,15 +145,11 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
 
     const oorGraceDef = cycleKnobDefinition("oorGracePeriod");
     const oorGracePeriodMsRaw = yield* validatedNumber("OOR_GRACE_PERIOD_MS", 0, 1_800_000);
-    const oorGracePeriodCyclesRaw = yield* validatedNumber("OOR_GRACE_PERIOD_CYCLES", 0, 3);
     const oorGracePeriodMsExplicit = yield* configKeyProvided("OOR_GRACE_PERIOD_MS");
-    const oorGracePeriodCyclesExplicit = yield* configKeyProvided("OOR_GRACE_PERIOD_CYCLES");
     const oorGraceResolution = yield* resolveCycleKnobResolutionEffect({
       definition: oorGraceDef,
       msValue: oorGracePeriodMsRaw,
       msProvided: oorGracePeriodMsExplicit,
-      legacyCyclesValue: oorGracePeriodCyclesRaw,
-      legacyProvided: oorGracePeriodCyclesExplicit,
       scanIntervalMs,
     });
     const oorGracePeriodMs = oorGraceResolution.durationMs;
@@ -259,6 +243,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
     const normalLaneRotationAprMult = yield* validatedNumber("NORMAL_LANE_ROTATION_APR_MULT", 1, 3);
     // Runner admission + rotation superiority must persist across this many
     // consecutive above-floor APR observations (rule: no single-cycle spikes).
+    // The legacy MARKET_SCAN_RUNNER_CONFIRM_CYCLES override is retired.
     const runnerConfirmDef = cycleKnobDefinition("marketScanRunnerConfirm");
     const marketScanRunnerConfirmMsRaw = yield* validatedNumber(
       "MARKET_SCAN_RUNNER_CONFIRM_MS",
@@ -266,24 +251,13 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       1_200_000,
       2_400_000,
     );
-    const marketScanRunnerConfirmCyclesRaw = yield* validatedNumber(
-      "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
-      1,
-      2,
-      MAX_RUNNER_CONFIRM_CYCLES,
-    );
     const marketScanRunnerConfirmMsExplicit = yield* configKeyProvided(
       "MARKET_SCAN_RUNNER_CONFIRM_MS",
-    );
-    const marketScanRunnerConfirmCyclesExplicit = yield* configKeyProvided(
-      "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
     );
     const runnerConfirmResolution = yield* resolveCycleKnobResolutionEffect({
       definition: runnerConfirmDef,
       msValue: marketScanRunnerConfirmMsRaw,
       msProvided: marketScanRunnerConfirmMsExplicit,
-      legacyCyclesValue: marketScanRunnerConfirmCyclesRaw,
-      legacyProvided: marketScanRunnerConfirmCyclesExplicit,
       scanIntervalMs,
     });
     const marketScanRunnerConfirmMs = runnerConfirmResolution.durationMs;
@@ -775,22 +749,6 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0,
       1_000_000_000_000,
     );
-    // Chart-proven micro-cap floor alias (`MARKET_SCAN_MIN_TOKEN_MCAP_USD`).
-    // Registered as a KNOWN key + read here so config.toml / `prism config
-    // show` recognize it without an unknown-key advisory; a POSITIVE alias
-    // wins over the canonical value and a 0 alias keeps the canonical field
-    // (the same precedence `resolveMinTokenMarketCapUsd` in
-    // engine/market-gate.ts applies to the raw env read).
-    const marketScanMinTokenMcapUsdAlias = yield* validatedNumber(
-      "MARKET_SCAN_MIN_TOKEN_MCAP_USD",
-      0,
-      0,
-      1_000_000_000_000,
-    );
-    const marketScanMinTokenMarketCapUsdEffective =
-      marketScanMinTokenMcapUsdAlias > 0
-        ? marketScanMinTokenMcapUsdAlias
-        : marketScanMinTokenMarketCapUsd;
     // Dead-cat / macro-downtrend chart guard switch (default on). Layered like
     // every other gate knob so a `config.toml` / profile / DB pin is honored;
     // major pairs are exempt and unknown chart/mcap metadata fails open.
@@ -984,7 +942,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       marketScanMaxPoolsPerPair,
       marketScanExcludeStablePairs,
       marketScanMinHolders,
-      marketScanMinTokenMarketCapUsd: marketScanMinTokenMarketCapUsdEffective,
+      marketScanMinTokenMarketCapUsd: marketScanMinTokenMarketCapUsd,
       deadCatBounceGuardEnabled,
       marketScanRequireRenouncedMint,
       marketScanVerifiedExemptMinTvlUsd,

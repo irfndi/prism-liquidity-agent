@@ -2056,7 +2056,7 @@ describe("program — multiple positions per pool", () => {
         watchlistPools: [POOL],
         maxPositionsPerPool: 2,
         maxOpenPositions: 5,
-        // Default TRAILING_STOP_CONFIRM_CYCLES = 2; long interval so exactly
+        // Default trailing-stop confirmation window = 2 cycles at 10m; long interval so exactly
         // one scan cycle runs inside the test window.
         scanIntervalMs: 600_000,
       },

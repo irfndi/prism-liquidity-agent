@@ -17,7 +17,7 @@ import {
   volatilityPriceBpsMilliKernel,
   effectiveCyclesForDurationKernel,
 } from "../engine/blood-config-units-kernels.js";
-import { CYCLE_KNOB_DEFINITIONS, cycleKnobForCyclesKey } from "../engine/config/cycle-units.js";
+import { cycleKnobDefinition } from "../engine/config/cycle-units.js";
 import { recommendStrategy } from "../engine/strategy-service.js";
 import { ConfigLive, ConfigService, clearConfigWarnings } from "../engine/config-service.js";
 import { buildShowRows } from "../cli/lib/config-layers.js";
@@ -102,27 +102,24 @@ describe("volatility price-bps normalization (pure kernel)", () => {
     expect(await isHighVolatilityPriceBps(0, 100, 0)).toBe(true);
   });
 
-  it("explicit legacy VOLATILITY_EXIT_STDDEV keeps raw-bin semantics and wins", async () => {
-    // 1 bin at binStep 100 is only 100 bps, far below 500 bps normalized, but
-    // an explicit legacy threshold of 5 bins treats it as below 5 raw bins.
+  it("uses only the normalized price-bps gate (the raw-bin override is retired)", async () => {
+    // 1 bin at binStep 100 is only 100 bps, far below the 500 bps default.
     expect(await isHighVolatilityForPool({ stddevBins: 1, binStep: 100 })).toBe(false);
     expect(
       await isHighVolatilityForPool({
         stddevBins: 1,
         binStep: 100,
         volatilityExitPriceBps: 100,
-        volatilityExitStddev: 5,
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       await isHighVolatilityForPool({
         stddevBins: 6,
         binStep: 1,
         volatilityExitPriceBps: 100,
-        volatilityExitStddev: 5,
       }),
-      "legacy raw-bin compare fires even though 6 bps < 100 bps",
-    ).toBe(true);
+      "6 bps < 100 bps normalized, so the gate stays closed",
+    ).toBe(false);
     expect(
       await isHighVolatilityForPool({
         stddevBins: 100,
@@ -184,7 +181,6 @@ describe("ConfigService unit-normalized defaults and wall-clock derivation", () 
     expect(cfg.scanIntervalMs).toBe(600_000);
     expect(cfg.volatilityExitPriceBps).toBe(DEFAULT_VOLATILITY_EXIT_PRICE_BPS);
     expect(cfg.volatilityExitPriceBps).toBe(500);
-    expect(cfg.volatilityExitStddev).toBeUndefined();
     expect(cfg.oorGracePeriodMs).toBe(1_800_000);
     expect(cfg.oorGracePeriodCycles).toBe(3);
     expect(cfg.oorRecoveryLookbackMs).toBe(6_000_000);
@@ -226,56 +222,61 @@ describe("ConfigService unit-normalized defaults and wall-clock derivation", () 
     expect(cfg.marketScanRunnerConfirmCycles).toBe(80);
   });
 
-  it("preserves explicit legacy *_CYCLES overrides verbatim and canonical MS wins when both set", async () => {
+  it("ignores retired legacy *_CYCLES pins; only wall-clock derivation governs", async () => {
     vi.stubEnv("SCAN_INTERVAL_MS", "60000");
     vi.stubEnv("TRAILING_STOP_CONFIRM_CYCLES", "1");
     vi.stubEnv("OOR_GRACE_PERIOD_CYCLES", "0");
     vi.stubEnv("OOR_RECOVERY_LOOKBACK_CYCLES", "4");
     vi.stubEnv("MARKET_SCAN_RUNNER_CONFIRM_CYCLES", "4");
     const cfg = await loadConfig();
-    expect(cfg.trailingStopConfirmCycles).toBe(1);
-    expect(cfg.trailingStopConfirmMs).toBe(60_000);
-    expect(cfg.oorGracePeriodCycles).toBe(0);
-    expect(cfg.oorGracePeriodMs).toBe(0);
-    expect(cfg.oorRecoveryLookbackCycles).toBe(4);
-    expect(cfg.marketScanRunnerConfirmCycles).toBe(4);
+    // Each key is retired: the pin loads safely but no longer overrides the
+    // duration. Defaults derive against the 60s cadence.
+    expect(cfg.trailingStopConfirmMs).toBe(1_200_000);
+    expect(cfg.trailingStopConfirmCycles).toBe(20);
+    expect(cfg.oorGracePeriodMs).toBe(1_800_000);
+    expect(cfg.oorGracePeriodCycles).toBe(30);
+    expect(cfg.oorRecoveryLookbackCycles).toBe(100);
+    expect(cfg.marketScanRunnerConfirmCycles).toBe(20);
 
     vi.stubEnv("TRAILING_STOP_CONFIRM_MS", "1200000");
-    const both = await loadConfig();
-    expect(both.trailingStopConfirmCycles).toBe(20);
-    expect(both.trailingStopConfirmMs).toBe(1_200_000);
+    expect((await loadConfig()).trailingStopConfirmMs).toBe(1_200_000);
   });
 
-  it("loads volatility price-bps threshold and recognizes explicit legacy stddev", async () => {
+  it("loads the volatility price-bps threshold and ignores the retired raw-bin key", async () => {
     vi.stubEnv("VOLATILITY_EXIT_PRICE_BPS", "250");
     const normalized = await loadConfig();
     expect(normalized.volatilityExitPriceBps).toBe(250);
-    expect(normalized.volatilityExitStddev).toBeUndefined();
 
     vi.stubEnv("VOLATILITY_EXIT_STDDEV", "5");
-    const legacy = await loadConfig();
-    expect(legacy.volatilityExitStddev).toBe(5);
-    expect(legacy.volatilityExitPriceBps).toBe(250);
+    const retired = await loadConfig();
+    expect(retired.volatilityExitPriceBps).toBe(250);
 
     vi.stubEnv("VOLATILITY_EXIT_PRICE_BPS", "999999");
     expect((await loadConfig()).volatilityExitPriceBps).toBe(10_000);
   });
 
   it("every cycle knob definition mirrors the loader defaults", async () => {
-    expect(CYCLE_KNOB_DEFINITIONS.map((d) => d.cyclesKey)).toEqual([
-      "OOR_GRACE_PERIOD_CYCLES",
-      "OOR_RECOVERY_LOOKBACK_CYCLES",
-      "TRAILING_STOP_CONFIRM_CYCLES",
-      "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
+    const definitions = (
+      [
+        "oorGracePeriod",
+        "oorRecoveryLookback",
+        "trailingStopConfirm",
+        "marketScanRunnerConfirm",
+      ] as const
+    ).map((id) => cycleKnobDefinition(id));
+    expect(definitions.map((d) => d.msKey)).toEqual([
+      "OOR_GRACE_PERIOD_MS",
+      "OOR_RECOVERY_LOOKBACK_MS",
+      "TRAILING_STOP_CONFIRM_MS",
+      "MARKET_SCAN_RUNNER_CONFIRM_MS",
     ]);
-    expect(cycleKnobForCyclesKey("OOR_GRACE_PERIOD_CYCLES")?.defaultMs).toBe(1_800_000);
-    expect(cycleKnobForCyclesKey("OOR_RECOVERY_LOOKBACK_CYCLES")?.defaultMs).toBe(6_000_000);
-    expect(cycleKnobForCyclesKey("TRAILING_STOP_CONFIRM_CYCLES")?.defaultMs).toBe(1_200_000);
-    expect(cycleKnobForCyclesKey("MARKET_SCAN_RUNNER_CONFIRM_CYCLES")?.defaultMs).toBe(1_200_000);
+    expect(definitions.map((d) => d.defaultMs)).toEqual([
+      1_800_000, 6_000_000, 1_200_000, 1_200_000,
+    ]);
   });
 });
 
-describe("prism config show derived provenance for cycle windows", () => {
+describe("prism config show retired cycle windows", () => {
   const emptyBuilt = {
     dotEnv: new Map<string, string>(),
     toml: new Map<string, string>(),
@@ -285,29 +286,22 @@ describe("prism config show derived provenance for cycle windows", () => {
     presetName: null,
   };
 
-  it("reports derived source + inputs + formula when no explicit layer sets the cycles key", async () => {
+  it("does not surface retired *_CYCLES keys as derived rows", async () => {
     const rows = await buildShowRows(emptyBuilt, undefined, true);
-    const row = rows.find((r) => r.key === "TRAILING_STOP_CONFIRM_CYCLES");
-    expect(row?.source).toBe("derived");
-    expect(row?.display).toBe("2");
-    expect(row?.provenance?.resolved).toBe("derived");
-    expect(row?.provenance?.derived).toMatchObject({
-      rule: "cycle-window",
-      formula: "durationMs == 0 ? 0 : max(2, ceil(durationMs / effectiveCycleMs))",
-      inputs: {
-        durationMs: 1_200_000,
-        effectiveCycleMs: 600_000,
-        scanIntervalMs: 600_000,
-        durationSource: "default",
-      },
-      fallback: true,
-    });
-    expect(rows.find((r) => r.key === "OOR_GRACE_PERIOD_CYCLES")?.display).toBe("3");
-    expect(rows.find((r) => r.key === "OOR_RECOVERY_LOOKBACK_CYCLES")?.display).toBe("10");
-    expect(rows.find((r) => r.key === "MARKET_SCAN_RUNNER_CONFIRM_CYCLES")?.display).toBe("2");
+    for (const key of [
+      "OOR_GRACE_PERIOD_CYCLES",
+      "OOR_RECOVERY_LOOKBACK_CYCLES",
+      "TRAILING_STOP_CONFIRM_CYCLES",
+      "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
+    ]) {
+      expect(
+        rows.find((r) => r.key === key),
+        key,
+      ).toBeUndefined();
+    }
   });
 
-  it("derives from an explicit canonical MS key and scan cadence (fallback false)", async () => {
+  it("reports an explicit canonical MS value from its own layer", async () => {
     const rows = await buildShowRows(
       {
         ...emptyBuilt,
@@ -316,36 +310,12 @@ describe("prism config show derived provenance for cycle windows", () => {
           ["TRAILING_STOP_CONFIRM_MS", "600000"],
         ]),
       },
-      "TRAILING_STOP_CONFIRM_CYCLES",
+      "TRAILING_STOP_CONFIRM_MS",
       true,
     );
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.source).toBe("derived");
-    expect(rows[0]?.display).toBe("10");
-    expect(rows[0]?.provenance?.derived).toMatchObject({
-      rule: "cycle-window",
-      inputs: {
-        durationMs: 600_000,
-        effectiveCycleMs: 60_000,
-        scanIntervalMs: 60_000,
-        durationSource: "ms-explicit",
-      },
-      fallback: false,
-    });
-  });
-
-  it("explicit legacy *_CYCLES always outranks derivation", async () => {
-    const rows = await buildShowRows(
-      {
-        ...emptyBuilt,
-        dotEnv: new Map([["TRAILING_STOP_CONFIRM_CYCLES", "1"]]),
-      },
-      "TRAILING_STOP_CONFIRM_CYCLES",
-      true,
-    );
     expect(rows[0]?.source).toBe(".env");
-    expect(rows[0]?.display).toBe("1");
-    expect(rows[0]?.provenance?.resolved).toBe(".env");
-    expect(rows[0]?.provenance?.derived).toBeNull();
+    expect(rows[0]?.display).toBe("600000");
+    expect(rows[0]?.provenance?.derived ?? null).toBeNull();
   });
 });

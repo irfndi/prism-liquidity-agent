@@ -281,7 +281,7 @@ held pools scan first) on each scan cycle:
   separate via `MAX_DAILY_DRAWDOWN_PCT`).
 - Stop-loss `STOP_LOSS_PCT` (default 15%) blocks HOLD/REBALANCE below the
   threshold; trailing stop `TRAILING_STOP_PCT` (default 10%) from the equity
-  peak (`TRAILING_STOP_CONFIRM_CYCLES`; launch-mode exempt).
+  peak (`TRAILING_STOP_CONFIRM_MS`; launch-mode exempt).
 
 ## Messaging apps and companion bots (Telegram, Discord, Slack, WhatsApp)
 

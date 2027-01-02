@@ -74,19 +74,13 @@ export function checkConfigWarnings(
     return check("config-warnings", "pass", "No config parse warnings");
   }
   const detail = warnings
-    .map((w) =>
-      w.replacement !== undefined
-        ? `${w.name}="${w.raw}" (deprecated; use ${w.replacement})`
-        : `${w.name}="${w.raw}" (applied ${String(w.applied)})`,
-    )
+    .map((w) => `${w.name}="${w.raw}" (applied ${String(w.applied)})`)
     .join("; ");
-  const deprecatedCount = warnings.filter((w) => w.replacement !== undefined).length;
-  const fallbackCount = warnings.length - deprecatedCount;
-  const summary =
-    fallbackCount === 0
-      ? `${deprecatedCount} deprecated config key(s): ${detail}`
-      : `${fallbackCount} config value(s) fell back to defaults: ${detail}`;
-  return check("config-warnings", "warn", summary);
+  return check(
+    "config-warnings",
+    "warn",
+    `${warnings.length} config value(s) fell back to defaults: ${detail}`,
+  );
 }
 
 interface EntryCapDoctorConfig {

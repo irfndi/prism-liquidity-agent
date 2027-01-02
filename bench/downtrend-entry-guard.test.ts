@@ -467,7 +467,7 @@ describe("market-gate downtrend + mcap wiring", () => {
     ]);
   });
 
-  it("resolves the layered DEAD_CAT_BOUNCE_GUARD_ENABLED (default true) and MARKET_SCAN_MIN_TOKEN_MCAP_USD", () => {
+  it("resolves the layered DEAD_CAT_BOUNCE_GUARD_ENABLED (default true) and the canonical mcap floor", () => {
     // Layered AppConfig field: absent means enabled, an explicit false disables.
     expect(resolveMarketScanConfig(RESOLVER_BASE).deadCatBounceGuardEnabled).toBe(true);
     expect(
@@ -490,17 +490,17 @@ describe("market-gate downtrend + mcap wiring", () => {
     delete process.env.DEAD_CAT_BOUNCE_GUARD_ENABLED;
 
     process.env.MARKET_SCAN_MIN_TOKEN_MCAP_USD = "1000000";
-    expect(resolveMarketScanConfig(RESOLVER_BASE).minTokenMarketCapUsd).toBe(1_000_000);
+    // The retired positive-value alias is ignored: only the layered canonical
+    // field feeds the gate.
+    expect(resolveMarketScanConfig(RESOLVER_BASE).minTokenMarketCapUsd).toBeUndefined();
 
     process.env.MARKET_SCAN_MIN_TOKEN_MCAP_USD = "0";
-    expect(resolveMarketScanConfig(RESOLVER_BASE).minTokenMarketCapUsd).toBe(0);
+    expect(resolveMarketScanConfig(RESOLVER_BASE).minTokenMarketCapUsd).toBeUndefined();
 
-    // A zero alias does not clobber a configured canonical floor; a positive
-    // alias overrides it.
     const withCanonical = { ...RESOLVER_BASE, marketScanMinTokenMarketCapUsd: 750_000 };
     expect(resolveMarketScanConfig(withCanonical).minTokenMarketCapUsd).toBe(750_000);
     process.env.MARKET_SCAN_MIN_TOKEN_MCAP_USD = "2000000";
-    expect(resolveMarketScanConfig(withCanonical).minTokenMarketCapUsd).toBe(2_000_000);
+    expect(resolveMarketScanConfig(withCanonical).minTokenMarketCapUsd).toBe(750_000);
   });
 
   it("honors DEAD_CAT_BOUNCE_GUARD_ENABLED = false from a config.toml layer", async () => {

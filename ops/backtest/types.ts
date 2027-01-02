@@ -28,8 +28,8 @@ export interface BacktestConfig {
   trailingStopPct?: number;
   /**
    * Consecutive breach cycles the equity trailing stop must persist before
-   * firing (live TRAILING_STOP_CONFIRM_CYCLES). Omitted = live default 2.
-   * Set 1 for the pre-confirm immediate-fire replay behavior.
+   * firing (live `TRAILING_STOP_CONFIRM_MS`-derived cycles). Omitted = live
+   * default 2. Set 1 for the pre-confirm immediate-fire replay behavior.
    */
   trailingStopConfirmCycles?: number;
   /**

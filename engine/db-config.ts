@@ -582,19 +582,6 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
   // ── Post-#157 tuning knobs (churn / dust / range) ────────────────────────
   { envKey: "DUST_EXIT_USD", kind: "number", field: "dustExitUsd", min: 0 },
   {
-    envKey: "TRAILING_STOP_CONFIRM_CYCLES",
-    kind: "number",
-    field: "trailingStopConfirmCycles",
-    min: 1,
-    max: 10,
-  },
-  {
-    envKey: "VOLATILITY_EXIT_STDDEV",
-    kind: "number",
-    field: "volatilityExitStddev",
-    min: 0,
-  },
-  {
     envKey: "ENTRY_RANGE_HALF_WIDTH_BINS",
     kind: "number",
     field: "entryRangeHalfWidthBins",
@@ -608,12 +595,6 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: 1,
   },
   { envKey: "OOR_COOLDOWN_MS", kind: "number", field: "oorCooldownMs", min: 0 },
-  {
-    envKey: "OOR_GRACE_PERIOD_CYCLES",
-    kind: "number",
-    field: "oorGracePeriodCycles",
-    min: 1,
-  },
   {
     envKey: "FEE_CLAIM_INTERVAL_MS",
     kind: "number",

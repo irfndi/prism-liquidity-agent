@@ -86,7 +86,7 @@ export function createPostCycleGuardHelpers(rt: LiveProgramRuntime): PostCycleGu
       );
     }
     // The bin-history ring caps at max(VOLATILITY_LOOKBACK_SNAPSHOTS,
-    // OOR_RECOVERY_LOOKBACK_CYCLES, 2) entries = cap−1 return points per
+    // OOR_RECOVERY_LOOKBACK_MS, 2) entries = cap−1 return points per
     // pool. Derive the minimum from the REAL cap — demanding more points
     // than the ring can ever hold would keep the assessment permanently
     // unknown (silent fail-open dead code). Floor 6: fewer points make

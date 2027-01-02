@@ -477,7 +477,6 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     rebalanceGasCostSol: 0.01,
     solPriceUsd: 150,
     gasAwareMinDaysOfFeesPaidAhead: 3,
-    volatilityExitStddev: 5,
     volatilityLookbackSnapshots: 12,
     volatilityWideHalfWidthBins: 50,
     entryRangeHalfWidthBins: 0,

@@ -82,8 +82,9 @@ export interface ReplayEvaluationInput {
   readonly maxPositionLossPct?: number | undefined;
   /**
    * Consecutive breach cycles required before the trailing stop fires
-   * (live TRAILING_STOP_CONFIRM_CYCLES, default 2). Absent = 1 (legacy
-   * immediate-fire for pre-confirm kernel callers; the driver supplies it).
+   * (live `TRAILING_STOP_CONFIRM_MS`-derived cycles, default 2). Absent = 1
+   * (legacy immediate-fire for pre-confirm kernel callers; the driver
+   * supplies it).
    */
   readonly trailingStopConfirmCycles?: number | undefined;
   /** Driver-owned breach counter BEFORE this tick (live map semantics). */

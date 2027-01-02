@@ -679,7 +679,7 @@ export function computeBinVolatilityStddev(activeBins: ReadonlyArray<number>): n
 }
 
 /** Returns true when the stddev of recent bin moves exceeds the configured threshold. */
-export function isHighVolatility(stddev: number, threshold: number): boolean {
+function isHighVolatility(stddev: number, threshold: number): boolean {
   return stddev >= threshold;
 }
 
@@ -861,8 +861,6 @@ export async function recommendStrategy(args: {
   readonly binStep?: number | undefined;
   /** Normalized price-bps threshold (`VOLATILITY_EXIT_PRICE_BPS`). */
   readonly volatilityExitPriceBps?: number | undefined;
-  /** Explicit legacy raw-bin override (`VOLATILITY_EXIT_STDDEV`). */
-  readonly legacyVolatilityExitStddev?: number | undefined;
 }): Promise<EntryStrategySpec> {
   const athThreshold = args.athBidaskThreshold ?? TA_ATH_BIDASK_PROXIMITY;
   if (
@@ -880,7 +878,6 @@ export async function recommendStrategy(args: {
           stddevBins: args.volatilityStddev,
           binStep: args.binStep,
           volatilityExitPriceBps: args.volatilityExitPriceBps,
-          volatilityExitStddev: args.legacyVolatilityExitStddev,
         })
       : isHighVolatility(args.volatilityStddev, args.highVolThreshold ?? 5);
   if (highVol) return "spot";

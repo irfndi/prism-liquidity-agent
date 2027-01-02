@@ -93,17 +93,13 @@ async function volatilityExitLabels(
   stddevBins: number,
   binStep: number,
   config: {
-    readonly volatilityExitStddev?: number | undefined;
     readonly volatilityExitPriceBps?: number | undefined;
   },
 ) {
   const priceBps = await binVolatilityPriceBps(stddevBins, binStep);
   const normalizedLabel =
     priceBps === null ? "" : ` ≈ ${priceBps.toFixed(1)} bps @ binStep ${binStep}`;
-  const thresholdLabel =
-    config.volatilityExitStddev !== undefined
-      ? `${config.volatilityExitStddev} bins (legacy override)`
-      : `${config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS} bps`;
+  const thresholdLabel = `${config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS} bps`;
   return { normalizedLabel, thresholdLabel };
 }
 import { estimatePaperRebalanceBenefit } from "./paper-economics.js";
@@ -412,10 +408,7 @@ export function createRebalanceEvaluationHelpers(
         () => volatilityExitLabels(frame.volatilityStddev, frame.pool.binStep, rt.config),
         () => ({
           normalizedLabel: "",
-          thresholdLabel:
-            rt.config.volatilityExitStddev !== undefined
-              ? `${rt.config.volatilityExitStddev} bins (legacy override)`
-              : `${rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS} bps`,
+          thresholdLabel: `${rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS} bps`,
         }),
       );
       logger.info(

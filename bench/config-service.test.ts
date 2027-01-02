@@ -346,16 +346,17 @@ describe("ConfigService entry sizing / OOR truth / exit-impact / stable-pair kno
   });
 });
 
-describe("ConfigService MARKET_SCAN_RUNNER_CONFIRM_CYCLES", () => {
+describe("ConfigService market-scan runner confirmation window", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it("supports up to the four observations retained by the runner ring", async () => {
-    vi.stubEnv("MARKET_SCAN_RUNNER_CONFIRM_CYCLES", "4");
+  it("derives up to the four observations retained by the runner ring", async () => {
+    vi.stubEnv("SCAN_INTERVAL_MS", "600000");
+    vi.stubEnv("MARKET_SCAN_RUNNER_CONFIRM_MS", "2400000");
     expect((await loadConfig()).marketScanRunnerConfirmCycles).toBe(4);
 
-    vi.stubEnv("MARKET_SCAN_RUNNER_CONFIRM_CYCLES", "5");
+    vi.stubEnv("MARKET_SCAN_RUNNER_CONFIRM_MS", "9999999");
     expect((await loadConfig()).marketScanRunnerConfirmCycles).toBe(4);
   });
 });
@@ -1387,32 +1388,24 @@ describe("ConfigService maker-unwind knobs (MAKER_UNWIND_*, default OFF)", () =>
   });
 });
 
-describe("ConfigService MARKET_SCAN_MIN_TOKEN_MCAP_USD alias", () => {
+describe("ConfigService MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD floor", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
 
-  it("defaults the effective floor to 0 with neither key set", async () => {
-    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", undefined);
+  it("defaults the effective floor to 0 with the canonical key unset", async () => {
     vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", undefined);
     expect((await loadConfig()).marketScanMinTokenMarketCapUsd).toBe(0);
   });
 
-  it("carries the canonical floor when only it is set", async () => {
-    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", undefined);
+  it("carries the canonical floor when it is set", async () => {
     vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", "750000");
     expect((await loadConfig()).marketScanMinTokenMarketCapUsd).toBe(750_000);
   });
 
-  it("lets a POSITIVE alias win over the canonical floor", async () => {
+  it("ignores the retired MCAP alias", async () => {
     vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", "750000");
     vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", "250000");
-    expect((await loadConfig()).marketScanMinTokenMarketCapUsd).toBe(250_000);
-  });
-
-  it("keeps the canonical floor when the alias is 0 (off fallback)", async () => {
-    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", "750000");
-    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", "0");
     expect((await loadConfig()).marketScanMinTokenMarketCapUsd).toBe(750_000);
   });
 });

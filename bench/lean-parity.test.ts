@@ -11,6 +11,7 @@
 // functions in engine/program.ts cited per vector.
 
 import { describe, it, expect } from "vitest";
+import * as Effect from "effect/Effect";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -153,7 +154,10 @@ import {
   isHighVolatilityForPool,
   isHighVolatilityPriceBps,
 } from "../engine/volatility-units.js";
-import { cycleKnobDefinition, resolveCycleKnobResolution } from "../engine/config/cycle-units.js";
+import {
+  cycleKnobDefinition,
+  resolveCycleKnobResolutionEffect,
+} from "../engine/config/cycle-units.js";
 import {
   effectiveCyclesForDurationOracle as effectiveCyclesForDuration,
   isHighVolatilityPriceBpsMilliOracle as isHighVolatilityPriceBpsMilli,
@@ -9368,15 +9372,6 @@ describeIf("lean parity config unit kernels", () => {
     expect(
       await isHighVolatilityForPool({ stddevBins: 1, binStep: 100, volatilityExitPriceBps: 100 }),
     ).toBe(true);
-    expect(
-      await isHighVolatilityForPool({
-        stddevBins: 1,
-        binStep: 100,
-        volatilityExitPriceBps: 100,
-        volatilityExitStddev: 5,
-      }),
-      "explicit legacy override keeps raw-bin semantics",
-    ).toBe(false);
   });
 
   it("effective cycle windows match wall-clock derivation, 2-cycle floor, and legacy override", async () => {
@@ -9406,35 +9401,25 @@ describeIf("lean parity config unit kernels", () => {
     }
     // Default durations preserve the legacy cycle defaults at the default cadence.
     const trailing = cycleKnobDefinition("trailingStopConfirm");
-    const derivedDefault = await resolveCycleKnobResolution({
-      definition: trailing,
-      msValue: trailing.defaultMs,
-      msProvided: false,
-      legacyCyclesValue: 2,
-      legacyProvided: false,
-      scanIntervalMs: 600_000,
-    });
+    const derivedDefault = await Effect.runPromise(
+      resolveCycleKnobResolutionEffect({
+        definition: trailing,
+        msValue: trailing.defaultMs,
+        msProvided: false,
+        scanIntervalMs: 600_000,
+      }),
+    );
     expect(derivedDefault.effectiveCycles).toBe(2);
     expect(derivedDefault.durationSource).toBe("default");
-    const fasterCadence = await resolveCycleKnobResolution({
-      definition: trailing,
-      msValue: trailing.defaultMs,
-      msProvided: false,
-      legacyCyclesValue: 2,
-      legacyProvided: false,
-      scanIntervalMs: 60_000,
-    });
+    const fasterCadence = await Effect.runPromise(
+      resolveCycleKnobResolutionEffect({
+        definition: trailing,
+        msValue: trailing.defaultMs,
+        msProvided: false,
+        scanIntervalMs: 60_000,
+      }),
+    );
     expect(fasterCadence.effectiveCycles).toBe(20);
-    const legacyOverride = await resolveCycleKnobResolution({
-      definition: trailing,
-      msValue: trailing.defaultMs,
-      msProvided: false,
-      legacyCyclesValue: 1,
-      legacyProvided: true,
-      scanIntervalMs: 60_000,
-    });
-    expect(legacyOverride.effectiveCycles).toBe(1);
-    expect(legacyOverride.durationSource).toBe("legacy-cycles");
   });
 });
 

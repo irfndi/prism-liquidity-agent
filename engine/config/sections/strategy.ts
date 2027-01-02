@@ -81,16 +81,14 @@ export function loadStrategySection(
 
     // ─── F2: Volatility-adjusted range sizing ───────────────────────────────────
     // Scale-invariant canonical threshold (price bps: stddev_bins × binStep).
-    // The deprecated VOLATILITY_EXIT_STDDEV raw-bin key survives only as an
-    // explicit operator override (verbatim raw-bin comparison when set).
+    // The raw-bin `VOLATILITY_EXIT_STDDEV` override is retired; only this
+    // canonical gate changes the volatility window.
     const volatilityExitPriceBps = yield* validatedNumber(
       "VOLATILITY_EXIT_PRICE_BPS",
       0,
       DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
       10_000,
     );
-    const volatilityExitStddev = yield* validatedNumber("VOLATILITY_EXIT_STDDEV", 0, 5);
-    const volatilityExitStddevExplicit = yield* configKeyProvided("VOLATILITY_EXIT_STDDEV");
     const volatilityLookbackSnapshots = yield* validatedNumber(
       "VOLATILITY_LOOKBACK_SNAPSHOTS",
       3,
@@ -178,29 +176,19 @@ export function loadStrategySection(
     );
 
     // ─── F4: OOR recovery prediction ─────────────────────────────────────────────
-    // Wall-clock lookback window (ms) with derived effective cycles; explicit
-    // legacy OOR_RECOVERY_LOOKBACK_CYCLES overrides verbatim.
+    // Wall-clock lookback window (ms) with derived effective cycles. The legacy
+    // OOR_RECOVERY_LOOKBACK_CYCLES override is retired.
     const oorRecoveryDef = cycleKnobDefinition("oorRecoveryLookback");
     const oorRecoveryLookbackMsRaw = yield* validatedNumber(
       "OOR_RECOVERY_LOOKBACK_MS",
       0,
       6_000_000,
     );
-    const oorRecoveryLookbackCyclesRaw = yield* validatedNumber(
-      "OOR_RECOVERY_LOOKBACK_CYCLES",
-      3,
-      10,
-    );
     const oorRecoveryLookbackMsExplicit = yield* configKeyProvided("OOR_RECOVERY_LOOKBACK_MS");
-    const oorRecoveryLookbackCyclesExplicit = yield* configKeyProvided(
-      "OOR_RECOVERY_LOOKBACK_CYCLES",
-    );
     const oorRecoveryLookback = yield* resolveCycleKnobResolutionEffect({
       definition: oorRecoveryDef,
       msValue: oorRecoveryLookbackMsRaw,
       msProvided: oorRecoveryLookbackMsExplicit,
-      legacyCyclesValue: oorRecoveryLookbackCyclesRaw,
-      legacyProvided: oorRecoveryLookbackCyclesExplicit,
       scanIntervalMs,
     });
     const oorRecoveryLookbackMs = oorRecoveryLookback.durationMs;
@@ -942,7 +930,6 @@ export function loadStrategySection(
       blizzWalletAssessEnabled,
       blizzWalletAssessPeriodDays,
     };
-    if (!volatilityExitStddevExplicit) return { fields };
-    return { fields: { ...fields, volatilityExitStddev } };
+    return { fields };
   });
 }
