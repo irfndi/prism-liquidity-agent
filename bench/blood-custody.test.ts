@@ -130,14 +130,14 @@ describe("blood child env allowlist", () => {
         SAFE_VALUE: "ok",
         WALLET_PRIVATE_KEY: SECRET_VALUES[0]!,
         PRISM_BLOOD_SIDECAR_PASS_ENV: "SAFE_VALUE",
-        HEX_BLOB: "a".repeat(64),
+        JSON_BLOB: '{"privateKey":"redacted"}',
       },
       {
         passEnvKeys: [
           "SAFE_VALUE",
           "WALLET_PRIVATE_KEY",
           "PRISM_BLOOD_SIDECAR_PASS_ENV",
-          "HEX_BLOB",
+          "JSON_BLOB",
           "not a name",
         ],
       },
@@ -146,7 +146,7 @@ describe("blood child env allowlist", () => {
     expect(rejected).toEqual([
       { key: "WALLET_PRIVATE_KEY", reason: "secret_name" },
       { key: "PRISM_BLOOD_SIDECAR_PASS_ENV", reason: "control_variable" },
-      { key: "HEX_BLOB", reason: "secret_value" },
+      { key: "JSON_BLOB", reason: "secret_value" },
       { key: "not a name", reason: "invalid_name" },
     ]);
     for (const key of SECRET_KEYS) {
@@ -175,11 +175,11 @@ describe("blood child env allowlist", () => {
     const keys = readBloodPassEnvKeys(
       {
         PRISM_BLOOD_SIDECAR_PASS_ENV:
-          "SAFE_VALUE,WALLET_PRIVATE_KEY,PRISM_BLOOD_SIDECAR_PASS_ENV,HELIUS_API_KEY,not-valid,HEX_BLOB",
+          "SAFE_VALUE,WALLET_PRIVATE_KEY,PRISM_BLOOD_SIDECAR_PASS_ENV,HELIUS_API_KEY,not-valid,JSON_BLOB",
         SAFE_VALUE: "ok",
         WALLET_PRIVATE_KEY: SECRET_VALUES[0]!,
         HELIUS_API_KEY: SECRET_VALUES[1]!,
-        HEX_BLOB: "f".repeat(64),
+        JSON_BLOB: '{"privateKey":"redacted"}',
       },
       "PRISM_BLOOD_SIDECAR_PASS_ENV",
       issues,
@@ -188,7 +188,7 @@ describe("blood child env allowlist", () => {
     expect(issues).toHaveLength(5);
     expect(issues.some((issue) => issue.includes("WALLET_PRIVATE_KEY"))).toBe(true);
     expect(issues.some((issue) => issue.includes("HELIUS_API_KEY"))).toBe(true);
-    expect(issues.some((issue) => issue.includes("HEX_BLOB"))).toBe(true);
+    expect(issues.some((issue) => issue.includes("JSON_BLOB"))).toBe(true);
     expect(issues.join(" ")).not.toContain(SECRET_VALUES[0]!);
     expect(issues.join(" ")).not.toContain(SECRET_VALUES[1]!);
 
