@@ -15,12 +15,16 @@ cloudflare/
 │   │   ├── lib/core.ts              # Auth, rate limits, hashing, audit helpers
 │   │   ├── routes/                  # auth, siws-auth, telemetry, alerts, feedback, ops, heartbeat
 │   │   └── *.test.ts                # API contract + negative tests (vitest-pool-workers)
-│   ├── shared/                      # Shared JSON body limits + security helpers
-│   └── telegram-bot/                # Telegram webhook + ALERT_QUEUE consumer
-│       ├── index.ts                 # Bot commands + queue() consumer + internal endpoints
-│       └── *.test.ts
+│   ├── shared/                      # Shared JSON/form body limits + security helpers
+│   ├── telegram-bot/                # Telegram webhook + ALERT_QUEUE consumer
+│   │   ├── index.ts                 # Bot commands + queue() consumer + internal endpoints
+│   │   └── *.test.ts
+│   └── web/                         # prism (web worker): public site, email sign in, dashboard
+│       └── index.ts
 ├── infra/                           # Alchemy IaC (workers + D1/KV/R2/Vectorize + Queues + Analytics Engine)
-├── migrations/                      # D1 schema migrations (0018 = edge plane Phase 0–1, 0019 = SIWS/device auth)
+├── migrations/                      # API/Telegram D1 migrations (0018 = edge plane Phase 0–1, 0019 = SIWS/device auth)
+├── migrations-web/                  # web worker D1 migrations (separate web_migrations tracking table)
+├── wrangler.web.toml                # prism web Worker config (manual deploy; migrations-web)
 ├── wrangler.telegram.test.toml      # Test-only config (vitest-pool-workers), never deployed
 ├── vitest.config.ts                 # Vitest config with @cloudflare/vitest-pool-workers
 ├── tsconfig.json                    # TypeScript strict config (workers)
@@ -128,6 +132,42 @@ The bot↔API contract is unchanged:
 
 Alchemy applies `cloudflare/migrations/*.sql` on every deploy, using the wrangler-compatible `d1_migrations` tracking table. The 13 wrangler-applied migrations are already recorded there, so they are recognized and skipped. Adding a migration means dropping a new `NNNN_name.sql` file into `cloudflare/migrations/`; it applies on the next deploy. The stack deploys the data resources before the workers, so pending migrations apply before the workers that bind them.
 
+**The public web worker's tables are a deliberate second pipeline on the same database.** The public web worker shares `prism-db` (the free Cloudflare account is at its database limit, so no separate database exists). Its additive `web_*` tables live in `cloudflare/migrations-web/`, are tracked in their own `web_migrations` table, and are applied by the web worker's own deploy step:
+
+```bash
+cd cloudflare
+bun run migrations:web   # wrangler d1 migrations apply prism-db --remote --config wrangler.web.toml
+```
+
+The files are numbered in the same global sequence as `cloudflare/migrations/` (0021+) so the shared database has one unambiguous version space. A fresh or recreated database needs both pipelines: Alchemy applies `cloudflare/migrations/`, then `migrations:web` adds the `web_*` tables before the web worker serves its first request. (The old `0001`–`0003` web versions are recorded in the existing production `web_migrations` table; renumbered files re-run their `IF NOT EXISTS` DDL safely.)
+
+### Public web worker (`prism`; site + accounts)
+
+`cloudflare/workers/web/index.ts` is the public website worker (Worker name `prism`, URL `https://prism.irfndi.workers.dev`): landing page, email/password sign-up and sign-in, account dashboard, and non-custodial Solana wallet linking. It is deployed manually with its own `wrangler.web.toml` — it is NOT part of the Alchemy stack (`infra/alchemy.run.ts`) and has no auto-deploy workflow. The first deploy under the new name creates a fresh worker; retire the legacy `prism-web` worker once `https://prism.irfndi.workers.dev` is verified. This is the sole public-product exception to "no Cloudflare compute on the engine path": the local engine/CLI never calls it, and the default local-first product path works with the worker undeployed.
+
+```bash
+cd cloudflare
+bun run deploy:web   # migrations:web, then wrangler deploy --config wrangler.web.toml
+```
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `ADMIN_EMAILS` | var | Comma-separated allowlist. Listed addresses require `ADMIN_INVITE_SECRET` at signup and, only with the persisted founder flag, see aggregate analytics. Empty/unset = no admin accounts. Set it in the Cloudflare dashboard or as a worker secret (`wrangler secret put ADMIN_EMAILS --config wrangler.web.toml`) so addresses stay out of the repo; `keep_vars = true` in `wrangler.web.toml` preserves dashboard-set plaintext vars across `bun run deploy:web` (secrets are always preserved). |
+| `ADMIN_INVITE_SECRET` | secret | Operator-held invite code for allowlisted emails. Unset ⇒ allowlisted emails cannot register. Compared in constant time. |
+
+**Founder flag.** `web_users.is_founder` (migration `0024`) is set to `1` only by an invite-verified signup. Aggregate analytics require BOTH `ADMIN_EMAILS` membership and `is_founder = 1`, so allowlisting an address that registered before the operator added it cannot grant admin access. To grant access to an existing account, run:
+
+```bash
+bunx wrangler d1 execute prism-db --remote --config wrangler.web.toml \
+  --command "UPDATE web_users SET is_founder = 1 WHERE email = 'operator@example.com'"
+```
+
+**Abuse controls and retention.** Signup/login forms are read through the shared streaming byte budget (8 KB) and wallet/revoke JSON through `readJsonObjectBody`, so a missing `Content-Length` cannot force unbounded buffering. Per-IP fixed-window limits live in `web_throttle`; password attempts are reserved atomically per account+client (never account-wide, so a third party cannot permanently lock the owner out); anonymous page views are deduped per path+IP for 15 minutes; and a sampled retention pass deletes expired sessions/wallet nonces, `web_events` older than 180 days, and throttle aggregates older than 30 days. Signup always returns the same redirect (fresh, duplicate, or concurrent duplicate) and logs in only via `/login`, so responses cannot enumerate registered addresses; unknown-email logins still spend the same PBKDF2 work. Email ownership verification (magic links) remains a tracked follow-up — until then, treat a registered address as reserved by whoever signed up first.
+
+**Storage boundary.** The web worker stores the non-custodial identity public-key binding (`web_wallets.pubkey`), never a private key, signing key, trading wallet, or billing state. Wallet linking is a SIWS proof and creates no API bearer token.
+
+**Install and quickstart URLs.** `GET|HEAD https://prism.irfndi.workers.dev/install.sh` and `GET|HEAD https://prism.irfndi.workers.dev/START.md` proxy the `main`-branch files (`scripts/install.sh`, `START.md`) with a 5-minute edge cache (`cf: { cacheTtl: 300, cacheEverything: true }`) and a bounded upstream timeout. They fail closed with `502` (`text/plain`, `no-store`) unless the upstream is 2xx with a non-empty UTF-8 body; `/install.sh` must additionally start with `#!/`, so a proxy or HTML error page can never be piped into `curl | bash`. Successful responses are `text/plain`/`text/markdown` with `X-Content-Type-Options: nosniff` and `Cache-Control: public, max-age=300`. These routes perform no session lookup and write no `web_events` rows, so anonymous installs never grow the shared `prism-db`.
+
 ### Manual local deploy
 
 ```bash
@@ -212,7 +252,9 @@ still attaches `user_id`.
 
 Removed in Phase 0 (#896/#892): `/v1/referral*`, `/v1/revenue*`, `/v1/fee-wallet`,
 `/v1/subscription*`, `/v1/config`, `/v1/wallet` — all return 404. Cloudflare
-never stores wallet data or billing state.
+never stores private keys, trading wallets, or billing state; the public web
+worker retains only the non-custodial identity public-key binding described in
+"Public web worker" above.
 
 ### Proactive alerts (engine → Telegram via Queue)
 
@@ -259,9 +301,12 @@ RFC 8628 device authorization behind `/v1/auth/*`:
 
 - **No custody:** only an Ed25519 identity public key and a SHA-256 bearer-token
   hash are ever stored in D1 (`auth_sessions`); raw tokens are returned once and
-  never persisted. `auth_nonces` consumes 60s nonces atomically on verify (KV
-  fallback when the table is unavailable); `auth_device_codes` stores hashed
-  device codes with `pending` → `approved`/`denied` → `consumed` states.
+  never persisted. The public web worker's optional account↔wallet link
+  (`web_wallets`) stores the same kind of non-custodial identity public key —
+  never a private key or a trading wallet. `auth_nonces` consumes 60s nonces
+  atomically on verify (KV fallback when the table is unavailable);
+  `auth_device_codes` stores hashed device codes with `pending` →
+  `approved`/`denied` → `consumed` states.
 - **Scopes:** allowlist only — `telemetry:write`, `alerts:write`,
   `relay:agent`, `signals:publish`, `signals:subscribe`; unknown scopes fail
   closed with 400.

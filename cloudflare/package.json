@@ -14,6 +14,8 @@
     "dev": "bun run --cwd infra dev",
     "build:workers": "esbuild workers/api/index.ts --bundle --format=esm --target=es2022 --conditions=workerd,worker,browser --minify --outfile=dist/api/index.mjs && esbuild workers/telegram-bot/index.ts --bundle --format=esm --target=es2022 --conditions=workerd,worker,browser --minify --outfile=dist/telegram-bot/index.mjs",
     "deploy": "bun run build:workers && bun run --cwd infra deploy",
+    "deploy:web": "bun run migrations:web && wrangler deploy --config wrangler.web.toml",
+    "migrations:web": "wrangler d1 migrations apply prism-db --remote --config wrangler.web.toml",
     "plan": "bun run build:workers && bun run --cwd infra plan",
     "typecheck": "tsc --noEmit && bun run --cwd infra typecheck"
   },
