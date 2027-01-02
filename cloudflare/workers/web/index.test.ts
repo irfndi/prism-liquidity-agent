@@ -218,6 +218,9 @@ describe("install and quickstart assets", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(response.headers.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
+    expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(response.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
     expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
     expect(await response.text()).toBe(installBody);
     expect(calls).toHaveLength(1);
@@ -228,8 +231,8 @@ describe("install and quickstart assets", () => {
   });
 
   it("supports HEAD on both assets without returning a body", async () => {
-    stubUpstream((url) =>
-      new Response(url.endsWith("/START.md") ? startBody : installBody, { status: 200 }),
+    stubUpstream(
+      (url) => new Response(url.endsWith("/START.md") ? startBody : installBody, { status: 200 }),
     );
     const install = await worker.fetch(assetRequest("/install.sh", "HEAD"), testEnv);
     expect(install.status).toBe(200);
@@ -259,6 +262,7 @@ describe("install and quickstart assets", () => {
     expect(response.status).toBe(502);
     expect(response.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(response.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     const body = await response.text();
     expect(body).not.toContain("<html>");
@@ -282,15 +286,21 @@ describe("install and quickstart assets", () => {
     );
     expect(response.status).toBe(405);
     expect(response.headers.get("Allow")).toBe("GET, HEAD");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(response.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
 });
 
 it("fails closed with 502 on invalid UTF-8 upstream bodies", async () => {
   stubUpstream(
     () =>
-      new Response(new Uint8Array([0x23, 0x21, 0x2f, 0x62, 0x69, 0x6e, 0x2f, 0x73, 0x68, 0x0a, 0xff]), {
-        status: 200,
-      }),
+      new Response(
+        new Uint8Array([0x23, 0x21, 0x2f, 0x62, 0x69, 0x6e, 0x2f, 0x73, 0x68, 0x0a, 0xff]),
+        {
+          status: 200,
+        },
+      ),
   );
   const response = await worker.fetch(assetRequest("/install.sh"), testEnv);
   expect(response.status).toBe(502);

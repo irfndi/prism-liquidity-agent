@@ -166,7 +166,38 @@ bunx wrangler d1 execute prism-db --remote --config wrangler.web.toml \
 
 **Storage boundary.** The web worker stores the non-custodial identity public-key binding (`web_wallets.pubkey`), never a private key, signing key, trading wallet, or billing state. Wallet linking is a SIWS proof and creates no API bearer token.
 
-**Install and quickstart URLs.** `GET|HEAD https://prism.irfndi.workers.dev/install.sh` and `GET|HEAD https://prism.irfndi.workers.dev/START.md` proxy the `main`-branch files (`scripts/install.sh`, `START.md`) with a 5-minute edge cache (`cf: { cacheTtl: 300, cacheEverything: true }`) and a bounded upstream timeout. They fail closed with `502` (`text/plain`, `no-store`) unless the upstream is 2xx with a non-empty UTF-8 body; `/install.sh` must additionally start with `#!/`, so a proxy or HTML error page can never be piped into `curl | bash`. Successful responses are `text/plain`/`text/markdown` with `X-Content-Type-Options: nosniff` and `Cache-Control: public, max-age=300`. These routes perform no session lookup and write no `web_events` rows, so anonymous installs never grow the shared `prism-db`.
+**Install and quickstart URLs.** `GET|HEAD https://prism.irfndi.workers.dev/install.sh` and `GET|HEAD https://prism.irfndi.workers.dev/START.md` proxy the `main`-branch files (`scripts/install.sh`, `START.md`) with a 5-minute edge cache (`cf: { cacheTtl: 300, cacheEverything: true }`) and a bounded upstream timeout. They fail closed with `502` (`text/plain`, `no-store`) unless the upstream is 2xx with a non-empty valid UTF-8 body; `/install.sh` must additionally start with `#!/`, so a proxy or HTML error page can never be piped into `curl | bash`. Successful responses are `text/plain`/`text/markdown` with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Cache-Control: public, max-age=300`; the same security headers ride on 405/502 responses. These routes perform no session lookup and write no `web_events` rows, so anonymous installs never grow the shared `prism-db`.
+
+### Cutover verification and legacy `prism-web` decommission
+
+The public web worker was renamed from `prism-web` to `prism` (`https://prism.irfndi.workers.dev`). The live deploy stays a manual operator step — CI never deploys this worker. Run the cutover in order:
+
+1. **Deploy** the worker (applies `migrations-web/` to `prism-db`, then uploads `workers/web/index.ts` with `wrangler.web.toml`):
+
+   ```bash
+   cd cloudflare
+   bun install
+   bun run deploy:web
+   ```
+
+2. **Smoke-check** the live worker with the zero-dependency verifier — HTTP 200, exact SHA-256/content parity with `main` for `/install.sh` and `/START.md`, strict UTF-8, the required security/cache headers, HEAD support, 404 for an unknown route, and 405 + `Allow: GET, HEAD` for POST:
+
+   ```bash
+   bun run verify:web            # exit 0 = all checks pass; --json for the full report
+   ```
+
+   A SHA-256 mismatch right after a `main` push can be the 5-minute edge cache; retry after 300 s.
+
+3. **Confirm the migrated URLs** (the smoke gate for the install.sh/START.md URL migration): `curl -fsSL https://prism.irfndi.workers.dev/install.sh | head -n 1` prints the shebang, and `curl -fsSI https://prism.irfndi.workers.dev/START.md` returns `200` with `text/markdown; charset=utf-8`.
+
+4. **Retire the legacy worker** only after step 2 passes and no client still points at `prism-web.irfndi.workers.dev`:
+
+   ```bash
+   bunx wrangler deployments list --name prism-web   # confirm the old worker is still idle
+   bunx wrangler delete --name prism-web
+   ```
+
+   Both workers are plain `*.workers.dev` endpoints (no custom route or DNS record to clean up); deleting `prism-web` removes its endpoint. Keep `deploy:web` / `wrangler.web.toml` as the only public web deployment.
 
 ### Manual local deploy
 
