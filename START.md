@@ -10,7 +10,7 @@ Prism is a local-first, self-custodial autonomous liquidity agent for Solana.
 Paste this into your agent:
 
 ```text
-set up https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/START.md
+set up https://prism.irfndi.workers.dev/START.md
 ```
 
 ## What you can do with Prism

@@ -27,7 +27,7 @@ Pick the option that matches your use case:
 **Option A: Local CLI** — Setup and paper trading need no cloud account.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
+curl -fsSL https://prism.irfndi.workers.dev/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 SOLANA_RPC_URL="$SOLANA_RPC_URL" prism setup --non-interactive
 prism doctor
@@ -38,7 +38,7 @@ prism dev                                                  # start paper trading
 multi-device support, and Telegram monitoring.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
+curl -fsSL https://prism.irfndi.workers.dev/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 prism register                                              # get API key from cloud
 SOLANA_RPC_URL="$SOLANA_RPC_URL" prism setup --non-interactive
@@ -78,7 +78,7 @@ prism link-telegram   # generates a LINK-<16 hex char> code (10 min expiry)
 ## One-liner Install (Recommended)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
+curl -fsSL https://prism.irfndi.workers.dev/install.sh | bash
 ```
 
 What the installer does:
@@ -110,7 +110,7 @@ Choose your path based on the architecture above. The recommended path is the on
 
 ```bash
 # One-liner installer (recommended)
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
+curl -fsSL https://prism.irfndi.workers.dev/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 prism setup     # interactive RPC/.env wizard
 prism doctor
@@ -121,7 +121,7 @@ prism dev       # start paper trading
 
 ```bash
 # One-liner installer (recommended)
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
+curl -fsSL https://prism.irfndi.workers.dev/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 prism register  # get API key from Cloudflare API
 prism setup     # configure RPC providers + watchlist
@@ -145,7 +145,7 @@ bun run dev     # during development only; use `prism dev` for production
 **Recommended — one-liner:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
+curl -fsSL https://prism.irfndi.workers.dev/install.sh | bash
 ```
 
 This downloads a prebuilt release bundle for your platform, verifies its checksum, and writes the `prism` wrapper to `~/.local/bin/prism`.

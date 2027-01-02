@@ -28,7 +28,7 @@ when cloud account features are wanted.
 The one-liner installer handles Bun (installs if missing), detects your OS/architecture, downloads a prebuilt release bundle from GitHub Releases, verifies its SHA-256 checksum, extracts it to `~/.prism`, and writes a `prism` wrapper to `~/.local/bin/`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh | bash
+curl -fsSL https://prism.irfndi.workers.dev/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -37,7 +37,7 @@ export PATH="$HOME/.local/bin:$PATH"
 Use the installed `prism` wrapper as the product boundary. It is the supported global install: the release installer writes a checksum-verified platform bundle under `~/.prism` and the wrapper under `~/.local/bin/prism`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/irfndi/prism-liquidity-agent/main/scripts/install.sh \
+curl -fsSL https://prism.irfndi.workers.dev/install.sh \
   | PRISM_SKIP_SETUP=1 bash
 export PATH="$HOME/.local/bin:$PATH"
 prism version
