@@ -215,7 +215,7 @@ export interface AtaRentReclaimResult {
   readonly reclaimedLamports: number;
   /** Whether the guarded sub-dust burn pass ran this call. */
   readonly dustBurnEnabled: boolean;
-  /** Accounts the dust pass selected for fresh verification (before verdicts). */
+  /** Dust accounts that passed the fresh re-read + full verdict (cap applied on sends). */
   readonly dustBurnCandidates: number;
   /** Burned + closed dust accounts (empty on dry-run or when nothing qualified). */
   readonly burnedAccounts: ReadonlyArray<{
@@ -228,6 +228,21 @@ export interface AtaRentReclaimResult {
     readonly lamports: number;
   }>;
   readonly burnedLamports: number;
+  /**
+   * Submitted burn+close transactions whose confirmation was unresolved: the
+   * transaction may have landed. Never counted as burned/reclaimed; retained
+   * with their signature for reconciliation.
+   */
+  readonly unresolvedBurns: ReadonlyArray<{
+    readonly address: string;
+    readonly mint: string;
+    readonly programId: "token" | "token-2022";
+    readonly amountAtomic: string;
+    readonly valueUsd: number;
+    readonly valueSol: number;
+    readonly signature: string;
+    readonly lamports: number;
+  }>;
 }
 
 export interface SwapSimulation {

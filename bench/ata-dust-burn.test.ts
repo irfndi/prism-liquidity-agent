@@ -205,6 +205,18 @@ describe("ata dust burn fail-closed evaluation", () => {
     expect(overSol.valueUsd).toBeLessThan(0.03);
   });
 
+  it("keeps unit-price precision instead of rounding a tiny price up to one micro-dollar", () => {
+    const evaluation = evaluateAtaDustBurn(
+      account({ amountAtomic: 1_000_000_000_000n }),
+      context({ mintPriceUsd: 1e-8, solPriceUsd: 150 }),
+    );
+    // 1,000,000 tokens x $0.00000001 = $0.01 (10,000 micro-USD), not $1.
+    expect(evaluation.verdict.allowed).toBe(true);
+    expect(evaluation.valueUsdMicros).toBe(10_000n);
+    expect(evaluation.valueUsd).toBeCloseTo(0.01, 9);
+    expect(evaluation.valueSolLamports).toBe(66_667n);
+  });
+
   it("refuses a valuation above the USD ceiling even when the SOL value is tiny", () => {
     const evaluation = evaluateAtaDustBurn(
       account({ amountAtomic: 31_000_000n }),
@@ -634,6 +646,13 @@ describe("Adapter guarded dust burn pass", () => {
       expect(result.burnedAccounts[0]?.valueUsd).toBeCloseTo(0.001, 9);
       expect(result.burnedLamports).toBe(2_039_280);
       expect(result.reclaimedLamports).toBe(2_039_280);
+      expect(result.unresolvedBurns).toHaveLength(0);
+      // A successful burn must not also be reported as a skipped non-zero ATA.
+      expect(
+        result.skippedAccounts.some(
+          (entry) => entry.address === DUST_ATA.toBase58() && entry.reason === "non-zero-balance",
+        ),
+      ).toBe(false);
       expect(result.batchCount).toBe(1);
       expect(result.txSignatures).toEqual(["mock-dust-sig-1"]);
       const decoded = Transaction.from(send.sent[0]!);
@@ -712,6 +731,171 @@ describe("Adapter guarded dust burn pass", () => {
     }
   });
 
+  it("bounds burn transactions after eligibility, never starving accounts behind refused ones", async () => {
+    const mintA = Keypair.generate().publicKey;
+    const mintB = Keypair.generate().publicKey;
+    const ataA = Keypair.generate().publicKey;
+    const ataB = Keypair.generate().publicKey;
+    const [first, second] = [ataA, ataB]
+      .map((ata, index) => ({ ata, mint: index === 0 ? mintA : mintB }))
+      .sort((left, right) => (left.ata.toBase58() < right.ata.toBase58() ? -1 : 1));
+    // The first account by address is refused on valuation; the second is dust.
+    const highMint = first!.mint;
+    const lowMint = second!.mint;
+    const restoreFetch = mockPrices({
+      [highMint.toBase58()]: 0.05,
+      [lowMint.toBase58()]: 0.001,
+      [SOL_MINT]: 150,
+    });
+    vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockImplementation(
+      async (_owner, filter) => {
+        const programId = "programId" in filter ? filter.programId : TOKEN_PROGRAM_ID;
+        const value = programId.equals(TOKEN_PROGRAM_ID)
+          ? [
+              {
+                pubkey: first!.ata,
+                account: {
+                  data: tokenAccountRaw({ mint: highMint, owner: WALLET, amount: 1_000_000n }),
+                  executable: false,
+                  lamports: 2_039_280,
+                  owner: TOKEN_PROGRAM_ID,
+                  rentEpoch: 0,
+                },
+              },
+              {
+                pubkey: second!.ata,
+                account: {
+                  data: tokenAccountRaw({ mint: lowMint, owner: WALLET, amount: 1_000_000n }),
+                  executable: false,
+                  lamports: 2_039_280,
+                  owner: TOKEN_PROGRAM_ID,
+                  rentEpoch: 0,
+                },
+              },
+            ]
+          : [];
+        return asOwner({ context: { slot: 1 }, value });
+      },
+    );
+    vi.spyOn(Connection.prototype, "getProgramAccounts").mockResolvedValue(
+      asOwner({ context: { slot: 1 }, value: [] }),
+    );
+    vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockResolvedValue(
+      asOwner(
+        [first!.ata, second!.ata, first!.mint, second!.mint].map((_pubkey, index) => ({
+          data:
+            index < 2
+              ? tokenAccountRaw({
+                  mint: index === 0 ? highMint : lowMint,
+                  owner: WALLET,
+                  amount: 1_000_000n,
+                })
+              : plainMintHeader(),
+          executable: false,
+          lamports: index < 2 ? 2_039_280 : 1_461_600,
+          owner: TOKEN_PROGRAM_ID,
+          rentEpoch: 0,
+        })),
+      ),
+    );
+    const send = mockRpcSendPipeline();
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          insertConfirmedSettlement(asOwner<Database>(db.db), highMint.toBase58());
+          insertConfirmedSettlement(asOwner<Database>(db.db), lowMint.toBase58());
+          const adapter = yield* AdapterService;
+          return yield* adapter.reclaimAtaRent!({});
+        }).pipe(Effect.provide(makeLayer({ ataRentReclaimDustBurnMaxPerCycle: 1 }))),
+      );
+      expect(send.sent).toHaveLength(1);
+      expect(result.burnedAccounts).toHaveLength(1);
+      expect(result.burnedAccounts[0]?.mint).toBe(lowMint.toBase58());
+      expect(
+        result.skippedAccounts.some(
+          (entry) => entry.mint === highMint.toBase58() && entry.reason === "above-usd-ceiling",
+        ),
+      ).toBe(true);
+      expect(
+        result.skippedAccounts.some(
+          (entry) => entry.mint === highMint.toBase58() && entry.reason === "per-cycle-cap",
+        ),
+      ).toBe(false);
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("retains an unresolved receipt when a submitted burn+close does not confirm", async () => {
+    const restoreFetch = mockPrices({ [DUST_MINT.toBase58()]: 0.001, [SOL_MINT]: 150 });
+    stubWalletDiscovery();
+    stubFreshReads(1_000_000n);
+    const send = mockRpcSendPipeline();
+    vi.spyOn(Connection.prototype, "getSignatureStatuses").mockRejectedValue(
+      new Error("confirmation RPC unavailable"),
+    );
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          insertConfirmedSettlement(asOwner<Database>(db.db), DUST_MINT.toBase58());
+          const adapter = yield* AdapterService;
+          return yield* adapter.reclaimAtaRent!({});
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(send.sent).toHaveLength(1);
+      expect(result.burnedAccounts).toHaveLength(0);
+      expect(result.txSignatures).toHaveLength(0);
+      expect(result.burnedLamports).toBe(0);
+      expect(result.unresolvedBurns).toHaveLength(1);
+      expect(result.unresolvedBurns[0]?.signature).toBe("mock-dust-sig-1");
+      expect(result.unresolvedBurns[0]?.mint).toBe(DUST_MINT.toBase58());
+      expect(
+        result.skippedAccounts.some((entry) => entry.reason === "burn-close-unconfirmed"),
+      ).toBe(true);
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("does not treat paper-exited positions as live burn provenance", async () => {
+    const restoreFetch = mockPrices({ [DUST_MINT.toBase58()]: 0.001, [SOL_MINT]: 150 });
+    stubWalletDiscovery();
+    stubFreshReads(1_000_000n);
+    const send = mockRpcSendPipeline();
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          const raw = asOwner<Database>(db.db);
+          const now = Date.now();
+          raw.run(
+            `INSERT INTO positions (
+                position_id, pool_address, token_x_mint, token_y_mint, paper_exited_at,
+                closed_at, cumulative_fees_claimed_usd, cumulative_rewards_claimed_usd
+              ) VALUES (?, ?, ?, ?, ?, NULL, 0, 0)`,
+            [
+              "paper-row",
+              Keypair.generate().publicKey.toBase58(),
+              DUST_MINT.toBase58(),
+              SOL_MINT,
+              now,
+            ],
+          );
+          const adapter = yield* AdapterService;
+          return yield* adapter.reclaimAtaRent!({});
+        }).pipe(Effect.provide(makeLayer())),
+      );
+      expect(send.sent).toHaveLength(0);
+      expect(result.burnedAccounts).toHaveLength(0);
+      expect(
+        result.skippedAccounts.some((entry) => entry.reason === "unknown-mint-provenance"),
+      ).toBe(true);
+    } finally {
+      restoreFetch();
+    }
+  });
   it("dry-run reports the verified dust candidate without sending", async () => {
     const restoreFetch = mockPrices({ [DUST_MINT.toBase58()]: 0.001, [SOL_MINT]: 150 });
     stubWalletDiscovery();

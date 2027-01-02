@@ -425,6 +425,9 @@ export function createPostCycleGuardHelpers(rt: LiveProgramRuntime): PostCycleGu
               dustBurnEnabled: result.dustBurnEnabled,
               dustBurnedAccounts: result.burnedAccounts.length,
               dustBurnedLamports: result.burnedLamports,
+              dustUnresolvedBurns: Array.isArray(result.unresolvedBurns)
+                ? result.unresolvedBurns.length
+                : 0,
             });
           }
         }),

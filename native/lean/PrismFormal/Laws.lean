@@ -8497,7 +8497,7 @@ theorem net_ev_pin_invalid_config_reject :
 
 The strict safety promise of `engine/ata-dust-burn.ts`: a disabled flag, an
 unknown valuation, a major/stable mint, a frozen account, an uninspected or
-unsafe Token-2022 mint, an open position, an active settlement, a pending fee
+ineligible Token-2022 mint, an open position, an active settlement, a pending fee
 conversion, unknown (non-bot) provenance, or either dust ceiling being exceeded
 can NEVER be marked burnable. Only the all-guards-hold pin returns 0. -/
 
@@ -8547,7 +8547,7 @@ theorem ata_dust_burn_frozen_never_allows :
   cases enabled <;> cases valuation_known <;> cases is_major <;>
     unfold ata_dust_burn_verdict <;> simp
 
-theorem ata_dust_burn_token2022_unsafe_never_allows :
+theorem ata_dust_burn_token2022_ineligible_never_allows :
     ∀ (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
       (is_major is_frozen in_open_position in_active_settlement
         in_pending_fee_conversion is_bot_managed : Bool),

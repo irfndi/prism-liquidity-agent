@@ -39,6 +39,7 @@ import {
   type AtaDustBurnAccountContext,
 } from "../../ata-dust-burn.js";
 import { evaluateAtaDustBurnKernel } from "../../blood-ata-reclaim-kernels.js";
+import { assertTransactionProgramsAllowed } from "../../tx-program-allowlist.js";
 import type { AdapterRuntimeContext } from "./context.js";
 import type { PricesRuntime } from "./prices-and-metadata.js";
 
@@ -87,6 +88,17 @@ interface DustBurnBurned {
   readonly lamports: number;
 }
 
+interface DustBurnUnresolved {
+  readonly address: string;
+  readonly mint: string;
+  readonly programId: "token" | "token-2022";
+  readonly amountAtomic: bigint;
+  readonly valueUsd: number;
+  readonly valueSol: number;
+  readonly signature: string;
+  readonly lamports: number;
+}
+
 interface DustBurnSkipped {
   readonly address: string;
   readonly mint: string;
@@ -97,6 +109,7 @@ interface DustBurnSkipped {
 export interface DustBurnPassResult {
   readonly candidates: number;
   readonly burned: ReadonlyArray<DustBurnBurned>;
+  readonly unresolved: ReadonlyArray<DustBurnUnresolved>;
   readonly skipped: ReadonlyArray<DustBurnSkipped>;
   readonly signatures: ReadonlyArray<string>;
 }
@@ -291,6 +304,11 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
       const botProvenanceMints = new Set<string>();
       const closedPositions = yield* db.getClosedPositions();
       for (const position of closedPositions) {
+        // `getClosedPositions` also returns paper-exited rows. Only a real
+        // close (`closed_at` set) is live bot lineage; a paper simulation
+        // must never make a user-acquired balance burnable after a switch
+        // from paper to live on the same database.
+        if (position.closedAt === null) continue;
         if (position.tokenXMint) botProvenanceMints.add(position.tokenXMint);
         if (position.tokenYMint) botProvenanceMints.add(position.tokenYMint);
       }
@@ -340,7 +358,7 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
     // oxlint-disable-next-line complexity -- ordered fail-closed re-verification stages.
     return Effect.gen(function* () {
       if (!args.enabled) {
-        return { candidates: 0, burned: [], skipped: [], signatures: [] };
+        return { candidates: 0, burned: [], unresolved: [], skipped: [], signatures: [] };
       }
       const { wallet: activeWallet, walletAddress, exclusions } = args;
       const skipped: DustBurnSkipped[] = [];
@@ -376,12 +394,17 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
         candidates.push(account);
       }
       candidates.sort((left, right) => (left.address < right.address ? -1 : 1));
-      const selected = candidates.slice(0, args.maxPerCycle);
-      for (const extra of candidates.slice(args.maxPerCycle)) {
-        skipped.push({ ...skipIdentity(extra), reason: "per-cycle-cap" });
+      // The per-cycle cap bounds BURN TRANSACTIONS, never the scan: a bounded
+      // window must look past accounts refused by valuation/extension checks,
+      // otherwise three permanently-refused prefix accounts would starve every
+      // eligible account behind them.
+      const scanLimit = Math.min(24, Math.max(args.maxPerCycle * 4, args.maxPerCycle + 4));
+      const selected = candidates.slice(0, scanLimit);
+      for (const extra of candidates.slice(scanLimit)) {
+        skipped.push({ ...skipIdentity(extra), reason: "scan-window-deferred" });
       }
       if (selected.length === 0) {
-        return { candidates: 0, burned: [], skipped, signatures: [] };
+        return { candidates: 0, burned: [], unresolved: [], skipped, signatures: [] };
       }
       const accountPubkeys = selected.map((account) => new PublicKey(account.address));
       const mintPubkeys = selected.map((account) => new PublicKey(account.mint));
@@ -460,7 +483,7 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
         });
       }
       if (verified.length === 0) {
-        return { candidates: selected.length, burned: [], skipped, signatures: [] };
+        return { candidates: selected.length, burned: [], unresolved: [], skipped, signatures: [] };
       }
       const uniqueMints = [...new Set(verified.map((entry) => entry.account.mint))];
       const prices = yield* fetchTokenPrices([...uniqueMints, SOL_MINT], {
@@ -497,8 +520,16 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
           });
           continue;
         }
-        const kernelVerdict = yield* Effect.promise(() =>
-          evaluateAtaDustBurnKernel(evaluation.kernelInput, { warn: logger.warn.bind(logger) }),
+        const kernelVerdict = yield* Effect.tryPromise({
+          try: () =>
+            evaluateAtaDustBurnKernel(evaluation.kernelInput, {
+              warn: logger.warn.bind(logger),
+            }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        }).pipe(
+          // Fail-safe to the TypeScript source of truth: the wrapper already
+          // falls back internally, so a throw can only mean a broken worker.
+          Effect.catch(() => Effect.succeed(evaluation.verdict)),
         );
         if (!kernelVerdict.allowed) {
           skipped.push({ ...skipIdentity(entry.account), reason: "dust-kernel-refused" });
@@ -506,13 +537,21 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
         }
         eligible.push({ verified: entry, evaluation });
       }
-      if (args.dryRun || eligible.length === 0) {
-        return { candidates: selected.length, burned: [], skipped, signatures: [] };
+      if (args.dryRun) {
+        return { candidates: eligible.length, burned: [], unresolved: [], skipped, signatures: [] };
+      }
+      if (eligible.length === 0) {
+        return { candidates: 0, burned: [], unresolved: [], skipped, signatures: [] };
+      }
+      const sendable = eligible.slice(0, args.maxPerCycle);
+      for (const extra of eligible.slice(args.maxPerCycle)) {
+        skipped.push({ ...skipIdentity(extra.verified.account), reason: "per-cycle-cap" });
       }
       const sendContext = yield* rpcCall((conn) => conn.getLatestBlockhash());
       const burned: DustBurnBurned[] = [];
+      const unresolved: DustBurnUnresolved[] = [];
       const signatures: string[] = [];
-      for (const entry of eligible) {
+      for (const entry of sendable) {
         const { account } = entry.verified;
         const sendResult = yield* Effect.gen(function* () {
           const plan = buildDustBurnCloseInstructions({
@@ -541,13 +580,15 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
               } bytes > ${PACKET_DATA_SIZE}-byte Solana limit — refusing to broadcast`,
             });
           }
+          yield* Effect.try({
+            try: () => assertTransactionProgramsAllowed(tx, { context: "reclaim" }),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
           tx.sign(activeWallet);
-          const signature = yield* sendRawTransaction(tx.serialize(), {
+          return yield* sendRawTransaction(tx.serialize(), {
             skipPreflight: false,
             preflightCommitment: "confirmed",
           });
-          yield* confirmSignatureOrFail(signature, sendContext.lastValidBlockHeight);
-          return signature;
         }).pipe(Effect.result);
         if (sendResult._tag === "Failure") {
           logger.warn("ATA dust burn+close failed", {
@@ -559,6 +600,42 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
           continue;
         }
         const signature = sendResult.success;
+        const confirmation = yield* confirmSignatureOrFail(
+          signature,
+          sendContext.lastValidBlockHeight,
+        ).pipe(Effect.result);
+        if (confirmation._tag === "Failure") {
+          // The burn+close may have landed. Keep the submitted signature and
+          // account details as an UNRESOLVED receipt (never a confirmed burn),
+          // invalidate caches so the next pass re-reads the account, and let
+          // the operator reconcile the signature.
+          unresolved.push({
+            address: account.address,
+            mint: account.mint,
+            programId: account.programId,
+            amountAtomic: account.amountAtomic,
+            valueUsd: entry.evaluation.valueUsd ?? 0,
+            valueSol: entry.evaluation.valueSol ?? 0,
+            signature,
+            lamports: account.lamports,
+          });
+          logger.warn("rent_reclaim_dust_burn_unresolved", {
+            event: "rent_reclaim_dust_burn_unresolved",
+            wallet: walletAddress,
+            signature,
+            address: account.address,
+            mint: account.mint,
+            programId: account.programId,
+            amountAtomic: account.amountAtomic.toString(),
+            valueUsd: entry.evaluation.valueUsd,
+            valueSol: entry.evaluation.valueSol,
+            lamportsReclaimed: account.lamports,
+            error: underlyingErrorMessage(confirmation.failure),
+          });
+          skipped.push({ ...skipIdentity(account), reason: "burn-close-unconfirmed" });
+          yield* invalidateBalanceCaches;
+          continue;
+        }
         signatures.push(signature);
         burned.push({
           address: account.address,
@@ -587,7 +664,7 @@ export function createAtaReclaimRuntime(deps: AtaReclaimRuntimeDeps): AtaReclaim
         });
         yield* invalidateBalanceCaches;
       }
-      return { candidates: selected.length, burned, skipped, signatures };
+      return { candidates: eligible.length, burned, unresolved, skipped, signatures };
     });
   }
 

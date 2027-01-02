@@ -179,6 +179,39 @@ function ceilDiv(numerator: bigint, denominator: bigint): bigint {
   return (numerator + denominator - 1n) / denominator;
 }
 
+interface DecimalFraction {
+  readonly num: bigint;
+  readonly den: bigint;
+}
+
+/**
+ * Exact decimal fraction of a positive finite JS number using its shortest
+ * round-trip string form (e.g. `1e-8` -> 1/100000000). The price is never
+ * rounded BEFORE multiplying by the balance: rounding a unit price like
+ * $0.00000001 up to one micro-dollar inflated a $0.01 balance to $1. Returns
+ * null on any unparseable/out-of-domain value so the caller refuses.
+ */
+// oxlint-disable-next-line complexity -- explicit decimal-string parse branches.
+function decimalFraction(value: number): DecimalFraction | null {
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const text = value.toString();
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (match === null) return null;
+  const intPart = match[1] ?? "0";
+  const fracPart = match[2] ?? "";
+  const exponent = Number(match[3] ?? "0");
+  if (!Number.isInteger(exponent) || Math.abs(exponent) > 300) return null;
+  let digits = intPart + fracPart;
+  let scale = fracPart.length - exponent;
+  if (scale < 0) {
+    digits += "0".repeat(-scale);
+    scale = 0;
+  }
+  const num = BigInt(digits === "" ? "0" : digits);
+  if (num === 0n) return null;
+  return { num, den: 10n ** BigInt(scale) };
+}
+
 function finitePositive(value: number | null | undefined): value is number {
   return value !== null && value !== undefined && Number.isFinite(value) && value > 0;
 }
@@ -233,11 +266,17 @@ export function evaluateAtaDustBurn(
   let valueSol: number | null = null;
   let valueUsdMicros: bigint | null = null;
   let valueSolLamports: bigint | null = null;
-  if (finitePositive(mintPriceUsd) && finitePositive(solPriceUsd) && validDecimals(mintDecimals)) {
-    const priceMicros = BigInt(Math.ceil(mintPriceUsd * Number(MICROS_PER_USD)));
-    const solPriceMicros = BigInt(Math.ceil(solPriceUsd * Number(MICROS_PER_USD)));
-    valueUsdMicros = ceilDiv(account.amountAtomic * priceMicros, TEN ** BigInt(mintDecimals));
-    valueSolLamports = ceilDiv(valueUsdMicros * LAMPORTS_PER_SOL, solPriceMicros);
+  const priceFraction = finitePositive(mintPriceUsd) ? decimalFraction(mintPriceUsd) : null;
+  const solPriceFraction = finitePositive(solPriceUsd) ? decimalFraction(solPriceUsd) : null;
+  if (priceFraction !== null && solPriceFraction !== null && validDecimals(mintDecimals)) {
+    valueUsdMicros = ceilDiv(
+      account.amountAtomic * priceFraction.num * MICROS_PER_USD,
+      TEN ** BigInt(mintDecimals) * priceFraction.den,
+    );
+    valueSolLamports = ceilDiv(
+      valueUsdMicros * LAMPORTS_PER_SOL * solPriceFraction.den,
+      MICROS_PER_USD * solPriceFraction.num,
+    );
     valueUsd = toSafeNumber(valueUsdMicros) / Number(MICROS_PER_USD);
     valueSol = toSafeNumber(valueSolLamports) / Number(LAMPORTS_PER_SOL);
   }

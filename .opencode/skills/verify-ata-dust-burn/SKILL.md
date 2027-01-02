@@ -58,7 +58,7 @@ recovery.
   dispatch in `native/lean/Main.lean` (`ata_dust_burn_verdict`).
 - `native/lean/PrismFormal/Laws.lean` — `ata_dust_burn_disabled_never_allows`,
   `..._unknown_valuation_never_allows`, `..._major_...`, `..._frozen_...`,
-  `..._token2022_unsafe_...`, `..._open_position_...`,
+  `..._token2022_ineligible_...`, `..._open_position_...`,
   `..._active_settlement_...`, `..._pending_fee_conversion_...`,
   `..._non_bot_...`, `..._above_sol_ceiling_...`, `..._above_usd_ceiling_...`,
   plus the allow/ceiling pins.

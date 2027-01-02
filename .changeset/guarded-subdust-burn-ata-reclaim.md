@@ -14,6 +14,11 @@ pending fee conversion, and mint-level Prism bot provenance (closed position,
 terminal settlement, terminal fee conversion). Any unavailable or unknown check
 refuses; a configurable per-cycle cap bounds transactions and every burn emits
 a `rent_reclaim_dust_burn` structured audit event with the mint, atomic amount,
-USD/SOL valuation and reclaimed lamports. The verdict is the integer
+USD/SOL valuation and reclaimed lamports. The per-cycle cap bounds burn
+transactions after eligibility (a bounded scan continues past refused
+accounts), paper-exited rows never establish provenance, a successful burn is
+never also reported as a skipped non-zero ATA, and a submitted-but-unconfirmed
+burn is retained as an unresolved receipt with its signature (never counted as
+a confirmed burn). The verdict is the integer
 `ata_dust_burn_verdict` kernel with a Lean no-allow law set and a Blood
 `ata-reclaim` parity family (83 fixture rows), alongside 34 unit/E2E tests.

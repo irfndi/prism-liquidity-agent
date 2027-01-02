@@ -1352,6 +1352,7 @@ export function createWalletAndPositions(
         dustBurnCandidates: 0,
         burnedAccounts: [],
         burnedLamports: 0,
+        unresolvedBurns: [],
       };
     }
 
@@ -1385,7 +1386,13 @@ export function createWalletAndPositions(
         const dustBurnCap = normalizeDustBurnMaxPerCycle(config.ataRentReclaimDustBurnMaxPerCycle);
         const runDustPass = (send: boolean): Effect.Effect<DustBurnPassResult, never> => {
           if (!dustBurnEnabled) {
-            return Effect.succeed({ candidates: 0, burned: [], skipped: [], signatures: [] });
+            return Effect.succeed({
+              candidates: 0,
+              burned: [],
+              unresolved: [],
+              skipped: [],
+              signatures: [],
+            });
           }
           return Effect.gen(function* () {
             const provenance = yield* ataReclaim.collectDustProvenance(walletAddress);
@@ -1414,6 +1421,7 @@ export function createWalletAndPositions(
                 return {
                   candidates: 0,
                   burned: [],
+                  unresolved: [],
                   skipped: [],
                   signatures: [],
                 } satisfies DustBurnPassResult;
@@ -1455,10 +1463,15 @@ export function createWalletAndPositions(
             dustBurnCandidates: dust.candidates,
             burnedAccounts: [],
             burnedLamports: 0,
+            unresolvedBurns: [],
           };
         }
         const dust = yield* runDustPass(true);
-        const dustSkippedAddresses = new Set(dust.skipped.map((entry) => entry.address));
+        const dustResolvedAddresses = new Set([
+          ...dust.skipped.map((entry) => entry.address),
+          ...dust.burned.map((entry) => entry.address),
+          ...dust.unresolved.map((entry) => entry.address),
+        ]);
         const dustBurnedLamports = dust.burned.reduce(
           (sum, account) => sum + (Number.isFinite(account.lamports) ? account.lamports : 0),
           0,
@@ -1623,7 +1636,7 @@ export function createWalletAndPositions(
           skippedAccounts: [
             ...selection.skipped.filter(
               (entry) =>
-                entry.reason !== "non-zero-balance" || !dustSkippedAddresses.has(entry.address),
+                entry.reason !== "non-zero-balance" || !dustResolvedAddresses.has(entry.address),
             ),
             ...skippedAfterRecheck,
             ...dust.skipped,
@@ -1643,6 +1656,16 @@ export function createWalletAndPositions(
             lamports: account.lamports,
           })),
           burnedLamports: dustBurnedLamports,
+          unresolvedBurns: dust.unresolved.map((account) => ({
+            address: account.address,
+            mint: account.mint,
+            programId: account.programId,
+            amountAtomic: account.amountAtomic.toString(),
+            valueUsd: account.valueUsd,
+            valueSol: account.valueSol,
+            signature: account.signature,
+            lamports: account.lamports,
+          })),
         };
       });
     }

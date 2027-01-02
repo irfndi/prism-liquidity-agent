@@ -81,14 +81,24 @@ reclaimRentCommand.action(async (rawOptions: CliOptions) => {
         console.log(
           `Dry-run: ${result.candidateCount} reclaimable ATA(s), ${result.batchCount} batch(es), ${result.reclaimedLamports} lamports (${(result.reclaimedLamports / 1e9).toFixed(6)} SOL)`,
         );
+        if (result.dustBurnEnabled) {
+          console.log(
+            `Dust burn pass: ${result.dustBurnCandidates} eligible candidate(s) verified (dry-run: no burn sent)`,
+          );
+        }
       } else {
         console.log(
           `Reclaimed ${result.reclaimedAccounts.length} ATA(s) in ${result.batchCount} tx(s): ${(result.reclaimedLamports / 1e9).toFixed(6)} SOL`,
         );
         if (result.dustBurnEnabled) {
           console.log(
-            `Dust burn pass: ${result.dustBurnCandidates} candidate(s), ${result.burnedAccounts.length} burned/closed, ${(result.burnedLamports / 1e9).toFixed(6)} SOL rent`,
+            `Dust burn pass: ${result.dustBurnCandidates} eligible candidate(s), ${result.burnedAccounts.length} burned/closed, ${(result.burnedLamports / 1e9).toFixed(6)} SOL rent`,
           );
+          if (result.unresolvedBurns.length > 0) {
+            console.log(
+              `Dust burn unresolved: ${result.unresolvedBurns.length} submitted tx(s) not confirmed — reconcile signatures: ${result.unresolvedBurns.map((entry) => entry.signature).join(", ")}`,
+            );
+          }
         }
         if (result.txSignatures.length > 0) {
           console.log(`Signatures: ${result.txSignatures.join(", ")}`);
