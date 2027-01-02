@@ -69,7 +69,10 @@ import {
   type EpochAttributionLedgerKernelDeps,
 } from "../engine/blood-epoch-attribution-ledger-kernel.js";
 import { readVenueScorecardReport, type VenueScorecardReport } from "../engine/venue-scorecard.js";
-import { evaluateVenueAllocation } from "../engine/venue-allocation.js";
+import {
+  evaluateVenueAllocation,
+  evaluateVenueAllocationWithRouterKernel,
+} from "../engine/venue-allocation.js";
 import { buildRwaReadinessReport, renderRwaReadinessReport } from "../engine/rwa-readiness.js";
 import {
   buildEvmShadowReportFromDb,
@@ -1355,17 +1358,37 @@ function venueAllocationConflictFlags(opts: ForensicsCommandOptions, command: Co
   return flagged.filter((entry) => entry.present).map((entry) => entry.flag);
 }
 
-function runVenueAllocationCommand(
+/**
+ * Opt-in Blood seam for the read-only router block. Unset/off keeps the plan
+ * byte-identical to the pure TypeScript evaluation; `shadow` only reports the
+ * kernel verdict; `primary` adopts kernel routes that agree with the oracle.
+ */
+function venueRouterKernelMode(
+  env: Readonly<Record<string, string | undefined>>,
+): "off" | "shadow" | "primary" {
+  const raw = env.PRISM_BLOOD_VENUE_ROUTER?.trim().toLowerCase();
+  if (raw === "shadow") return "shadow";
+  if (raw === "primary") return "primary";
+  return "off";
+}
+
+async function runVenueAllocationCommand(
   opts: ForensicsCommandOptions,
   dbPath: string,
   command: Command,
-): void {
+): Promise<void> {
   const conflicts = venueAllocationConflictFlags(opts, command);
   if (conflicts.length > 0) {
     throw new Error(`--venue-allocation cannot be combined with ${conflicts.join(", ")}`);
   }
   const scorecard = readVenueScorecardReport(dbPath);
-  console.log(JSON.stringify(evaluateVenueAllocation(scorecard), null, 2));
+  const mode = venueRouterKernelMode(process.env);
+  if (mode === "off") {
+    console.log(JSON.stringify(evaluateVenueAllocation(scorecard), null, 2));
+    return;
+  }
+  const plan = await evaluateVenueAllocationWithRouterKernel(scorecard, undefined, { mode });
+  console.log(JSON.stringify(plan, null, 2));
 }
 
 function strategyScorecardConflictFlags(opts: ForensicsCommandOptions): string[] {
@@ -1596,7 +1619,7 @@ export const forensicsCommand = new Command("forensics")
         throw new Error("--damm-db requires --venue-scorecard");
       }
       if (opts.venueAllocation === true) {
-        runVenueAllocationCommand(opts, dbPath, command);
+        await runVenueAllocationCommand(opts, dbPath, command);
         return;
       }
       if (opts.venueScorecard === true) {

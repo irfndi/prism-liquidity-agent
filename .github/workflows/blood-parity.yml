@@ -20,6 +20,12 @@ on:
       - "bench/blood-runtime-wire-contract.test.ts"
       - "engine/blood-clmm-paper-kernels.ts"
       - "engine/blood-kernel-probe.ts"
+      - "engine/venue-allocation-router.ts"
+      - "engine/venue-allocation.ts"
+      - "native/blood/venue_allocation_router_kernels.blood"
+      - "scripts/blood/gen-venue-router-fixtures.ts"
+      - "scripts/blood/parity-venue-router.ts"
+      - "native/blood/fixtures/venue-allocation-router-cases.json"
       - "bench/fixtures/ledger-parity-fixture.sqlite"
       - ".github/workflows/blood-parity.yml"
       - "engine/autonomous/settlement-execution.ts"
@@ -278,6 +284,7 @@ jobs:
           bun run scripts/blood/gen-launch-exit-fixtures.ts
           bun run scripts/blood/gen-small-predicates-fixtures.ts
           bun run scripts/blood/gen-scoring-fixtures.ts
+          bun run scripts/blood/gen-venue-router-fixtures.ts
           bun run scripts/blood/gen-ledger-parity-fixture.ts
           git diff --exit-code native/blood/fixtures/ bench/fixtures/ledger-parity-fixture.sqlite
 

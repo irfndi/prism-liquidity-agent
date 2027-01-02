@@ -2295,6 +2295,23 @@ private def runKernel : String → List String → Option String
       return toString (ata_dust_burn_verdict enabled valuationKnown dustLamports
         maxDustLamports dustUsdMicros maxDustUsdMicros isMajor isFrozen token2022Safe
         inOpenPosition inActiveSettlement inPendingFeeConversion isBotManaged)
+  -- Venue allocation router promotion gate (50-close / 7-day / positive LCB).
+  | "venue_allocation_promoted", [a, b, c, d, e, f] => do
+      let enabled ← parseBool a
+      let closedCount ← parseNat b
+      let windowDays ← parseNat c
+      let lcbNetEvBps ← parseSigned d
+      let minCloses ← parseNat e
+      let minWindowDays ← parseNat f
+      return
+        toString (venue_allocation_promoted enabled closedCount windowDays lcbNetEvBps
+          minCloses minWindowDays)
+  -- Venue allocation router per-venue capital weight in basis points.
+  | "venue_allocation_weight_bps", [a, b, c] => do
+      let promoted ← parseBool a
+      let promotedCount ← parseNat b
+      let maxWeightBps ← parseNat c
+      return toString (venue_allocation_weight_bps promoted promotedCount maxWeightBps)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

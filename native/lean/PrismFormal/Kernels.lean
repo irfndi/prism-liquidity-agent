@@ -3988,3 +3988,66 @@ def dev_blocklist_new_expiry
     max existing_expires_at_ms (now_ms + ttl_ms)
   else
     existing_expires_at_ms
+
+/-! ## Venue allocation router (`engine/venue-allocation-router.ts`)
+
+Fixed-point integer capital router over the paper venue books. The inputs are
+the host-projected integer facts: a venue's priced close count, its observation
+window in whole days, its lower-confidence-bound net EV in basis points
+(signed), its per-venue ceiling in basis points and the master switch, plus the
+global promotion floors (`min_closes` default 50, `min_window_days` default 7).
+The kernel owns the 50-close / 7-day / positive-LCB promotion gate and the
+equal-share capital split under the per-venue ceilings.
+
+Exit sovereignty is structural: a route is a function of capital-routing facts
+only. No position, mark or exit flag is an input, so no route can gate, delay
+or veto a local EXIT. -/
+
+/-- Promotion gate: promote only when the master switch is on, the venue has at
+least `min_closes` priced closes, its observation window spans at least
+`min_window_days` whole days, and its net-EV lower confidence bound is strictly
+positive in basis points. -/
+def venue_allocation_promoted
+    (enabled : Bool) (closed_count window_days : Nat) (lcb_net_ev_bps : Int)
+    (min_closes min_window_days : Nat) : Bool :=
+  enabled && decide (min_closes ≤ closed_count) && decide (min_window_days ≤ window_days) &&
+    decide (0 < lcb_net_ev_bps)
+
+/-- Equal-share capital weight in basis points: an unpromoted venue, or any
+venue when the batch has no promoted venue, routes zero; a promoted venue gets
+`10000 / promoted_count` (floored) clamped by its own ceiling. -/
+def venue_allocation_weight_bps
+    (promoted : Bool) (promoted_count max_weight_bps : Nat) : Nat :=
+  if !promoted then 0
+  else if promoted_count = 0 then 0
+  else min max_weight_bps (10000 / promoted_count)
+
+/-- One venue inside a batch: promoted flag and its weight ceiling. -/
+abbrev VenueRouteSlot := Bool × Nat
+
+/-- Promoted venues in a batch. -/
+def venue_router_promoted_count : List VenueRouteSlot → Nat
+  | [] => 0
+  | (promoted, _) :: rest =>
+      (if promoted then 1 else 0) + venue_router_promoted_count rest
+
+/-- Capital weights for a batch under an explicit promoted count, in input
+order. The host passes the batch's own promoted count; the laws pin the
+conservation and ceiling guarantees for that call. -/
+def venue_router_weights (promoted_count : Nat) : List VenueRouteSlot → List Nat
+  | [] => []
+  | (promoted, max_weight_bps) :: rest =>
+      venue_allocation_weight_bps promoted promoted_count max_weight_bps ::
+        venue_router_weights promoted_count rest
+
+/-- Sum of the routed weights. -/
+def venue_router_weight_sum : List Nat → Nat
+  | [] => 0
+  | weight :: rest => weight + venue_router_weight_sum rest
+
+/-- Host route projection carrying an `exit_open` fact. The kernel never reads
+it; `venue_allocation_route_exit_sovereign` in `Laws.lean` pins that no exit
+state can change a route (routing can never gate, delay or veto an EXIT). -/
+def venue_allocation_route_exit_probe
+    (_exit_open : Bool) (promoted : Bool) (promoted_count max_weight_bps : Nat) : Bool × Nat :=
+  (promoted, venue_allocation_weight_bps promoted promoted_count max_weight_bps)

@@ -1,0 +1,121 @@
+// Prism integer kernels: the Blood leg of the venue allocation router parity
+// gate.
+//
+// Three oracles must agree on the same routes:
+// - TS oracle: `engine/venue-allocation-router.ts` (`routeVenueAllocation`)
+// - Lean twin: `venue_allocation_promoted` / `venue_allocation_weight_bps` in
+//   `native/lean/PrismFormal/Kernels.lean` with the laws in `Laws.lean`
+// - this file
+//
+// Promotion (the 50-close / 7-day / positive-LCB gate) needs the master switch,
+// at least `min_closes` priced closes, an observation window of at least
+// `min_window_days` whole days, and a strictly positive net-EV lower
+// confidence bound in basis points.
+//
+// Capital weights are an equal share of 10,000 bps among the promoted venues
+// (`10000 / promoted_count`, floored), clamped by each venue's own ceiling.
+// Unpromoted venues and batches with no promoted venue route zero, so the
+// batch never allocates more than 100%.
+//
+// The kernel takes no position, mark or exit state: routing can never gate,
+// delay or veto an EXIT.
+namespace venue_allocation_router_kernels
+
+@derive(std.Json)
+pub struct VenueCase {
+    pub venue: str,
+    pub enabled: bool,
+    pub closed_count: u64,
+    pub window_days: u64,
+    pub lcb_net_ev_bps: i64,
+    pub max_weight_bps: u64,
+}
+
+@derive(std.Json)
+pub struct RouteExpectation {
+    pub venue: str,
+    pub promoted: bool,
+    pub weight_bps: u64,
+}
+
+@derive(std.Json)
+pub struct RouterCase {
+    pub name: str,
+    pub min_closes: u64,
+    pub min_window_days: u64,
+    pub venues: Vec<VenueCase>,
+    // Fixture-side expectation: present in the fixture table and ignored by the
+    // kernel (the parity harness does the diff).
+    pub expected: Option<Vec<RouteExpectation>>,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<RouterCase>,
+}
+
+/// Promotion gate (Lean `venue_allocation_promoted`).
+pub fn promoted(c: VenueCase, min_closes: u64, min_window_days: u64) -> bool {
+    c.enabled && c.closed_count >= min_closes && c.window_days >= min_window_days && c.lcb_net_ev_bps > 0
+}
+
+/// Equal-share capital weight under a per-venue ceiling (Lean
+/// `venue_allocation_weight_bps`).
+pub fn weight_bps(is_promoted: bool, promoted_count: u64, max_weight_bps: u64) -> u64 {
+    if !is_promoted || promoted_count == 0 {
+        return 0
+    }
+    std.num.min(max_weight_bps, 10_000 / promoted_count)
+}
+
+fn emit_case(c: RouterCase, mut out: std.bytes.Bytes) {
+    let count: u64 = 0
+    for i in 0..c.venues.len() {
+        if promoted(c.venues[i], c.min_closes, c.min_window_days) {
+            count = count + 1
+        }
+    }
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"routes\":[")
+    for i in 0..c.venues.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        let v = c.venues[i]
+        let is_promoted = promoted(v, c.min_closes, c.min_window_days)
+        out.push_str("{\"venue\":")
+        out.push_str(std.json.encode(v.venue))
+        out.push_str(",\"promoted\":")
+        if is_promoted {
+            out.push_str("true")
+        } else {
+            out.push_str("false")
+        }
+        out.push_str(",\"weight_bps\":")
+        out.push_u64(weight_bps(is_promoted, count, v.max_weight_bps))
+        out.push_str("}")
+    }
+    out.push_str("]}")
+}
+
+/// Fixture text -> routes JSON text (one row per case, in fixture order).
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_case(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try {
+        std.text.from_utf8(bytes)?
+    } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

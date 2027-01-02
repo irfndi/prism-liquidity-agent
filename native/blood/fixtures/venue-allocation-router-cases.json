@@ -1,0 +1,7140 @@
+{
+  "cases": [
+    {
+      "name": "all-four-promoted-full-split",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "all-four-promoted-cap-binding",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        }
+      ]
+    },
+    {
+      "name": "three-promoted-floor-split",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "one-promoted-under-ceiling",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 0,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 6,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "one-promoted-zero-ceiling",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -1,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "exact-gate-boundary",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 1,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 1,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 1,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 1,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "one-close-under-gate",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "six-day-window",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 6,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 6,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 6,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 6,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "zero-lcb",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 0,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 0,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 0,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 0,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "negative-lcb",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -250,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -250,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -250,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -250,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "disabled-venue-never-promotes",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 6,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "all-negative-evidence",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -1,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -1,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -1,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -1,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "insufficient-sample-all",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "no-venues",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "custom-floors-lower",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 3,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 3,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 3,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 3,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "custom-floors-reject-default",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 99,
+          "window_days": 30,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 99,
+          "window_days": 30,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 99,
+          "window_days": 30,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 99,
+          "window_days": 30,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "ceiling-above-equal-share",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "mixed-gate-two-promoted",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 250,
+          "window_days": 30,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": -10,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 7,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 6,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 4000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "long-window-large-sample",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 2000,
+          "window_days": 365,
+          "lcb_net_ev_bps": 900,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 2000,
+          "window_days": 365,
+          "lcb_net_ev_bps": 900,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 2000,
+          "window_days": 365,
+          "lcb_net_ev_bps": 900,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 2000,
+          "window_days": 365,
+          "lcb_net_ev_bps": 900,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "seeded-000",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 79,
+          "window_days": 18,
+          "lcb_net_ev_bps": 453,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 45,
+          "window_days": 11,
+          "lcb_net_ev_bps": 22,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 4000
+        }
+      ]
+    },
+    {
+      "name": "seeded-001",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 79,
+          "window_days": 16,
+          "lcb_net_ev_bps": 42,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 97,
+          "window_days": 20,
+          "lcb_net_ev_bps": -458,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 60,
+          "window_days": 27,
+          "lcb_net_ev_bps": 153,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 61,
+          "window_days": 15,
+          "lcb_net_ev_bps": -19,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-002",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 107,
+          "window_days": 15,
+          "lcb_net_ev_bps": 177,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 83,
+          "window_days": 5,
+          "lcb_net_ev_bps": -204,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 26,
+          "window_days": 12,
+          "lcb_net_ev_bps": -44,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 108,
+          "window_days": 4,
+          "lcb_net_ev_bps": -326,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-003",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 15,
+          "window_days": 13,
+          "lcb_net_ev_bps": -493,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 87,
+          "window_days": 25,
+          "lcb_net_ev_bps": -460,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 38,
+          "window_days": 30,
+          "lcb_net_ev_bps": -112,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 4,
+          "lcb_net_ev_bps": -277,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-004",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 30,
+          "window_days": 1,
+          "lcb_net_ev_bps": -418,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-005",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 60,
+          "window_days": 13,
+          "lcb_net_ev_bps": -428,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 14,
+          "window_days": 17,
+          "lcb_net_ev_bps": -226,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-006",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 97,
+          "window_days": 15,
+          "lcb_net_ev_bps": 474,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 6,
+          "window_days": 10,
+          "lcb_net_ev_bps": -90,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 10000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-007",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 107,
+          "window_days": 7,
+          "lcb_net_ev_bps": -246,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 102,
+          "window_days": 29,
+          "lcb_net_ev_bps": 198,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 50,
+          "window_days": 14,
+          "lcb_net_ev_bps": -365,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 28,
+          "window_days": 10,
+          "lcb_net_ev_bps": 273,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-008",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 34,
+          "window_days": 10,
+          "lcb_net_ev_bps": -146,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-009",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 93,
+          "window_days": 5,
+          "lcb_net_ev_bps": -422,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 71,
+          "window_days": 6,
+          "lcb_net_ev_bps": 44,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-010",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-011",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 76,
+          "window_days": 9,
+          "lcb_net_ev_bps": 339,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 61,
+          "window_days": 6,
+          "lcb_net_ev_bps": -427,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 65,
+          "window_days": 2,
+          "lcb_net_ev_bps": -410,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-012",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-013",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 1,
+          "window_days": 20,
+          "lcb_net_ev_bps": -475,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 119,
+          "window_days": 0,
+          "lcb_net_ev_bps": 3,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 113,
+          "window_days": 30,
+          "lcb_net_ev_bps": -190,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 23,
+          "window_days": 14,
+          "lcb_net_ev_bps": 412,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2000
+        }
+      ]
+    },
+    {
+      "name": "seeded-014",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 110,
+          "window_days": 13,
+          "lcb_net_ev_bps": 104,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 4,
+          "window_days": 4,
+          "lcb_net_ev_bps": 410,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 99,
+          "window_days": 18,
+          "lcb_net_ev_bps": 290,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 1000
+        }
+      ]
+    },
+    {
+      "name": "seeded-015",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 24,
+          "window_days": 25,
+          "lcb_net_ev_bps": 124,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 90,
+          "window_days": 20,
+          "lcb_net_ev_bps": -110,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-016",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-017",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 118,
+          "window_days": 19,
+          "lcb_net_ev_bps": 263,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-018",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 80,
+          "window_days": 16,
+          "lcb_net_ev_bps": -434,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-019",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 112,
+          "window_days": 16,
+          "lcb_net_ev_bps": -484,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 60,
+          "window_days": 30,
+          "lcb_net_ev_bps": -483,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-020",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 99,
+          "window_days": 23,
+          "lcb_net_ev_bps": -261,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-021",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 45,
+          "window_days": 19,
+          "lcb_net_ev_bps": 431,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-022",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 49,
+          "window_days": 12,
+          "lcb_net_ev_bps": 282,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 102,
+          "window_days": 11,
+          "lcb_net_ev_bps": -120,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 17,
+          "lcb_net_ev_bps": 208,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 55,
+          "window_days": 29,
+          "lcb_net_ev_bps": -1,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-023",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 74,
+          "window_days": 18,
+          "lcb_net_ev_bps": -421,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 1,
+          "window_days": 23,
+          "lcb_net_ev_bps": 478,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 9,
+          "window_days": 11,
+          "lcb_net_ev_bps": -293,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-024",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 7,
+          "window_days": 24,
+          "lcb_net_ev_bps": -259,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-025",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-026",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 4,
+          "lcb_net_ev_bps": 403,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 28,
+          "window_days": 30,
+          "lcb_net_ev_bps": 314,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 1000
+        }
+      ]
+    },
+    {
+      "name": "seeded-027",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-028",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 76,
+          "window_days": 29,
+          "lcb_net_ev_bps": -174,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 6,
+          "window_days": 14,
+          "lcb_net_ev_bps": 146,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 8,
+          "window_days": 24,
+          "lcb_net_ev_bps": 388,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-029",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-030",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 25,
+          "window_days": 1,
+          "lcb_net_ev_bps": 8,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 105,
+          "window_days": 10,
+          "lcb_net_ev_bps": 60,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-031",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 6,
+          "window_days": 23,
+          "lcb_net_ev_bps": 35,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 45,
+          "window_days": 24,
+          "lcb_net_ev_bps": 128,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2000
+        }
+      ]
+    },
+    {
+      "name": "seeded-032",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 46,
+          "window_days": 17,
+          "lcb_net_ev_bps": 409,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 2,
+          "window_days": 25,
+          "lcb_net_ev_bps": 21,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-033",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-034",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 23,
+          "window_days": 4,
+          "lcb_net_ev_bps": 6,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 114,
+          "window_days": 8,
+          "lcb_net_ev_bps": 14,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 76,
+          "window_days": 28,
+          "lcb_net_ev_bps": 406,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-035",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 107,
+          "window_days": 1,
+          "lcb_net_ev_bps": -275,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-036",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 0,
+          "window_days": 11,
+          "lcb_net_ev_bps": 188,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-037",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 14,
+          "window_days": 27,
+          "lcb_net_ev_bps": -259,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-038",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 74,
+          "window_days": 22,
+          "lcb_net_ev_bps": 339,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 58,
+          "window_days": 0,
+          "lcb_net_ev_bps": -84,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 28,
+          "window_days": 28,
+          "lcb_net_ev_bps": 164,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 96,
+          "window_days": 15,
+          "lcb_net_ev_bps": -291,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 1000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-039",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-040",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 32,
+          "window_days": 5,
+          "lcb_net_ev_bps": 383,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 40,
+          "window_days": 1,
+          "lcb_net_ev_bps": -461,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 40,
+          "window_days": 2,
+          "lcb_net_ev_bps": -427,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 34,
+          "window_days": 2,
+          "lcb_net_ev_bps": -6,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-041",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-042",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 79,
+          "window_days": 12,
+          "lcb_net_ev_bps": -473,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 118,
+          "window_days": 25,
+          "lcb_net_ev_bps": 193,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 1000
+        }
+      ]
+    },
+    {
+      "name": "seeded-043",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 2,
+          "window_days": 9,
+          "lcb_net_ev_bps": -78,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 52,
+          "window_days": 18,
+          "lcb_net_ev_bps": -230,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 87,
+          "window_days": 24,
+          "lcb_net_ev_bps": 473,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-044",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 15,
+          "window_days": 6,
+          "lcb_net_ev_bps": 112,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 102,
+          "window_days": 28,
+          "lcb_net_ev_bps": -7,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 10,
+          "window_days": 10,
+          "lcb_net_ev_bps": 23,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-045",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 78,
+          "window_days": 27,
+          "lcb_net_ev_bps": -466,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 31,
+          "window_days": 22,
+          "lcb_net_ev_bps": 382,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 57,
+          "window_days": 19,
+          "lcb_net_ev_bps": -96,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 4000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-046",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 4,
+          "window_days": 20,
+          "lcb_net_ev_bps": 381,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 56,
+          "window_days": 22,
+          "lcb_net_ev_bps": 16,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 10000
+        }
+      ]
+    },
+    {
+      "name": "seeded-047",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 75,
+          "window_days": 6,
+          "lcb_net_ev_bps": -209,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 94,
+          "window_days": 11,
+          "lcb_net_ev_bps": 28,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 18,
+          "window_days": 23,
+          "lcb_net_ev_bps": -440,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 67,
+          "window_days": 20,
+          "lcb_net_ev_bps": -347,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-048",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 34,
+          "window_days": 30,
+          "lcb_net_ev_bps": 275,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 71,
+          "window_days": 7,
+          "lcb_net_ev_bps": -483,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 85,
+          "window_days": 20,
+          "lcb_net_ev_bps": -62,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 38,
+          "window_days": 17,
+          "lcb_net_ev_bps": 135,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "seeded-049",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 29,
+          "window_days": 29,
+          "lcb_net_ev_bps": -430,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 36,
+          "window_days": 7,
+          "lcb_net_ev_bps": -98,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-050",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 50,
+          "window_days": 5,
+          "lcb_net_ev_bps": 460,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 16,
+          "window_days": 14,
+          "lcb_net_ev_bps": 20,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 111,
+          "window_days": 24,
+          "lcb_net_ev_bps": -97,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-051",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 72,
+          "window_days": 26,
+          "lcb_net_ev_bps": -250,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 112,
+          "window_days": 7,
+          "lcb_net_ev_bps": 278,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 113,
+          "window_days": 1,
+          "lcb_net_ev_bps": -250,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 22,
+          "window_days": 3,
+          "lcb_net_ev_bps": 34,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        }
+      ]
+    },
+    {
+      "name": "seeded-052",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 34,
+          "window_days": 6,
+          "lcb_net_ev_bps": -444,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 34,
+          "window_days": 17,
+          "lcb_net_ev_bps": -321,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 22,
+          "window_days": 23,
+          "lcb_net_ev_bps": 264,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        }
+      ]
+    },
+    {
+      "name": "seeded-053",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 29,
+          "window_days": 15,
+          "lcb_net_ev_bps": 347,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-054",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 5,
+          "window_days": 13,
+          "lcb_net_ev_bps": -237,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-055",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-056",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 38,
+          "window_days": 0,
+          "lcb_net_ev_bps": 101,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 96,
+          "window_days": 23,
+          "lcb_net_ev_bps": -85,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 37,
+          "window_days": 28,
+          "lcb_net_ev_bps": 489,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-057",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 49,
+          "window_days": 8,
+          "lcb_net_ev_bps": 160,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 24,
+          "window_days": 20,
+          "lcb_net_ev_bps": 460,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-058",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-059",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 61,
+          "window_days": 25,
+          "lcb_net_ev_bps": 292,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 14,
+          "window_days": 29,
+          "lcb_net_ev_bps": 37,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-060",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 14,
+          "window_days": 13,
+          "lcb_net_ev_bps": -376,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 52,
+          "window_days": 30,
+          "lcb_net_ev_bps": 424,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-061",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 120,
+          "window_days": 7,
+          "lcb_net_ev_bps": 175,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 26,
+          "window_days": 10,
+          "lcb_net_ev_bps": -369,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-062",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 114,
+          "window_days": 6,
+          "lcb_net_ev_bps": -200,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 36,
+          "window_days": 0,
+          "lcb_net_ev_bps": -117,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-063",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 56,
+          "window_days": 13,
+          "lcb_net_ev_bps": -307,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 15,
+          "window_days": 1,
+          "lcb_net_ev_bps": -440,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-064",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 35,
+          "window_days": 20,
+          "lcb_net_ev_bps": -405,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 8,
+          "window_days": 14,
+          "lcb_net_ev_bps": 156,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-065",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 11,
+          "window_days": 5,
+          "lcb_net_ev_bps": -85,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-066",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 99,
+          "window_days": 8,
+          "lcb_net_ev_bps": 387,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 10000
+        }
+      ]
+    },
+    {
+      "name": "seeded-067",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 82,
+          "window_days": 23,
+          "lcb_net_ev_bps": -82,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 43,
+          "window_days": 12,
+          "lcb_net_ev_bps": -99,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 111,
+          "window_days": 22,
+          "lcb_net_ev_bps": 148,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 33,
+          "window_days": 21,
+          "lcb_net_ev_bps": -469,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-068",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-069",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-070",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 7,
+          "window_days": 3,
+          "lcb_net_ev_bps": 25,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 73,
+          "window_days": 26,
+          "lcb_net_ev_bps": 429,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 104,
+          "window_days": 29,
+          "lcb_net_ev_bps": -50,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-071",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 3,
+          "window_days": 18,
+          "lcb_net_ev_bps": -144,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 101,
+          "window_days": 15,
+          "lcb_net_ev_bps": -451,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-072",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 37,
+          "window_days": 15,
+          "lcb_net_ev_bps": -313,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 75,
+          "window_days": 13,
+          "lcb_net_ev_bps": 400,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 70,
+          "window_days": 14,
+          "lcb_net_ev_bps": -408,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-073",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 91,
+          "window_days": 3,
+          "lcb_net_ev_bps": -500,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-074",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 27,
+          "window_days": 23,
+          "lcb_net_ev_bps": 363,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 58,
+          "window_days": 7,
+          "lcb_net_ev_bps": 440,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        }
+      ]
+    },
+    {
+      "name": "seeded-075",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 92,
+          "window_days": 17,
+          "lcb_net_ev_bps": -334,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-076",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 75,
+          "window_days": 18,
+          "lcb_net_ev_bps": -60,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 120,
+          "window_days": 29,
+          "lcb_net_ev_bps": -279,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-077",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 100,
+          "window_days": 30,
+          "lcb_net_ev_bps": -427,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-078",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 77,
+          "window_days": 20,
+          "lcb_net_ev_bps": 108,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 80,
+          "window_days": 9,
+          "lcb_net_ev_bps": 390,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-079",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 74,
+          "window_days": 25,
+          "lcb_net_ev_bps": -45,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 105,
+          "window_days": 29,
+          "lcb_net_ev_bps": -369,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 27,
+          "window_days": 7,
+          "lcb_net_ev_bps": 324,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 46,
+          "window_days": 28,
+          "lcb_net_ev_bps": -22,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-080",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-081",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 28,
+          "window_days": 7,
+          "lcb_net_ev_bps": -45,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 65,
+          "window_days": 9,
+          "lcb_net_ev_bps": 359,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 7,
+          "window_days": 3,
+          "lcb_net_ev_bps": 13,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-082",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-083",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-084",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 107,
+          "window_days": 10,
+          "lcb_net_ev_bps": 404,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 63,
+          "window_days": 24,
+          "lcb_net_ev_bps": 123,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-085",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 0,
+          "window_days": 8,
+          "lcb_net_ev_bps": 137,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 111,
+          "window_days": 12,
+          "lcb_net_ev_bps": -458,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 52,
+          "window_days": 0,
+          "lcb_net_ev_bps": -85,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-086",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 109,
+          "window_days": 22,
+          "lcb_net_ev_bps": -325,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 105,
+          "window_days": 13,
+          "lcb_net_ev_bps": 488,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 78,
+          "window_days": 7,
+          "lcb_net_ev_bps": 80,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-087",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 54,
+          "window_days": 22,
+          "lcb_net_ev_bps": 160,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 10000
+        }
+      ]
+    },
+    {
+      "name": "seeded-088",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-089",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 56,
+          "window_days": 28,
+          "lcb_net_ev_bps": -131,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 10,
+          "window_days": 25,
+          "lcb_net_ev_bps": -140,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 0,
+          "window_days": 19,
+          "lcb_net_ev_bps": -383,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 24,
+          "window_days": 27,
+          "lcb_net_ev_bps": -418,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-090",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 65,
+          "window_days": 6,
+          "lcb_net_ev_bps": 313,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-091",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 95,
+          "window_days": 4,
+          "lcb_net_ev_bps": -14,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 37,
+          "window_days": 14,
+          "lcb_net_ev_bps": -54,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-092",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 11,
+          "window_days": 6,
+          "lcb_net_ev_bps": 158,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 85,
+          "window_days": 17,
+          "lcb_net_ev_bps": -203,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 55,
+          "window_days": 27,
+          "lcb_net_ev_bps": -188,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 12,
+          "window_days": 7,
+          "lcb_net_ev_bps": -83,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-093",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-094",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 47,
+          "window_days": 9,
+          "lcb_net_ev_bps": 47,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 52,
+          "window_days": 10,
+          "lcb_net_ev_bps": -228,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 78,
+          "window_days": 28,
+          "lcb_net_ev_bps": 144,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "seeded-095",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 18,
+          "window_days": 3,
+          "lcb_net_ev_bps": -78,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 69,
+          "window_days": 13,
+          "lcb_net_ev_bps": 491,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-096",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 98,
+          "window_days": 26,
+          "lcb_net_ev_bps": 22,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 86,
+          "window_days": 23,
+          "lcb_net_ev_bps": -467,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-097",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 72,
+          "window_days": 4,
+          "lcb_net_ev_bps": 319,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 95,
+          "window_days": 19,
+          "lcb_net_ev_bps": 331,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-098",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 22,
+          "window_days": 14,
+          "lcb_net_ev_bps": 347,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-099",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 112,
+          "window_days": 10,
+          "lcb_net_ev_bps": -34,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 8,
+          "window_days": 8,
+          "lcb_net_ev_bps": -91,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 39,
+          "window_days": 20,
+          "lcb_net_ev_bps": 296,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 4,
+          "window_days": 15,
+          "lcb_net_ev_bps": -175,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-100",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-101",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 24,
+          "window_days": 17,
+          "lcb_net_ev_bps": 52,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 44,
+          "window_days": 1,
+          "lcb_net_ev_bps": -493,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 61,
+          "window_days": 29,
+          "lcb_net_ev_bps": 282,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 2,
+          "window_days": 23,
+          "lcb_net_ev_bps": -255,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-102",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 22,
+          "window_days": 9,
+          "lcb_net_ev_bps": -294,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 90,
+          "window_days": 11,
+          "lcb_net_ev_bps": -379,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 85,
+          "window_days": 26,
+          "lcb_net_ev_bps": -116,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 35,
+          "window_days": 15,
+          "lcb_net_ev_bps": 1,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-103",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 16,
+          "window_days": 22,
+          "lcb_net_ev_bps": 140,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 27,
+          "window_days": 19,
+          "lcb_net_ev_bps": 33,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 60,
+          "window_days": 8,
+          "lcb_net_ev_bps": 331,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-104",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-105",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 119,
+          "window_days": 2,
+          "lcb_net_ev_bps": 119,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 31,
+          "window_days": 5,
+          "lcb_net_ev_bps": -264,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 83,
+          "window_days": 13,
+          "lcb_net_ev_bps": -432,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 83,
+          "window_days": 0,
+          "lcb_net_ev_bps": -294,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-106",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-107",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 37,
+          "window_days": 3,
+          "lcb_net_ev_bps": -180,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 45,
+          "window_days": 3,
+          "lcb_net_ev_bps": 256,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-108",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 103,
+          "window_days": 11,
+          "lcb_net_ev_bps": -100,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 43,
+          "window_days": 18,
+          "lcb_net_ev_bps": 271,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        }
+      ]
+    },
+    {
+      "name": "seeded-109",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-110",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 55,
+          "window_days": 4,
+          "lcb_net_ev_bps": -433,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 10,
+          "window_days": 24,
+          "lcb_net_ev_bps": 123,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-111",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 114,
+          "window_days": 14,
+          "lcb_net_ev_bps": 215,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        }
+      ]
+    },
+    {
+      "name": "seeded-112",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-113",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 60,
+          "window_days": 5,
+          "lcb_net_ev_bps": -182,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-114",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-115",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 67,
+          "window_days": 23,
+          "lcb_net_ev_bps": 361,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 43,
+          "window_days": 21,
+          "lcb_net_ev_bps": 219,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 79,
+          "window_days": 13,
+          "lcb_net_ev_bps": 354,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "seeded-116",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 13,
+          "window_days": 16,
+          "lcb_net_ev_bps": 215,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-117",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-118",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-119",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-120",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 14,
+          "window_days": 26,
+          "lcb_net_ev_bps": 377,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 51,
+          "window_days": 14,
+          "lcb_net_ev_bps": 358,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 69,
+          "window_days": 27,
+          "lcb_net_ev_bps": -407,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-121",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 17,
+          "window_days": 12,
+          "lcb_net_ev_bps": -424,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 13,
+          "window_days": 27,
+          "lcb_net_ev_bps": -341,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 17,
+          "window_days": 16,
+          "lcb_net_ev_bps": 225,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 15,
+          "window_days": 12,
+          "lcb_net_ev_bps": -343,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-122",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-123",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 32,
+          "window_days": 26,
+          "lcb_net_ev_bps": -322,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 42,
+          "window_days": 25,
+          "lcb_net_ev_bps": -171,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-124",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-125",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 1,
+          "window_days": 22,
+          "lcb_net_ev_bps": 193,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 8,
+          "window_days": 30,
+          "lcb_net_ev_bps": -275,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 40,
+          "window_days": 27,
+          "lcb_net_ev_bps": -39,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-126",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 73,
+          "window_days": 6,
+          "lcb_net_ev_bps": -41,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-127",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 16,
+          "window_days": 4,
+          "lcb_net_ev_bps": -248,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 119,
+          "window_days": 7,
+          "lcb_net_ev_bps": 459,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 88,
+          "window_days": 14,
+          "lcb_net_ev_bps": 4,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 52,
+          "window_days": 19,
+          "lcb_net_ev_bps": -198,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-128",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 66,
+          "window_days": 14,
+          "lcb_net_ev_bps": -431,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 32,
+          "window_days": 24,
+          "lcb_net_ev_bps": 15,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 75,
+          "window_days": 16,
+          "lcb_net_ev_bps": 500,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 41,
+          "window_days": 5,
+          "lcb_net_ev_bps": -118,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-129",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 24,
+          "window_days": 2,
+          "lcb_net_ev_bps": 39,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-130",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 6,
+          "window_days": 1,
+          "lcb_net_ev_bps": 237,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 99,
+          "window_days": 9,
+          "lcb_net_ev_bps": 50,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 10000
+        }
+      ]
+    },
+    {
+      "name": "seeded-131",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 114,
+          "window_days": 26,
+          "lcb_net_ev_bps": 439,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 5000
+        }
+      ]
+    },
+    {
+      "name": "seeded-132",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 14,
+          "lcb_net_ev_bps": 249,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 65,
+          "window_days": 1,
+          "lcb_net_ev_bps": -300,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 18,
+          "window_days": 15,
+          "lcb_net_ev_bps": 342,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-133",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 73,
+          "window_days": 30,
+          "lcb_net_ev_bps": 153,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 64,
+          "window_days": 27,
+          "lcb_net_ev_bps": -13,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 1000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-134",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 35,
+          "window_days": 21,
+          "lcb_net_ev_bps": -51,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-135",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 120,
+          "window_days": 0,
+          "lcb_net_ev_bps": 499,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 26,
+          "window_days": 4,
+          "lcb_net_ev_bps": -313,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 82,
+          "window_days": 27,
+          "lcb_net_ev_bps": -155,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-136",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 7,
+          "window_days": 22,
+          "lcb_net_ev_bps": 394,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 18,
+          "lcb_net_ev_bps": -461,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 5,
+          "window_days": 20,
+          "lcb_net_ev_bps": -276,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 76,
+          "window_days": 16,
+          "lcb_net_ev_bps": -309,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-137",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 46,
+          "window_days": 25,
+          "lcb_net_ev_bps": -68,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 28,
+          "window_days": 20,
+          "lcb_net_ev_bps": 260,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-138",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 91,
+          "window_days": 24,
+          "lcb_net_ev_bps": 31,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 109,
+          "window_days": 11,
+          "lcb_net_ev_bps": -255,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 82,
+          "window_days": 25,
+          "lcb_net_ev_bps": -286,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 1000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-139",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 51,
+          "window_days": 10,
+          "lcb_net_ev_bps": 309,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 30,
+          "window_days": 13,
+          "lcb_net_ev_bps": -231,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 116,
+          "window_days": 1,
+          "lcb_net_ev_bps": -90,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 34,
+          "window_days": 29,
+          "lcb_net_ev_bps": 306,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-140",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 89,
+          "window_days": 12,
+          "lcb_net_ev_bps": -69,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 97,
+          "window_days": 27,
+          "lcb_net_ev_bps": -394,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 87,
+          "window_days": 5,
+          "lcb_net_ev_bps": 213,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 4000
+        }
+      ]
+    },
+    {
+      "name": "seeded-141",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 119,
+          "window_days": 22,
+          "lcb_net_ev_bps": -57,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 24,
+          "window_days": 11,
+          "lcb_net_ev_bps": 194,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-142",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 81,
+          "window_days": 4,
+          "lcb_net_ev_bps": 252,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-143",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 62,
+          "window_days": 18,
+          "lcb_net_ev_bps": -440,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-144",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 25,
+          "window_days": 20,
+          "lcb_net_ev_bps": -229,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 84,
+          "window_days": 16,
+          "lcb_net_ev_bps": -444,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 80,
+          "window_days": 27,
+          "lcb_net_ev_bps": -213,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-145",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 108,
+          "window_days": 24,
+          "lcb_net_ev_bps": -204,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 70,
+          "window_days": 4,
+          "lcb_net_ev_bps": 27,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 92,
+          "window_days": 3,
+          "lcb_net_ev_bps": -433,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 98,
+          "window_days": 12,
+          "lcb_net_ev_bps": -197,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-146",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 76,
+          "window_days": 15,
+          "lcb_net_ev_bps": -450,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-147",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 28,
+          "window_days": 26,
+          "lcb_net_ev_bps": 36,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 2,
+          "window_days": 24,
+          "lcb_net_ev_bps": -69,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 87,
+          "window_days": 0,
+          "lcb_net_ev_bps": -229,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-148",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 20,
+          "window_days": 16,
+          "lcb_net_ev_bps": -47,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 102,
+          "window_days": 4,
+          "lcb_net_ev_bps": -121,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 98,
+          "window_days": 1,
+          "lcb_net_ev_bps": -304,
+          "max_weight_bps": 5000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-149",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 112,
+          "window_days": 28,
+          "lcb_net_ev_bps": -455,
+          "max_weight_bps": 1000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-150",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 35,
+          "window_days": 19,
+          "lcb_net_ev_bps": -62,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 22,
+          "window_days": 30,
+          "lcb_net_ev_bps": -41,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 55,
+          "window_days": 3,
+          "lcb_net_ev_bps": 281,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 3,
+          "window_days": 8,
+          "lcb_net_ev_bps": 180,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-151",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 74,
+          "window_days": 29,
+          "lcb_net_ev_bps": 224,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 116,
+          "window_days": 29,
+          "lcb_net_ev_bps": 133,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 63,
+          "window_days": 6,
+          "lcb_net_ev_bps": -239,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-152",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-153",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-154",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 10,
+          "window_days": 18,
+          "lcb_net_ev_bps": 403,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 49,
+          "window_days": 22,
+          "lcb_net_ev_bps": -125,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-155",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 117,
+          "window_days": 19,
+          "lcb_net_ev_bps": -60,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 80,
+          "window_days": 21,
+          "lcb_net_ev_bps": 55,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 107,
+          "window_days": 1,
+          "lcb_net_ev_bps": -495,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-156",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-157",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-158",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 61,
+          "window_days": 15,
+          "lcb_net_ev_bps": 129,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 10000
+        }
+      ]
+    },
+    {
+      "name": "seeded-159",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 39,
+          "window_days": 25,
+          "lcb_net_ev_bps": -351,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 98,
+          "window_days": 28,
+          "lcb_net_ev_bps": 34,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 28,
+          "window_days": 19,
+          "lcb_net_ev_bps": 495,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 35,
+          "window_days": 9,
+          "lcb_net_ev_bps": 119,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "seeded-160",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 105,
+          "window_days": 15,
+          "lcb_net_ev_bps": -106,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 44,
+          "window_days": 15,
+          "lcb_net_ev_bps": -206,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-161",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 89,
+          "window_days": 9,
+          "lcb_net_ev_bps": -26,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 120,
+          "window_days": 0,
+          "lcb_net_ev_bps": -340,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 11,
+          "window_days": 26,
+          "lcb_net_ev_bps": 262,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-162",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 69,
+          "window_days": 26,
+          "lcb_net_ev_bps": -195,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 27,
+          "window_days": 24,
+          "lcb_net_ev_bps": 480,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 48,
+          "window_days": 0,
+          "lcb_net_ev_bps": -186,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 77,
+          "window_days": 28,
+          "lcb_net_ev_bps": -326,
+          "max_weight_bps": 2000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-163",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 40,
+          "window_days": 6,
+          "lcb_net_ev_bps": 482,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 41,
+          "window_days": 10,
+          "lcb_net_ev_bps": -490,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 29,
+          "window_days": 13,
+          "lcb_net_ev_bps": -256,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 33,
+          "window_days": 1,
+          "lcb_net_ev_bps": 31,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-164",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 75,
+          "window_days": 17,
+          "lcb_net_ev_bps": -93,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": false,
+          "closed_count": 25,
+          "window_days": 1,
+          "lcb_net_ev_bps": 468,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 45,
+          "window_days": 22,
+          "lcb_net_ev_bps": 390,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-165",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 12,
+          "window_days": 21,
+          "lcb_net_ev_bps": -396,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 113,
+          "window_days": 13,
+          "lcb_net_ev_bps": 158,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-166",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-167",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 66,
+          "window_days": 13,
+          "lcb_net_ev_bps": 410,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 81,
+          "window_days": 26,
+          "lcb_net_ev_bps": -186,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-168",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 81,
+          "window_days": 4,
+          "lcb_net_ev_bps": -145,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 34,
+          "window_days": 30,
+          "lcb_net_ev_bps": -444,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-169",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 24,
+          "window_days": 2,
+          "lcb_net_ev_bps": -163,
+          "max_weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 102,
+          "window_days": 4,
+          "lcb_net_ev_bps": -299,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 7,
+          "window_days": 8,
+          "lcb_net_ev_bps": 471,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-170",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 0,
+          "window_days": 12,
+          "lcb_net_ev_bps": 362,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 85,
+          "window_days": 9,
+          "lcb_net_ev_bps": -366,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 24,
+          "window_days": 18,
+          "lcb_net_ev_bps": -491,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 33,
+          "window_days": 26,
+          "lcb_net_ev_bps": 160,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-171",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 26,
+          "window_days": 18,
+          "lcb_net_ev_bps": -217,
+          "max_weight_bps": 1000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": false,
+          "closed_count": 108,
+          "window_days": 29,
+          "lcb_net_ev_bps": -451,
+          "max_weight_bps": 5000
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 41,
+          "window_days": 16,
+          "lcb_net_ev_bps": -472,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-172",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-173",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "enabled": true,
+          "closed_count": 47,
+          "window_days": 9,
+          "lcb_net_ev_bps": 128,
+          "max_weight_bps": 2500
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-pro-paper",
+          "promoted": true,
+          "weight_bps": 2500
+        }
+      ]
+    },
+    {
+      "name": "seeded-174",
+      "min_closes": 100,
+      "min_window_days": 14,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": true,
+          "closed_count": 62,
+          "window_days": 17,
+          "lcb_net_ev_bps": 23,
+          "max_weight_bps": 2000
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": false,
+          "closed_count": 48,
+          "window_days": 7,
+          "lcb_net_ev_bps": 68,
+          "max_weight_bps": 10000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 57,
+          "window_days": 12,
+          "lcb_net_ev_bps": -224,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-175",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-176",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 103,
+          "window_days": 10,
+          "lcb_net_ev_bps": 84,
+          "max_weight_bps": 4000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": true,
+          "weight_bps": 4000
+        }
+      ]
+    },
+    {
+      "name": "seeded-177",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [],
+      "expected": []
+    },
+    {
+      "name": "seeded-178",
+      "min_closes": 20,
+      "min_window_days": 3,
+      "venues": [
+        {
+          "venue": "raydium-clmm-paper",
+          "enabled": false,
+          "closed_count": 19,
+          "window_days": 7,
+          "lcb_net_ev_bps": -442,
+          "max_weight_bps": 2500
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 26,
+          "window_days": 26,
+          "lcb_net_ev_bps": 45,
+          "max_weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "enabled": true,
+          "closed_count": 54,
+          "window_days": 27,
+          "lcb_net_ev_bps": -196,
+          "max_weight_bps": 0
+        }
+      ],
+      "expected": [
+        {
+          "venue": "raydium-clmm-paper",
+          "promoted": false,
+          "weight_bps": 0
+        },
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": true,
+          "weight_bps": 4000
+        },
+        {
+          "venue": "meteora-dlmm-classic",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    },
+    {
+      "name": "seeded-179",
+      "min_closes": 50,
+      "min_window_days": 7,
+      "venues": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "enabled": true,
+          "closed_count": 77,
+          "window_days": 19,
+          "lcb_net_ev_bps": -376,
+          "max_weight_bps": 10000
+        }
+      ],
+      "expected": [
+        {
+          "venue": "orca-whirlpool-paper",
+          "promoted": false,
+          "weight_bps": 0
+        }
+      ]
+    }
+  ]
+}

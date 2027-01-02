@@ -38,6 +38,12 @@ export interface VenueAllocationPolicy {
   readonly allocation: {
     readonly controlArm: "equal-weight-all-paper-venues";
     readonly treatmentArm: "equal-weight-promoted-venues-only";
+    /**
+     * Hard per-venue capital ceiling in basis points. No routed venue may take
+     * more than this share, and the router never allocates past 10,000 bps in
+     * total (`venue_router_conserves_capital` in the Lean laws).
+     */
+    readonly maxVenueWeightBps: number;
   };
 }
 
@@ -61,5 +67,6 @@ export const VENUE_ALLOCATION_POLICY: VenueAllocationPolicy = {
   allocation: {
     controlArm: "equal-weight-all-paper-venues",
     treatmentArm: "equal-weight-promoted-venues-only",
+    maxVenueWeightBps: 5_000,
   },
 };

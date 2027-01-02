@@ -8752,3 +8752,166 @@ theorem dev_blocklist_pin_expiry_extends :
 theorem dev_blocklist_pin_expiry_keeps_longer :
     dev_blocklist_new_expiry true true true false false 1_000_000 604_800_000 900_000_000 =
       900_000_000 := by decide
+
+/-! ## Venue allocation router (50-close / 7-day / positive-LCB gate)
+
+The router is a pure capital-routing kernel: it promotes a venue only when the
+master switch is on, the venue has at least `min_closes` (default 50) priced
+closes, its observation window spans at least `min_window_days` (default 7)
+whole days, and its net-EV lower confidence bound is strictly positive. It then
+splits 10,000 basis points equally among promoted venues under each venue's own
+ceiling. The laws below pin the gate, the ceiling, the conservation bound and
+EXIT sovereignty. -/
+
+/-- The master switch is sovereign: with the router disabled no venue is ever
+promoted, whatever its evidence. -/
+theorem venue_router_disabled_never_promotes :
+    ∀ (closed window : Nat) (lcb : Int) (min_closes min_window_days : Nat),
+      venue_allocation_promoted false closed window lcb min_closes min_window_days = false := by
+  intro closed window lcb min_closes min_window_days
+  simp [venue_allocation_promoted]
+
+/-- The 50-close floor: a venue below `min_closes` priced closes is never
+promoted. -/
+theorem venue_router_insufficient_closes_never_promotes
+    (enabled : Bool) (closed window : Nat) (lcb : Int)
+    (min_closes min_window_days : Nat) (h : closed < min_closes) :
+    venue_allocation_promoted enabled closed window lcb min_closes min_window_days = false := by
+  have hn : ¬ min_closes ≤ closed := Nat.not_le.mpr h
+  simp [venue_allocation_promoted, hn]
+
+/-- The 7-day floor: a venue whose priced-close window spans fewer than
+`min_window_days` whole days is never promoted, so one hot day cannot promote a
+venue. -/
+theorem venue_router_short_window_never_promotes
+    (enabled : Bool) (closed window : Nat) (lcb : Int)
+    (min_closes min_window_days : Nat) (h : window < min_window_days) :
+    venue_allocation_promoted enabled closed window lcb min_closes min_window_days = false := by
+  have hn : ¬ min_window_days ≤ window := Nat.not_le.mpr h
+  simp [venue_allocation_promoted, hn]
+
+/-- The positive-LCB floor: a net-EV lower confidence bound at or below zero
+never promotes, however large the sample. -/
+theorem venue_router_non_positive_lcb_never_promotes
+    (enabled : Bool) (closed window : Nat) (lcb : Int)
+    (min_closes min_window_days : Nat) (h : ¬ 0 < lcb) :
+    venue_allocation_promoted enabled closed window lcb min_closes min_window_days = false := by
+  simp [venue_allocation_promoted, h]
+
+/-- An unpromoted venue always routes zero capital. -/
+theorem venue_router_unpromoted_weight_zero (promoted_count max_weight_bps : Nat) :
+    venue_allocation_weight_bps false promoted_count max_weight_bps = 0 := by
+  simp [venue_allocation_weight_bps]
+
+/-- The promotion gate's zero-weight contract: a venue failing the 50-close /
+7-day / positive-LCB gate routes zero. -/
+theorem venue_router_gate_zero_weight
+    (enabled : Bool) (closed window : Nat) (lcb : Int)
+    (min_closes min_window_days promoted_count max_weight_bps : Nat)
+    (h : venue_allocation_promoted enabled closed window lcb min_closes min_window_days = false) :
+    venue_allocation_weight_bps
+        (venue_allocation_promoted enabled closed window lcb min_closes min_window_days)
+        promoted_count max_weight_bps = 0 := by
+  simp [h, venue_allocation_weight_bps]
+
+/-- Per-venue ceiling: every routed weight stays at or below the venue's own
+maximum weight in basis points, for every promotion state and batch size. -/
+theorem venue_allocation_weight_within_ceiling
+    (promoted : Bool) (promoted_count max_weight_bps : Nat) :
+    venue_allocation_weight_bps promoted promoted_count max_weight_bps ≤ max_weight_bps := by
+  unfold venue_allocation_weight_bps
+  split
+  · exact Nat.zero_le _
+  · split
+    · exact Nat.zero_le _
+    · exact Nat.min_le_left _ _
+
+/-- A routed weight never exceeds the equal-share quota `10000 / n`. -/
+theorem venue_router_weight_le_quota
+    (promoted : Bool) (promoted_count max_weight_bps : Nat) :
+    venue_allocation_weight_bps promoted promoted_count max_weight_bps ≤
+      (if promoted then 10000 / promoted_count else 0) := by
+  cases promoted with
+  | false => simp [venue_allocation_weight_bps]
+  | true =>
+      by_cases h : promoted_count = 0
+      · simp [venue_allocation_weight_bps, h]
+      · simp [venue_allocation_weight_bps, h, Nat.min_le_right]
+
+/-- Batch bound: the sum of routed weights never exceeds the promoted count
+times the equal-share quota. -/
+theorem venue_router_weight_sum_le (promoted_count : Nat) (slots : List VenueRouteSlot) :
+    venue_router_weight_sum (venue_router_weights promoted_count slots) ≤
+      venue_router_promoted_count slots * (10000 / promoted_count) := by
+  induction slots with
+  | nil => simp [venue_router_weights, venue_router_weight_sum, venue_router_promoted_count]
+  | cons slot rest ih =>
+      obtain ⟨promoted, max_weight_bps⟩ := slot
+      have hw := venue_router_weight_le_quota promoted promoted_count max_weight_bps
+      cases promoted with
+      | false =>
+          simpa [venue_router_weights, venue_router_weight_sum, venue_router_promoted_count,
+            venue_allocation_weight_bps] using ih
+      | true =>
+          have hw' :
+              venue_allocation_weight_bps true promoted_count max_weight_bps ≤
+                10000 / promoted_count := by
+            simpa using hw
+          have hsum :
+              venue_allocation_weight_bps true promoted_count max_weight_bps +
+                  venue_router_weight_sum (venue_router_weights promoted_count rest) ≤
+                10000 / promoted_count +
+                  venue_router_promoted_count rest * (10000 / promoted_count) :=
+            Nat.add_le_add hw' ih
+          simpa [venue_router_weights, venue_router_weight_sum, venue_router_promoted_count,
+            Nat.add_mul, Nat.one_mul] using hsum
+
+/-- Weight conservation: the router never allocates more than 100% of capital
+(10,000 basis points) across the venue batch. -/
+theorem venue_router_conserves_capital (slots : List VenueRouteSlot) :
+    venue_router_weight_sum
+        (venue_router_weights (venue_router_promoted_count slots) slots) ≤ 10000 := by
+  have h := venue_router_weight_sum_le (venue_router_promoted_count slots) slots
+  have hq :
+      venue_router_promoted_count slots * (10000 / venue_router_promoted_count slots) ≤ 10000 :=
+    Nat.mul_div_le 10000 (venue_router_promoted_count slots)
+  exact Nat.le_trans h hq
+
+/-- Allocation zero: a batch with no promoted venue routes no capital at all. -/
+theorem venue_router_weights_zero_when_none_promoted (slots : List VenueRouteSlot)
+    (h : venue_router_promoted_count slots = 0) :
+    venue_router_weight_sum (venue_router_weights 0 slots) = 0 := by
+  have hb := venue_router_weight_sum_le 0 slots
+  rw [h] at hb
+  exact Nat.eq_zero_of_le_zero hb
+
+/-- EXIT sovereignty: the route is invariant in exit state. The host's probe
+projection carries an `exit_open` fact and the kernel never reads it, so no
+value of that fact can change a venue's promotion or capital weight — routing
+can never gate, delay or veto a local EXIT. -/
+theorem venue_allocation_route_exit_sovereign
+    (exit_a exit_b : Bool) (promoted : Bool) (promoted_count max_weight_bps : Nat) :
+    venue_allocation_route_exit_probe exit_a promoted promoted_count max_weight_bps =
+      venue_allocation_route_exit_probe exit_b promoted promoted_count max_weight_bps := by
+  rfl
+
+/-- Pins: the exact gate boundary (50 closes, 7 whole days, LCB > 0) promotes;
+each single miss does not. -/
+theorem venue_router_gate_boundary_pins :
+    venue_allocation_promoted true 50 7 1 50 7 = true ∧
+      venue_allocation_promoted true 49 7 1 50 7 = false ∧
+      venue_allocation_promoted true 50 6 1 50 7 = false ∧
+      venue_allocation_promoted true 50 7 0 50 7 = false ∧
+      venue_allocation_promoted true 50 7 (-1) 50 7 = false := by
+  decide
+
+/-- Pins: equal-share floor, per-venue clamp, empty batch and unpromoted zero. -/
+theorem venue_router_weight_pins :
+    venue_allocation_weight_bps true 4 5_000 = 2_500 ∧
+      venue_allocation_weight_bps true 3 2_000 = 2_000 ∧
+      venue_allocation_weight_bps true 0 5_000 = 0 ∧
+      venue_allocation_weight_bps false 4 5_000 = 0 ∧
+      venue_router_weight_sum
+          (venue_router_weights 4
+            [(true, 5_000), (true, 5_000), (true, 5_000), (true, 5_000)]) = 10_000 := by
+  decide

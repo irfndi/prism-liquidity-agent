@@ -7682,3 +7682,70 @@ test "dev blocklist malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// ─── Venue allocation router ────────────────────────────────────────────────
+// Replays the Lean laws for `venue_allocation_promoted`,
+// `venue_allocation_weight_bps` and the conservation/ceiling guarantees in
+// native/lean/PrismFormal/Laws.lean.
+
+test "venue router promotes the exact 50-close 7-day positive-LCB boundary" {
+    let venue = venue_allocation_router_kernels.VenueCase {
+        venue: "meteora-dlmm-classic", enabled: true, closed_count: 50,
+        window_days: 7, lcb_net_ev_bps: 1, max_weight_bps: 5_000,
+    }
+    assert venue_allocation_router_kernels.promoted(venue, 50, 7)
+}
+
+test "venue router gate rejects every single miss" {
+    let base = venue_allocation_router_kernels.VenueCase {
+        venue: "meteora-dlmm-classic", enabled: true, closed_count: 50,
+        window_days: 7, lcb_net_ev_bps: 1, max_weight_bps: 5_000,
+    }
+    let under = venue_allocation_router_kernels.VenueCase {
+        venue: "meteora-dlmm-classic", enabled: true, closed_count: 49,
+        window_days: 7, lcb_net_ev_bps: 1, max_weight_bps: 5_000,
+    }
+    let short = venue_allocation_router_kernels.VenueCase {
+        venue: "meteora-dlmm-classic", enabled: true, closed_count: 50,
+        window_days: 6, lcb_net_ev_bps: 1, max_weight_bps: 5_000,
+    }
+    let flat = venue_allocation_router_kernels.VenueCase {
+        venue: "meteora-dlmm-classic", enabled: true, closed_count: 50,
+        window_days: 7, lcb_net_ev_bps: 0, max_weight_bps: 5_000,
+    }
+    let negative = venue_allocation_router_kernels.VenueCase {
+        venue: "meteora-dlmm-classic", enabled: true, closed_count: 50,
+        window_days: 7, lcb_net_ev_bps: -1, max_weight_bps: 5_000,
+    }
+    let disabled = venue_allocation_router_kernels.VenueCase {
+        venue: "meteora-dlmm-classic", enabled: false, closed_count: 50,
+        window_days: 7, lcb_net_ev_bps: 1, max_weight_bps: 5_000,
+    }
+    assert venue_allocation_router_kernels.promoted(under, 50, 7) == false
+    assert venue_allocation_router_kernels.promoted(short, 50, 7) == false
+    assert venue_allocation_router_kernels.promoted(flat, 50, 7) == false
+    assert venue_allocation_router_kernels.promoted(negative, 50, 7) == false
+    assert venue_allocation_router_kernels.promoted(disabled, 50, 7) == false
+}
+
+test "venue router splits 10000 bps equally under each venue ceiling" {
+    assert venue_allocation_router_kernels.weight_bps(true, 4, 5_000) == 2_500
+    assert venue_allocation_router_kernels.weight_bps(true, 3, 5_000) == 3_333
+    assert venue_allocation_router_kernels.weight_bps(true, 3, 2_000) == 2_000
+    assert venue_allocation_router_kernels.weight_bps(true, 1, 10_000) == 10_000
+    assert venue_allocation_router_kernels.weight_bps(true, 0, 5_000) == 0
+    assert venue_allocation_router_kernels.weight_bps(false, 4, 5_000) == 0
+}
+
+test "venue router never allocates past 100 percent" {
+    assert venue_allocation_router_kernels.weight_bps(true, 4, 4_000) * 4 <= 10_000
+    assert venue_allocation_router_kernels.weight_bps(true, 3, 5_000) * 3 <= 10_000
+    assert venue_allocation_router_kernels.weight_bps(true, 7, 10_000) * 7 <= 10_000
+}
+
+test "venue router rejects malformed fixture documents" {
+    match venue_allocation_router_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

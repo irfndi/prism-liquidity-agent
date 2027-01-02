@@ -9,6 +9,14 @@
  * standard deviation. When the evidence cannot support a call the venue is
  * `insufficient-evidence`, never an implicit pass or fail.
  */
+import { createLogger } from "./logger.js";
+import {
+  routeVenueAllocation,
+  routeVenueAllocationKernel,
+  type VenueRouterKernelDeps,
+  type VenueRouterRoute,
+  type VenueRouterSource,
+} from "./venue-allocation-router.js";
 import { VENUE_ALLOCATION_POLICY, type VenueAllocationPolicy } from "./venue-allocation-policy.js";
 import type { VenueScorecardReport } from "./venue-scorecard.js";
 
@@ -48,6 +56,32 @@ interface VenueWeightShare {
   readonly weightPct: number;
 }
 
+/**
+ * Read-only integer capital router preview (the `venue-allocation-router`
+ * kernel family). Weights are diagnostic only: `applied` is always false and
+ * no execution, sizing or routing path consumes them.
+ */
+interface VenueRouterBlock {
+  readonly mode: "paper-router-diagnostic";
+  /** The proposed policy's master switch. Off means every route is zero. */
+  readonly enabled: boolean;
+  readonly applied: false;
+  readonly minCloses: number;
+  readonly minWindowDays: number;
+  readonly totalWeightBps: number;
+  readonly routes: ReadonlyArray<VenueRouterRoute>;
+}
+
+interface VenueRouterSeamReport {
+  readonly mode: "shadow" | "primary";
+  readonly source: VenueRouterSource;
+  readonly agreedWithOracle: boolean;
+}
+
+interface VenueRouterSeamOptions extends VenueRouterKernelDeps {
+  readonly mode: "shadow" | "primary";
+}
+
 interface VenueAllocationPlan {
   readonly generatedAt: number;
   readonly dbPath: string;
@@ -59,8 +93,15 @@ interface VenueAllocationPlan {
     readonly treatmentWeights: ReadonlyArray<VenueWeightShare>;
     readonly treatmentIsNoOp: boolean;
   };
+  readonly router: VenueRouterBlock;
   readonly note: string;
 }
+
+type VenueAllocationKernelPlan = VenueAllocationPlan & {
+  readonly routerKernel: VenueRouterSeamReport;
+};
+
+const logger = createLogger("venue-allocation");
 
 const Z_95 = 1.959964;
 
@@ -275,6 +316,74 @@ function equalWeights(
 const VENUE_ALLOCATION_NOTE =
   "read-only evidence only: this plan changes no strategy knob, sizing rule or server config; the proposed policy is default-off and its paper A/B arms are inert until a venue clears every promotion threshold; arms cover the four paper books only (an offline DAMM v2 recorder row is evidence, never allocated); wilsonWinRatePct is the 95% Wilson score interval over priced closes; meanPnlCiUsd is the 95% Student-t interval over the priced closes' realized PnL using their sample standard deviation; observationDays spans the first to last priced close and unpriced closes never extend it or fill a missing value; closesToPositiveMeanCi solves the same Student-t bound and is null when the mean is not positive";
 
+/** Whole-day observation window, conservatively floored (unknown reads 0). */
+function wholeDaysOf(observationDays: number | null): number {
+  if (observationDays === null || !Number.isFinite(observationDays) || observationDays <= 0) {
+    return 0;
+  }
+  const days = Math.floor(observationDays);
+  return Number.isSafeInteger(days) ? days : Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * Host fixed-point projection of the net-EV lower confidence bound into
+ * integer basis points: one bps is `1e-4` of the scorecard's USD unit. The
+ * promotion gate consumes only the sign; the magnitude is preserved for
+ * TS/Lean/Blood parity. Flooring keeps a positive bound from rounding up.
+ */
+function lcbNetEvBpsOf(interval: NumericInterval | null): number {
+  if (interval === null || !Number.isFinite(interval.lower)) return 0;
+  const scaled = Math.floor(interval.lower * 10_000);
+  if (Number.isSafeInteger(scaled)) return scaled;
+  return interval.lower > 0 ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER;
+}
+
+function venueRouterBlockOf(
+  assessments: ReadonlyArray<VenueAllocationAssessment>,
+  policy: VenueAllocationPolicy,
+): VenueRouterBlock {
+  const venues = assessments
+    .filter((assessment) => ALLOCATED_VENUES.has(assessment.venue))
+    .map((assessment) => ({
+      venue: assessment.venue,
+      enabled: policy.enabled,
+      closedCount: assessment.pricedCloses,
+      windowDays: wholeDaysOf(assessment.observationDays),
+      lcbNetEvBps: lcbNetEvBpsOf(assessment.meanPnlCiUsd),
+      maxWeightBps: policy.allocation.maxVenueWeightBps,
+    }));
+  const routes = routeVenueAllocation({
+    minCloses: policy.evidence.minPricedClosesForPromotion,
+    minWindowDays: policy.evidence.minObservationDaysForPromotion,
+    venues,
+  });
+  return {
+    mode: "paper-router-diagnostic",
+    enabled: policy.enabled,
+    applied: false,
+    minCloses: policy.evidence.minPricedClosesForPromotion,
+    minWindowDays: policy.evidence.minObservationDaysForPromotion,
+    totalWeightBps: routes.reduce((total, route) => total + route.weightBps, 0),
+    routes,
+  };
+}
+
+function routesAgree(
+  left: ReadonlyArray<VenueRouterRoute>,
+  right: ReadonlyArray<VenueRouterRoute>,
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((route, index) => {
+    const other = right[index];
+    return (
+      other !== undefined &&
+      route.venue === other.venue &&
+      route.promoted === other.promoted &&
+      route.weightBps === other.weightBps
+    );
+  });
+}
+
 /**
  * Evaluate every venue in a venue scorecard report against the proposed
  * default-off policy. Pure and read-only: same report and policy give the same
@@ -342,6 +451,55 @@ export function evaluateVenueAllocation(
     policy,
     venues: assessments,
     arms: { controlWeights, treatmentWeights, treatmentIsNoOp },
+    router: venueRouterBlockOf(assessments, policy),
     note: VENUE_ALLOCATION_NOTE,
+  };
+}
+
+/**
+ * Kernel-verified plan for the opt-in read-only router seam
+ * (`PRISM_BLOOD_VENUE_ROUTER=shadow|primary`). The base plan is always the
+ * unchanged TypeScript evaluation; the Blood leg recomputes the router block
+ * and is compared against the oracle on every call.
+ *
+ * - `shadow` keeps the oracle routes and only reports the Blood verdict.
+ * - `primary` adopts the Blood routes when the kernel answered, and the
+ *   oracle routes otherwise.
+ *
+ * The router block is diagnostic (`applied: false`): nothing in the engine
+ * reads it, so neither mode can change a live or paper decision.
+ */
+export async function evaluateVenueAllocationWithRouterKernel(
+  report: VenueScorecardReport,
+  policy: VenueAllocationPolicy = VENUE_ALLOCATION_POLICY,
+  options: VenueRouterSeamOptions,
+): Promise<VenueAllocationKernelPlan> {
+  const plan = evaluateVenueAllocation(report, policy);
+  const result = await routeVenueAllocationKernel(
+    {
+      minCloses: plan.router.minCloses,
+      minWindowDays: plan.router.minWindowDays,
+      venues: plan.router.routes,
+    },
+    options,
+  );
+  const agreedWithOracle = routesAgree(result.routes, plan.router.routes);
+  if (!agreedWithOracle) {
+    logger.warn(
+      "[venue-allocation-router] Blood routes disagree with the TypeScript oracle — keeping the oracle routes",
+    );
+  }
+  const adopt = options.mode === "primary" && result.source === "blood" && agreedWithOracle;
+  const router = adopt
+    ? {
+        ...plan.router,
+        routes: result.routes,
+        totalWeightBps: result.routes.reduce((total, route) => total + route.weightBps, 0),
+      }
+    : plan.router;
+  return {
+    ...plan,
+    router,
+    routerKernel: { mode: options.mode, source: result.source, agreedWithOracle },
   };
 }

@@ -81,6 +81,7 @@ import {
   type CooldownArmKernelInput,
 } from "./cycle/blood-exit-pipeline.js";
 import { settlementLegsFixedUsd } from "./autonomous/settlement-execution.js";
+import { routeVenueAllocationKernel } from "./venue-allocation-router.js";
 import type { ExitCooldownConfig } from "./cooldown.js";
 import type { MakerUnwindConfig, MakerUnwindInput } from "./maker-unwind.js";
 import type { TaSignal } from "./ta-signals.js";
@@ -139,6 +140,7 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "range-stats",
   "net-ev",
   "quote-allowlist",
+  "venue-allocation-router",
 ] as const;
 
 type ProbedBloodKernelFamily = (typeof PROBED_BLOOD_KERNEL_FAMILIES)[number];
@@ -893,6 +895,38 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       deps,
     );
     return decision.allowed;
+  },
+  "venue-allocation-router": async (deps) => {
+    const result = await routeVenueAllocationKernel(
+      {
+        minCloses: 50,
+        minWindowDays: 7,
+        venues: [
+          {
+            venue: "meteora-dlmm-classic",
+            enabled: true,
+            closedCount: 50,
+            windowDays: 7,
+            lcbNetEvBps: 25,
+            maxWeightBps: 5_000,
+          },
+          {
+            venue: "meteora-dlmm-pro-paper",
+            enabled: true,
+            closedCount: 49,
+            windowDays: 30,
+            lcbNetEvBps: 25,
+            maxWeightBps: 5_000,
+          },
+        ],
+      },
+      { worker: deps.worker, env: deps.env },
+    );
+    return (
+      result.source === "blood" &&
+      result.routes[0]?.weightBps === 5_000 &&
+      result.routes[1]?.weightBps === 0
+    );
   },
 };
 

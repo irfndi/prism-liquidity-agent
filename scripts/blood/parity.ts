@@ -100,6 +100,7 @@ import { enterSkip } from "./parity-enter-skip.js";
 import { rebalanceLane } from "./parity-rebalance-lane.js";
 import { launchLane } from "./parity-launch-lane.js";
 import { weightedScore } from "./parity-weighted-score.js";
+import { venueAllocationRouter } from "./parity-venue-router.js";
 import { LEDGER_FIXTURE_REL, ledgerParityRuns } from "./parity-ledger.js";
 import { orchestratorParityRuns } from "./parity-orchestrator.js";
 import { companionCardFrameDiffs } from "./parity-companion-card.js";
@@ -1800,6 +1801,7 @@ const FAMILIES = [
   rebalanceLane,
   launchLane,
   weightedScore,
+  venueAllocationRouter,
 ];
 
 function hasBlood(): boolean {

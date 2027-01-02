@@ -321,3 +321,169 @@ describe("venue allocation framework", () => {
     }
   });
 });
+
+const ROUTER_POLICY = { ...VENUE_ALLOCATION_POLICY, enabled: true };
+
+function promotedRowFor(
+  venue: ScorecardRow["venue"],
+  label: string,
+  overrides: Partial<ScorecardRow> = {},
+): ScorecardRow {
+  return row({
+    venue,
+    label,
+    closes: 60,
+    priced: 60,
+    wins: 40,
+    winRatePct: (40 / 60) * 100,
+    netPnlUsd: 60,
+    grossFeesUsd: 30,
+    profitFactor: 1.8,
+    maxDrawdownPct: 5,
+    avgHoldMin: 120,
+    promotionReady: true,
+    pnlStdDevUsd: 3,
+    firstPricedClosedAtMs: START,
+    lastPricedClosedAtMs: START + 10 * DAY_MS,
+    ...overrides,
+  });
+}
+
+describe("venue allocation integer capital router", () => {
+  const fourPromoted = [
+    promotedRowFor("meteora-dlmm-classic", "Classic"),
+    promotedRowFor("meteora-dlmm-pro-paper", "DLMM Pro"),
+    promotedRowFor("raydium-clmm-paper", "Raydium"),
+    promotedRowFor("orca-whirlpool-paper", "Orca"),
+  ];
+
+  it("keeps every route at zero while the policy is default-off", () => {
+    const plan = evaluateVenueAllocation(reportOf([PROMOTABLE]));
+    expect(plan.router.enabled).toBe(false);
+    expect(plan.router.applied).toBe(false);
+    expect(plan.router.totalWeightBps).toBe(0);
+    expect(plan.router.routes).toHaveLength(1);
+    expect(plan.router.routes[0]?.promoted).toBe(false);
+    expect(plan.router.routes[0]?.weightBps).toBe(0);
+  });
+
+  it("splits 10000 bps equally across four promoted venues", () => {
+    const plan = evaluateVenueAllocation(reportOf(fourPromoted), ROUTER_POLICY);
+    expect(plan.router.enabled).toBe(true);
+    expect(plan.router.routes.map((route) => route.weightBps)).toEqual([2500, 2500, 2500, 2500]);
+    expect(plan.router.routes.every((route) => route.promoted)).toBe(true);
+    expect(plan.router.totalWeightBps).toBe(10_000);
+  });
+
+  it("clamps every venue to the configured per-venue ceiling", () => {
+    const policy = {
+      ...ROUTER_POLICY,
+      allocation: { ...ROUTER_POLICY.allocation, maxVenueWeightBps: 2_000 },
+    };
+    const plan = evaluateVenueAllocation(reportOf(fourPromoted), policy);
+    expect(plan.router.routes.map((route) => route.weightBps)).toEqual([2000, 2000, 2000, 2000]);
+    expect(plan.router.totalWeightBps).toBe(8_000);
+  });
+
+  it("routes zero when no venue clears the 50-close floor", () => {
+    const under = fourPromoted.map((entry) => ({ ...entry, closes: 49, priced: 49 }));
+    const plan = evaluateVenueAllocation(reportOf(under.map((entry) => row(entry))), ROUTER_POLICY);
+    expect(plan.router.routes.every((route) => route.promoted === false)).toBe(true);
+    expect(plan.router.totalWeightBps).toBe(0);
+  });
+
+  it("routes zero when every venue's LCB is non-positive", () => {
+    const negative = fourPromoted.map((entry) => ({
+      ...entry,
+      netPnlUsd: -60,
+      pnlStdDevUsd: 3,
+    }));
+    const plan = evaluateVenueAllocation(
+      reportOf(negative.map((entry) => row(entry))),
+      ROUTER_POLICY,
+    );
+    expect(plan.router.routes.every((route) => route.promoted === false)).toBe(true);
+    expect(plan.router.totalWeightBps).toBe(0);
+  });
+
+  it("routes zero when every observation window is under seven days", () => {
+    const short = fourPromoted.map((entry) => ({
+      ...entry,
+      firstPricedClosedAtMs: START,
+      lastPricedClosedAtMs: START + 6 * DAY_MS,
+    }));
+    const plan = evaluateVenueAllocation(reportOf(short.map((entry) => row(entry))), ROUTER_POLICY);
+    expect(plan.router.routes.every((route) => route.promoted === false)).toBe(true);
+    expect(plan.router.totalWeightBps).toBe(0);
+  });
+
+  it("promotes at the exact seven-day window boundary", () => {
+    const boundary = fourPromoted.map((entry) => ({
+      ...entry,
+      lastPricedClosedAtMs: START + 7 * DAY_MS,
+    }));
+    const plan = evaluateVenueAllocation(
+      reportOf(boundary.map((entry) => row(entry))),
+      ROUTER_POLICY,
+    );
+    expect(plan.router.routes[0]?.windowDays).toBe(7);
+    expect(plan.router.routes[0]?.promoted).toBe(true);
+  });
+
+  it("router promotion mirrors the scorecard verdict on a mixed report", () => {
+    const plan = evaluateVenueAllocation(
+      reportOf([PROMOTABLE, CLASSIC_NEGATIVE, RAYDIUM_THIN, ORCA_THIN]),
+      ROUTER_POLICY,
+    );
+    for (const route of plan.router.routes) {
+      const assessment = venueOf(plan, route.venue);
+      expect(route.promoted).toBe(assessment.decision === "promote");
+    }
+    expect(venueOf(plan, PROMOTABLE.venue).decision).toBe("promote");
+    expect(plan.router.totalWeightBps).toBe(5_000);
+  });
+
+  it("projects priced closes, whole days and the LCB onto the integer grid", () => {
+    const plan = evaluateVenueAllocation(reportOf([PROMOTABLE]), ROUTER_POLICY);
+    const route = plan.router.routes[0];
+    expect(route?.closedCount).toBe(60);
+    expect(route?.enabled).toBe(true);
+    expect(route?.windowDays).toBe(10);
+    expect(route?.lcbNetEvBps).toBeGreaterThan(0);
+    expect(route?.maxWeightBps).toBe(ROUTER_POLICY.allocation.maxVenueWeightBps);
+  });
+
+  it("never allocates past 10000 bps or a venue ceiling", () => {
+    const mixes: ReadonlyArray<ReadonlyArray<ScorecardRow>> = [
+      fourPromoted,
+      [PROMOTABLE],
+      [PROMOTABLE, CLASSIC_NEGATIVE],
+      [PROMOTABLE, RAYDIUM_THIN, ORCA_THIN],
+      fourPromoted.map((entry, index) => ({
+        ...entry,
+        closes: index % 2 === 0 ? 50 : 49,
+        priced: index % 2 === 0 ? 50 : 49,
+        netPnlUsd: index % 2 === 0 ? 60 : -60,
+        pnlStdDevUsd: 3,
+      })),
+      [],
+    ];
+    for (const mix of mixes) {
+      const plan = evaluateVenueAllocation(reportOf(mix.map((entry) => row(entry))), ROUTER_POLICY);
+      let total = 0;
+      for (const route of plan.router.routes) {
+        expect(route.weightBps).toBeGreaterThanOrEqual(0);
+        expect(route.weightBps).toBeLessThanOrEqual(ROUTER_POLICY.allocation.maxVenueWeightBps);
+        total += route.weightBps;
+      }
+      expect(total).toBe(plan.router.totalWeightBps);
+      expect(total).toBeLessThanOrEqual(10_000);
+    }
+  });
+
+  it("keeps the offline DAMM v2 recorder row out of the router", () => {
+    const damm = promotedRowFor("meteora-damm-v2", "Meteora DAMM v2");
+    const plan = evaluateVenueAllocation(reportOf([PROMOTABLE, damm]), ROUTER_POLICY);
+    expect(plan.router.routes.map((route) => route.venue)).toEqual([PROMOTABLE.venue]);
+  });
+});
