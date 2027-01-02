@@ -426,8 +426,8 @@ describe("v72 schema integrity migration on a live v71 ledger", () => {
     db.close();
   });
 
-  it("upgrades the last shipped canary base (v63) and reopens the v72 ledger", () => {
-    // v63 is what `v0.31.3-canary.20270102T094212-fe7a59a1` runs: v64..v72 are
+  it("upgrades the last shipped canary base (v63) and reopens the ledger at the head version", () => {
+    // v63 is what `v0.31.3-canary.20270102T094212-fe7a59a1` runs: v64..head are
     // still pending, so the real runner applies them to this ledger on open.
     const legacy = createDatabaseAt(dbPath, 63);
     expect(legacy.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 63 });
@@ -435,7 +435,9 @@ describe("v72 schema integrity migration on a live v71 ledger", () => {
     legacy.close();
 
     const db = createDatabase(dbPath);
-    expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 72 });
+    expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
+      v: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+    });
     const quarantined = quarantineRows(db);
     // Every quarantine row keeps its pre-transform payload on the upgrade path
     // too — not just on the v71 fixture.
@@ -449,11 +451,13 @@ describe("v72 schema integrity migration on a live v71 ledger", () => {
     ).toEqual(expect.objectContaining({ id: null, position_id: "pos-live", status: "pending" }));
     expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
 
-    // Already-v72: reopening re-runs nothing (a shipped v72 ledger has no
-    // pending migration) and must not crash or duplicate quarantine rows.
+    // Already at the head version: reopening re-runs nothing (a shipped ledger
+    // has no pending migration) and must not crash or duplicate quarantine rows.
     db.close();
     const reopened = createDatabase(dbPath);
-    expect(reopened.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 72 });
+    expect(reopened.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
+      v: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+    });
     expect(quarantineRows(reopened)).toEqual(quarantined);
     expect(reopened.query("PRAGMA foreign_key_check").all()).toEqual([]);
     reopened.close();
