@@ -131,10 +131,59 @@ jobs:
 
       # Fast TS-oracle half of the Blood parity contract: no Blood toolchain is
       # needed, but a behavior change that leaves committed fixtures stale fails
-      # the required lint job instead of drifting silently until the optional
-      # full Blood lane runs.
+      # the required lint job instead of drifting until the full Blood execution
+      # lane runs.
       - name: Blood fixture staleness
         run: bun run check:blood-fixtures
+
+      # Full Blood execution parity is part of this required lint job: pinned
+      # compiler, Blood checks/tests, the fixture-table parity run, and
+      # the real-binary production wire contract. This is the merge-blocking
+      # lane; .github/workflows/blood-parity.yml remains only the weekly/dispatch
+      # non-blocking canary.
+      - name: Install Clang (Blood emits native code through it)
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld
+          fi
+          clang --version
+
+      - name: Install Blood toolchain
+        env:
+          BLOOD_PIN: 0.0.30
+          BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+          BLOOD_INSTALL_SHA256: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
+        run: |
+          set -euo pipefail
+          curl -fsSL -o install.sh \
+            "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_PIN}/tools/install/install.sh"
+          echo "${BLOOD_INSTALL_SHA256}  install.sh" | sha256sum -c -
+          archive="blood-${BLOOD_PIN}-linux-x86_64.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/${archive}"
+          echo "${BLOOD_SHA256}  ${archive}" | sha256sum -c -
+          curl -fsSL -o SHA256SUMS.txt "https://github.com/anomalyco/blood/releases/download/v${BLOOD_PIN}/SHA256SUMS.txt"
+          sh install.sh --archive "$archive" --checksums SHA256SUMS.txt --version "$BLOOD_PIN"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+
+      - name: Blood kernels check, test and build
+        working-directory: native/blood
+        run: |
+          blood check .
+          blood test .
+          blood build -o .out/prism-blood-kernels
+
+      - name: TS <-> Blood parity over the fixture tables
+        env:
+          BLOOD_PARITY_REQUIRED: "1"
+          BLOOD_BIN: ${{ github.workspace }}/native/blood/.out/prism-blood-kernels
+        run: bun run scripts/blood/parity.ts
+
+      - name: Real-binary runtime wire contract (production payloads)
+        env:
+          BLOOD_PARITY_REQUIRED: "1"
+        run: bun --bun vitest run bench/blood-runtime-wire-contract.test.ts
 
   # The suite is split across three parallel shards; each shard writes a blob
   # report carrying its raw coverage, and the required `test` job merges them

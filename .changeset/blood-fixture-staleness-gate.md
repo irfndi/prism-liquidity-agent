@@ -2,4 +2,4 @@
 "prism-liquidity-agent": patch
 ---
 
-Add a fast Blood fixture-staleness gate to the local pre-push checks so TypeScript behavior changes cannot silently desynchronize committed Blood parity fixtures when the full Blood toolchain is unavailable.
+Add fast Blood fixture-staleness checks to local pre-push validation and make full pinned-toolchain TS↔Blood execution parity merge-blocking in the required CI lint job, so TypeScript behavior changes cannot silently desynchronize the Blood lane.

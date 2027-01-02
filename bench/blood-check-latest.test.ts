@@ -50,12 +50,25 @@ describe("parsePinnedBloodVersion", () => {
     ).toThrow("Conflicting BLOOD_PIN");
   });
 
-  it("keeps BLOOD_PIN consistent across the parity and release workflows", () => {
+  it("keeps BLOOD_PIN consistent across the CI, parity and release workflows", () => {
+    const ci = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
     const parity = readFileSync(join(ROOT, ".github/workflows/blood-parity.yml"), "utf8");
     const release = readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8");
     const parityPin = parsePinnedBloodVersion(parity);
     expect(parityPin).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+    expect(parsePinnedBloodVersion(ci)).toBe(parityPin);
     expect(parsePinnedBloodVersion(release)).toBe(parityPin);
+    const artifactSha = /^\s*BLOOD_SHA256:\s*([0-9a-f]{64})\s*$/m.exec(parity)?.[1];
+    expect(artifactSha).toBeDefined();
+    expect(ci).toContain(`BLOOD_SHA256: ${artifactSha}`);
+    expect(release).toContain(artifactSha ?? "");
+    const installerShas = [ci, parity, release].flatMap((workflow) =>
+      [...workflow.matchAll(/^\s*BLOOD_INSTALL_SHA256:\s*([0-9a-f]{64})\s*$/gm)].map(
+        (match) => match[1],
+      ),
+    );
+    expect(installerShas.length).toBeGreaterThan(0);
+    expect(new Set(installerShas).size).toBe(1);
   });
 });
 

@@ -150,10 +150,16 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
           /parity\.ts --fixture-only/,
           "check:blood-fixtures must run the Blood parity fixture-only mode",
         );
+        const ci = read(".github/workflows/ci.yml");
         assertMatch(
-          read(".github/workflows/ci.yml"),
+          ci,
           /bun run check:blood-fixtures/,
           "the required CI lint job must run check:blood-fixtures",
+        );
+        assertMatch(
+          ci,
+          /BLOOD_PARITY_REQUIRED:[\s\S]*?bun run scripts\/blood\/parity\.ts/,
+          "the required CI lint job must run full TS <-> Blood parity with BLOOD_PARITY_REQUIRED",
         );
       },
     },
