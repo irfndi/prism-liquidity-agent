@@ -413,12 +413,21 @@ export function createPostCycleGuardHelpers(rt: LiveProgramRuntime): PostCycleGu
     return reclaim().pipe(
       Effect.tap((result) =>
         Effect.sync(() => {
-          if (!result.skipped && result.reclaimedAccounts.length > 0) {
+          if (
+            !result.skipped &&
+            (result.reclaimedAccounts.length > 0 || result.burnedAccounts.length > 0)
+          ) {
             logger.info("empty-ATA rent reclaim sweep complete", {
               accounts: result.reclaimedAccounts.length,
               batches: result.batchCount,
               lamportsReclaimed: result.reclaimedLamports,
               txSignatures: result.txSignatures,
+              dustBurnEnabled: result.dustBurnEnabled,
+              dustBurnedAccounts: result.burnedAccounts.length,
+              dustBurnedLamports: result.burnedLamports,
+              dustUnresolvedBurns: Array.isArray(result.unresolvedBurns)
+                ? result.unresolvedBurns.length
+                : 0,
             });
           }
         }),

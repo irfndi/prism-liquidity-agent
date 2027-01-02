@@ -2253,6 +2253,24 @@ private def runKernel : String → List String → Option String
         net_ev_verdict feesKnown ilKnown costKnown expectedFeesMicro expectedIlMicro
           roundTripCostMicro minNetMicro minFeeToCostRatioBps
       return s!"{result.status}|{result.reason}|{renderOptSigned result.netEvMicro}"
+  -- Guarded sub-dust burn eligibility integer kernel.
+  | "ata_dust_burn_verdict", [a, b, c, d, e, f, g, h, i, j, k, l, m] => do
+      let enabled ← parseBool a
+      let valuationKnown ← parseBool b
+      let dustLamports ← parseNat c
+      let maxDustLamports ← parseNat d
+      let dustUsdMicros ← parseNat e
+      let maxDustUsdMicros ← parseNat f
+      let isMajor ← parseBool g
+      let isFrozen ← parseBool h
+      let token2022Safe ← parseBool i
+      let inOpenPosition ← parseBool j
+      let inActiveSettlement ← parseBool k
+      let inPendingFeeConversion ← parseBool l
+      let isBotManaged ← parseBool m
+      return toString (ata_dust_burn_verdict enabled valuationKnown dustLamports
+        maxDustLamports dustUsdMicros maxDustUsdMicros isMajor isFrozen token2022Safe
+        inOpenPosition inActiveSettlement inPendingFeeConversion isBotManaged)
   | _, _ => none
 
 def main (args : List String) : IO UInt32 := do

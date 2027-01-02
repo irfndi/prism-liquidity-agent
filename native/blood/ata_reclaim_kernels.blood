@@ -1,0 +1,132 @@
+// Guarded sub-dust burn eligibility kernel (`engine/ata-dust-burn.ts`).
+//
+// One row = one wallet token account the ATA rent-reclaim pass is considering.
+// The kernel answers the STRICT eligibility question only; it never builds a
+// transaction, reads a chain, or signs anything.
+//
+// Frozen oracles:
+// - TS oracle: `evaluateAtaDustBurnVerdict` (`engine/ata-dust-burn.ts`) via
+//   `scripts/blood/oracle-ata-reclaim.ts`
+// - Lean twin: `ata_dust_burn_verdict` (`native/lean/PrismFormal/Kernels.lean`)
+//
+// Fail-closed: every guard must hold. Unknown valuation (`valuation_known`),
+// an unknown/unsafe mint extension (`token2022_safe`), unknown provenance
+// (`is_bot_managed`), a major/stable mint, a frozen account, an open position
+// or active settlement/fee-conversion reference, and either dust ceiling
+// refusal all answer a non-zero code. Verdict codes:
+//   0 allow
+//   1 disabled
+//   2 valuation unknown
+//   3 major/stablecoin mint
+//   4 frozen account
+//   5 Token-2022 unsafe / uninspected
+//   6 open position mint
+//   7 active settlement mint
+//   8 pending/partial fee-conversion mint
+//   9 unknown (non-bot) mint provenance
+//  10 above the 0.0005 SOL ceiling
+//  11 above the $0.03 USD ceiling
+namespace ata_reclaim_kernels
+
+@derive(std.Json)
+pub struct AtaReclaimCase {
+    pub name: str,
+    pub enabled: bool,
+    pub valuation_known: bool,
+    pub dust_lamports: u64,
+    pub max_dust_lamports: u64,
+    pub dust_usd_micros: u64,
+    pub max_dust_usd_micros: u64,
+    pub is_major: bool,
+    pub is_frozen: bool,
+    pub token2022_safe: bool,
+    pub in_open_position: bool,
+    pub in_active_settlement: bool,
+    pub in_pending_fee_conversion: bool,
+    pub is_bot_managed: bool,
+    pub expected_allowed: Option<bool>,
+    pub expected_code: Option<u64>,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<AtaReclaimCase>,
+}
+
+/// Verdict code for one account (0 = allow, otherwise the first failing guard).
+pub fn verdict_code(c: AtaReclaimCase) -> u64 {
+    if !c.enabled {
+        return 1
+    }
+    if !c.valuation_known {
+        return 2
+    }
+    if c.is_major {
+        return 3
+    }
+    if c.is_frozen {
+        return 4
+    }
+    if !c.token2022_safe {
+        return 5
+    }
+    if c.in_open_position {
+        return 6
+    }
+    if c.in_active_settlement {
+        return 7
+    }
+    if c.in_pending_fee_conversion {
+        return 8
+    }
+    if !c.is_bot_managed {
+        return 9
+    }
+    if c.dust_lamports > c.max_dust_lamports {
+        return 10
+    }
+    if c.dust_usd_micros > c.max_dust_usd_micros {
+        return 11
+    }
+    0
+}
+
+pub fn allowed_of(c: AtaReclaimCase) -> bool {
+    verdict_code(c) == 0
+}
+
+fn push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: AtaReclaimCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"allowed\":")
+    push_bool(mut out, allowed_of(c))
+    out.push_str(",\"code\":")
+    out.push_u64(verdict_code(c))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

@@ -185,6 +185,11 @@ export interface AtaRentReclaimOptions {
   readonly dryRun?: boolean;
   readonly includeWsol?: boolean;
   readonly batchSize?: number;
+  /**
+   * Explicit per-call opt-in for the guarded sub-dust burn+close pass.
+   * Absent = follow `ATA_RENT_RECLAIM_DUST_BURN_ENABLED` (default false).
+   */
+  readonly dustBurn?: boolean;
 }
 
 export interface AtaRentReclaimResult {
@@ -208,6 +213,36 @@ export interface AtaRentReclaimResult {
   readonly batchCount: number;
   readonly txSignatures: ReadonlyArray<string>;
   readonly reclaimedLamports: number;
+  /** Whether the guarded sub-dust burn pass ran this call. */
+  readonly dustBurnEnabled: boolean;
+  /** Dust accounts that passed the fresh re-read + full verdict (cap applied on sends). */
+  readonly dustBurnCandidates: number;
+  /** Burned + closed dust accounts (empty on dry-run or when nothing qualified). */
+  readonly burnedAccounts: ReadonlyArray<{
+    readonly address: string;
+    readonly mint: string;
+    readonly programId: "token" | "token-2022";
+    readonly amountAtomic: string;
+    readonly valueUsd: number;
+    readonly valueSol: number;
+    readonly lamports: number;
+  }>;
+  readonly burnedLamports: number;
+  /**
+   * Submitted burn+close transactions whose confirmation was unresolved: the
+   * transaction may have landed. Never counted as burned/reclaimed; retained
+   * with their signature for reconciliation.
+   */
+  readonly unresolvedBurns: ReadonlyArray<{
+    readonly address: string;
+    readonly mint: string;
+    readonly programId: "token" | "token-2022";
+    readonly amountAtomic: string;
+    readonly valueUsd: number;
+    readonly valueSol: number;
+    readonly signature: string;
+    readonly lamports: number;
+  }>;
 }
 
 export interface SwapSimulation {

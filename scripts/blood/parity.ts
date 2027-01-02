@@ -90,6 +90,7 @@ import { capitalPolicy } from "./parity-capital-policy.js";
 import { netEv } from "./parity-net-ev.js";
 import { binArrayRent } from "./parity-bin-array-rent.js";
 import { quoteAllowlist } from "./parity-quote-allowlist.js";
+import { ataReclaim } from "./parity-ata-reclaim.js";
 import { candidateGate } from "./parity-candidate-gate.js";
 import { exitLadder } from "./parity-exit-ladder.js";
 import { exitOrdering } from "./parity-exit-ordering.js";
@@ -1788,6 +1789,7 @@ const FAMILIES = [
   netEv,
   binArrayRent,
   quoteAllowlist,
+  ataReclaim,
   candidateGate,
   exitLadder,
   exitOrdering,

@@ -303,6 +303,12 @@ import {
 } from "../scripts/blood/oracle-fee-il.js";
 import { findConsecutiveLossTrips } from "../engine/pool-pnl-kill-switch.js";
 import {
+  ATA_DUST_BURN_MAX_SOL_LAMPORTS,
+  ATA_DUST_BURN_MAX_USD_MICROS,
+  evaluateAtaDustBurnVerdict,
+  type AtaDustBurnKernelInput,
+} from "../engine/ata-dust-burn.js";
+import {
   isLeanAvailable,
   runLeanNat,
   runLeanBool,
@@ -10813,6 +10819,56 @@ describeIf("lean parity decide-guards", () => {
     ] as const) {
       expect(runLeanNat(`K.pre_candidate_reject_code(${lb(ta)}, ${lb(drift)}, ${lb(feeIl)})`)).toBe(
         BigInt(preCandidateRejectCodeFrozen(ta, drift, feeIl)),
+      );
+    }
+  });
+});
+
+describe("guarded sub-dust burn verdict (ata_dust_burn_verdict)", () => {
+  const lb = (value: boolean): string => (value ? "True{}" : "False{}");
+  it("matches the Lean integer kernel on every guard and both ceilings", () => {
+    if (!isLeanAvailable()) return;
+    const base: AtaDustBurnKernelInput = {
+      enabled: true,
+      valuationKnown: true,
+      dustLamports: 1_000n,
+      maxDustLamports: ATA_DUST_BURN_MAX_SOL_LAMPORTS,
+      dustUsdMicros: 10_000n,
+      maxDustUsdMicros: ATA_DUST_BURN_MAX_USD_MICROS,
+      isMajor: false,
+      isFrozen: false,
+      token2022Safe: true,
+      inOpenPosition: false,
+      inActiveSettlement: false,
+      inPendingFeeConversion: false,
+      isBotManaged: true,
+    };
+    const vectors: AtaDustBurnKernelInput[] = [
+      base,
+      { ...base, enabled: false },
+      { ...base, valuationKnown: false },
+      { ...base, isMajor: true },
+      { ...base, isFrozen: true },
+      { ...base, token2022Safe: false },
+      { ...base, inOpenPosition: true },
+      { ...base, inActiveSettlement: true },
+      { ...base, inPendingFeeConversion: true },
+      { ...base, isBotManaged: false },
+      { ...base, dustLamports: ATA_DUST_BURN_MAX_SOL_LAMPORTS + 1n },
+      { ...base, dustUsdMicros: ATA_DUST_BURN_MAX_USD_MICROS + 1n },
+      {
+        ...base,
+        dustLamports: ATA_DUST_BURN_MAX_SOL_LAMPORTS,
+        dustUsdMicros: ATA_DUST_BURN_MAX_USD_MICROS,
+      },
+    ];
+    for (const v of vectors) {
+      const expected = evaluateAtaDustBurnVerdict(v);
+      const lean = runLeanNat(
+        `K.ata_dust_burn_verdict(${lb(v.enabled)}, ${lb(v.valuationKnown)}, ${v.dustLamports}n, ${v.maxDustLamports}n, ${v.dustUsdMicros}n, ${v.maxDustUsdMicros}n, ${lb(v.isMajor)}, ${lb(v.isFrozen)}, ${lb(v.token2022Safe)}, ${lb(v.inOpenPosition)}, ${lb(v.inActiveSettlement)}, ${lb(v.inPendingFeeConversion)}, ${lb(v.isBotManaged)})`,
+      );
+      expect(lean, `verdict code for ${String(v.dustLamports)}/${String(v.dustUsdMicros)}`).toBe(
+        BigInt(expected.code),
       );
     }
   });

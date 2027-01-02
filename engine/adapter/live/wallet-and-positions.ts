@@ -1,5 +1,3 @@
-const ACTIVE_ENTRY_OPERATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const SUBMITTED_ENTRY_OPERATION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 import {
   PACKET_DATA_SIZE,
   PublicKey,
@@ -35,7 +33,6 @@ import {
   positionV2Filter,
 } from "../../position-layout.js";
 import {
-  ATA_RECLAIM_SETTLEMENT_LANDING_GRACE_MS,
   DELTA_SNAPSHOT_RATE_LIMIT_BASE_DELAY_MS,
   DELTA_SNAPSHOT_RATE_LIMIT_MAX_DELAY_MS,
   DELTA_SNAPSHOT_RATE_LIMIT_MAX_RETRIES,
@@ -43,7 +40,6 @@ import {
   FILL_VERIFY_RETRY_DELAYS_MS,
   MINT_DECIMALS_BATCH_SIZE,
   RPC_REQUEST_TIMEOUT_MS,
-  TOKEN_ACCOUNT_BASE64_CONFIG,
   TOKEN_ACCOUNT_HEADER_CONFIG,
   type MeteoraDlmmClient,
   type MeteoraDlmmPosition,
@@ -71,11 +67,12 @@ import {
   selectReclaimableAtas,
   totalLamports,
   type ReclaimableAta,
-  type WalletTokenAccountForReclaim,
 } from "../../ata-rent-reclaim.js";
+import { normalizeDustBurnMaxPerCycle } from "../../ata-dust-burn.js";
 import type { AdapterApi, AtaRentReclaimOptions, AtaRentReclaimResult } from "../../services.js";
 
 import type { AdapterRuntimeContext } from "./context.js";
+import { createAtaReclaimRuntime, type DustBurnPassResult } from "./ata-reclaim.js";
 import { KNOWN_MINT_DECIMALS, type PricesRuntime } from "./prices-and-metadata.js";
 import { resolveMarkLegDecimals } from "./mark-decimals.js";
 import { slicedBytes, type BinSlicesRuntime } from "./bin-slices.js";
@@ -1321,145 +1318,19 @@ export function createWalletAndPositions(
       );
     }
 
-    // Empty-ATA rent reclaim runs once per scan cycle, but the wallet's token
-    // account set changes only on transactions. Cache the enumerated accounts
-    // across multiple scan cycles (invalidated on every mutating tx, and each
-    // selected ATA is still re-checked on-chain before any close transaction)
-    // so two getTokenAccountsByOwner calls are not paid every cycle for an
-    // unchanged wallet.
-    const ATA_RECLAIM_WALLET_ACCOUNTS_CACHE_TTL_MS = Math.max(
-      30 * 60_000,
-      config.scanIntervalMs ?? 600_000,
-    );
-    let ataReclaimWalletAccountsCache:
-      | {
-          readonly walletAddress: string;
-          readonly fetchedAt: number;
-          readonly accounts: ReadonlyArray<WalletTokenAccountForReclaim>;
-        }
-      | undefined;
-    let ataReclaimWalletAccountsGeneration = 0;
-
-    function readAtaReclaimWalletAccounts(
-      walletPubkey: PublicKey,
-    ): Effect.Effect<ReadonlyArray<WalletTokenAccountForReclaim>, Error> {
-      return Effect.gen(function* () {
-        const walletAddress = walletPubkey.toBase58();
-        const cached = ataReclaimWalletAccountsCache;
-        if (
-          cached !== undefined &&
-          cached.walletAddress === walletAddress &&
-          Date.now() - cached.fetchedAt < ATA_RECLAIM_WALLET_ACCOUNTS_CACHE_TTL_MS
-        ) {
-          return cached.accounts;
-        }
-        const generation = ataReclaimWalletAccountsGeneration;
-        const byAddress = new Map<string, WalletTokenAccountForReclaim>();
-        for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
-          const response = yield* rpcCall((conn) =>
-            conn.getTokenAccountsByOwner(walletPubkey, { programId }, TOKEN_ACCOUNT_BASE64_CONFIG),
-          );
-          for (const entry of response.value) {
-            if (!entry.account.owner.equals(programId)) continue;
-            const decoded = decodeReclaimTokenAccount({
-              pubkey: entry.pubkey,
-              account: entry.account,
-              expectedProgramId: programId,
-            });
-            if (decoded !== null) byAddress.set(decoded.address, decoded);
-          }
-        }
-        const accounts = [...byAddress.values()];
-        if (generation === ataReclaimWalletAccountsGeneration) {
-          ataReclaimWalletAccountsCache = {
-            walletAddress,
-            fetchedAt: Date.now(),
-            accounts,
-          };
-        }
-        return accounts;
-      });
-    }
-
-    function poolMintsForAtaReclaim(
-      poolAddress: string,
-    ): Effect.Effect<readonly [string, string], Error> {
-      return Effect.gen(function* () {
-        const meta = yield* getPoolImmutableMeta(poolAddress);
-        return [meta.tokenXMint, meta.tokenYMint] as const;
-      });
-    }
-
-    function collectAtaReclaimExclusions(walletAddress: string): Effect.Effect<
-      {
-        readonly stablecoinMints: ReadonlySet<string>;
-        readonly openPositionMints: ReadonlySet<string>;
-        readonly settlementMints: ReadonlySet<string>;
-        readonly activeEntryMints: ReadonlySet<string>;
-      },
-      Error
-    > {
-      // oxlint-disable-next-line complexity -- ordered DB + fresh-chain exclusion gathering.
-      return Effect.gen(function* () {
-        const agentInstanceId = config.agentInstanceId ?? "primary";
-        const openPositionMints = new Set<string>();
-        const poolsNeedingMintLookup = new Set<string>();
-        const openPositions = yield* db.getAllPositions();
-        for (const pos of openPositions) {
-          if (pos.tokenXMint) openPositionMints.add(pos.tokenXMint);
-          if (pos.tokenYMint) openPositionMints.add(pos.tokenYMint);
-          if (!pos.tokenXMint || !pos.tokenYMint) poolsNeedingMintLookup.add(pos.poolAddress);
-        }
-        const pendingCloseIds = yield* db.getPendingCloseVerificationPositions();
-        for (const positionId of pendingCloseIds) {
-          const pos = yield* db.getPosition(positionId);
-          if (pos === null) continue;
-          if (pos.tokenXMint) openPositionMints.add(pos.tokenXMint);
-          if (pos.tokenYMint) openPositionMints.add(pos.tokenYMint);
-          if (!pos.tokenXMint || !pos.tokenYMint) poolsNeedingMintLookup.add(pos.poolAddress);
-        }
-        // Fresh on-chain positions: read the whole wallet position set so a
-        // position opened outside Prism protects its pool-leg ATAs too.
-        const chainPositions = yield* fetchPositionSlices(walletAddress);
-        for (const row of chainPositions.rows) {
-          poolsNeedingMintLookup.add(row.poolAddress);
-        }
-        for (const poolAddress of poolsNeedingMintLookup) {
-          const [tokenX, tokenY] = yield* poolMintsForAtaReclaim(poolAddress);
-          openPositionMints.add(tokenX);
-          openPositionMints.add(tokenY);
-        }
-        const settlementMints = new Set<string>();
-        const now = Date.now();
-        const settlementJobs = yield* db.listSettlementJobs(walletAddress, agentInstanceId);
-        for (const job of settlementJobs) {
-          const nonTerminal = job.status !== "confirmed" && job.status !== "terminal";
-          const recentlyBroadcast =
-            job.txSignature !== null &&
-            now - job.updatedAt <= ATA_RECLAIM_SETTLEMENT_LANDING_GRACE_MS;
-          if (nonTerminal || recentlyBroadcast) settlementMints.add(job.tokenMint);
-        }
-        const activeEntryMints = new Set<string>();
-        const operations = yield* db.listExecutionOperations(walletAddress, agentInstanceId);
-        for (const operation of operations) {
-          if (operation.operationType !== "entry") continue;
-          const age = now - operation.updatedAt;
-          const active =
-            ((operation.status === "planned" ||
-              operation.status === "prepared" ||
-              operation.status === "retryable") &&
-              age <= ACTIVE_ENTRY_OPERATION_MAX_AGE_MS) ||
-            (operation.status === "submitted" && age <= SUBMITTED_ENTRY_OPERATION_MAX_AGE_MS);
-          if (active) activeEntryMints.add(operation.tokenMint);
-        }
-        return {
-          stablecoinMints: config.stablecoinMints ?? new Set<string>(),
-          openPositionMints,
-          settlementMints,
-          activeEntryMints,
-        };
-      });
-    }
+    const ataReclaim = createAtaReclaimRuntime({
+      config,
+      db,
+      rpcCall,
+      sendRawTransaction,
+      confirmSignatureOrFail,
+      applyLegacyTransactionGuards,
+      legacyTransactionWireSizeOrNull,
+      invalidateBalanceCaches,
+      fetchTokenPrices,
+      fetchPositionSlices,
+      getPoolImmutableMeta,
+    });
 
     function emptyAtaReclaimResult(
       options: AtaRentReclaimOptions | undefined,
@@ -1477,6 +1348,11 @@ export function createWalletAndPositions(
         batchCount: 0,
         txSignatures: [],
         reclaimedLamports: 0,
+        dustBurnEnabled: options?.dustBurn === true,
+        dustBurnCandidates: 0,
+        burnedAccounts: [],
+        burnedLamports: 0,
+        unresolvedBurns: [],
       };
     }
 
@@ -1495,8 +1371,8 @@ export function createWalletAndPositions(
           return emptyAtaReclaimResult(options, true, "no-wallet");
         }
         const walletAddress = activeWallet.publicKey.toBase58();
-        const walletAccounts = yield* readAtaReclaimWalletAccounts(activeWallet.publicKey);
-        const exclusions = yield* collectAtaReclaimExclusions(walletAddress);
+        const walletAccounts = yield* ataReclaim.readWalletAccounts(activeWallet.publicKey);
+        const exclusions = yield* ataReclaim.collectExclusions(walletAddress);
         const selection = selectReclaimableAtas(walletAccounts, {
           walletAddress,
           stablecoinMints: exclusions.stablecoinMints,
@@ -1506,12 +1382,61 @@ export function createWalletAndPositions(
           includeWsol,
         });
         const batchSize = normalizeAtaReclaimBatchSize(options?.batchSize);
+        const dustBurnEnabled = options?.dustBurn ?? config.ataRentReclaimDustBurnEnabled === true;
+        const dustBurnCap = normalizeDustBurnMaxPerCycle(config.ataRentReclaimDustBurnMaxPerCycle);
+        const runDustPass = (send: boolean): Effect.Effect<DustBurnPassResult, never> => {
+          if (!dustBurnEnabled) {
+            return Effect.succeed({
+              candidates: 0,
+              burned: [],
+              unresolved: [],
+              skipped: [],
+              signatures: [],
+            });
+          }
+          return Effect.gen(function* () {
+            const provenance = yield* ataReclaim.collectDustProvenance(walletAddress);
+            return yield* ataReclaim.runDustPass({
+              enabled: dustBurnEnabled,
+              wallet: activeWallet,
+              walletAddress,
+              walletAccounts,
+              exclusions: {
+                stablecoinMints: exclusions.stablecoinMints,
+                openPositionMints: exclusions.openPositionMints,
+                settlementMints: exclusions.settlementMints,
+                activeEntryMints: exclusions.activeEntryMints,
+                pendingFeeConversionMints: provenance.pendingFeeConversionMints,
+                botProvenanceMints: provenance.botProvenanceMints,
+              },
+              dryRun: !send,
+              maxPerCycle: dustBurnCap,
+            });
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.sync(() => {
+                logger.warn("ATA dust burn pass skipped (fail-closed)", {
+                  error: String(cause),
+                });
+                return {
+                  candidates: 0,
+                  burned: [],
+                  unresolved: [],
+                  skipped: [],
+                  signatures: [],
+                } satisfies DustBurnPassResult;
+              }),
+            ),
+          );
+        };
         const initialPlans = buildCloseAccountBatches({
           wallet: activeWallet.publicKey,
           accounts: selection.eligible,
           batchSize,
         });
         if (dryRun) {
+          const dust = yield* runDustPass(false);
+          const dustSkippedAddresses = new Set(dust.skipped.map((entry) => entry.address));
           return {
             skipped: false,
             reason: null,
@@ -1524,12 +1449,33 @@ export function createWalletAndPositions(
               programId: account.programId,
               lamports: account.lamports,
             })),
-            skippedAccounts: selection.skipped,
+            skippedAccounts: [
+              ...selection.skipped.filter(
+                (entry) =>
+                  entry.reason !== "non-zero-balance" || !dustSkippedAddresses.has(entry.address),
+              ),
+              ...dust.skipped,
+            ],
             batchCount: initialPlans.length,
             txSignatures: [],
             reclaimedLamports: totalLamports(selection.eligible),
+            dustBurnEnabled,
+            dustBurnCandidates: dust.candidates,
+            burnedAccounts: [],
+            burnedLamports: 0,
+            unresolvedBurns: [],
           };
         }
+        const dust = yield* runDustPass(true);
+        const dustResolvedAddresses = new Set([
+          ...dust.skipped.map((entry) => entry.address),
+          ...dust.burned.map((entry) => entry.address),
+          ...dust.unresolved.map((entry) => entry.address),
+        ]);
+        const dustBurnedLamports = dust.burned.reduce(
+          (sum, account) => sum + (Number.isFinite(account.lamports) ? account.lamports : 0),
+          0,
+        );
         const reclaimed: ReclaimableAta[] = [];
         const txSignatures: string[] = [];
         const skippedAfterRecheck: Array<{
@@ -1673,16 +1619,53 @@ export function createWalletAndPositions(
           dryRun: false,
           includeWsol,
           candidateCount: selection.eligible.length,
-          reclaimedAccounts: reclaimed.map((account) => ({
+          reclaimedAccounts: [
+            ...reclaimed.map((account) => ({
+              address: account.address,
+              mint: account.mint,
+              programId: account.programId,
+              lamports: account.lamports,
+            })),
+            ...dust.burned.map((account) => ({
+              address: account.address,
+              mint: account.mint,
+              programId: account.programId,
+              lamports: account.lamports,
+            })),
+          ],
+          skippedAccounts: [
+            ...selection.skipped.filter(
+              (entry) =>
+                entry.reason !== "non-zero-balance" || !dustResolvedAddresses.has(entry.address),
+            ),
+            ...skippedAfterRecheck,
+            ...dust.skipped,
+          ],
+          batchCount: txSignatures.length + dust.signatures.length,
+          txSignatures: [...txSignatures, ...dust.signatures],
+          reclaimedLamports: totalLamports(reclaimed) + dustBurnedLamports,
+          dustBurnEnabled,
+          dustBurnCandidates: dust.candidates,
+          burnedAccounts: dust.burned.map((account) => ({
             address: account.address,
             mint: account.mint,
             programId: account.programId,
+            amountAtomic: account.amountAtomic.toString(),
+            valueUsd: account.valueUsd,
+            valueSol: account.valueSol,
             lamports: account.lamports,
           })),
-          skippedAccounts: [...selection.skipped, ...skippedAfterRecheck],
-          batchCount: txSignatures.length,
-          txSignatures,
-          reclaimedLamports: totalLamports(reclaimed),
+          burnedLamports: dustBurnedLamports,
+          unresolvedBurns: dust.unresolved.map((account) => ({
+            address: account.address,
+            mint: account.mint,
+            programId: account.programId,
+            amountAtomic: account.amountAtomic.toString(),
+            valueUsd: account.valueUsd,
+            valueSol: account.valueSol,
+            signature: account.signature,
+            lamports: account.lamports,
+          })),
         };
       });
     }
@@ -1712,8 +1695,7 @@ export function createWalletAndPositions(
         walletPositionSnapshotCache = undefined;
         walletPositionHeadsCache = undefined;
         walletPositionSnapshotGeneration += 1;
-        ataReclaimWalletAccountsCache = undefined;
-        ataReclaimWalletAccountsGeneration += 1;
+        ataReclaim.invalidateWalletAccountsCache();
       }),
     );
 
