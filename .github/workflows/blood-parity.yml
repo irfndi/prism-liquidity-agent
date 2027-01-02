@@ -18,6 +18,7 @@ on:
       - "native/blood/**"
       - "scripts/blood/**"
       - "bench/blood-runtime-wire-contract.test.ts"
+      - "bench/blood-risk-budget-kelly.test.ts"
       - "engine/blood-clmm-paper-kernels.ts"
       - "engine/blood-kernel-probe.ts"
       - "bench/fixtures/ledger-parity-fixture.sqlite"
@@ -36,6 +37,10 @@ on:
       - "engine/capital-policy-kernels.ts"
       - "engine/blood-kernel-probe.ts"
       - "native/blood/capital_policy_kernels.blood"
+      - "native/blood/risk_budget_kelly_kernels.blood"
+      - "scripts/blood/oracle-risk-budget-kelly.ts"
+      - "scripts/blood/parity-risk-budget-kelly.ts"
+      - "scripts/blood/gen-risk-budget-kelly-fixtures.ts"
       - "native/blood/candidate_gate_kernels.blood"
       - "native/blood/orchestrate.blood"
       - "engine/blood-candidate-gates.ts"
@@ -108,6 +113,10 @@ on:
       - "engine/downtrend-entry-guard.ts"
       - "engine/entry-range-guard.ts"
       - "engine/entry-sizing.ts"
+      - "engine/lp-position-sizing.ts"
+      - "engine/lp-sizing-integer.ts"
+      - "engine/blood-lp-sizing-kernels.ts"
+      - "engine/cycle/live-entry-normal-lane.ts"
       - "engine/entry-sol-budget.ts"
       - "engine/epoch-regression.ts"
       - "engine/exit-impact.ts"
@@ -244,6 +253,7 @@ jobs:
           bun run scripts/blood/gen-exit-impact-fixtures.ts
           bun run scripts/blood/gen-capital-fixtures.ts
           bun run scripts/blood/gen-capital-policy-fixtures.ts
+          bun run scripts/blood/gen-risk-budget-kelly-fixtures.ts
           bun run scripts/blood/gen-net-ev-fixtures.ts
           bun run scripts/blood/gen-quote-allowlist-fixtures.ts
           bun run scripts/blood/gen-epoch-fixtures.ts

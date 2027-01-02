@@ -1,0 +1,185 @@
+// LP risk-budget + fractional-Kelly sizing kernel (`risk-budget-kelly`).
+//
+// Three oracles must agree:
+// - TS oracle: `computeRiskBudgetKellyInteger` in `engine/lp-sizing-integer.ts`
+// - Lean twin: `risk_budget_kelly` in `native/lean/PrismFormal/Kernels.lean`
+// - this file
+//
+// Domain: USD operands are non-negative u64 micro-USD (1 unit = 1e-6 USD),
+// rates are non-negative u64 basis points (10000 = 100%). The TS projection
+// caps equity at 1e12 micro-USD, so `equity_micro * risk_budget_bps` stays far
+// below u64::MAX. The throttle is shrink-only: `kelly_multiplier_bps <= 10000`
+// and `final_size_micro_usd <= static_ceiling_micro` for every input.
+//
+// Risk budget: disabled when `risk_budget_bps == 0` or `stop_loss_bps == 0`
+// (the cap is non-binding and reports the static ceiling). Enabled:
+//   gross = floor(equity * risk_bps / 10000)
+//   risk  = max(0, gross - fixed_overhead)
+//   size  = min(equity, floor(risk * 10000 / (stop_bps + cost_bps)))
+//
+// Kelly: insufficient sample is a no-op (10000). A non-positive edge throttles
+// to the clamped minimum scale. A positive edge uses the exact cross-multiplied
+// edge (the payoff ratio is `avg_win_bps / avg_loss_bps`):
+//   edge = win * avg_win - (10000 - win) * avg_loss
+//   full = floor(10000 * edge / (avg_loss * avg_win))
+//   fractional = floor(full * fraction / 10000)
+//   multiplier = clamp(fractional, min_scale, max_scale), max_scale <= 10000
+// Degenerate legs keep the honest direction: no losses caps at the max scale
+// (both legs zero: win > 5000 caps, otherwise throttles), no wins throttles.
+namespace risk_budget_kelly_kernels
+
+@derive(std.Json)
+pub struct RiskBudgetKellyCase {
+    pub name: str,
+    pub equity_micro: u64,
+    pub static_ceiling_micro: u64,
+    pub risk_budget_bps: u64,
+    pub stop_loss_bps: u64,
+    pub round_trip_cost_bps: u64,
+    pub fixed_overhead_micro: u64,
+    pub win_rate_bps: u64,
+    pub avg_win_bps: u64,
+    pub avg_loss_bps: u64,
+    pub kelly_fraction_bps: u64,
+    pub sample_count: u64,
+    pub min_samples: u64,
+    pub min_scale_bps: u64,
+    pub max_scale_bps: u64,
+    pub expected_risk_budget_size_micro_usd: u64,
+    pub expected_kelly_multiplier_bps: u64,
+    pub expected_final_size_micro_usd: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<RiskBudgetKellyCase>,
+}
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+fn clamp_u64(value: u64, low: u64, high: u64) -> u64 {
+    if value < low {
+        low
+    } else if value > high {
+        high
+    } else {
+        value
+    }
+}
+
+fn kelly_min_scale(min_scale_bps: u64) -> u64 {
+    min_u64(min_scale_bps, 10000)
+}
+
+fn kelly_max_scale(min_scale_bps: u64, max_scale_bps: u64) -> u64 {
+    let floor = kelly_min_scale(min_scale_bps)
+    let raised = if max_scale_bps > floor { max_scale_bps } else { floor }
+    min_u64(raised, 10000)
+}
+
+fn kelly_fraction(fraction_bps: u64) -> u64 {
+    let raised = if fraction_bps < 500 { 500 } else { fraction_bps }
+    if raised > 5000 { 5000 } else { raised }
+}
+
+/// Cross-multiplied Kelly edge; strictly positive means a profitable edge.
+fn kelly_edge_positive(win_bps: u64, win_return_bps: u64, loss_return_bps: u64) -> bool {
+    (10000 - win_bps) * loss_return_bps < win_bps * win_return_bps
+}
+
+/// Risk-budget ceiling in micro-USD. Disabled knobs report the static ceiling
+/// (non-binding), never a fabricated size; an enabled cap never exceeds equity.
+pub fn risk_budget_size_micro(c: RiskBudgetKellyCase) -> u64 {
+    if c.risk_budget_bps == 0 || c.stop_loss_bps == 0 {
+        return c.static_ceiling_micro
+    }
+    let gross = (c.equity_micro * c.risk_budget_bps) / 10000
+    let risk = if gross > c.fixed_overhead_micro {
+        gross - c.fixed_overhead_micro
+    } else {
+        0
+    }
+    let loss = c.stop_loss_bps + c.round_trip_cost_bps
+    if risk == 0 || loss == 0 {
+        return 0
+    }
+    let raw = (risk * 10000) / loss
+    min_u64(c.equity_micro, raw)
+}
+
+/// Fractional-Kelly ticket multiplier in bps; never above 10000.
+pub fn kelly_multiplier_bps(c: RiskBudgetKellyCase) -> u64 {
+    let win = min_u64(c.win_rate_bps, 10000)
+    if c.min_samples == 0 || c.sample_count < c.min_samples {
+        return 10000
+    }
+    let min_scale = kelly_min_scale(c.min_scale_bps)
+    let max_scale = kelly_max_scale(c.min_scale_bps, c.max_scale_bps)
+    let fraction = kelly_fraction(c.kelly_fraction_bps)
+    if c.avg_loss_bps == 0 {
+        if c.avg_win_bps == 0 {
+            if win > 5000 {
+                return max_scale
+            }
+            return min_scale
+        }
+        if win == 0 {
+            return min_scale
+        }
+        return max_scale
+    }
+    if c.avg_win_bps == 0 {
+        return min_scale
+    }
+    if !kelly_edge_positive(win, c.avg_win_bps, c.avg_loss_bps) {
+        return min_scale
+    }
+    let edge = win * c.avg_win_bps - (10000 - win) * c.avg_loss_bps
+    let full = (10000 * edge) / (c.avg_loss_bps * c.avg_win_bps)
+    let fractional = (full * fraction) / 10000
+    clamp_u64(fractional, min_scale, max_scale)
+}
+
+/// Final ticket cap in micro-USD: `min(static_ceiling, risk_size) * kelly / 10000`.
+pub fn final_size_micro(c: RiskBudgetKellyCase) -> u64 {
+    let risk = risk_budget_size_micro(c)
+    let multiplier = kelly_multiplier_bps(c)
+    let base = min_u64(c.static_ceiling_micro, risk)
+    (base * multiplier) / 10000
+}
+
+fn emit_row(c: RiskBudgetKellyCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"risk_budget_size_micro_usd\":")
+    out.push_u64(risk_budget_size_micro(c))
+    out.push_str(",\"kelly_multiplier_bps\":")
+    out.push_u64(kelly_multiplier_bps(c))
+    out.push_str(",\"final_size_micro_usd\":")
+    out.push_u64(final_size_micro(c))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

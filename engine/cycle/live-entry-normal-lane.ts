@@ -34,6 +34,7 @@ import {
   WALLET_RESERVE_FAIL_CLOSED_ALLOCATION,
 } from "../blood-policy-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
+import { shadowRiskBudgetKellyCaps } from "../blood-lp-sizing-kernels.js";
 import {
   isNormalBidAskSolQuote,
   normalBelowSpotBidAskEnabled,
@@ -249,6 +250,25 @@ export function runNormalLaneStage(
         );
         const maxSizeUsd =
           lane.depthCapUsd === null ? ticketCapUsd : Math.min(ticketCapUsd, lane.depthCapUsd);
+        // Opt-in shadow comparison for the LP risk-budget / fractional-Kelly
+        // ceilings: the synchronous float path below stays the caller of record
+        // and this never changes the returned size. Both ceilings off (the
+        // shipped defaults) skips the projection entirely.
+        if (lane.lpSizingCaps.riskBudget !== null || lane.lpSizingCaps.fractionalKelly !== null) {
+          yield* failOpenPromise(
+            "cycle.lp-sizing-shadow",
+            () =>
+              shadowRiskBudgetKellyCaps(
+                {
+                  riskBudget: lane.lpSizingCaps.riskBudget,
+                  fractionalKelly: lane.lpSizingCaps.fractionalKelly,
+                  staticCeilingUsd: maxSizeUsd,
+                },
+                { pool: frame.poolAddress },
+              ),
+            () => null,
+          );
+        }
         if (rt.config.entrySizingMode !== "slot-aware") {
           return computeEntrySizeUsd({
             walletBalanceUsd: frame.walletBalanceUsd,

@@ -88,6 +88,7 @@ import { systemOne } from "./parity-systemone.js";
 import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
 import { capitalPolicy } from "./parity-capital-policy.js";
+import { riskBudgetKelly } from "./parity-risk-budget-kelly.js";
 import { netEv } from "./parity-net-ev.js";
 import { binArrayRent } from "./parity-bin-array-rent.js";
 import { quoteAllowlist } from "./parity-quote-allowlist.js";
@@ -1800,6 +1801,7 @@ const FAMILIES = [
   rebalanceLane,
   launchLane,
   weightedScore,
+  riskBudgetKelly,
 ];
 
 function hasBlood(): boolean {
