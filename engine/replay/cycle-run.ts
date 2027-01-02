@@ -96,20 +96,35 @@ function maxAuditRowid(dbPath: string): number {
   }
 }
 
-function readAuditRowsSince(dbPath: string, sinceRowid: number): AuditRow[] {
-  if (!existsSync(dbPath)) return [];
+interface AuditRead {
+  readonly decisions: CycleTraceDecision[];
+  readonly rows: ReadonlyArray<Captured>;
+}
+
+/**
+ * Read the cycle's audit rows once, converting each streamed row into both its
+ * trace decision and its encoded capture form. Iterating instead of `.all()`
+ * keeps the raw driver result out of the heap during a replay cycle.
+ */
+function readAuditRowsSince(dbPath: string, sinceRowid: number): AuditRead {
+  const decisions: CycleTraceDecision[] = [];
+  const rows: Captured[] = [];
+  if (!existsSync(dbPath)) return { decisions, rows };
   const db = new Database(dbPath, { readonly: true });
   try {
-    const rows = db
-      .query(
-        `SELECT action, pool_address, confidence, reasoning, executed, error,
-                metrics_json, risk_result_json, rule_ids_json
-           FROM audit WHERE rowid > ? ORDER BY rowid ASC`,
-      )
-      .all(sinceRowid);
-    // SAFETY: the SELECT lists exactly the columns AuditRow declares, so every
-    // returned row already has that contract.
-    return rows as AuditRow[];
+    const statement = db.query(
+      `SELECT action, pool_address, confidence, reasoning, executed, error,
+              metrics_json, risk_result_json, rule_ids_json
+         FROM audit WHERE rowid > ? ORDER BY rowid ASC`,
+    );
+    for (const raw of statement.iterate(sinceRowid)) {
+      // SAFETY: the SELECT lists exactly the columns AuditRow declares, so
+      // every returned row already has that contract.
+      const row = raw as AuditRow;
+      decisions.push(toDecision(row));
+      rows.push(encodeCaptured(row));
+    }
+    return { decisions, rows };
   } finally {
     db.close();
   }
@@ -272,16 +287,16 @@ export async function runOneCycle(args: CycleRunArgs): Promise<CycleRunResult> {
     removeAddedSignalListeners(signalSnapshot);
   }
 
-  const auditRows = readAuditRowsSince(args.dbPath, beforeRowid);
+  const audit = readAuditRowsSince(args.dbPath, beforeRowid);
   const trace: CycleTrace = {
     summary,
-    decisions: auditRows.map((row) => toDecision(row)),
+    decisions: audit.decisions,
   };
   if (!completed) {
     log.error("replayed cycle did not complete", {
       programFailure,
       timeoutMs,
-      auditRows: auditRows.length,
+      auditRows: audit.rows.length,
     });
   }
   return {
@@ -290,6 +305,6 @@ export async function runOneCycle(args: CycleRunArgs): Promise<CycleRunResult> {
     programFailure,
     misses: args.misses ?? [],
     networkMisses,
-    auditRows: auditRows.map((row) => encodeCaptured(row)),
+    auditRows: audit.rows,
   };
 }

@@ -10,9 +10,10 @@
  * runs `SELECT *` and restore inserts the same rows by column name, so a new
  * ALTERed column flows through without touching this module.
  */
-import { Database } from "bun:sqlite";
+import { Database, type SQLQueryBindings, type Statement } from "bun:sqlite";
 import { existsSync, rmSync } from "node:fs";
 import { attachVecExtension, createDatabase } from "../db.js";
+import { iterateRows } from "../db/context.js";
 import { rebuildVecMemoryKeys } from "../db/vec-memory-keys.js";
 import {
   decodeCaptured,
@@ -69,42 +70,37 @@ const SEED_TABLES: ReadonlyArray<readonly [table: string, rowLimit: number]> = [
  */
 function dumpPositions(db: Database): ReadonlyArray<RecordedRow> | null {
   try {
+    const rows: RecordedRow[] = [];
     // SAFETY: `rowid AS __seed_rowid, *` yields this table's own columns plus
     // the row identity; the whole table is kept because start-up reconstructs
     // paper cash from every closed row and hydrates every open one.
-    const merged = db
-      .query("SELECT rowid AS __seed_rowid, * FROM positions ORDER BY rowid ASC")
-      .all() as Array<Record<string, SqliteValue>>;
-    return merged.map((row) => {
+    for (const row of iterateRows<Record<string, SqliteValue>>(
+      db,
+      "SELECT rowid AS __seed_rowid, * FROM positions ORDER BY rowid ASC",
+    )) {
       const encoded: Record<string, Captured> = {};
       for (const [column, value] of Object.entries(row)) {
         if (column === "__seed_rowid" || value === undefined) continue;
         encoded[column] = encodeCaptured(value);
       }
-      return encoded;
-    });
+      rows.push(encoded);
+    }
+    return rows;
   } catch {
     // A schema without the close columns has no closed history to cap either.
     return null;
   }
 }
 
-/** Read one table, or null when the handle cannot read it (e.g. a virtual table). */
-function readTable(
-  db: Database,
-  ordered: boolean,
-  table: string,
-  limit: number,
-): Array<Record<string, SqliteValue>> | null {
-  try {
-    const sql = ordered
-      ? `SELECT * FROM "${table}" ORDER BY rowid ${limit > 0 ? `DESC LIMIT ${limit}` : "ASC"}`
-      : `SELECT * FROM "${table}"${limit > 0 ? ` LIMIT ${limit}` : ""}`;
-    // SAFETY: `SELECT *` yields row objects keyed by this table's own columns.
-    return db.query(sql).all() as Array<Record<string, SqliteValue>>;
-  } catch {
-    return null;
-  }
+/**
+ * Row order for a seed table. A capped table is selected newest-first inside a
+ * subquery and re-sorted ascending in SQL, so streaming keeps the original
+ * oldest-to-newest insertion order without holding a reversed copy.
+ */
+function tableSelectSql(ordered: boolean, table: string, limit: number): string {
+  if (!ordered) return `SELECT * FROM "${table}"${limit > 0 ? ` LIMIT ${limit}` : ""}`;
+  if (limit > 0) return `SELECT * FROM "${table}" ORDER BY rowid DESC LIMIT ${limit}`;
+  return `SELECT * FROM "${table}" ORDER BY rowid ASC`;
 }
 
 /** Raw SQLite value types a dumped row can carry. */
@@ -139,19 +135,28 @@ export function dumpSeed(dbPath: string): CycleFixtureSeed {
     attachVecExtension(db);
     for (const [table, limit] of SEED_TABLES) {
       if (!tableExists(db, table)) continue;
-      // Newest-first + reverse keeps the newest `limit` rows in insertion order.
       const ordered = hasRowid(db, table);
-      const rows = readTable(db, ordered, table, limit);
-      if (rows === null || rows.length === 0) continue;
-      if (ordered && limit > 0) rows.reverse();
-      tables[table] = rows.map((row) => {
-        const encoded: Record<string, Captured> = {};
-        for (const [column, value] of Object.entries(row)) {
-          if (value === undefined) continue;
-          encoded[column] = encodeCaptured(value);
+      const sql = tableSelectSql(ordered, table, limit);
+      const encodedRows: Array<Record<string, Captured>> = [];
+      try {
+        for (const row of iterateRows<Record<string, SqliteValue>>(db, sql)) {
+          const encoded: Record<string, Captured> = {};
+          for (const [column, value] of Object.entries(row)) {
+            if (value === undefined) continue;
+            encoded[column] = encodeCaptured(value);
+          }
+          encodedRows.push(encoded);
         }
-        return encoded;
-      });
+      } catch {
+        // A handle that cannot read this table (e.g. a virtual table) simply
+        // contributes no rows to the seed.
+        continue;
+      }
+      if (encodedRows.length === 0) continue;
+      // Newest-first selection reversed in place keeps the newest `limit` rows
+      // in insertion order without a second array.
+      if (limit > 0 && ordered) encodedRows.reverse();
+      tables[table] = encodedRows;
     }
     const positions = dumpPositions(db);
     if (positions !== null && positions.length > 0) tables.positions = positions;
@@ -181,24 +186,22 @@ export function resetMetadataCache(targetDbPath: string): void {
  */
 export function seedMetadataCache(sourceDbPath: string, targetDbPath: string): number {
   if (!existsSync(sourceDbPath)) return 0;
-  let rows: Array<Record<string, SqliteValue>> = [];
   const source = new Database(sourceDbPath, { readonly: true });
-  try {
-    if (!tableExists(source, "metadata")) return 0;
-    // SAFETY: `SELECT *` yields row objects keyed by the metadata table's columns.
-    rows = source.query('SELECT * FROM "metadata"').all() as Array<Record<string, SqliteValue>>;
-  } finally {
-    source.close();
-  }
-  if (rows.length === 0) return 0;
-  const target = createDatabase(targetDbPath);
+  let target: Database | null = null;
   let inserted = 0;
   try {
+    if (!tableExists(source, "metadata")) return 0;
+    target = createDatabase(targetDbPath);
     if (!tableExists(target, "metadata")) return 0;
     const insert = target.query(
       'INSERT OR REPLACE INTO "metadata" (key, value, updated_at) VALUES (?, ?, ?)',
     );
-    for (const row of rows) {
+    // Stream the source rows straight into the target so the cache copy never
+    // materializes the whole metadata table on the replay heap.
+    for (const row of iterateRows<Record<string, SqliteValue>>(
+      source,
+      'SELECT * FROM "metadata"',
+    )) {
       try {
         insert.run(row.key ?? null, row.value ?? null, row.updated_at ?? null);
         inserted += 1;
@@ -206,10 +209,11 @@ export function seedMetadataCache(sourceDbPath: string, targetDbPath: string): n
         // A metadata row whose columns this schema does not carry is not state.
       }
     }
+    return inserted;
   } finally {
-    target.close();
+    target?.close();
+    source.close();
   }
-  return inserted;
 }
 
 /** SQLite has no boolean type: a decoded boolean becomes its 0/1 integer. */
@@ -226,6 +230,9 @@ function toSqliteValue(runtime: DecodedValue): SqliteValue {
 export function restoreSeed(dbPath: string, seed: CycleFixtureSeed): number {
   const db = createDatabase(dbPath);
   let inserted = 0;
+  // Row shapes repeat within a table; reuse one prepared insert per column set
+  // instead of compiling a statement per row.
+  const inserts = new Map<string, Statement<unknown, SQLQueryBindings[]>>();
   try {
     for (const [table, rows] of Object.entries(seed.tables)) {
       if (!tableExists(db, table) || rows.length === 0) continue;
@@ -239,8 +246,13 @@ export function restoreSeed(dbPath: string, seed: CycleFixtureSeed): number {
         const columns = Object.keys(decoded);
         if (columns.length === 0) continue;
         const sql = `INSERT INTO "${table}" (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
+        let insert = inserts.get(sql);
+        if (insert === undefined) {
+          insert = db.prepare(sql);
+          inserts.set(sql, insert);
+        }
         try {
-          db.query(sql).run(...columns.map((column) => decoded[column] ?? null));
+          insert.run(...columns.map((column) => decoded[column] ?? null));
           inserted += 1;
         } catch {
           // A column removed from the schema, or a duplicate key, must not stop
@@ -250,6 +262,13 @@ export function restoreSeed(dbPath: string, seed: CycleFixtureSeed): number {
     }
     if ((seed.tables.vec_memory?.length ?? 0) > 0) rebuildVecMemoryKeys(db);
   } finally {
+    for (const insert of inserts.values()) {
+      try {
+        insert.finalize();
+      } catch {
+        // Connection close finalizes any statement that is already done.
+      }
+    }
     db.close();
   }
   return inserted;
