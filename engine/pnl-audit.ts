@@ -685,15 +685,6 @@ interface PositionDbRow {
   readonly exit_sol_price_usd: number | null;
   readonly actualized_to_usd: number | null;
   readonly actualized_to_sol: number | null;
-  // Actualization/residual evidence: read by the TS evidence pass even when
-  // the Blood `ledger-audit` kernel supplies the primary row (the kernel
-  // projection is deliberately unchanged, so these stay optional).
-  readonly actualized_residual_usd?: number | null | undefined;
-  readonly actualized_negative_residual?: number | null | undefined;
-  readonly fee_conversion_lineage_usd?: number | null | undefined;
-  readonly settlement_sale_gross_usd?: number | null | undefined;
-  readonly settlement_confirmed_jobs?: number | null | undefined;
-  readonly direct_leg_proceeds_usd?: number | null | undefined;
   readonly entry_fill_verified: number | null;
   readonly cumulative_fees_claimed_sol: number | null;
   readonly cumulative_rewards_claimed_sol: number | null;
@@ -775,30 +766,10 @@ function rowToAuditRow(r: PositionDbRow): AuditRow {
     exitSolPriceUsd: r.exit_sol_price_usd,
     actualizedToUsd: r.actualized_to_usd,
     actualizedToSol: r.actualized_to_sol,
-    actualizedResidualUsd: r.actualized_residual_usd,
-    actualizedNegativeResidual:
-      r.actualized_negative_residual === null ? null : r.actualized_negative_residual !== 0,
-    feeConversionLineageUsd: r.fee_conversion_lineage_usd,
-    settlementSaleGrossUsd: finiteOrNull(r.settlement_sale_gross_usd),
-    settlementConfirmedJobs: r.settlement_confirmed_jobs,
-    directLegProceedsUsd: r.direct_leg_proceeds_usd,
     entryFillVerified: r.entry_fill_verified === null ? null : r.entry_fill_verified !== 0,
     provenanceKind: r.exit_kind ?? r.enter_kind,
     emptyReap: r.empty_reap === null ? null : r.empty_reap === 1,
     repaired: r.repaired_flag === 1,
-  };
-}
-
-/** Settlement-sale gross and job-count subqueries (NULL when the table is absent). */
-function settlementSaleExpressions(db: Database) {
-  if (!tableExists(db, "settlement_jobs")) return { gross: "NULL", count: "NULL" };
-  return {
-    gross: `(SELECT COALESCE(SUM(j.output_usd + j.execution_cost_usd), 0) FROM settlement_jobs j
-          WHERE j.position_id = p.position_id AND j.status = 'confirmed'
-            AND j.output_usd IS NOT NULL AND j.execution_cost_usd IS NOT NULL)`,
-    count: `(SELECT COUNT(*) FROM settlement_jobs j
-          WHERE j.position_id = p.position_id AND j.status = 'confirmed'
-            AND j.output_usd IS NOT NULL AND j.execution_cost_usd IS NOT NULL)`,
   };
 }
 
@@ -857,12 +828,6 @@ function queryClosedPositions(
   const eventValueSolExpr = columnExists(db, "position_events", "value_sol")
     ? "e.value_sol"
     : "NULL";
-  const directLegExpr = directLegProceedsExpr(db);
-  // Settlement sales are the independent evidence actualized rows are checked
-  // against; a database without the table (pre-migration) reports NULL.
-  const settlementSale = settlementSaleExpressions(db);
-  const settlementJobsExpr = settlementSale.gross;
-  const settlementJobsCountExpr = settlementSale.count;
   // SAFETY: the SELECT projects exactly these columns with these SQLite
   // affinities (REAL/integer ids, TEXT pubkeys, JSON scalar for the costs), so
   // each row matches PositionDbRow; a NULL column lands as null.
@@ -892,18 +857,6 @@ function queryClosedPositions(
               (SELECT json_extract(e.metadata, '$.settlementActualized.toSol') FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'EXIT'
                  ORDER BY e.created_at LIMIT 1) AS actualized_to_sol,
-              (SELECT json_extract(e.metadata, '$.settlementActualized.modeledCostsUsd') FROM position_events e
-                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
-                 ORDER BY e.created_at LIMIT 1) AS actualized_residual_usd,
-              (SELECT json_extract(e.metadata, '$.settlementActualized.negativeResidual') FROM position_events e
-                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
-                 ORDER BY e.created_at LIMIT 1) AS actualized_negative_residual,
-              (SELECT json_extract(e.metadata, '$.feeConversionLineage.bookedUsd') FROM position_events e
-                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
-                 ORDER BY e.created_at LIMIT 1) AS fee_conversion_lineage_usd,
-              ${settlementJobsExpr} AS settlement_sale_gross_usd,
-              ${settlementJobsCountExpr} AS settlement_confirmed_jobs,
-              ${directLegExpr} AS direct_leg_proceeds_usd,
               (SELECT json_extract(e.metadata, '$.fillVerified') FROM position_events e
                  WHERE e.position_id = p.position_id AND e.event = 'ENTER'
                  ORDER BY e.created_at LIMIT 1) AS entry_fill_verified,
@@ -957,59 +910,130 @@ type ActualizationEvidence = Pick<
   | "directLegProceedsUsd"
 >;
 
-function evidenceOfRow(r: PositionDbRow): ActualizationEvidence {
+/** Row shape of the bulk EXIT-metadata read (one row per closed position). */
+interface ExitEvidenceDbRow {
+  readonly position_id: string;
+  readonly settlement_direct_leg_proceeds_usd: number | null;
+  readonly actualized_residual_usd: number | null;
+  readonly actualized_negative_residual: number | null;
+  readonly fee_conversion_lineage_usd: number | null;
+}
+
+/** Row shape of the grouped confirmed-settlement-sale read. */
+interface SettlementSaleDbRow {
+  readonly position_id: string;
+  readonly confirmed_jobs: number | null;
+  readonly sale_gross_usd: number | null;
+}
+
+function evidenceOfRow(
+  exit: ExitEvidenceDbRow | undefined,
+  sale: SettlementSaleDbRow | undefined,
+): ActualizationEvidence {
   return {
-    actualizedResidualUsd: r.actualized_residual_usd ?? null,
+    actualizedResidualUsd: exit?.actualized_residual_usd ?? null,
     actualizedNegativeResidual:
-      r.actualized_negative_residual == null ? null : r.actualized_negative_residual !== 0,
-    feeConversionLineageUsd: r.fee_conversion_lineage_usd ?? null,
-    settlementSaleGrossUsd: finiteOrNull(r.settlement_sale_gross_usd),
-    settlementConfirmedJobs: r.settlement_confirmed_jobs ?? null,
-    directLegProceedsUsd: r.direct_leg_proceeds_usd ?? null,
+      exit?.actualized_negative_residual == null ? null : exit.actualized_negative_residual !== 0,
+    feeConversionLineageUsd: exit?.fee_conversion_lineage_usd ?? null,
+    settlementSaleGrossUsd: finiteOrNull(sale?.sale_gross_usd),
+    settlementConfirmedJobs: sale?.confirmed_jobs ?? null,
+    directLegProceedsUsd: null,
   };
 }
 
 /**
- * The actualization/residual evidence for every closed position, read by TS
- * even when the Blood `ledger-audit` kernel supplies the primary rows: the
- * kernel projection stays byte-compatible, and the segregation block that
- * depends on this evidence is never silently empty on a deployment whose
+ * The actualization/residual evidence, read in TWO bulk queries and joined in
+ * memory by `position_id` — never a correlated subquery per closed row:
+ *
+ *  1. one LEFT JOIN of the closed positions onto their EXIT event (the partial
+ *     unique index makes EXIT at most one row per position), projecting the
+ *     actualization/lineage metadata;
+ *  2. one grouped aggregate over confirmed settlement jobs.
+ *
+ * Read by TS even when the Blood `ledger-audit` kernel supplies the primary
+ * rows: the kernel projection stays byte-compatible, and the segregation block
+ * that depends on this evidence is never silently empty on a deployment whose
  * Blood binary is the primary read.
  */
-function readActualizationEvidence(db: Database): Map<string, ActualizationEvidence> {
+function readActualizationEvidence(
+  db: Database,
+  sinceMs?: number,
+): Map<string, ActualizationEvidence> {
   const overheadExpr = columnExists(db, "positions", "entry_overhead_usd")
     ? "p.entry_overhead_usd"
     : "NULL";
   const directLegExpr = directLegProceedsExpr(db);
-  const settlementSale = settlementSaleExpressions(db);
-  // SAFETY: the SELECT projects exactly the aliases evidenceOfRow reads, each
+  const closedFilter =
+    sinceMs === undefined
+      ? "p.closed_at IS NOT NULL"
+      : "p.closed_at IS NOT NULL AND p.closed_at >= ?";
+  const positionParams: ReadonlyArray<number> = sinceMs === undefined ? [] : [sinceMs];
+  // SAFETY: the SELECT projects exactly the aliases this function reads, each
   // with the SQLite affinity its field declares (REAL money/JSON scalars,
   // TEXT position id); absent optional columns arrive as NULL.
-  const rows = db
+  const positionRows = db
     .query(
       `SELECT p.position_id, ${overheadExpr} AS entry_overhead_usd,
               ${directLegExpr} AS settlement_direct_leg_proceeds_usd,
-              (SELECT json_extract(e.metadata, '$.settlementActualized.modeledCostsUsd') FROM position_events e
-                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
-                 ORDER BY e.created_at LIMIT 1) AS actualized_residual_usd,
-              (SELECT json_extract(e.metadata, '$.settlementActualized.negativeResidual') FROM position_events e
-                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
-                 ORDER BY e.created_at LIMIT 1) AS actualized_negative_residual,
-              (SELECT json_extract(e.metadata, '$.feeConversionLineage.bookedUsd') FROM position_events e
-                 WHERE e.position_id = p.position_id AND e.event = 'EXIT'
-                 ORDER BY e.created_at LIMIT 1) AS fee_conversion_lineage_usd,
-              ${settlementSale.gross} AS settlement_sale_gross_usd,
-              ${settlementSale.count} AS settlement_confirmed_jobs
+              json_extract(e.metadata, '$.settlementActualized.modeledCostsUsd') AS actualized_residual_usd,
+              json_extract(e.metadata, '$.settlementActualized.negativeResidual') AS actualized_negative_residual,
+              json_extract(e.metadata, '$.feeConversionLineage.bookedUsd') AS fee_conversion_lineage_usd
          FROM positions p
-        WHERE p.closed_at IS NOT NULL`,
+         LEFT JOIN position_events e
+                ON e.position_id = p.position_id AND e.event = 'EXIT'
+        WHERE ${closedFilter}
+        ORDER BY p.position_id, e.created_at, e.rowid`,
     )
-    .all() as Array<PositionDbRow>;
-  return new Map(rows.map((row) => [row.position_id, evidenceOfRow(row)]));
+    .all(...positionParams) as Array<ExitEvidenceDbRow>;
+  const saleByPosition = readSettlementSaleEvidence(db);
+  const evidence = new Map<string, ActualizationEvidence>();
+  for (const row of positionRows) {
+    // Later rows for one position (a legacy duplicate EXIT) never overwrite
+    // the first: the join is ordered by created_at, rowid.
+    if (evidence.has(row.position_id)) continue;
+    const sale = saleByPosition.get(row.position_id);
+    evidence.set(row.position_id, {
+      ...evidenceOfRow(row, sale),
+      directLegProceedsUsd: finiteOrNull(row.settlement_direct_leg_proceeds_usd),
+    });
+  }
+  return evidence;
+}
+
+/** Confirmed settlement sales per position, one grouped query (empty when absent). */
+function readSettlementSaleEvidence(db: Database): Map<string, SettlementSaleDbRow> {
+  if (!tableExists(db, "settlement_jobs")) return new Map();
+  // SAFETY: the SELECT projects the three declared aliases; `position_id` is
+  // TEXT and the aggregate/count are REAL/integer scalars.
+  const rows = db
+    .query(
+      `SELECT position_id,
+              COUNT(*) AS confirmed_jobs,
+              COALESCE(SUM(output_usd + execution_cost_usd), 0) AS sale_gross_usd
+         FROM settlement_jobs
+        WHERE status = 'confirmed'
+          AND output_usd IS NOT NULL AND execution_cost_usd IS NOT NULL
+        GROUP BY position_id`,
+    )
+    .all() as Array<SettlementSaleDbRow>;
+  return new Map(rows.map((row) => [row.position_id, row]));
+}
+
+/** Merge the bulk evidence onto one audit row (no-op for positions without it). */
+function withActualizationEvidence(
+  row: AuditRow,
+  evidence: ReadonlyMap<string, ActualizationEvidence>,
+): AuditRow {
+  const extra = evidence.get(row.positionId);
+  return extra === undefined ? row : { ...row, ...extra };
 }
 
 /** Read every closed position with the legs the audit needs (EXIT event joined). */
 export function readClosedPositions(db: Database): AuditRow[] {
-  return queryClosedPositions(db, "p.closed_at IS NOT NULL", []);
+  const evidence = readActualizationEvidence(db);
+  return queryClosedPositions(db, "p.closed_at IS NOT NULL", []).map((row) =>
+    withActualizationEvidence(row, evidence),
+  );
 }
 
 /**
@@ -1029,11 +1053,9 @@ export function readClosedPositionsPrimary(
   const kernelRows: readonly LedgerAuditDbRow[] | null = readLedgerAuditRowsKernel(dbPath, deps);
   if (kernelRows === null) return readClosedPositions(db);
   const evidence = readActualizationEvidence(db);
-  return kernelRows.map((kernelRow) => {
-    const extra = evidence.get(kernelRow.position_id);
-    const row = rowToAuditRow(kernelRow);
-    return extra === undefined ? row : { ...row, ...extra };
-  });
+  return kernelRows.map((kernelRow) =>
+    withActualizationEvidence(rowToAuditRow(kernelRow), evidence),
+  );
 }
 
 /**
@@ -1043,7 +1065,10 @@ export function readClosedPositionsPrimary(
  * same cycle it writes — not months later via a manual `prism audit-pnl`.
  */
 export function readClosedPositionsSince(db: Database, sinceMs: number): AuditRow[] {
-  return queryClosedPositions(db, "p.closed_at IS NOT NULL AND p.closed_at >= ?", [sinceMs]);
+  const evidence = readActualizationEvidence(db, sinceMs);
+  return queryClosedPositions(db, "p.closed_at IS NOT NULL AND p.closed_at >= ?", [sinceMs]).map(
+    (row) => withActualizationEvidence(row, evidence),
+  );
 }
 
 /**

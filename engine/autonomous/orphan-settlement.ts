@@ -170,6 +170,10 @@ export function matchOrphanMintToClosedPosition(
  * only path that recovers it (the settlement finalizer then treats that sale
  * as a replacement of the accrual — see `settlement-actualization.ts`).
  *
+ * Both reads filter in SQL on the indexed `status` column, so the sweep never
+ * pulls the full historical queue (converted/terminal rows accumulate forever)
+ * into memory to discard it here.
+ *
  * A failed read returns null (reservation UNKNOWN) and the caller defers the
  * whole sweep: acting on an empty reservation would re-introduce the double
  * count on a transient SQLite failure.
@@ -179,11 +183,12 @@ function loadFeeConversionReservations(
 ): Effect.Effect<ReadonlyMap<string, bigint> | null, never> {
   const listPending = input.db.listFeeConversionPending;
   if (!listPending) return Effect.succeed(new Map<string, bigint>());
-  return listPending().pipe(
-    Effect.map((rows) => {
+  return Effect.all([listPending({ status: "pending" }), listPending({ status: "partial" })], {
+    concurrency: 2,
+  }).pipe(
+    Effect.map((groups) => {
       const reserved = new Map<string, bigint>();
-      for (const row of rows) {
-        if (row.status !== "pending" && row.status !== "partial") continue;
+      for (const row of groups.flat()) {
         let amount: bigint;
         try {
           amount = BigInt(row.amountAtomic);

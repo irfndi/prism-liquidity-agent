@@ -1191,6 +1191,93 @@ describe("fee-conversion lineage (F4)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("debits the replaced accrual exactly once when the same finalize is applied twice", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prism-orphan-lineage-idem-"));
+    const dbPath = join(dir, "prism.db");
+    const BOOKED_FEE_USD = 0.98;
+    const LIFETIME_FEES_USD = 2;
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* db.savePosition(
+            makePosition({
+              positionId: POSITION_ID,
+              positionPubKey: "pos-idem-pubkey",
+              poolAddress: POOL,
+              depositedUsd: 20,
+              cumulativeFeesClaimedUsd: LIFETIME_FEES_USD,
+              entryOverheadUsd: 3,
+              realizedPnlUsd: -5,
+              timestamp: 1_000,
+            }),
+          );
+          yield* db.savePositionEvent({
+            id: "exit-idem",
+            poolAddress: POOL,
+            positionPubKey: "pos-idem-pubkey",
+            positionId: POSITION_ID,
+            event: "EXIT",
+            valueUsd: 16,
+            feesUsd: 0,
+            price: SOL_PRICE,
+            metadata: { modeledCostsUsd: 0.1, realizedPnlUsd: -4.1 },
+            createdAt: 1_500,
+          });
+          const queued = yield* db.enqueueFeeConversionPending!({
+            positionId: POSITION_ID,
+            poolAddress: POOL,
+            mint: MINT,
+            amountAtomic: AMOUNT_ATOMIC,
+            estimatedUsd: BOOKED_FEE_USD,
+            error: "price impact exceeds 100bps",
+            nowMs: 1_600,
+          });
+          for (let attempt = 0; attempt < queued.maxAttempts; attempt += 1) {
+            yield* db.recordFeeConversionAttempt!({
+              id: queued.id,
+              nowMs: 1_600,
+              outcome: { kind: "failed", error: "price impact exceeds 100bps" },
+            });
+          }
+          // Same payload twice, exactly as a re-finalize would replay it: the
+          // transaction's `status = 'terminal'` fence must let the debit happen
+          // only for the rows it actually consumed.
+          // SAFETY: an empty array is a `ReadonlyArray<string>`; the cast only
+          // pins the empty literal's element type for the finalize contract.
+          const noJobs: ReadonlyArray<string> = [];
+          const input = {
+            positionId: POSITION_ID,
+            realizedPnlUsd: -4.1,
+            jobIds: noJobs,
+            finalizedAt: 30_000,
+            signalSnapshotId: null,
+            feeConversionLineage: { pendingIds: [queued.id], bookedUsd: BOOKED_FEE_USD },
+          };
+          yield* db.finalizeSettlementGroup(input);
+          const afterFirst = yield* db.getPosition(POSITION_ID);
+          yield* db.finalizeSettlementGroup(input);
+          const afterSecond = yield* db.getPosition(POSITION_ID);
+          const pending = yield* db.listFeeConversionPending!();
+          const events = yield* db.getPositionEventsByPosition(POSITION_ID);
+          yield* db.closeCleanly?.() ?? Effect.void;
+          return { afterFirst, afterSecond, pending, events };
+        }).pipe(Effect.provide(DbLive(dbPath))),
+      );
+
+      // 2.00 − 0.98 = 1.02: a double debit would land at 0.04 (the MAX(0, …)
+      // floor only hides a debit larger than the remaining total).
+      expect(result.afterFirst?.cumulativeFeesClaimedUsd).toBeCloseTo(1.02, 8);
+      expect(result.afterSecond?.cumulativeFeesClaimedUsd).toBeCloseTo(1.02, 8);
+      expect(result.pending.map((row) => row.status)).toEqual(["converted"]);
+      const exit = result.events.find((event) => event.event === "EXIT");
+      expect(exit?.metadata).toContain('"debitedUsd":0.98');
+      expect(exit?.metadata).toContain('"consumedRows":1');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("mergePersistedOrphanJobs", () => {

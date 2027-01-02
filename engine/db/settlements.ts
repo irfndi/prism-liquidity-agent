@@ -195,6 +195,50 @@ function applySettlementActualization(
 }
 
 /**
+ * Consume the terminal lineage rows this finalize transaction still finds
+ * eligible, returning how many rows it transitioned and the claim-time USD
+ * those rows actually carried.
+ *
+ * The `status = 'terminal'` guard on the UPDATE is the exactly-once fence: a
+ * second finalize (or a concurrent worker that already consumed the row) sees
+ * no eligible row, so `rows` is 0 and nothing is debited. The booked USD is
+ * read from the SAME rows in the same transaction — never from the caller's
+ * snapshot — so the debit can only ever remove a booking that was provably
+ * still in the ledger.
+ */
+function consumeTerminalLineageRows(
+  db: Database,
+  input: { readonly pendingIds: ReadonlyArray<string>; readonly finalizedAt: number },
+) {
+  let rows = 0;
+  let bookedUsd = 0;
+  for (const id of input.pendingIds) {
+    const pending = queryOne<{ estimated_usd: number | null }>(
+      db,
+      "SELECT estimated_usd FROM fee_conversion_pending WHERE id = ? AND status = 'terminal'",
+      id,
+    );
+    if (pending === null) continue;
+    const consumed = runOne(
+      db,
+      `UPDATE fee_conversion_pending
+          SET status = 'converted', amount_atomic = '0', estimated_usd = 0, attempts = 0,
+              last_error = 'superseded by settlement sale', updated_at = ?, next_retry_at = 0,
+              claim_owner = NULL, claim_expires_at = NULL, tx_signature = NULL,
+              inflight_amount_atomic = NULL
+        WHERE id = ? AND status = 'terminal'`,
+      input.finalizedAt,
+      id,
+    );
+    if (consumed === 0) continue;
+    rows += consumed;
+    const usd = pending.estimated_usd;
+    if (usd !== null && Number.isFinite(usd) && usd > 0) bookedUsd += usd;
+  }
+  return { rows, bookedUsd };
+}
+
+/**
  * Consume conversion-lineage inventory inside the finalize transaction.
  *
  * A terminal `fee_conversion_pending` row is inventory the retry budget gave
@@ -205,12 +249,13 @@ function applySettlementActualization(
  *  1. transition the terminal rows to `converted` (amount 0) so a later
  *     finalize can never lineage the same booking twice, and so the orphan
  *     sweep stops reserving inventory that no longer exists;
- *  2. debit `cumulative_fees_claimed_usd` by the replaced booking — the audit
- *     identity `realized = withdrawn + priorFees + rewards − deposit − costs`
- *     must keep holding against the STORED fee total, which is exactly why the
- *     accrual has to leave the ledger when the proceeds take its place
- *     (floored at 0: a booking already reduced by a conversion shortfall
- *     cannot drive the fee total negative);
+ *  2. debit `cumulative_fees_claimed_usd` by the booking THE TRANSACTION JUST
+ *     CONSUMED — not by the caller's requested amount. The audit identity
+ *     `realized = withdrawn + priorFees + rewards − deposit − costs` must keep
+ *     holding against the STORED fee total, so the debit can never outlive the
+ *     rows that carried it: an already-consumed (or concurrently consumed) id
+ *     contributes 0 and a finalize with no eligible row debits nothing
+ *     (floored at 0 for a booking already reduced by a conversion shortfall);
  *  3. stamp `feeConversionLineage` on the EXIT event so the replacement is
  *     visible next to the close facts it changed.
  */
@@ -224,24 +269,15 @@ function applyFeeConversionLineage(
 ): void {
   const { lineage } = input;
   if (lineage.bookedUsd <= 0) return;
-  let consumed = 0;
-  for (const id of lineage.pendingIds) {
-    consumed += runOne(
-      db,
-      `UPDATE fee_conversion_pending
-          SET status = 'converted', amount_atomic = '0', estimated_usd = 0, attempts = 0,
-              last_error = 'superseded by settlement sale', updated_at = ?, next_retry_at = 0,
-              claim_owner = NULL, claim_expires_at = NULL, tx_signature = NULL,
-              inflight_amount_atomic = NULL
-        WHERE id = ? AND status = 'terminal'`,
-      input.finalizedAt,
-      id,
-    );
-  }
+  const consumed = consumeTerminalLineageRows(db, {
+    pendingIds: lineage.pendingIds,
+    finalizedAt: input.finalizedAt,
+  });
+  if (consumed.rows === 0 || consumed.bookedUsd <= 0) return;
   runOne(
     db,
     "UPDATE positions SET cumulative_fees_claimed_usd = MAX(0, COALESCE(cumulative_fees_claimed_usd, 0) - ?) WHERE position_id = ?",
-    lineage.bookedUsd,
+    consumed.bookedUsd,
     input.positionId,
   );
   const exit = queryOne<ExitEventDbRow>(
@@ -260,8 +296,9 @@ function applyFeeConversionLineage(
       ...parseEventMetadata(exit.metadata),
       feeConversionLineage: {
         bookedUsd: lineage.bookedUsd,
+        debitedUsd: consumed.bookedUsd,
         pendingIds: [...lineage.pendingIds],
-        consumedRows: consumed,
+        consumedRows: consumed.rows,
         at: input.finalizedAt,
       },
     }),

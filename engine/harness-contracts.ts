@@ -927,7 +927,22 @@ export const CLI_ENVELOPE_CONTRACTS: Readonly<Record<CliEnvelopeCommand, Harness
         // Actualized-residual segregation (F5): forced vs independently
         // verified rows, negative residuals, and the sale-vs-withdrawal
         // cross-check. Additive — the frame document is unchanged.
-        actualization: optional(field("object")),
+        actualization: optional(
+          obj({
+            actualizedRows: num(),
+            negativeResidualRows: num(),
+            residualForcedRows: num(),
+            independentlyVerifiedRows: num(),
+            actualizedUsd: num(),
+            negativeResidualUsd: num(),
+            independentlyVerifiedUsd: num(),
+            lineageRows: num(),
+            lineageBookedUsd: num(),
+            crossCheckedRows: num(),
+            crossCheckMismatches: num(),
+            maxSaleExcessUsd: optional(nullable(num())),
+          }),
+        ),
       },
     },
     report: {
