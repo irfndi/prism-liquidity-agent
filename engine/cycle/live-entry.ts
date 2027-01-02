@@ -14,7 +14,13 @@ import {
 import { PositionRecord } from "../db-service.js";
 import { chaosDrillPoint } from "../chaos-drill.js";
 import { emitPositionOpenedEvent } from "../companion-events.js";
-import { EntryPrepError, positionEnterErrorFrom } from "../errors.js";
+import {
+  EntryBinArrayRentError,
+  EntryPrepError,
+  entryBinArrayRentErrorFrom,
+  positionEnterErrorFrom,
+} from "../errors.js";
+import { newBinArrayRentSkipReason } from "../entry-bin-array-rent.js";
 import {
   entryDepositModeForSingleSidedSide,
   resolveFundedBinBounds,
@@ -635,6 +641,7 @@ function enterPositionAttempt(
     result: EnterPositionResult | null;
     error: string | undefined;
     unresolved: { signature: string | null; positionPubKey: string | null } | null;
+    binArrayRentAbort: EntryBinArrayRentError | null;
   },
   never
 > {
@@ -662,6 +669,7 @@ function enterPositionAttempt(
         result: r,
         error: undefined as string | undefined,
         unresolved: null,
+        binArrayRentAbort: null as EntryBinArrayRentError | null,
       })),
       Effect.catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -679,7 +687,12 @@ function enterPositionAttempt(
                 positionPubKey: enterError.positionPubKey,
               }
             : null;
-        return Effect.succeed({ result: null, error: msg, unresolved });
+        return Effect.succeed({
+          result: null,
+          error: msg,
+          unresolved,
+          binArrayRentAbort: entryBinArrayRentErrorFrom(err),
+        });
       }),
     );
 }
@@ -842,9 +855,51 @@ function resolveEnterFailureOutcome(
       readonly signature: string | null;
       readonly positionPubKey: string | null;
     } | null;
+    readonly binArrayRentAbort: EntryBinArrayRentError | null;
   },
   pendingEnterContext: PendingEnterContext | null,
 ): Effect.Effect<DecisionExecutionResult, never> {
+  // Hard pre-entry new-bin-array rent abort: capacity-style skip, never an
+  // execution failure. Prep funding may already have settled (autonomous
+  // SOL-funded mode), so its receipts still roll back and the post-execution
+  // wallet refresh must run; the audited reasoning carries the exact rent.
+  if (enterResult.binArrayRentAbort !== null) {
+    const abort = enterResult.binArrayRentAbort;
+    const reason = newBinArrayRentSkipReason({
+      enabled: true,
+      newBinArrayCount: abort.newBinArrayCount,
+      abort: true,
+      rentLamports: abort.rentLamports,
+      rentSol: abort.rentSol,
+      rentUsd: abort.rentUsd,
+    });
+    return Effect.gen(function* () {
+      decision.reasoning = `${decision.reasoning} ${reason}`.trim();
+      yield* rollbackFailedEnter(
+        deps,
+        decision,
+        deps.autonomous,
+        entryOperation,
+        preparation,
+        enterResult.error,
+      );
+      if (deps.memory !== undefined) {
+        yield* deps.memory
+          .upsert({
+            category: "warning",
+            content: `Entry skipped for ${decision.poolAddress}: ${reason}`,
+            poolAddress: decision.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+      }
+      return {
+        executed: false,
+        error: enterResult.error,
+        skipped: true,
+        fundsMoved: (preparation?.receipts.length ?? 0) > 0,
+      };
+    });
+  }
   // An UNRESOLVED landing may have created the position: persist pending
   // verification and freeze further entries this cycle instead of rolling
   // back the funded prep swaps (a rollback would mark them retryable and the

@@ -1,0 +1,81 @@
+// Hard pre-entry new-bin-array rent abort (entry rent gate; integer lamports).
+//
+// Two oracles must agree:
+// - TS oracle: `scripts/blood/oracle-bin-array-rent.ts` (the integer twin of
+//   `engine/entry-bin-array-rent.ts`)
+// - this file
+//
+// Domain: `new_bin_array_count` is the CONFIRMED number of missing DLMM
+// bin-array accounts the funded range would initialize (an unreadable account
+// read is unknown host-side and never reaches this kernel as positive). One
+// current-layout bin-array account carries a rent-exempt reserve of
+// `(128 + 10_136) * 6_960 = 71_437_440` lamports, paid by the entry and never
+// refunded when the position closes. The ENTER aborts iff the gate is enabled
+// AND the count is positive.
+//
+// `rent_lamports` is `count * 71_437_440`. Hosts bound the count (the position
+// width cap allows at most 70 bins / 2 arrays), so no u64 overflow is reachable
+// from a valid range.
+namespace bin_array_rent_kernels
+
+const DLMM_BIN_ARRAY_RENT_LAMPORTS: u64 = 71_437_440
+
+/// Total non-refundable DLMM bin-array rent for `count` new accounts.
+pub fn new_bin_array_rent_lamports(count: u64) -> u64 {
+    count * DLMM_BIN_ARRAY_RENT_LAMPORTS
+}
+
+/// Hard pre-entry abort: enabled AND at least one confirmed new array.
+pub fn new_bin_array_rent_abort(enabled: bool, count: u64) -> bool {
+    enabled && count > 0
+}
+
+@derive(std.Json)
+pub struct BinArrayRentCase {
+    pub name: str,
+    pub enabled: bool,
+    pub new_bin_array_count: u64,
+    pub expected_abort: bool,
+    pub expected_rent_lamports: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<BinArrayRentCase>,
+}
+
+fn push_bool(value: bool, mut out: std.bytes.Bytes) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: BinArrayRentCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"abort\":")
+    push_bool(bin_array_rent_kernels.new_bin_array_rent_abort(c.enabled, c.new_bin_array_count), mut out)
+    out.push_str(",\"rent_lamports\":")
+    out.push_u64(bin_array_rent_kernels.new_bin_array_rent_lamports(c.new_bin_array_count))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

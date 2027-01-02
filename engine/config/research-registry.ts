@@ -76,6 +76,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "CONFIG_HOT_RELOAD_ENABLED",
       "DEPLOYER_BLACKLIST_PATH",
       "DYNAMIC_PRIORITY_FEE_ENABLED",
+      "ENTRY_ABORT_NEW_BIN_ARRAY_RENT",
       "ENTRY_MAX_1H_PUMP_PCT",
       "ENTRY_MOMENTUM_CONF_BOOST",
       "ENTRY_MOMENTUM_REFERENCE_BINS",

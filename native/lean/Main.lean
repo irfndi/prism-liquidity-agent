@@ -175,6 +175,14 @@ private def runKernel : String → List String → Option String
       let size ← parseNat a
       let minimum ← parseNat b
       return toString (min_ticket_blocks size minimum)
+  | "dlmm_bin_array_rent_lamports", [] => some (toString dlmm_bin_array_rent_lamports)
+  | "new_bin_array_rent_lamports", [a] => do
+      let count ← parseNat a
+      return toString (new_bin_array_rent_lamports count)
+  | "new_bin_array_rent_abort", [a, b] => do
+      let enabled ← parseBool a
+      let count ← parseNat b
+      return toString (new_bin_array_rent_abort enabled count)
   | "exit_impact_blocks", [a, b, c] => do
       let spot ← parseNat a
       let quoted ← parseNat b

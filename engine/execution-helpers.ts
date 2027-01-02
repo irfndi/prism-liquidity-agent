@@ -182,6 +182,12 @@ export interface DecisionExecutionResult {
   executed: boolean;
   error: string | undefined;
   skipped?: boolean | undefined;
+  /**
+   * Wallet funds moved even though the decision skipped (e.g. an ENTER whose
+   * prep swaps settled before a pre-signing rent abort). Defaults to
+   * `!skipped`; the cycle must re-read the wallet whenever true.
+   */
+  fundsMoved?: boolean | undefined;
   pendingVerification?: boolean | undefined;
   positionIds?: readonly string[] | undefined;
   ladderPairId?: string | undefined;

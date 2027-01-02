@@ -670,6 +670,14 @@ export function loadStrategySection(
       1.8,
     );
     const autoSwapEntry = yield* validatedBoolean("AUTO_SWAP_ENTRY", false);
+    // Hard pre-entry new-bin-array rent abort (default ON): DLMM bin-array
+    // accounts are shared pool accounts whose rent (~0.0714 SOL each) is never
+    // refunded on close, so an ENTER that would initialize one is refused
+    // before signing. Set false only to deliberately pay for new arrays.
+    const entryAbortNewBinArrayRent = yield* validatedBoolean(
+      "ENTRY_ABORT_NEW_BIN_ARRAY_RENT",
+      true,
+    );
     const validEntryStrategyTypes = ["spot", "curve", "bidask", "auto"] as const;
     const entryStrategyType: EntryStrategyType = yield* validatedEnum(
       "ENTRY_STRATEGY_TYPE",
@@ -883,6 +891,7 @@ export function loadStrategySection(
       signalWeightCeiling,
       weightedEntryScoreThreshold,
       autoSwapEntry,
+      entryAbortNewBinArrayRent,
       entryStrategyType,
       launchEntryStrategyType,
       realizedPnLHaltEnabled,

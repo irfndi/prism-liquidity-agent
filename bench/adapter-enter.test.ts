@@ -114,6 +114,12 @@ const dlmmState = vi.hoisted(() => ({
   // Token-2022 holdings by mint (served only for the Token-2022 program filter).
   token2022Balances: new Map<string, bigint>(),
   nativeLamports: 0n,
+  // New-bin-array rent gate: when true the entry range's bin-array PDA reads
+  // back missing (null), i.e. the SDK would initialize (and charge rent for) it.
+  binArrayMissing: false,
+  // When true the batched existence read rejects (unknown) and the gate must
+  // fail open — only CONFIRMED creation may block an entry.
+  binArrayReadFails: false,
 }));
 
 const createFakeDlmm = async () => {
@@ -223,6 +229,27 @@ function mockRpcAndBalances() {
   vi.spyOn(Connection.prototype, "getBalance").mockImplementation(() =>
     Promise.resolve(Number(dlmmState.nativeLamports)),
   );
+  // New-bin-array rent gate: one existence read over the range's bin-array
+  // PDAs. Existing by default so every pre-existing entry test is unchanged;
+  // the dedicated gate tests flip `binArrayMissing`.
+  vi.spyOn(Connection.prototype, "getMultipleAccountsInfo").mockImplementation(
+    (publicKeys: PublicKey[]) =>
+      dlmmState.binArrayReadFails
+        ? Promise.reject(new Error("rpc unavailable"))
+        : Promise.resolve(
+            publicKeys.map(() =>
+              dlmmState.binArrayMissing
+                ? null
+                : {
+                    data: Buffer.alloc(0),
+                    executable: false,
+                    lamports: 71_437_440,
+                    owner: Keypair.generate().publicKey,
+                    rentEpoch: 0,
+                  },
+            ),
+          ),
+  );
   // BR5: readTokenBalance switched to unparsed reads + local unpackAccount.
   // Serve raw 165 B token accounts (mint@0, owner@32, amount u64@64, state@108=1).
   vi.spyOn(Connection.prototype, "getTokenAccountsByOwner").mockImplementation((_owner, filter) => {
@@ -326,6 +353,8 @@ afterEach(() => {
   dlmmState.tokenBalances = new Map();
   dlmmState.token2022Balances = new Map();
   dlmmState.nativeLamports = 0n;
+  dlmmState.binArrayMissing = false;
+  dlmmState.binArrayReadFails = false;
 });
 
 describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
@@ -957,5 +986,96 @@ describe("adapter.enterPosition (strategy shapes + single-sided)", () => {
     dlmmState.token2022Balances = new Map([[mint, 946_312_333n]]);
 
     await expect(runGetTokenBalance(mint)).resolves.toBe(949_067_288n);
+  });
+});
+
+describe("adapter.enterPosition (hard new-bin-array rent abort)", () => {
+  function fundTwoSidedWallet(): void {
+    dlmmState.nativeLamports = 2_000_000_000n;
+    dlmmState.tokenBalances = new Map([[TOKEN_Y.toBase58(), 200_000_000n]]);
+  }
+
+  it("reports the missing PDA count from one batched existence read", async () => {
+    setupFakeDlmm();
+    mockRpcAndBalances();
+    dlmmState.binArrayMissing = true;
+
+    const read = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (adapter.countMissingBinArrays === undefined) {
+            throw new Error("adapter is missing countMissingBinArrays");
+          }
+          return yield* adapter.countMissingBinArrays(POOL_ADDRESS, 4_980, 5_020);
+        }),
+        makeAdapterLayer(),
+      ),
+    );
+    expect(read).toEqual({ known: true, missingCount: 1, indices: [71] });
+
+    dlmmState.binArrayMissing = false;
+    const existing = await Effect.runPromise(
+      Effect.provide(
+        Effect.gen(function* () {
+          const adapter = yield* AdapterService;
+          if (adapter.countMissingBinArrays === undefined) {
+            throw new Error("adapter is missing countMissingBinArrays");
+          }
+          return yield* adapter.countMissingBinArrays(POOL_ADDRESS, 4_980, 5_020);
+        }),
+        makeAdapterLayer(),
+      ),
+    );
+    expect(existing).toEqual({ known: true, missingCount: 0, indices: [71] });
+  });
+
+  it("aborts before building/signing the entry when a new array would be initialized", async () => {
+    const fake = setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    fundTwoSidedWallet();
+    dlmmState.binArrayMissing = true;
+
+    try {
+      await expect(runEnter()).rejects.toThrow(/\[new-bin-array-rent\]/);
+      // The rent abort runs before the SDK's transaction builder: no init
+      // instruction and no signature can exist.
+      expect(fake.initializePositionAndAddLiquidityByStrategy).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it("proceeds when ENTRY_ABORT_NEW_BIN_ARRAY_RENT=false (deliberate rent payment)", async () => {
+    const fake = setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    fundTwoSidedWallet();
+    dlmmState.binArrayMissing = true;
+
+    try {
+      const result = await runEnter(undefined, { entryAbortNewBinArrayRent: false });
+      expect(result.txSignature).toBe("mock-sig-1");
+      expect(fake.initializePositionAndAddLiquidityByStrategy).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("fails OPEN when the existence read is unavailable (only confirmed creation blocks)", async () => {
+    const fake = setupFakeDlmm();
+    mockRpcAndBalances();
+    const restore = mockTokenPrices();
+    fundTwoSidedWallet();
+    dlmmState.binArrayReadFails = true;
+
+    try {
+      const result = await runEnter();
+      expect(result.txSignature).toBe("mock-sig-1");
+      expect(fake.initializePositionAndAddLiquidityByStrategy).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
   });
 });

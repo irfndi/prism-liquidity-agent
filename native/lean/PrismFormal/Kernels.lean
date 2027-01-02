@@ -210,6 +210,24 @@ zero-sized entries pass this particular predicate. -/
 def min_ticket_blocks (size_c min_c : Nat) : Bool :=
   decide (0 < size_c) && decide (0 < min_c) && decide (size_c < min_c)
 
+/-- Rent-exempt reserve for ONE current-layout DLMM bin-array account in
+lamports: `(128 + 10_136) * 6_960`. The account is a POOL-level account — the
+entry that first covers the 70-bin chunk pays it and closing the position never
+refunds it, so it is a non-refundable cost, not a refundable lock. -/
+def dlmm_bin_array_rent_lamports : Nat := 71437440
+
+/-- Total non-refundable DLMM bin-array rent for `count` newly initialized
+accounts. -/
+def new_bin_array_rent_lamports (count : Nat) : Nat :=
+  count * dlmm_bin_array_rent_lamports
+
+/-- Hard pre-entry new-bin-array rent abort (`ENTRY_ABORT_NEW_BIN_ARRAY_RENT`,
+default on): abort iff enabled and at least one CONFIRMED new array. The host
+passes the confirmed missing count (an unreadable account read is unknown and
+never reaches this kernel as positive); EXIT/reclaim never consult it. -/
+def new_bin_array_rent_abort (enabled : Bool) (count : Nat) : Bool :=
+  enabled && decide (0 < count)
+
 /-- Dynamic ticket floor: max(static floor, equity × pct in basis points).
 The percentage term is floored in Nat cents; `pct_bps = 0` preserves the
 static floor exactly. This is the minimum fed to `min_ticket_blocks`. -/

@@ -17,6 +17,16 @@ import {
 } from "../blood-enter-skip.js";
 import { resolveBloodOrchestratorEnterSkip } from "./blood-orchestrator-shadow.js";
 import { failOpenPromise } from "../promise-seam.js";
+import {
+  entryDepositModeForSingleSidedSide,
+  resolveFundedBinBounds,
+} from "../entry-range-guard.js";
+import { evaluateNewBinArrayRentKernel } from "../blood-bin-array-rent-kernels.js";
+import {
+  newBinArrayRentDecision,
+  newBinArrayRentGateApplies,
+  newBinArrayRentSkipReason,
+} from "../entry-bin-array-rent.js";
 import { valueBinsUsd } from "../fee-capture.js";
 import { effectiveMaxPositionsPerPool } from "../config/derived-policy.js";
 import { resolvePaperLadderSplit } from "../paper-ledger.js";
@@ -67,6 +77,7 @@ type EnterQualityGateRuntime = Pick<
   | "lastWalletBalanceUsd"
   | "entrySolPriceUsd"
   | "liveCycleSolPriceUsd"
+  | "solFundedEntryMode"
 >;
 
 type EnterQualityGateFrame = Pick<
@@ -266,6 +277,147 @@ export function runEnterQualityGates(
       });
     }
 
+    /**
+     * Deposit mode for the rent pre-check, or null when the actual mode is
+     * unknown (balance-driven manual live entry): the adapter's authoritative
+     * pre-signing check still covers that case.
+     */
+    function knownEntryDepositMode(): {
+      readonly forcedSide: "x" | "y" | undefined;
+      readonly depositMode: "two-sided" | "single-sided-x" | "single-sided-y";
+    } | null {
+      const forcedSide =
+        decision.entryBelowSpotBidAsk?.forceSingleSided ?? decision.entrySingleSidedSide;
+      const modeKnown =
+        forcedSide !== undefined || rt.solFundedEntryMode || rt.config.autoSwapEntry === true;
+      if (!modeKnown) return null;
+      return { forcedSide, depositMode: entryDepositModeForSingleSidedSide(forcedSide) };
+    }
+
+    /** Confirmed missing bin arrays for the funded band, or null (unknown/all exist). */
+    function readConfirmedNewBinArrays(): Effect.Effect<
+      { readonly missingCount: number; readonly indices: readonly number[] } | null,
+      never
+    > {
+      const countMissing = rt.adapter.countMissingBinArrays;
+      if (countMissing === undefined) return Effect.succeed(null);
+      const deposit = knownEntryDepositMode();
+      if (deposit === null) return Effect.succeed(null);
+      const planResult = resolveEnterGatePlan({ rt, frame, decision });
+      if (!planResult.ok) return Effect.succeed(null);
+      return Effect.gen(function* () {
+        const funded = yield* failOpenPromise(
+          "cycle.entry-bin-array-funded-bounds",
+          () =>
+            resolveFundedBinBounds(
+              planResult.plan.lowerBinId,
+              planResult.plan.upperBinId,
+              frame.pool.activeBinId,
+              deposit.depositMode,
+              deposit.forcedSide,
+            ),
+          () => null,
+        );
+        if (funded === null || !funded.ok) return null;
+        const read = yield* countMissing(
+          frame.poolAddress,
+          funded.lowerBinId,
+          funded.upperBinId,
+        ).pipe(Effect.catch(() => Effect.succeed(null)));
+        if (read === null || !read.known || read.missingCount <= 0) return null;
+        return { missingCount: read.missingCount, indices: read.indices };
+      });
+    }
+
+    /** Capacity-style skip row for a confirmed new-array rent abort. */
+    function auditNewBinArrayRentSkip(reason: string): Effect.Effect<{ done: boolean }, never> {
+      return Effect.gen(function* () {
+        yield* rt.audit
+          .recordDecision({
+            timestamp: Date.now(),
+            cycleId: frame.cycleId,
+            poolAddress: frame.poolAddress,
+            action: "ENTER",
+            confidence: decision.confidence,
+            reasoning: reason,
+            metrics: frame.metrics,
+            riskResult: { approved: false, reason },
+            executed: false,
+            paperTrading: rt.config.paperTrading,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        yield* rt.memory
+          .upsert({
+            category: "warning",
+            content: `Entry skipped for ${frame.poolAddress}: ${reason} (the pool's bin arrays are created by a future LP; this entry pays nothing)`,
+            poolAddress: frame.poolAddress,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+        yield* finalizeAppliedProposalOrBlock(
+          rt.db,
+          unconsumedBlockedProposalSet(rt),
+          appliedQueuedProposalId,
+          false,
+          decision.action,
+        );
+        frame.finalDecisions.push(decision);
+        return { done: true };
+      });
+    }
+
+    /**
+     * Hard pre-entry new-bin-array rent abort (live only, default ON).
+     *
+     * A DLMM bin-array account is shared by the pool; the entry that first
+     * covers a 70-bin chunk pays its rent-exempt reserve (~0.0714 SOL) and
+     * closing the position never refunds it. The check runs BEFORE entry-prep
+     * funding so a confirmed new array costs nothing at all. It only screens
+     * entries whose deposit mode is already known (forced single-sided, or
+     * autonomous/auto-swap two-sided funding); an unknown balance-driven mode
+     * falls through to the adapter's authoritative pre-signing check.
+     *
+     * Capacity-style skip: audited + warning memory + applied proposal
+     * retained for retry, never an execution failure. A read that cannot
+     * confirm the accounts fails open. EXIT never reaches this path.
+     */
+    function checkNewBinArrayRentEnter(): Effect.Effect<{ done: boolean } | null, never> {
+      if (!newBinArrayRentGateApplies(decision.action)) return Effect.succeed(null);
+      if (rt.config.paperTrading === true) return Effect.succeed(null);
+      if (rt.config.entryAbortNewBinArrayRent === false) return Effect.succeed(null);
+      return Effect.gen(function* () {
+        const read = yield* readConfirmedNewBinArrays();
+        if (read === null) return null;
+        const solPriceUsd = positivePriceOrNull(rt.liveCycleSolPriceUsd);
+        const decisionView = newBinArrayRentDecision({
+          enabled: true,
+          newBinArrayCount: read.missingCount,
+          solPriceUsd,
+        });
+        const verdict = yield* failOpenPromise(
+          "cycle.new-bin-array-rent-blood",
+          () =>
+            evaluateNewBinArrayRentKernel(
+              { enabled: true, newBinArrayCount: decisionView.newBinArrayCount },
+              { pool: frame.poolAddress },
+            ),
+          () => ({ abort: decisionView.abort, rentLamports: decisionView.rentLamports }),
+        );
+        if (!verdict.abort) return null;
+        const reason = newBinArrayRentSkipReason({
+          ...decisionView,
+          rentLamports: verdict.rentLamports,
+          rentSol: verdict.rentLamports / 1_000_000_000,
+        });
+        logger.warn("Enter skipped — confirmed new non-refundable bin-array rent", {
+          pool: frame.poolAddress,
+          binArrayIndices: read.indices,
+          rentSol: decisionView.rentSol,
+          rentUsd: decisionView.rentUsd,
+        });
+        return yield* auditNewBinArrayRentSkip(reason);
+      });
+    }
+
     function checkBinCrowdingEnter(): Effect.Effect<{ done: boolean } | null, never> {
       return Effect.gen(function* () {
         if (decision.action !== "ENTER") return null;
@@ -449,6 +601,8 @@ export function runEnterQualityGates(
 
     const solBidBandGate = yield* checkSolBidBandEnter();
     if (solBidBandGate) return solBidBandGate;
+    const binArrayRentGate = yield* checkNewBinArrayRentEnter();
+    if (binArrayRentGate) return binArrayRentGate;
     const siblingGate = yield* checkSiblingRouteEnter();
     if (siblingGate) return siblingGate;
     const dynamicFeeGate = yield* checkDynamicFeeRegimeEnter();

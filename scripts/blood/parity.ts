@@ -88,6 +88,7 @@ import { rangeStats } from "./parity-range-stats.js";
 import { analytics } from "./parity-analytics.js";
 import { capitalPolicy } from "./parity-capital-policy.js";
 import { netEv } from "./parity-net-ev.js";
+import { binArrayRent } from "./parity-bin-array-rent.js";
 import { quoteAllowlist } from "./parity-quote-allowlist.js";
 import { candidateGate } from "./parity-candidate-gate.js";
 import { exitLadder } from "./parity-exit-ladder.js";
@@ -1785,6 +1786,7 @@ const FAMILIES = [
   analytics,
   capitalPolicy,
   netEv,
+  binArrayRent,
   quoteAllowlist,
   candidateGate,
   exitLadder,

@@ -213,6 +213,26 @@ theorem min_ticket_zero_size_passes : ∀ (minimum : Nat), (min_ticket_blocks (0
 
 theorem min_ticket_only_blocks_below_positive_minimum : ∀ (size minimum : Nat), (min_ticket_blocks (size) (minimum)) = (decide (0 < size) && decide (0 < minimum) && decide (size < minimum)) := by intro size minimum; rfl
 
+theorem new_bin_array_rent_zero : new_bin_array_rent_lamports 0 = 0 := by rfl
+
+theorem new_bin_array_rent_one : new_bin_array_rent_lamports 1 = 71437440 := by rfl
+
+theorem new_bin_array_rent_is_count_times_constant : ∀ (count : Nat), new_bin_array_rent_lamports count = count * 71437440 := by intro count; rfl
+
+theorem new_bin_array_rent_monotone : ∀ (a b : Nat), a ≤ b → new_bin_array_rent_lamports a ≤ new_bin_array_rent_lamports b := by
+  intro a b h
+  exact Nat.mul_le_mul_right _ h
+
+theorem new_bin_array_abort_disabled : ∀ (count : Nat), new_bin_array_rent_abort false count = false := by intro count; rfl
+
+theorem new_bin_array_abort_zero : ∀ (enabled : Bool), new_bin_array_rent_abort enabled 0 = false := by intro enabled; cases enabled <;> rfl
+
+theorem new_bin_array_abort_positive : ∀ (enabled : Bool) (count : Nat), 0 < count → new_bin_array_rent_abort enabled count = enabled := by
+  intro enabled count h
+  cases enabled with
+  | false => rfl
+  | true => simp [new_bin_array_rent_abort, h]
+
 theorem dynamic_min_ticket_zero_pct_is_static : ∀ (static equity : Nat), dynamic_min_ticket_cents static equity 0 = static := by intro static equity; simp [dynamic_min_ticket_cents]
 
 theorem dynamic_min_ticket_ge_static : ∀ (static equity pct : Nat), static ≤ dynamic_min_ticket_cents static equity pct := by intro static equity pct; exact Nat.le_max_left _ _
