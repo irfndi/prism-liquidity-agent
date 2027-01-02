@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type { DbAuditMemoryApi } from "./db-audit-memory.js";
 import type { DbCandidatesOpsApi } from "./db-candidates-ops.js";
+import type { DbEquitySnapshotsApi } from "./db-equity.js";
 import type { DbFeeConversionApi } from "./db-fee-conversion.js";
 import type { DbPaperApi } from "./db-paper.js";
 import type { DbPositionsApi } from "./db-positions.js";
@@ -34,7 +35,8 @@ export interface DbApi
     DbAuditMemoryApi,
     DbCandidatesOpsApi,
     DbFeeConversionApi,
-    DbPaperApi {
+    DbPaperApi,
+    DbEquitySnapshotsApi {
   readonly db: unknown;
   /**
    * Graceful shutdown hook: run `PRAGMA wal_checkpoint(TRUNCATE)` and close

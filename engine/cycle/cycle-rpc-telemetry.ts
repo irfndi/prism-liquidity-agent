@@ -15,6 +15,7 @@ import { takeRpcDegradation } from "../cycle-health.js";
 import type { RpcDegradationSnapshot } from "../cycle-health.js";
 import { emitCompanionEvent } from "../companion-events.js";
 import { avgTrackedPositionAgeMin } from "./position-reconcile.js";
+import { terminalActionProvenanceSnapshot } from "../terminal-action-provenance.js";
 import type { LiveProgramRuntime } from "./live-program-types.js";
 
 const logger = createLogger("program");
@@ -101,6 +102,15 @@ export function logCycleComplete(
     dailyDrawdownPctSol: rt.dailyDrawdownPctSol,
     solPriceUsdForEquity: rt.effectiveSolPriceForEquity(),
     dailyBaselineEquitySol: rt.dailyBaselineEquitySol,
+    // F11: terminal-action decision provenance (assembly verdicts by source).
+    terminalActions: (() => {
+      const snapshot = terminalActionProvenanceSnapshot();
+      return {
+        total: snapshot.total,
+        byAction: snapshot.byAction,
+        byAssembly: snapshot.byAssembly,
+      };
+    })(),
   });
   // Companion bots get the completed-cycle edge as a typed event. Structured
   // counters only (no wallet/agent identity, no reasoning text).

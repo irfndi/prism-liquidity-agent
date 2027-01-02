@@ -24,6 +24,7 @@ import {
 } from "./db/audit-and-memory.js";
 import type { PoolSnapshot } from "./types.js";
 import { createCandidateOpsStore } from "./db/candidates-and-ops.js";
+import { createEquitySnapshotStore } from "./db/equity-snapshots.js";
 import { createFeeConversionQueueStore } from "./db/fee-conversion-queue.js";
 import { createPaperStore } from "./db/paper.js";
 
@@ -114,6 +115,7 @@ export const DbLive = (dbPath?: string) =>
         ...auditStore,
         ...createCandidateOpsStore(db, contractError),
         ...createFeeConversionQueueStore(db),
+        ...createEquitySnapshotStore(db),
         ...createPaperStore(db),
         saveAudit: (record) =>
           batchActive

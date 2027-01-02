@@ -17,7 +17,7 @@ import {
 } from "../../datapi-position-service.js";
 import { AdapterError, underlyingErrorMessage } from "../../errors.js";
 import { trimOldestCacheEntries } from "../types-and-constants.js";
-import { SOL_MINT } from "../../constants.js";
+import { SOL_MINT, USDC_MINT } from "../../constants.js";
 import {
   SPL_MINT_DECIMALS_OFFSET,
   decodeMintDecimals,
@@ -905,6 +905,9 @@ export function createWalletAndPositions(
         totalUsd: number;
         held: ReadonlyMap<string, { readonly amountAtomic: bigint; readonly decimals: number }>;
         solPriceUsd: number | null;
+        walletSolUsd: number | null;
+        walletUsdcUsd: number | null;
+        walletTokenUsd: number | null;
       },
       Error
     > {
@@ -915,6 +918,9 @@ export function createWalletAndPositions(
             totalUsd: 0,
             held: new Map<string, { readonly amountAtomic: bigint; readonly decimals: number }>(),
             solPriceUsd: null,
+            walletSolUsd: null,
+            walletUsdcUsd: null,
+            walletTokenUsd: null,
           };
         }
         const startedGeneration = walletSnapshotGeneration;
@@ -971,6 +977,18 @@ export function createWalletAndPositions(
         // portfolio only pauses new entries — EXITs stay free, so capital is
         // protected, and sizing keeps its own min floor.
         let totalUsd = 0;
+        // F6 diagnostic split of the same snapshot into SOL / USDC / other
+        // tokens. Purely additive: `totalUsd` remains the single valuation
+        // every decision path reads.
+        const walletSolUsdTotal = { value: 0 };
+        const walletUsdcUsdTotal = { value: 0 };
+        const walletTokenUsdTotal = { value: 0 };
+        const addToWalletBreakdown = (mint: string, amountUsd: number | null): void => {
+          if (amountUsd === null || !Number.isFinite(amountUsd)) return;
+          if (mint === SOL_MINT) walletSolUsdTotal.value += amountUsd;
+          else if (mint === USDC_MINT) walletUsdcUsdTotal.value += amountUsd;
+          else walletTokenUsdTotal.value += amountUsd;
+        };
         const unpricedWalletMints = new Set<string>();
         const solAmountAtomic = BigInt(lamports);
         const solUsd = priceWalletSol(
@@ -979,6 +997,7 @@ export function createWalletAndPositions(
           priceProvenance.get(SOL_MINT),
           unpricedWalletMints,
         );
+        addToWalletBreakdown(SOL_MINT, solUsd);
         totalUsd = addWalletUsd(
           totalUsd,
           solUsd,
@@ -997,6 +1016,7 @@ export function createWalletAndPositions(
             priceProvenance.get(mint),
             unpricedWalletMints,
           );
+          addToWalletBreakdown(mint, amountUsd);
           totalUsd = addWalletUsd(
             totalUsd,
             amountUsd,
@@ -1012,7 +1032,14 @@ export function createWalletAndPositions(
         if (startedGeneration === walletSnapshotGeneration) {
           walletSnapshotMarker = { fetchedAt: Date.now(), holdingsKnown, held };
         }
-        return { totalUsd, held, solPriceUsd: liveSolPriceUsd };
+        return {
+          totalUsd,
+          held,
+          solPriceUsd: liveSolPriceUsd,
+          walletSolUsd: walletSolUsdTotal.value,
+          walletUsdcUsd: walletUsdcUsdTotal.value,
+          walletTokenUsd: walletTokenUsdTotal.value,
+        };
       });
     }
 
@@ -1024,6 +1051,9 @@ export function createWalletAndPositions(
     const cachedWalletValuation = Effect.map(cachedWalletSnapshot, (snapshot) => ({
       walletBalanceUsd: snapshot.totalUsd,
       solPriceUsd: snapshot.solPriceUsd,
+      walletSolUsd: snapshot.walletSolUsd,
+      walletUsdcUsd: snapshot.walletUsdcUsd,
+      walletTokenUsd: snapshot.walletTokenUsd,
     }));
     const cachedWalletHoldings = Effect.map(cachedWalletSnapshot, (snapshot) => snapshot.held);
     function reapEmptyPosition(

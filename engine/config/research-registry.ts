@@ -105,6 +105,7 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
       "EVM_LIVE_SCAN_INTERVAL_MS",
       "EVM_SHADOW_PAPER_ENABLED",
       "EXIT_IMPACT_ENABLED",
+      "EXIT_IMPACT_LADDER_SHADOW_ENABLED",
       "EXIT_IMPACT_MAX_PCT",
       "EXIT_IMPACT_NORMAL_LANE_ENABLED",
       "EXIT_LOSS_CAP_ORDER_GUARD_ENABLED",

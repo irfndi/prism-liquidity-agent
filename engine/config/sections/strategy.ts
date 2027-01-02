@@ -311,6 +311,12 @@ export function loadStrategySection(
       "EXIT_IMPACT_NORMAL_LANE_ENABLED",
       false,
     );
+    // F3 shadow ladder: strictly measurement-only, off by default so the
+    // baseline quote traffic is unchanged unless an operator opts in.
+    const exitImpactLadderShadowEnabled = yield* validatedBoolean(
+      "EXIT_IMPACT_LADDER_SHADOW_ENABLED",
+      false,
+    );
     const exitImpactMaxPct = yield* validatedNumber("EXIT_IMPACT_MAX_PCT", 0, 0.05, 1);
     const exitImpactMaxPctExplicit = yield* configKeyProvided("EXIT_IMPACT_MAX_PCT");
     // Wave 5 Net-EV entry scorer (opt-in, default off for paper A/B first):
@@ -833,6 +839,7 @@ export function loadStrategySection(
       minEntrySizePct,
       exitImpactEnabled,
       exitImpactNormalLaneEnabled,
+      exitImpactLadderShadowEnabled,
       exitImpactMaxPct,
       ...exitImpactFlagsFor(exitImpactMaxPctExplicit),
       netEvEntryGateEnabled,

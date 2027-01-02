@@ -90,6 +90,17 @@ import {
   type WeightedScoreVerdict,
 } from "../blood-weighted-score.js";
 import { createLogger } from "../logger.js";
+import {
+  BLOOD_ORCHESTRATOR_PRIMARY_LABELS,
+  recordTerminalActionVerdict,
+  resetTerminalActionProvenance,
+  terminalActionProvenanceSnapshot,
+  type AssemblyVerdict,
+  type BloodDecisionAssembly,
+  type BloodOrchestratorPrimaryLabel,
+  type TerminalActionProvenanceSnapshot,
+  type TerminalDecisionProvenance,
+} from "../terminal-action-provenance.js";
 
 const logger = createLogger("BloodOrchestratorShadow");
 const MAX_PENDING_SHADOW_TICKS = 2;
@@ -121,28 +132,17 @@ export interface BloodOrchestratorShadowStats {
   readonly fallbacks: number;
   /** Primary mode: per-label counters (the eight S4a–S4h assemblies plus `schedule`). */
   readonly primaryByLabel: BloodOrchestratorPrimaryCounters;
+  /** F11: terminal-action verdict provenance counters (all modes). */
+  readonly terminalActions: TerminalActionProvenanceSnapshot;
 }
 
-/** Primary-dispatch labels: the S4a–S4h assembly names plus the schedule resolver. */
-const BLOOD_ORCHESTRATOR_PRIMARY_LABELS = [
-  "candidate-gate",
-  "exit-ladder",
-  "exit-ordering",
-  "enter-quality",
-  "enter-skip",
-  "rebalance-lane",
-  "launch-lane",
-  "weighted-score",
-  "schedule",
-] as const;
+/** Primary-dispatch labels: the shared S4a–S4h assembly catalog plus the schedule resolver. */
 
-type BloodOrchestratorPrimaryLabel = (typeof BLOOD_ORCHESTRATOR_PRIMARY_LABELS)[number];
-
-interface BloodOrchestratorPrimaryLabelCounters {
+type BloodOrchestratorPrimaryLabelCounters = {
   readonly decisions: number;
   readonly mismatches: number;
   readonly fallbacks: number;
-}
+};
 
 type BloodOrchestratorPrimaryCounters = Readonly<
   Record<BloodOrchestratorPrimaryLabel, BloodOrchestratorPrimaryLabelCounters>
@@ -154,18 +154,14 @@ type MutablePrimaryLabelCounters = Record<
 >;
 
 function emptyPrimaryByLabel(): MutablePrimaryLabelCounters {
-  const zero = () => ({ decisions: 0, mismatches: 0, fallbacks: 0 });
-  return {
-    "candidate-gate": zero(),
-    "exit-ladder": zero(),
-    "exit-ordering": zero(),
-    "enter-quality": zero(),
-    "enter-skip": zero(),
-    "rebalance-lane": zero(),
-    "launch-lane": zero(),
-    "weighted-score": zero(),
-    schedule: zero(),
-  };
+  // SAFETY: every label in the shared catalog is written exactly once; the
+  // catalog IS the key union.
+  return Object.fromEntries(
+    BLOOD_ORCHESTRATOR_PRIMARY_LABELS.map((label) => [
+      label,
+      { decisions: 0, mismatches: 0, fallbacks: 0 },
+    ]),
+  ) as MutablePrimaryLabelCounters;
 }
 
 const DISABLED_STATS: BloodOrchestratorShadowStats = {
@@ -183,6 +179,7 @@ const DISABLED_STATS: BloodOrchestratorShadowStats = {
   primaryDecisions: 0,
   fallbacks: 0,
   primaryByLabel: emptyPrimaryByLabel(),
+  terminalActions: terminalActionProvenanceSnapshot(),
 };
 
 /** Any enabled orchestrator mode (shadow compare or primary apply). */
@@ -645,20 +642,37 @@ class BloodOrchestratorShadow {
     return run;
   }
 
+  private recordTerminalVerdict(
+    assembly: BloodDecisionAssembly,
+    provenance: TerminalDecisionProvenance,
+    verdict: AssemblyVerdict,
+  ): void {
+    recordTerminalActionVerdict({ assembly, provenance, verdict });
+  }
+
   /**
    * Run one primary-mode Blood round-trip on the serialized supervisor chain.
    * Never rejects: any request error (timeout, crash, protocol violation) or
    * oracle mismatch logs a warning, increments the fallback counter and returns
-   * the TS oracle verdict.
+   * the TS oracle verdict. Per-label counters (#1406) and terminal-action
+   * provenance (F11) are recorded on every path; `schedule` counts per label
+   * but is not an assembly verdict, so it records no terminal action.
    */
   private primaryDispatch<T>(
     label: BloodOrchestratorPrimaryLabel,
     fallback: T,
+    record: ((provenance: TerminalDecisionProvenance, value: T) => void) | undefined,
     attempt: () => Promise<{ readonly value: T } | { readonly mismatch: string }>,
   ): Promise<T> {
-    if (this.mode !== "primary" || this.closing) return Promise.resolve(fallback);
+    if (this.mode !== "primary" || this.closing) {
+      record?.("ts-only", fallback);
+      return Promise.resolve(fallback);
+    }
     const run = this.chain.then(async () => {
-      if (this.closing) return fallback;
+      if (this.closing) {
+        record?.("ts-only", fallback);
+        return fallback;
+      }
       const counts = this.primaryLabelCounts[label];
       try {
         const outcome = await attempt();
@@ -667,6 +681,7 @@ class BloodOrchestratorShadow {
           this.primaryFallbackCount += 1;
           counts.mismatches += 1;
           counts.fallbacks += 1;
+          record?.("blood-fallback", fallback);
           logger.warn(
             "Blood orchestrator primary verdict differs from the TS oracle — falling back to TS",
             {
@@ -680,11 +695,13 @@ class BloodOrchestratorShadow {
         }
         this.primaryDecisionCount += 1;
         counts.decisions += 1;
+        record?.("blood-primary", outcome.value);
         return outcome.value;
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         this.primaryFallbackCount += 1;
         counts.fallbacks += 1;
+        record?.("blood-fallback", fallback);
         logger.warn("Blood orchestrator primary request failed — falling back to TS", {
           label,
           error: detail,
@@ -701,6 +718,13 @@ class BloodOrchestratorShadow {
     return run;
   }
 
+  /** F11 recorder passed to the eight orchestrated assembly dispatches. */
+  private assemblyRecorder(
+    assembly: BloodDecisionAssembly,
+  ): (provenance: TerminalDecisionProvenance, verdict: AssemblyVerdict) => void {
+    return (provenance, verdict) => this.recordTerminalVerdict(assembly, provenance, verdict);
+  }
+
   /** Primary-mode candidate-gate verdict (TS oracle fallback). */
   resolveCandidateGate(
     observation: BloodOrchestratorCandidateGateObservation,
@@ -711,28 +735,34 @@ class BloodOrchestratorShadow {
     };
     if (this.mode !== "primary") {
       void this.observeCandidateGate(observation);
+      this.recordTerminalVerdict("candidate-gate", "ts-only", tsVerdict);
       return Promise.resolve(tsVerdict);
     }
     const input = observation.input;
-    return this.primaryDispatch("candidate-gate", tsVerdict, async () => {
-      const verdicts = await this.supervisor.runCandidateGate([
-        { key: CANDIDATE_GATE_KEY, input: candidateGateWireInput(input) },
-      ]);
-      const result = verdicts.results[0];
-      if (result === undefined || result.key !== CANDIDATE_GATE_KEY) {
-        return { mismatch: "Blood candidate-gate verdict missing or key mismatch" };
-      }
-      const mapped: CandidateGateDecision = {
-        passed: result.passed,
-        failures: [...result.failures],
-      };
-      if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
-        return {
-          mismatch: `Blood candidate-gate verdict differs from the TS verdict (passed ${String(mapped.passed)} vs ${String(tsVerdict.passed)}, failures [${mapped.failures.join(",")}] vs [${tsVerdict.failures.join(",")}])`,
+    return this.primaryDispatch(
+      "candidate-gate",
+      tsVerdict,
+      this.assemblyRecorder("candidate-gate"),
+      async () => {
+        const verdicts = await this.supervisor.runCandidateGate([
+          { key: CANDIDATE_GATE_KEY, input: candidateGateWireInput(input) },
+        ]);
+        const result = verdicts.results[0];
+        if (result === undefined || result.key !== CANDIDATE_GATE_KEY) {
+          return { mismatch: "Blood candidate-gate verdict missing or key mismatch" };
+        }
+        const mapped: CandidateGateDecision = {
+          passed: result.passed,
+          failures: [...result.failures],
         };
-      }
-      return { value: mapped };
-    });
+        if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
+          return {
+            mismatch: `Blood candidate-gate verdict differs from the TS verdict (passed ${String(mapped.passed)} vs ${String(tsVerdict.passed)}, failures [${mapped.failures.join(",")}] vs [${tsVerdict.failures.join(",")}])`,
+          };
+        }
+        return { value: mapped };
+      },
+    );
   }
 
   /** Primary-mode exit-ladder verdict (TS oracle fallback). */
@@ -747,30 +777,36 @@ class BloodOrchestratorShadow {
     };
     if (this.mode !== "primary") {
       void this.observeExitLadder(observation);
+      this.recordTerminalVerdict("exit-ladder", "ts-only", tsVerdict);
       return Promise.resolve(tsVerdict);
     }
     const input: ExitLadderInput = { gates: { ...observation.input.gates } };
-    return this.primaryDispatch("exit-ladder", tsVerdict, async () => {
-      const verdicts = await this.supervisor.runExitLadder([
-        { key: EXIT_LADDER_KEY, input: exitLadderWireInput(input) },
-      ]);
-      const result = verdicts.results[0];
-      if (result === undefined || result.key !== EXIT_LADDER_KEY) {
-        return { mismatch: "Blood exit-ladder verdict missing or key mismatch" };
-      }
-      const mapped: ExitLadderVerdict = {
-        winner: result.winner,
-        action: result.action,
-        confidencePpm: result.confidence_ppm,
-        fired: [...result.fired],
-      };
-      if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
-        return {
-          mismatch: `Blood exit-ladder verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, confidence ${mapped.confidencePpm} vs ${tsVerdict.confidencePpm}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+    return this.primaryDispatch(
+      "exit-ladder",
+      tsVerdict,
+      this.assemblyRecorder("exit-ladder"),
+      async () => {
+        const verdicts = await this.supervisor.runExitLadder([
+          { key: EXIT_LADDER_KEY, input: exitLadderWireInput(input) },
+        ]);
+        const result = verdicts.results[0];
+        if (result === undefined || result.key !== EXIT_LADDER_KEY) {
+          return { mismatch: "Blood exit-ladder verdict missing or key mismatch" };
+        }
+        const mapped: ExitLadderVerdict = {
+          winner: result.winner,
+          action: result.action,
+          confidencePpm: result.confidence_ppm,
+          fired: [...result.fired],
         };
-      }
-      return { value: mapped };
-    });
+        if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
+          return {
+            mismatch: `Blood exit-ladder verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, confidence ${mapped.confidencePpm} vs ${tsVerdict.confidencePpm}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+          };
+        }
+        return { value: mapped };
+      },
+    );
   }
 
   /** Primary-mode exit-ordering verdict (TS oracle fallback). */
@@ -786,6 +822,7 @@ class BloodOrchestratorShadow {
     };
     if (this.mode !== "primary") {
       void this.observeExitOrdering(observation);
+      this.recordTerminalVerdict("exit-ordering", "ts-only", tsVerdict);
       return Promise.resolve(tsVerdict);
     }
     const input: ExitOrderingInput = {
@@ -793,28 +830,33 @@ class BloodOrchestratorShadow {
       deterministic: { ...observation.input.deterministic },
       economic: { ...observation.input.economic },
     };
-    return this.primaryDispatch("exit-ordering", tsVerdict, async () => {
-      const verdicts = await this.supervisor.runExitOrdering([
-        { key: EXIT_ORDERING_KEY, input: exitOrderingWireInput(input) },
-      ]);
-      const result = verdicts.results[0];
-      if (result === undefined || result.key !== EXIT_ORDERING_KEY) {
-        return { mismatch: "Blood exit-ordering verdict missing or key mismatch" };
-      }
-      const mapped: ExitOrderingVerdict = {
-        winner: result.winner,
-        action: result.action,
-        confidencePpm: result.confidence_ppm,
-        deterministicFired: [...result.deterministic_fired],
-        economicFired: [...result.economic_fired],
-      };
-      if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
-        return {
-          mismatch: `Blood exit-ordering verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, confidence ${mapped.confidencePpm} vs ${tsVerdict.confidencePpm}, deterministic [${mapped.deterministicFired.join(",")}] vs [${tsVerdict.deterministicFired.join(",")}], economic [${mapped.economicFired.join(",")}] vs [${tsVerdict.economicFired.join(",")}])`,
+    return this.primaryDispatch(
+      "exit-ordering",
+      tsVerdict,
+      this.assemblyRecorder("exit-ordering"),
+      async () => {
+        const verdicts = await this.supervisor.runExitOrdering([
+          { key: EXIT_ORDERING_KEY, input: exitOrderingWireInput(input) },
+        ]);
+        const result = verdicts.results[0];
+        if (result === undefined || result.key !== EXIT_ORDERING_KEY) {
+          return { mismatch: "Blood exit-ordering verdict missing or key mismatch" };
+        }
+        const mapped: ExitOrderingVerdict = {
+          winner: result.winner,
+          action: result.action,
+          confidencePpm: result.confidence_ppm,
+          deterministicFired: [...result.deterministic_fired],
+          economicFired: [...result.economic_fired],
         };
-      }
-      return { value: mapped };
-    });
+        if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
+          return {
+            mismatch: `Blood exit-ordering verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, confidence ${mapped.confidencePpm} vs ${tsVerdict.confidencePpm}, deterministic [${mapped.deterministicFired.join(",")}] vs [${tsVerdict.deterministicFired.join(",")}], economic [${mapped.economicFired.join(",")}] vs [${tsVerdict.economicFired.join(",")}])`,
+          };
+        }
+        return { value: mapped };
+      },
+    );
   }
 
   /** Primary-mode enter-quality verdict (TS oracle fallback). */
@@ -828,29 +870,35 @@ class BloodOrchestratorShadow {
     };
     if (this.mode !== "primary") {
       void this.observeEnterQuality(observation);
+      this.recordTerminalVerdict("enter-quality", "ts-only", tsVerdict);
       return Promise.resolve(tsVerdict);
     }
     const input: EnterQualityGates = { ...observation.input };
-    return this.primaryDispatch("enter-quality", tsVerdict, async () => {
-      const verdicts = await this.supervisor.runEnterQuality([
-        { key: ENTER_QUALITY_KEY, input: enterQualityWireInput(input) },
-      ]);
-      const result = verdicts.results[0];
-      if (result === undefined || result.key !== ENTER_QUALITY_KEY) {
-        return { mismatch: "Blood enter-quality verdict missing or key mismatch" };
-      }
-      const mapped: EnterQualityVerdict = {
-        winner: result.winner,
-        action: result.action,
-        fired: [...result.fired],
-      };
-      if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
-        return {
-          mismatch: `Blood enter-quality verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+    return this.primaryDispatch(
+      "enter-quality",
+      tsVerdict,
+      this.assemblyRecorder("enter-quality"),
+      async () => {
+        const verdicts = await this.supervisor.runEnterQuality([
+          { key: ENTER_QUALITY_KEY, input: enterQualityWireInput(input) },
+        ]);
+        const result = verdicts.results[0];
+        if (result === undefined || result.key !== ENTER_QUALITY_KEY) {
+          return { mismatch: "Blood enter-quality verdict missing or key mismatch" };
+        }
+        const mapped: EnterQualityVerdict = {
+          winner: result.winner,
+          action: result.action,
+          fired: [...result.fired],
         };
-      }
-      return { value: mapped };
-    });
+        if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
+          return {
+            mismatch: `Blood enter-quality verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+          };
+        }
+        return { value: mapped };
+      },
+    );
   }
 
   /** Primary-mode enter-skip verdict (TS oracle fallback). */
@@ -862,29 +910,35 @@ class BloodOrchestratorShadow {
     };
     if (this.mode !== "primary") {
       void this.observeEnterSkip(observation);
+      this.recordTerminalVerdict("enter-skip", "ts-only", tsVerdict);
       return Promise.resolve(tsVerdict);
     }
     const input: EnterSkipGates = { ...observation.input };
-    return this.primaryDispatch("enter-skip", tsVerdict, async () => {
-      const verdicts = await this.supervisor.runEnterSkip([
-        { key: ENTER_SKIP_KEY, input: enterSkipWireInput(input) },
-      ]);
-      const result = verdicts.results[0];
-      if (result === undefined || result.key !== ENTER_SKIP_KEY) {
-        return { mismatch: "Blood enter-skip verdict missing or key mismatch" };
-      }
-      const mapped: EnterSkipVerdict = {
-        winner: result.winner,
-        action: result.action,
-        fired: [...result.fired],
-      };
-      if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
-        return {
-          mismatch: `Blood enter-skip verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+    return this.primaryDispatch(
+      "enter-skip",
+      tsVerdict,
+      this.assemblyRecorder("enter-skip"),
+      async () => {
+        const verdicts = await this.supervisor.runEnterSkip([
+          { key: ENTER_SKIP_KEY, input: enterSkipWireInput(input) },
+        ]);
+        const result = verdicts.results[0];
+        if (result === undefined || result.key !== ENTER_SKIP_KEY) {
+          return { mismatch: "Blood enter-skip verdict missing or key mismatch" };
+        }
+        const mapped: EnterSkipVerdict = {
+          winner: result.winner,
+          action: result.action,
+          fired: [...result.fired],
         };
-      }
-      return { value: mapped };
-    });
+        if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
+          return {
+            mismatch: `Blood enter-skip verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+          };
+        }
+        return { value: mapped };
+      },
+    );
   }
 
   /** Primary-mode rebalance-lane verdict (TS oracle fallback). */
@@ -898,29 +952,35 @@ class BloodOrchestratorShadow {
     };
     if (this.mode !== "primary") {
       void this.observeRebalanceLane(observation);
+      this.recordTerminalVerdict("rebalance-lane", "ts-only", tsVerdict);
       return Promise.resolve(tsVerdict);
     }
     const input: RebalanceLaneBranches = { ...observation.input };
-    return this.primaryDispatch("rebalance-lane", tsVerdict, async () => {
-      const verdicts = await this.supervisor.runRebalanceLane([
-        { key: REBALANCE_LANE_KEY, input: rebalanceLaneWireInput(input) },
-      ]);
-      const result = verdicts.results[0];
-      if (result === undefined || result.key !== REBALANCE_LANE_KEY) {
-        return { mismatch: "Blood rebalance-lane verdict missing or key mismatch" };
-      }
-      const mapped: RebalanceLaneVerdict = {
-        winner: result.winner,
-        action: result.action,
-        fired: [...result.fired],
-      };
-      if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
-        return {
-          mismatch: `Blood rebalance-lane verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+    return this.primaryDispatch(
+      "rebalance-lane",
+      tsVerdict,
+      this.assemblyRecorder("rebalance-lane"),
+      async () => {
+        const verdicts = await this.supervisor.runRebalanceLane([
+          { key: REBALANCE_LANE_KEY, input: rebalanceLaneWireInput(input) },
+        ]);
+        const result = verdicts.results[0];
+        if (result === undefined || result.key !== REBALANCE_LANE_KEY) {
+          return { mismatch: "Blood rebalance-lane verdict missing or key mismatch" };
+        }
+        const mapped: RebalanceLaneVerdict = {
+          winner: result.winner,
+          action: result.action,
+          fired: [...result.fired],
         };
-      }
-      return { value: mapped };
-    });
+        if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
+          return {
+            mismatch: `Blood rebalance-lane verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+          };
+        }
+        return { value: mapped };
+      },
+    );
   }
 
   /** Primary-mode launch-lane verdict (TS oracle fallback). */
@@ -934,29 +994,35 @@ class BloodOrchestratorShadow {
     };
     if (this.mode !== "primary") {
       void this.observeLaunchLane(observation);
+      this.recordTerminalVerdict("launch-lane", "ts-only", tsVerdict);
       return Promise.resolve(tsVerdict);
     }
     const input: LaunchLaneBranches = { ...observation.input };
-    return this.primaryDispatch("launch-lane", tsVerdict, async () => {
-      const verdicts = await this.supervisor.runLaunchLane([
-        { key: LAUNCH_LANE_KEY, input: launchLaneWireInput(input) },
-      ]);
-      const result = verdicts.results[0];
-      if (result === undefined || result.key !== LAUNCH_LANE_KEY) {
-        return { mismatch: "Blood launch-lane verdict missing or key mismatch" };
-      }
-      const mapped: LaunchLaneVerdict = {
-        winner: result.winner,
-        action: result.action,
-        fired: [...result.fired],
-      };
-      if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
-        return {
-          mismatch: `Blood launch-lane verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+    return this.primaryDispatch(
+      "launch-lane",
+      tsVerdict,
+      this.assemblyRecorder("launch-lane"),
+      async () => {
+        const verdicts = await this.supervisor.runLaunchLane([
+          { key: LAUNCH_LANE_KEY, input: launchLaneWireInput(input) },
+        ]);
+        const result = verdicts.results[0];
+        if (result === undefined || result.key !== LAUNCH_LANE_KEY) {
+          return { mismatch: "Blood launch-lane verdict missing or key mismatch" };
+        }
+        const mapped: LaunchLaneVerdict = {
+          winner: result.winner,
+          action: result.action,
+          fired: [...result.fired],
         };
-      }
-      return { value: mapped };
-    });
+        if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
+          return {
+            mismatch: `Blood launch-lane verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+          };
+        }
+        return { value: mapped };
+      },
+    );
   }
 
   /** Primary-mode weighted-score ordering verdict (TS oracle fallback). */
@@ -970,29 +1036,35 @@ class BloodOrchestratorShadow {
     };
     if (this.mode !== "primary") {
       void this.observeWeightedScore(observation);
+      this.recordTerminalVerdict("weighted-score", "ts-only", tsVerdict);
       return Promise.resolve(tsVerdict);
     }
     const input: WeightedScoreOrderingInput = { ...observation.input };
-    return this.primaryDispatch("weighted-score", tsVerdict, async () => {
-      const verdicts = await this.supervisor.runWeightedScore([
-        { key: WEIGHTED_SCORE_KEY, input: weightedScoreWireInput(input) },
-      ]);
-      const result = verdicts.results[0];
-      if (result === undefined || result.key !== WEIGHTED_SCORE_KEY) {
-        return { mismatch: "Blood weighted-score verdict missing or key mismatch" };
-      }
-      const mapped: WeightedScoreVerdict = {
-        winner: result.winner,
-        action: result.action,
-        fired: [...result.fired],
-      };
-      if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
-        return {
-          mismatch: `Blood weighted-score verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+    return this.primaryDispatch(
+      "weighted-score",
+      tsVerdict,
+      this.assemblyRecorder("weighted-score"),
+      async () => {
+        const verdicts = await this.supervisor.runWeightedScore([
+          { key: WEIGHTED_SCORE_KEY, input: weightedScoreWireInput(input) },
+        ]);
+        const result = verdicts.results[0];
+        if (result === undefined || result.key !== WEIGHTED_SCORE_KEY) {
+          return { mismatch: "Blood weighted-score verdict missing or key mismatch" };
+        }
+        const mapped: WeightedScoreVerdict = {
+          winner: result.winner,
+          action: result.action,
+          fired: [...result.fired],
         };
-      }
-      return { value: mapped };
-    });
+        if (canonicalJson(mapped) !== canonicalJson(tsVerdict)) {
+          return {
+            mismatch: `Blood weighted-score verdict differs from the TS verdict (winner ${String(mapped.winner)} vs ${String(tsVerdict.winner)}, action ${mapped.action} vs ${tsVerdict.action}, fired [${mapped.fired.join(",")}] vs [${tsVerdict.fired.join(",")}])`,
+          };
+        }
+        return { value: mapped };
+      },
+    );
   }
 
   /**
@@ -1028,7 +1100,7 @@ class BloodOrchestratorShadow {
       });
       return Promise.resolve(tsPlan);
     }
-    return this.primaryDispatch("schedule", tsPlan, async () => {
+    return this.primaryDispatch("schedule", tsPlan, undefined, async () => {
       this.seq += 1;
       const seq = this.seq;
       const decisions = await this.supervisor.runTick({
@@ -1583,17 +1655,11 @@ class BloodOrchestratorShadow {
   /** Primary mode: per-label applied verdict/mismatch/fallback counters. */
   primaryByLabelCounters(): BloodOrchestratorPrimaryCounters {
     const counts = this.primaryLabelCounts;
-    return {
-      "candidate-gate": { ...counts["candidate-gate"] },
-      "exit-ladder": { ...counts["exit-ladder"] },
-      "exit-ordering": { ...counts["exit-ordering"] },
-      "enter-quality": { ...counts["enter-quality"] },
-      "enter-skip": { ...counts["enter-skip"] },
-      "rebalance-lane": { ...counts["rebalance-lane"] },
-      "launch-lane": { ...counts["launch-lane"] },
-      "weighted-score": { ...counts["weighted-score"] },
-      schedule: { ...counts.schedule },
-    };
+    // SAFETY: every label in the shared catalog is read exactly once; the
+    // catalog IS the key union.
+    return Object.fromEntries(
+      BLOOD_ORCHESTRATOR_PRIMARY_LABELS.map((label) => [label, { ...counts[label] }]),
+    ) as BloodOrchestratorPrimaryCounters;
   }
 }
 
@@ -1615,6 +1681,8 @@ export function startBloodOrchestratorShadow(options: {
   const env = options.env ?? process.env;
   const mode = resolveStartMode(env, options.paperTrading);
   if (mode === null) return null;
+  // F11: a new orchestrator session reports a fresh provenance window.
+  resetTerminalActionProvenance();
   const riskSubTickMs = options.riskSubTickMs ?? 0;
   const resumeSeq = options.resumeSeq ?? 0;
   const ledgerPath = options.ledgerPath ?? options.config?.ledgerPath ?? null;
@@ -1663,6 +1731,11 @@ export function resolveBloodOrchestratorCandidateGate(
   observation: BloodOrchestratorCandidateGateObservation,
 ): Promise<CandidateGateDecision> {
   if (activeShadow === null) {
+    recordTerminalActionVerdict({
+      assembly: "candidate-gate",
+      provenance: "ts-only",
+      verdict: observation.tsVerdict,
+    });
     return Promise.resolve({
       passed: observation.tsVerdict.passed,
       failures: [...observation.tsVerdict.failures],
@@ -1674,49 +1747,98 @@ export function resolveBloodOrchestratorCandidateGate(
 export function resolveBloodOrchestratorExitLadder(
   observation: BloodOrchestratorExitLadderObservation,
 ): Promise<ExitLadderVerdict> {
-  if (activeShadow === null) return Promise.resolve(snapshotExitLadder(observation.tsVerdict));
+  if (activeShadow === null) {
+    recordTerminalActionVerdict({
+      assembly: "exit-ladder",
+      provenance: "ts-only",
+      verdict: observation.tsVerdict,
+    });
+    return Promise.resolve(snapshotExitLadder(observation.tsVerdict));
+  }
   return activeShadow.resolveExitLadder(observation);
 }
 
 export function resolveBloodOrchestratorExitOrdering(
   observation: BloodOrchestratorExitOrderingObservation,
 ): Promise<ExitOrderingVerdict> {
-  if (activeShadow === null) return Promise.resolve(snapshotExitOrdering(observation.tsVerdict));
+  if (activeShadow === null) {
+    recordTerminalActionVerdict({
+      assembly: "exit-ordering",
+      provenance: "ts-only",
+      verdict: observation.tsVerdict,
+    });
+    return Promise.resolve(snapshotExitOrdering(observation.tsVerdict));
+  }
   return activeShadow.resolveExitOrdering(observation);
 }
 
 export function resolveBloodOrchestratorEnterQuality(
   observation: BloodOrchestratorEnterQualityObservation,
 ): Promise<EnterQualityVerdict> {
-  if (activeShadow === null) return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  if (activeShadow === null) {
+    recordTerminalActionVerdict({
+      assembly: "enter-quality",
+      provenance: "ts-only",
+      verdict: observation.tsVerdict,
+    });
+    return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  }
   return activeShadow.resolveEnterQuality(observation);
 }
 
 export function resolveBloodOrchestratorEnterSkip(
   observation: BloodOrchestratorEnterSkipObservation,
 ): Promise<EnterSkipVerdict> {
-  if (activeShadow === null) return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  if (activeShadow === null) {
+    recordTerminalActionVerdict({
+      assembly: "enter-skip",
+      provenance: "ts-only",
+      verdict: observation.tsVerdict,
+    });
+    return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  }
   return activeShadow.resolveEnterSkip(observation);
 }
 
 export function resolveBloodOrchestratorRebalanceLane(
   observation: BloodOrchestratorRebalanceLaneObservation,
 ): Promise<RebalanceLaneVerdict> {
-  if (activeShadow === null) return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  if (activeShadow === null) {
+    recordTerminalActionVerdict({
+      assembly: "rebalance-lane",
+      provenance: "ts-only",
+      verdict: observation.tsVerdict,
+    });
+    return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  }
   return activeShadow.resolveRebalanceLane(observation);
 }
 
 export function resolveBloodOrchestratorLaunchLane(
   observation: BloodOrchestratorLaunchLaneObservation,
 ): Promise<LaunchLaneVerdict> {
-  if (activeShadow === null) return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  if (activeShadow === null) {
+    recordTerminalActionVerdict({
+      assembly: "launch-lane",
+      provenance: "ts-only",
+      verdict: observation.tsVerdict,
+    });
+    return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  }
   return activeShadow.resolveLaunchLane(observation);
 }
 
 export function resolveBloodOrchestratorWeightedScore(
   observation: BloodOrchestratorWeightedScoreObservation,
 ): Promise<WeightedScoreVerdict> {
-  if (activeShadow === null) return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  if (activeShadow === null) {
+    recordTerminalActionVerdict({
+      assembly: "weighted-score",
+      provenance: "ts-only",
+      verdict: observation.tsVerdict,
+    });
+    return Promise.resolve(snapshotFiredVerdict(observation.tsVerdict));
+  }
   return activeShadow.resolveWeightedScore(observation);
 }
 
@@ -1806,7 +1928,11 @@ export function bloodOrchestratorShadowStats(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): BloodOrchestratorShadowStats {
   const mode = bloodOrchestratorModeFromEnv(env).mode;
-  if (mode === "off") return DISABLED_STATS;
+  if (mode === "off") {
+    // TS-only counters still accumulate with the orchestrator off; report the
+    // live snapshot rather than the module-load zeros.
+    return { ...DISABLED_STATS, terminalActions: terminalActionProvenanceSnapshot() };
+  }
   if (activeShadow === null) {
     return {
       ...DISABLED_STATS,
@@ -1814,6 +1940,7 @@ export function bloodOrchestratorShadowStats(
       // reports enabled once the supervisor actually runs (paper guard passed).
       enabled: mode === "shadow",
       mode,
+      terminalActions: terminalActionProvenanceSnapshot(),
     };
   }
   const status = activeShadow.status();
@@ -1832,5 +1959,6 @@ export function bloodOrchestratorShadowStats(
     primaryDecisions: activeShadow.primaryDecisions(),
     fallbacks: activeShadow.primaryFallbacks(),
     primaryByLabel: activeShadow.primaryByLabelCounters(),
+    terminalActions: terminalActionProvenanceSnapshot(),
   };
 }

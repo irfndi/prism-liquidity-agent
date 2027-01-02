@@ -38,6 +38,7 @@ import { migrationsV001V020 } from "./db/migrations/v001-v020.js";
 import { migrationsV021V040 } from "./db/migrations/v021-v040.js";
 import { migrationsV041V055 } from "./db/migrations/v041-v055.js";
 import { vecMemoryShadowIndexMigration } from "./db/migrations/v057-vec-memory-shadow.js";
+import { equitySnapshotsMigration } from "./db/migrations/v073-equity-snapshots.js";
 
 const logger = createLogger("db");
 let sqliteVecEverFailed = false;
@@ -473,4 +474,5 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   evmCanaryGasComponentsMigration,
   ledgerReadIndexesMigration,
   schemaIntegrityRebuildMigration,
+  equitySnapshotsMigration,
 ];

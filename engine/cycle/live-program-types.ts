@@ -320,6 +320,17 @@ export interface LiveProgramRuntime {
   dailyDrawdownPctSol: number | null;
   cycleSolPriceUsdForEquity: number | null;
   cycleWalletValuationMeasured: boolean;
+  /** F6 equity instrumentation: wallet SOL/USDC/other-token USD split from the
+   *  cycle's coherent wallet snapshot. Null when the snapshot did not measure
+   *  it (paper, walletless, or a degraded read). Diagnostic only. */
+  cycleWalletSolUsd: number | null;
+  cycleWalletUsdcUsd: number | null;
+  cycleWalletTokenUsd: number | null;
+  /** F3 shadow exit-impact ladder: last cycle whose budget the probe consumed,
+   *  how many ladder probes ran in it, and when the last probe started. */
+  exitImpactLadderCycleId: string | null;
+  exitImpactLadderRunsThisCycle: number;
+  exitImpactLadderLastRunAtMs: number;
   dailyBaselineSeedContributions: DailyBaselineSeedContributions | null;
   pendingDailyBaselineWrite: {
     readonly baseline: DailyEquityBaseline;
@@ -638,15 +649,29 @@ export interface LiveProgramRuntime {
     {
       readonly walletBalanceUsd: number;
       readonly solPriceUsd: number | null;
+      readonly walletSolUsd: number | null;
+      readonly walletUsdcUsd: number | null;
+      readonly walletTokenUsd: number | null;
     },
     Error
   >;
-  markWalletValuationMeasured: (walletBalanceUsd: number, solPriceUsd: number | null) => void;
+  markWalletValuationMeasured: (
+    walletBalanceUsd: number,
+    solPriceUsd: number | null,
+    breakdown?: {
+      readonly walletSolUsd?: number | null | undefined;
+      readonly walletUsdcUsd?: number | null | undefined;
+      readonly walletTokenUsd?: number | null | undefined;
+    },
+  ) => void;
   markWalletValuationUnmeasured: () => void;
   readLiveCycleWalletValuation: () => Effect.Effect<
     {
       readonly walletBalanceUsd: number;
       readonly solPriceUsd: number | null;
+      readonly walletSolUsd: number | null;
+      readonly walletUsdcUsd: number | null;
+      readonly walletTokenUsd: number | null;
       readonly measured: boolean;
     },
     never
@@ -655,6 +680,9 @@ export interface LiveProgramRuntime {
   applyRefreshedWalletValuation: (refreshed: {
     readonly walletBalanceUsd: number;
     readonly solPriceUsd: number | null;
+    readonly walletSolUsd?: number | null | undefined;
+    readonly walletUsdcUsd?: number | null | undefined;
+    readonly walletTokenUsd?: number | null | undefined;
     readonly measured: boolean;
   }) => void;
   reconcileCycleWallet: () => Effect.Effect<void, never>;

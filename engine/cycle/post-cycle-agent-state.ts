@@ -183,6 +183,16 @@ export function createPostCycleAgentStateHelpers(
           retentionDays: rt.config.snapshotRetentionDays,
         });
       }
+      const equitySnapshotsPruned =
+        rt.db.pruneEquitySnapshots === undefined
+          ? 0
+          : yield* rt.db.pruneEquitySnapshots(cutoff).pipe(Effect.catch(() => Effect.succeed(0)));
+      if (equitySnapshotsPruned > 0) {
+        logger.info("[snapshot-retention] Pruned old equity snapshots", {
+          pruned: equitySnapshotsPruned,
+          retentionDays: rt.config.snapshotRetentionDays,
+        });
+      }
       const auditRetentionDays = rt.config.auditRetentionDays ?? 30;
       const auditCutoff = nowForPrune - auditRetentionDays * 86_400_000;
       const auditPruned = yield* rt.db

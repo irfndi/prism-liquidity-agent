@@ -32,6 +32,7 @@ SELECT MAX(version) FROM _migrations;      -- same number, plus migration names
   values, so a reader must treat an absent column or NULL field as unknown.
 - `positions` and `position_events` are never pruned (the ledger). Bounded
   retention applies to `audit`, `pool_snapshots`, `signal_snapshots`,
+  `equity_snapshots` (per-cycle equity instrumentation, migration v73),
   `systemone_verdicts`, and closed venue paper-book rows; `vec_memory` has
   category TTLs plus a 30-day max age and a 5000-row cap.
 - Readers should key on `user_version` and ignore unknown tables/columns.

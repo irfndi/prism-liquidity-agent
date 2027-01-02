@@ -197,6 +197,10 @@ export interface AppConfigStrategy {
   /** Opt-in normal-lane exit-impact probe (default false): also quote-probe
    *  thin normal-lane alt pools. Hot-window/runner lanes are always probed. */
   readonly exitImpactNormalLaneEnabled?: boolean;
+  /** Opt-in shadow exit-impact ladder (default false): fire-and-forget quotes
+   *  at fixed $100/$250/$500/$1000 sizes on ENTER observations. Strictly
+   *  measurement; never feeds a gate. Budgeted per cycle and spaced. */
+  readonly exitImpactLadderShadowEnabled?: boolean;
   /** AX-X exit-impact ceiling as a fraction (default 0.05). A quoted sell
    *  impact strictly above this skips the entry with an audited
    *  [exit-impact] decision (capacity-style skip, no backoff). */

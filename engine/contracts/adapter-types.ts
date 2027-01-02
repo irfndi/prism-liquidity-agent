@@ -236,6 +236,15 @@ export interface WalletValuationSnapshot {
    * wallet grace price); null when SOL was not live-priced in that snapshot.
    */
   readonly solPriceUsd: number | null;
+  /**
+   * Wallet value breakdown from the SAME cached observation (F6
+   * instrumentation): native SOL + wrapped SOL, USDC, and every other SPL
+   * token. Null when the snapshot could not measure the split. Purely
+   * diagnostic — risk/sizing read `walletBalanceUsd` only.
+   */
+  readonly walletSolUsd?: number | null;
+  readonly walletUsdcUsd?: number | null;
+  readonly walletTokenUsd?: number | null;
 }
 
 /** One token-metadata hint derived from a Data API pool row. */

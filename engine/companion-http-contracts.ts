@@ -2,6 +2,16 @@ import type {
   EnvelopeFieldContract,
   HarnessEnvelopeContract,
 } from "./contracts/harness-envelope.js";
+import {
+  BLOOD_ORCHESTRATOR_PRIMARY_LABELS,
+  DECISION_ASSEMBLY_CATALOG,
+  DECISION_PROVENANCE_CATALOG,
+  TERMINAL_ACTION_CATALOG,
+  type BloodDecisionAssembly,
+  type BloodOrchestratorPrimaryLabel,
+  type TerminalAction,
+  type TerminalDecisionProvenance,
+} from "./terminal-action-provenance.js";
 
 /**
  * Frozen schema-version-1 contracts for the companion diagnostic surface.
@@ -70,6 +80,21 @@ const primaryLabelCounters = obj({
   mismatches: num({ minimum: 0, integer: true }),
   fallbacks: num({ minimum: 0, integer: true }),
 });
+
+/**
+ * Build one field per catalog key. The catalog IS the key union, so the cast
+ * only restates the loop's invariant for TypeScript.
+ */
+function catalogFields<T extends string>(
+  catalog: readonly T[],
+  build: () => EnvelopeFieldContract,
+): Record<T, EnvelopeFieldContract> {
+  // SAFETY: every catalog key is written exactly once; no other keys exist.
+  return Object.fromEntries(catalog.map((key) => [key, build()])) as Record<
+    T,
+    EnvelopeFieldContract
+  >;
+}
 
 const safetyPauseFields = {
   active: bool(),
@@ -162,6 +187,27 @@ const COMPANION_CONFIG_FORBIDDEN_FIELDS = [
   "OPENAI_API_KEY",
 ] as const;
 
+const provenanceCountsContract = (): EnvelopeFieldContract =>
+  obj(
+    catalogFields<TerminalDecisionProvenance>(DECISION_PROVENANCE_CATALOG, () =>
+      num({ minimum: 0, integer: true }),
+    ),
+  );
+
+const terminalActionsContract = (): EnvelopeFieldContract =>
+  obj({
+    generatedAt: num({ minimum: 0, integer: true }),
+    total: num({ minimum: 0, integer: true }),
+    byAction: obj(
+      catalogFields<TerminalAction>(TERMINAL_ACTION_CATALOG, () => provenanceCountsContract()),
+    ),
+    byAssembly: obj(
+      catalogFields<BloodDecisionAssembly>(DECISION_ASSEMBLY_CATALOG, () =>
+        provenanceCountsContract(),
+      ),
+    ),
+  });
+
 export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
   Record<CompanionV1Endpoint, HarnessEnvelopeContract>
 > = {
@@ -230,17 +276,15 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
         oracleUnavailable: num({ minimum: 0, integer: true }),
         primaryDecisions: num({ minimum: 0, integer: true }),
         fallbacks: num({ minimum: 0, integer: true }),
-        primaryByLabel: obj({
-          "candidate-gate": primaryLabelCounters,
-          "exit-ladder": primaryLabelCounters,
-          "exit-ordering": primaryLabelCounters,
-          "enter-quality": primaryLabelCounters,
-          "enter-skip": primaryLabelCounters,
-          "rebalance-lane": primaryLabelCounters,
-          "launch-lane": primaryLabelCounters,
-          "weighted-score": primaryLabelCounters,
-          schedule: primaryLabelCounters,
-        }),
+        primaryByLabel: obj(
+          catalogFields<BloodOrchestratorPrimaryLabel>(
+            BLOOD_ORCHESTRATOR_PRIMARY_LABELS,
+            () => primaryLabelCounters,
+          ),
+        ),
+        // F11: optional so frozen v1 fixtures produced before W5 still pass
+        // validateHarnessEnvelope (additive diagnostic field).
+        terminalActions: optional(terminalActionsContract()),
       }),
       endpoints: arr({ items: str() }),
     },

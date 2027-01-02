@@ -60,31 +60,70 @@ export function createPostCycleWalletHelpers(rt: LiveProgramRuntime): PostCycleW
    * two reads (never production).
    */
   function readCoherentLiveWalletValuation(): Effect.Effect<
-    { readonly walletBalanceUsd: number; readonly solPriceUsd: number | null },
+    {
+      readonly walletBalanceUsd: number;
+      readonly solPriceUsd: number | null;
+      readonly walletSolUsd: number | null;
+      readonly walletUsdcUsd: number | null;
+      readonly walletTokenUsd: number | null;
+    },
     Error
   > {
-    if (rt.adapter.getWalletValuation !== undefined) return rt.adapter.getWalletValuation();
+    if (rt.adapter.getWalletValuation !== undefined) {
+      return rt.adapter.getWalletValuation().pipe(
+        Effect.map((valuation) => ({
+          walletBalanceUsd: valuation.walletBalanceUsd,
+          solPriceUsd: valuation.solPriceUsd,
+          walletSolUsd: valuation.walletSolUsd ?? null,
+          walletUsdcUsd: valuation.walletUsdcUsd ?? null,
+          walletTokenUsd: valuation.walletTokenUsd ?? null,
+        })),
+      );
+    }
     return Effect.gen(function* () {
       const walletBalanceUsd = yield* rt.adapter.getWalletBalanceUsd();
       const solPriceUsd = rt.solEquityTracksEnabled()
         ? yield* rt.readLiveSolPriceForEquity()
         : null;
-      return { walletBalanceUsd, solPriceUsd };
+      return {
+        walletBalanceUsd,
+        solPriceUsd,
+        walletSolUsd: null,
+        walletUsdcUsd: null,
+        walletTokenUsd: null,
+      };
     });
   }
-  function markWalletValuationMeasured(walletBalanceUsd: number, solPriceUsd: number | null): void {
+  function markWalletValuationMeasured(
+    walletBalanceUsd: number,
+    solPriceUsd: number | null,
+    breakdown?: {
+      readonly walletSolUsd?: number | null | undefined;
+      readonly walletUsdcUsd?: number | null | undefined;
+      readonly walletTokenUsd?: number | null | undefined;
+    },
+  ): void {
     rt.lastWalletBalanceUsd = walletBalanceUsd;
     rt.cycleWalletValuationMeasured = true;
     rt.cycleSolPriceUsdForEquity = rt.solEquityTracksEnabled() ? solPriceUsd : null;
+    rt.cycleWalletSolUsd = breakdown?.walletSolUsd ?? null;
+    rt.cycleWalletUsdcUsd = breakdown?.walletUsdcUsd ?? null;
+    rt.cycleWalletTokenUsd = breakdown?.walletTokenUsd ?? null;
   }
   function markWalletValuationUnmeasured(): void {
     rt.cycleWalletValuationMeasured = false;
     rt.cycleSolPriceUsdForEquity = null;
+    rt.cycleWalletSolUsd = null;
+    rt.cycleWalletUsdcUsd = null;
+    rt.cycleWalletTokenUsd = null;
   }
   function readLiveCycleWalletValuation(): Effect.Effect<
     {
       readonly walletBalanceUsd: number;
       readonly solPriceUsd: number | null;
+      readonly walletSolUsd: number | null;
+      readonly walletUsdcUsd: number | null;
+      readonly walletTokenUsd: number | null;
       readonly measured: boolean;
     },
     never
@@ -106,6 +145,9 @@ export function createPostCycleWalletHelpers(rt: LiveProgramRuntime): PostCycleW
         return Effect.succeed({
           walletBalanceUsd: rt.lastWalletBalanceUsd,
           solPriceUsd: null,
+          walletSolUsd: null,
+          walletUsdcUsd: null,
+          walletTokenUsd: null,
           measured: false as const,
         });
       }),
@@ -118,7 +160,11 @@ export function createPostCycleWalletHelpers(rt: LiveProgramRuntime): PostCycleW
         const valuation = yield* rt.readLiveCycleWalletValuation();
         if (valuation.measured) {
           rt.walletEverReadSuccessfully = true;
-          rt.markWalletValuationMeasured(valuation.walletBalanceUsd, valuation.solPriceUsd);
+          rt.markWalletValuationMeasured(
+            valuation.walletBalanceUsd,
+            valuation.solPriceUsd,
+            valuation,
+          );
         }
         return;
       }
@@ -135,10 +181,13 @@ export function createPostCycleWalletHelpers(rt: LiveProgramRuntime): PostCycleW
   function applyRefreshedWalletValuation(refreshed: {
     readonly walletBalanceUsd: number;
     readonly solPriceUsd: number | null;
+    readonly walletSolUsd?: number | null | undefined;
+    readonly walletUsdcUsd?: number | null | undefined;
+    readonly walletTokenUsd?: number | null | undefined;
     readonly measured: boolean;
   }): void {
     if (refreshed.measured) {
-      rt.markWalletValuationMeasured(refreshed.walletBalanceUsd, refreshed.solPriceUsd);
+      rt.markWalletValuationMeasured(refreshed.walletBalanceUsd, refreshed.solPriceUsd, refreshed);
     } else {
       rt.markWalletValuationUnmeasured();
     }

@@ -26,6 +26,7 @@ import { createPostCycleGuardHelpers } from "./post-cycle-guards.js";
 import { createPostCycleWalletHelpers } from "./post-cycle-wallet.js";
 import { createPostCycleScanTailHelpers } from "./post-cycle-scan-tail.js";
 import { createPostCyclePrefetchHelpers } from "./post-cycle-prefetch.js";
+import { recordCycleEquitySnapshot } from "./equity-snapshot-stage.js";
 import { refreshDerivedMoney } from "./derived-money-audit.js";
 import { flushPendingDailyBaselineWrite } from "./daily-baseline-stage.js";
 import { refreshThresholdsAfterReload } from "./lane-evolution-stage.js";
@@ -193,6 +194,7 @@ export function createPostCycleHelpers(rt: LiveProgramRuntime): PostCycleHelpers
         yield* rt.scheduleDlmmProPaperRefresh(Date.now());
         cycle.completedAt = Date.now();
         yield* rt.persistCycleHealth(cycle);
+        yield* recordCycleEquitySnapshot(rt, cycle.cycleId);
         yield* announceSafetyPauseTransition(rt.alertSvc, rt.activeSafetyPause);
         cycleCompleted = true;
         return;
@@ -226,6 +228,7 @@ export function createPostCycleHelpers(rt: LiveProgramRuntime): PostCycleHelpers
       );
 
       yield* rt.finalizeScanCycle(cycle, oldestSettlementAgeMs);
+      yield* recordCycleEquitySnapshot(rt, cycle.cycleId);
       if (rt.scanCount - lastEpochRegressionCheckCycle >= EPOCH_REGRESSION_CHECK_CYCLES) {
         lastEpochRegressionCheckCycle = rt.scanCount;
         yield* watchCurrentEpochRegression({
