@@ -700,6 +700,16 @@ export function loadStrategySection(
     // ─── LM farm reward claims (Wave 8) ───────────────────────────────────────
     const farmRewardsEnabled = yield* validatedBoolean("FARM_REWARDS_ENABLED", true);
     const ataRentReclaimEnabled = yield* validatedBoolean("ATA_RENT_RECLAIM_ENABLED", true);
+    const ataRentReclaimDustBurnEnabled = yield* validatedBoolean(
+      "ATA_RENT_RECLAIM_DUST_BURN_ENABLED",
+      false,
+    );
+    const ataRentReclaimDustBurnMaxPerCycle = yield* validatedNumber(
+      "ATA_RENT_RECLAIM_DUST_BURN_MAX_PER_CYCLE",
+      1,
+      3,
+      12,
+    );
     const reconcileAdoptExternalPositions = yield* validatedBoolean(
       "RECONCILE_ADOPT_EXTERNAL_POSITIONS",
       true,
@@ -901,6 +911,8 @@ export function loadStrategySection(
       exitLossCapOrderGuardEnabled,
       farmRewardsEnabled,
       ataRentReclaimEnabled,
+      ataRentReclaimDustBurnEnabled,
+      ataRentReclaimDustBurnMaxPerCycle,
       reconcileAdoptExternalPositions,
       txHistoryReconcileEnabled,
       txHistoryLookbackDays,

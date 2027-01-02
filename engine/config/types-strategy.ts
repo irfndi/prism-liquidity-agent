@@ -463,6 +463,16 @@ export interface AppConfigStrategy {
   readonly farmRewardsEnabled: boolean;
   /** Reclaim rent from empty SPL/Token-2022 ATAs on live cycles (no-op in paper mode). Default true. */
   readonly ataRentReclaimEnabled?: boolean;
+  /**
+   * Opt-in sub-dust burn-then-close sweep (default false). Only mints with
+   * Prism bot provenance, a verified live valuation at or under BOTH the
+   * 0.0005 SOL and $0.03 ceilings, a non-major mint, classic-SPL or
+   * explicitly-safe Token-2022 extensions, and no open position / active
+   * settlement / non-terminal fee-conversion reference can ever be burned.
+   */
+  readonly ataRentReclaimDustBurnEnabled?: boolean;
+  /** Per-cycle cap on dust burn+close transactions (default 3, clamp 1-12). */
+  readonly ataRentReclaimDustBurnMaxPerCycle?: number;
 
   /** Adopt wallet positions opened outside Prism (manual UI trades) into
    *  tracking on ANY pool during reconcile, not only scan-set pools.

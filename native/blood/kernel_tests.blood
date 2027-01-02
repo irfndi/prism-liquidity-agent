@@ -7546,3 +7546,69 @@ test "weighted-score candidate-gate failure preempts the score leg" {
     let failed_no_score = weighted_score_case(false, .None, .None)
     assert weighted_score_kernels.winner_code(failed_no_score) == 1
 }
+
+// Guarded sub-dust burn eligibility: the Lean `ata_dust_burn_*` laws replayed
+// against the Blood family. Every guard must hold; unknown inputs refuse.
+fn ata_reclaim_case(
+    enabled: bool, valuation_known: bool, dust_lamports: u64, dust_usd_micros: u64,
+    is_major: bool, is_frozen: bool, token2022_safe: bool, in_open_position: bool,
+    in_active_settlement: bool, in_pending_fee_conversion: bool, is_bot_managed: bool,
+) -> ata_reclaim_kernels.AtaReclaimCase {
+    ata_reclaim_kernels.AtaReclaimCase {
+        name: "case",
+        enabled: enabled,
+        valuation_known: valuation_known,
+        dust_lamports: dust_lamports,
+        max_dust_lamports: 500_000,
+        dust_usd_micros: dust_usd_micros,
+        max_dust_usd_micros: 30_000,
+        is_major: is_major,
+        is_frozen: is_frozen,
+        token2022_safe: token2022_safe,
+        in_open_position: in_open_position,
+        in_active_settlement: in_active_settlement,
+        in_pending_fee_conversion: in_pending_fee_conversion,
+        is_bot_managed: is_bot_managed,
+        expected_allowed: .None,
+        expected_code: .None,
+    }
+}
+
+test "ata-reclaim allows only the all-guards-hold case" {
+    let allowed = ata_reclaim_case(true, true, 500_000, 30_000, false, false, true, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(allowed) == 0
+    assert ata_reclaim_kernels.allowed_of(allowed)
+}
+
+test "ata-reclaim disabled or unknown valuation never allows" {
+    let disabled = ata_reclaim_case(false, true, 1_000, 10_000, false, false, true, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(disabled) == 1
+    let unknown = ata_reclaim_case(true, false, 1_000, 10_000, false, false, true, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(unknown) == 2
+}
+
+test "ata-reclaim every active or unsafe reference refuses" {
+    let major = ata_reclaim_case(true, true, 1_000, 10_000, true, false, true, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(major) == 3
+    let frozen = ata_reclaim_case(true, true, 1_000, 10_000, false, true, true, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(frozen) == 4
+    let unsafe = ata_reclaim_case(true, true, 1_000, 10_000, false, false, false, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(unsafe) == 5
+    let open_pos = ata_reclaim_case(true, true, 1_000, 10_000, false, false, true, true, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(open_pos) == 6
+    let settlement = ata_reclaim_case(true, true, 1_000, 10_000, false, false, true, false, true, false, true)
+    assert ata_reclaim_kernels.verdict_code(settlement) == 7
+    let fee_conv = ata_reclaim_case(true, true, 1_000, 10_000, false, false, true, false, false, true, true)
+    assert ata_reclaim_kernels.verdict_code(fee_conv) == 8
+    let unknown_source = ata_reclaim_case(true, true, 1_000, 10_000, false, false, true, false, false, false, false)
+    assert ata_reclaim_kernels.verdict_code(unknown_source) == 9
+}
+
+test "ata-reclaim both dust ceilings refuse above the line and allow at it" {
+    let over_sol = ata_reclaim_case(true, true, 500_001, 10_000, false, false, true, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(over_sol) == 10
+    let over_usd = ata_reclaim_case(true, true, 1_000, 30_001, false, false, true, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(over_usd) == 11
+    let at_line = ata_reclaim_case(true, true, 500_000, 30_000, false, false, true, false, false, false, true)
+    assert ata_reclaim_kernels.verdict_code(at_line) == 0
+}

@@ -3940,3 +3940,27 @@ def net_ev_verdict
       { status := 1, reason := 3, netEvMicro := some net_ev }
     else
       { status := 0, reason := 0, netEvMicro := some net_ev }
+
+/-- Guarded sub-dust burn verdict (`engine/ata-dust-burn.ts`, Lean twin of the
+Blood `ata-reclaim` kernel): 0 allows the burn+close, every other code is the
+first failing safety guard. Unknown valuation, an uninspected Token-2022 mint,
+unproven bot provenance and every active reference arrive as `false` and REFUSE
+(fail-closed). Kernel inputs are the projected integer facts; RPC, transaction
+construction and signing stay TypeScript. -/
+def ata_dust_burn_verdict
+    (enabled valuation_known : Bool)
+    (dust_lamports max_dust_lamports dust_usd_micros max_dust_usd_micros : Nat)
+    (is_major is_frozen token2022_safe in_open_position in_active_settlement
+      in_pending_fee_conversion is_bot_managed : Bool) : Nat :=
+  if !enabled then 1
+  else if !valuation_known then 2
+  else if is_major then 3
+  else if is_frozen then 4
+  else if !token2022_safe then 5
+  else if in_open_position then 6
+  else if in_active_settlement then 7
+  else if in_pending_fee_conversion then 8
+  else if !is_bot_managed then 9
+  else if dust_lamports > max_dust_lamports then 10
+  else if dust_usd_micros > max_dust_usd_micros then 11
+  else 0

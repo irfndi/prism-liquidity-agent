@@ -8492,3 +8492,159 @@ theorem net_ev_pin_invalid_config_reject :
     net_ev_verdict true true true 1000000 0 0 0 (-1) =
       { status := 1, reason := 4, netEvMicro := some 1000000 } := by
   decide
+
+/-! ## Guarded sub-dust burn eligibility (`ata_dust_burn_verdict`)
+
+The strict safety promise of `engine/ata-dust-burn.ts`: a disabled flag, an
+unknown valuation, a major/stable mint, a frozen account, an uninspected or
+unsafe Token-2022 mint, an open position, an active settlement, a pending fee
+conversion, unknown (non-bot) provenance, or either dust ceiling being exceeded
+can NEVER be marked burnable. Only the all-guards-hold pin returns 0. -/
+
+theorem ata_dust_burn_disabled_never_allows :
+    ∀ (valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+      (is_major is_frozen token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed : Bool),
+      ata_dust_burn_verdict false valuation_known dust max_dust usd max_usd
+        is_major is_frozen token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  intro valuation_known dust max_dust usd max_usd is_major is_frozen token2022_safe
+    in_open_position in_active_settlement in_pending_fee_conversion is_bot_managed
+  unfold ata_dust_burn_verdict
+  simp
+
+theorem ata_dust_burn_unknown_valuation_never_allows :
+    ∀ (enabled : Bool) (dust max_dust usd max_usd : Nat)
+      (is_major is_frozen token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed : Bool),
+      ata_dust_burn_verdict enabled false dust max_dust usd max_usd
+        is_major is_frozen token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  intro enabled dust max_dust usd max_usd is_major is_frozen token2022_safe
+    in_open_position in_active_settlement in_pending_fee_conversion is_bot_managed
+  cases enabled <;> unfold ata_dust_burn_verdict <;> simp
+
+theorem ata_dust_burn_major_never_allows :
+    ∀ (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+      (is_frozen token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed : Bool),
+      ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+        true is_frozen token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  intro enabled valuation_known dust max_dust usd max_usd is_frozen token2022_safe
+    in_open_position in_active_settlement in_pending_fee_conversion is_bot_managed
+  cases enabled <;> cases valuation_known <;> unfold ata_dust_burn_verdict <;> simp
+
+theorem ata_dust_burn_frozen_never_allows :
+    ∀ (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+      (is_major token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed : Bool),
+      ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+        is_major true token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  intro enabled valuation_known dust max_dust usd max_usd is_major token2022_safe
+    in_open_position in_active_settlement in_pending_fee_conversion is_bot_managed
+  cases enabled <;> cases valuation_known <;> cases is_major <;>
+    unfold ata_dust_burn_verdict <;> simp
+
+theorem ata_dust_burn_token2022_unsafe_never_allows :
+    ∀ (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+      (is_major is_frozen in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed : Bool),
+      ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+        is_major is_frozen false in_open_position in_active_settlement
+        in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  intro enabled valuation_known dust max_dust usd max_usd is_major is_frozen
+    in_open_position in_active_settlement in_pending_fee_conversion is_bot_managed
+  cases enabled <;> cases valuation_known <;> cases is_major <;> cases is_frozen <;>
+    unfold ata_dust_burn_verdict <;> simp
+
+theorem ata_dust_burn_open_position_never_allows :
+    ∀ (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+      (is_major is_frozen token2022_safe in_active_settlement
+        in_pending_fee_conversion is_bot_managed : Bool),
+      ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+        is_major is_frozen token2022_safe true in_active_settlement
+        in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  intro enabled valuation_known dust max_dust usd max_usd is_major is_frozen
+    token2022_safe in_active_settlement in_pending_fee_conversion is_bot_managed
+  cases enabled <;> cases valuation_known <;> cases is_major <;> cases is_frozen <;>
+    cases token2022_safe <;> unfold ata_dust_burn_verdict <;> simp
+
+theorem ata_dust_burn_active_settlement_never_allows :
+    ∀ (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+      (is_major is_frozen token2022_safe in_open_position
+        in_pending_fee_conversion is_bot_managed : Bool),
+      ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+        is_major is_frozen token2022_safe in_open_position true
+        in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  intro enabled valuation_known dust max_dust usd max_usd is_major is_frozen
+    token2022_safe in_open_position in_pending_fee_conversion is_bot_managed
+  cases enabled <;> cases valuation_known <;> cases is_major <;> cases is_frozen <;>
+    cases token2022_safe <;> cases in_open_position <;>
+    unfold ata_dust_burn_verdict <;> simp
+
+theorem ata_dust_burn_pending_fee_conversion_never_allows :
+    ∀ (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+      (is_major is_frozen token2022_safe in_open_position in_active_settlement
+        is_bot_managed : Bool),
+      ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+        is_major is_frozen token2022_safe in_open_position in_active_settlement
+        true is_bot_managed ≠ 0 := by
+  intro enabled valuation_known dust max_dust usd max_usd is_major is_frozen
+    token2022_safe in_open_position in_active_settlement is_bot_managed
+  cases enabled <;> cases valuation_known <;> cases is_major <;> cases is_frozen <;>
+    cases token2022_safe <;> cases in_open_position <;> cases in_active_settlement <;>
+    unfold ata_dust_burn_verdict <;> simp
+
+theorem ata_dust_burn_non_bot_never_allows :
+    ∀ (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+      (is_major is_frozen token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion : Bool),
+      ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+        is_major is_frozen token2022_safe in_open_position in_active_settlement
+        in_pending_fee_conversion false ≠ 0 := by
+  intro enabled valuation_known dust max_dust usd max_usd is_major is_frozen
+    token2022_safe in_open_position in_active_settlement in_pending_fee_conversion
+  cases enabled <;> cases valuation_known <;> cases is_major <;> cases is_frozen <;>
+    cases token2022_safe <;> cases in_open_position <;> cases in_active_settlement <;>
+    cases in_pending_fee_conversion <;> unfold ata_dust_burn_verdict <;> simp
+
+theorem ata_dust_burn_above_sol_ceiling_never_allows
+    (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+    (is_major is_frozen token2022_safe in_open_position in_active_settlement
+      in_pending_fee_conversion is_bot_managed : Bool)
+    (h : max_dust < dust) :
+    ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+      is_major is_frozen token2022_safe in_open_position in_active_settlement
+      in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  unfold ata_dust_burn_verdict
+  repeat' split
+  all_goals simp_all
+
+theorem ata_dust_burn_above_usd_ceiling_never_allows
+    (enabled valuation_known : Bool) (dust max_dust usd max_usd : Nat)
+    (is_major is_frozen token2022_safe in_open_position in_active_settlement
+      in_pending_fee_conversion is_bot_managed : Bool)
+    (hsol : ¬ dust > max_dust) (h : max_usd < usd) :
+    ata_dust_burn_verdict enabled valuation_known dust max_dust usd max_usd
+      is_major is_frozen token2022_safe in_open_position in_active_settlement
+      in_pending_fee_conversion is_bot_managed ≠ 0 := by
+  unfold ata_dust_burn_verdict
+  repeat' split
+  all_goals simp_all
+
+theorem ata_dust_burn_all_guards_allow :
+    ata_dust_burn_verdict true true 500000 500000 30000 30000
+      false false true false false false true = 0 := by
+  decide
+
+theorem ata_dust_burn_sol_ceiling_pin_refuses :
+    ata_dust_burn_verdict true true 500001 500000 0 30000
+      false false true false false false true = 10 := by
+  decide
+
+theorem ata_dust_burn_usd_ceiling_pin_refuses :
+    ata_dust_burn_verdict true true 0 500000 30001 30000
+      false false true false false false true = 11 := by
+  decide

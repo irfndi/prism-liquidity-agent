@@ -1,6 +1,7 @@
 import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  createBurnInstruction,
   createCloseAccountInstruction,
   unpackAccount,
 } from "@solana/spl-token";
@@ -263,4 +264,45 @@ export function totalLamports(accounts: ReadonlyArray<ReclaimableAta>): number {
     (sum, account) => sum + (Number.isFinite(account.lamports) ? account.lamports : 0),
     0,
   );
+}
+
+export interface DustBurnClosePlan {
+  readonly instructions: ReadonlyArray<TransactionInstruction>;
+  readonly serializedBytes: number;
+}
+
+/**
+ * Build the ONE atomic transaction body for a guarded sub-dust account:
+ * `Burn` the whole balance, then `CloseAccount` to reclaim the rent. Both
+ * instructions target the account's own token program; the owner (wallet)
+ * signs both. Callers MUST have passed the fail-closed dust verdict and a
+ * fresh on-chain re-read before building this plan.
+ */
+export function buildDustBurnCloseInstructions(input: {
+  readonly wallet: PublicKey;
+  readonly account: {
+    readonly address: string;
+    readonly mint: string;
+    readonly programId: AtaReclaimTokenProgram;
+    readonly amountAtomic: bigint;
+  };
+}): DustBurnClosePlan {
+  if (input.account.amountAtomic <= 0n) {
+    throw new Error("dust burn requires a positive atomic amount");
+  }
+  const programId = tokenProgramFor(input.account.programId);
+  const account = new PublicKey(input.account.address);
+  const mint = new PublicKey(input.account.mint);
+  const wallet = input.wallet;
+  const instructions = [
+    createBurnInstruction(account, mint, wallet, input.account.amountAtomic, [], programId),
+    createCloseAccountInstruction(account, wallet, wallet, [], programId),
+  ];
+  const serializedBytes = estimateLegacyWireSize(wallet, instructions);
+  if (serializedBytes > ATA_RECLAIM_MAX_TX_BYTES) {
+    throw new Error(
+      `dust burn+close instruction set exceeds ${ATA_RECLAIM_MAX_TX_BYTES}-byte transaction limit`,
+    );
+  }
+  return { instructions, serializedBytes };
 }

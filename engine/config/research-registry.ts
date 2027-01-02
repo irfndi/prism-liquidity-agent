@@ -190,6 +190,8 @@ const GROUP_KEYS: ReadonlyArray<readonly [ResearchFlagGroup, string, readonly st
     "Integrations, data providers and storage",
     "integrations-data-providers-and-storage",
     [
+      "ATA_RENT_RECLAIM_DUST_BURN_ENABLED",
+      "ATA_RENT_RECLAIM_DUST_BURN_MAX_PER_CYCLE",
       "ATA_RENT_RECLAIM_ENABLED",
       "AUDIT_RETENTION_DAYS",
       "BASE_RPC_URL",

@@ -22,6 +22,7 @@ function buildProgram(): Layer.Layer<DbService | AdapterService | ConfigService,
 interface CliOptions {
   readonly dryRun?: boolean;
   readonly includeWsol?: boolean;
+  readonly dustBurn?: boolean;
   readonly batch?: string;
   readonly json?: boolean;
 }
@@ -36,6 +37,10 @@ export const reclaimRentCommand = new Command("reclaim-rent")
   .description("Reclaim rent from empty SPL/Token-2022 ATAs (live; safe exclusions)")
   .option("--dry-run", "List reclaimable ATAs without sending transactions")
   .option("--include-wsol", "Explicitly close/unwrap wSOL ATAs (SOL_MINT)")
+  .option(
+    "--dust-burn",
+    "Enable the guarded sub-dust burn+close pass for this run (also ATA_RENT_RECLAIM_DUST_BURN_ENABLED)",
+  )
   .option("--batch <n>", "Accounts per transaction (clamped to 8-12)")
   .option("--json", "Print machine-readable JSON")
   .addHelpText(
@@ -50,6 +55,7 @@ reclaimRentCommand.action(async (rawOptions: CliOptions) => {
   const batchSize = parseBatch(rawOptions.batch);
   const program = buildProgram();
   await Effect.runPromise(
+    // oxlint-disable-next-line complexity -- printer branch list (dry-run/live/dust/skips).
     Effect.gen(function* () {
       const config = yield* ConfigService;
       const adapter = yield* AdapterService;
@@ -60,6 +66,7 @@ reclaimRentCommand.action(async (rawOptions: CliOptions) => {
       const result = yield* reclaim({
         dryRun: rawOptions.dryRun === true,
         includeWsol: rawOptions.includeWsol === true,
+        ...(rawOptions.dustBurn === true ? { dustBurn: true } : undefined),
         ...(batchSize !== undefined ? { batchSize } : undefined),
       });
       if (rawOptions.json === true) {
@@ -78,6 +85,11 @@ reclaimRentCommand.action(async (rawOptions: CliOptions) => {
         console.log(
           `Reclaimed ${result.reclaimedAccounts.length} ATA(s) in ${result.batchCount} tx(s): ${(result.reclaimedLamports / 1e9).toFixed(6)} SOL`,
         );
+        if (result.dustBurnEnabled) {
+          console.log(
+            `Dust burn pass: ${result.dustBurnCandidates} candidate(s), ${result.burnedAccounts.length} burned/closed, ${(result.burnedLamports / 1e9).toFixed(6)} SOL rent`,
+          );
+        }
         if (result.txSignatures.length > 0) {
           console.log(`Signatures: ${result.txSignatures.join(", ")}`);
         }
