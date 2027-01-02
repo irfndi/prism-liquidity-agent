@@ -43,28 +43,29 @@ function clientIp(request: Request): string {
  * Returns true when the action is allowed (and consumes one unit of budget).
  * Fail-open on DB errors so analytics/throttle outages never break auth.
  */
+async function maybeCleanupThrottle(env: Env): Promise<void> {
+  // Opportunistic cleanup (~2%) so expired rows from rotated IPs don't accumulate.
+  if (Math.random() < 0.02) {
+    await env.DB.prepare(`DELETE FROM web_throttle WHERE window_start < datetime('now', '-2 hours')`).run();
+  }
+}
+
 async function rateLimit(env: Env, key: string, limit: number, windowSeconds: number): Promise<boolean> {
   try {
-    const row = await env.DB.prepare(`SELECT count, window_start FROM web_throttle WHERE key = ?`)
+    // Atomic increment-and-reset in one upsert so concurrent requests can't share budget.
+    await env.DB.prepare(
+      `INSERT INTO web_throttle (key, count, window_start) VALUES (?1, 1, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN web_throttle.window_start < datetime('now', ?2) THEN 1 ELSE web_throttle.count + 1 END,
+         window_start = CASE WHEN web_throttle.window_start < datetime('now', ?2) THEN datetime('now') ELSE web_throttle.window_start END`,
+    )
+      .bind(key, `-${windowSeconds} seconds`)
+      .run();
+    const row = await env.DB.prepare(`SELECT count FROM web_throttle WHERE key = ?`)
       .bind(key)
-      .first<{ count: number; window_start: string }>();
-    const now = Math.floor(Date.now() / 1000);
-    if (!row || now - Math.floor(new Date(row.window_start + "Z").getTime() / 1000) >= windowSeconds) {
-      await env.DB.prepare(
-        `INSERT INTO web_throttle (key, count, window_start) VALUES (?, 1, datetime('now'))
-         ON CONFLICT(key) DO UPDATE SET count = 1, window_start = datetime('now')`,
-      )
-        .bind(key)
-        .run();
-      return true;
-    }
-    if (row.count >= limit) return false;
-    await env.DB.prepare(`UPDATE web_throttle SET count = count + 1 WHERE key = ?`).bind(key).run();
-    // Opportunistic cleanup (~2%) so attacker-rotated IPs don't grow the table unbounded.
-    if (Math.random() < 0.02) {
-      await env.DB.prepare(`DELETE FROM web_throttle WHERE window_start < datetime('now', '-2 hours')`).run();
-    }
-    return true;
+      .first<{ count: number }>();
+    await maybeCleanupThrottle(env);
+    return (row?.count ?? 1) <= limit;
   } catch {
     return true;
   }
@@ -85,6 +86,7 @@ async function recentlyViewed(env: Env, ip: string): Promise<boolean> {
     )
       .bind(key)
       .run();
+    await maybeCleanupThrottle(env);
     return false;
   } catch {
     return false;
@@ -259,6 +261,15 @@ function cookieHeader(token: string, maxAge: number): string {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    try {
+      return await handleRequest(request, env);
+    } catch (err) {
+      return new Response("Internal error", { status: 500 });
+    }
+  },
+} satisfies ExportedHandler<Env>;
+
+async function handleRequest(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const html = (s: string, init?: ResponseInit) =>
       new Response(s, {
@@ -287,10 +298,7 @@ export default {
         const length = Number(request.headers.get("Content-Length") ?? "0");
         if (length > 8192) return html(authForm(url.pathname === "/login" ? "login" : "signup", "Request too large."), { status: 413 });
         const isLoginPath = url.pathname === "/login";
-        const allowed = await rateLimit(env, `${isLoginPath ? "login" : "signup"}:${ip}`, isLoginPath ? 20 : 5, isLoginPath ? 600 : 3600);
-        if (!allowed) {
-          return html(authForm(isLoginPath ? "login" : "signup", "Too many attempts — try again later."), { status: 429 });
-        }
+        // CSRF check before the rate limiter so forged cross-site posts can't burn a victim IP's budget.
         const fetchSite = request.headers.get("Sec-Fetch-Site");
         const origin = request.headers.get("Origin");
         const crossSite =
@@ -299,14 +307,19 @@ export default {
         if (crossSite) {
           return html(authForm(url.pathname === "/login" ? "login" : "signup", "Cross-site submissions are not allowed."), { status: 403 });
         }
+        const allowed = await rateLimit(env, `${isLoginPath ? "login" : "signup"}:${ip}`, isLoginPath ? 20 : 5, isLoginPath ? 600 : 3600);
+        if (!allowed) {
+          return html(authForm(isLoginPath ? "login" : "signup", "Too many attempts — try again later."), { status: 429 });
+        }
         const form = await request.formData();
         const email = String(form.get("email") ?? "").trim().toLowerCase();
         const password = String(form.get("password") ?? "");
         const isLogin = url.pathname === "/login";
         if (!email || !email.includes("@") || email.length > 254)
           return html(authForm(isLogin ? "login" : "signup", "Enter a valid email."), { status: 400 });
-        if (password.length > 1024)
-          return html(authForm(isLogin ? "login" : "signup", "Invalid email or password."), { status: 400 });
+        // Length caps apply at signup only — login must accept any previously allowed password.
+        if (!isLogin && password.length > 1024)
+          return html(authForm("signup", "Password must be at most 1024 characters."), { status: 400 });
         if (!isLogin && password.length < 8) return html(authForm("signup", "Password must be at least 8 characters."), { status: 400 });
 
         if (!isLogin) {
@@ -367,8 +380,7 @@ export default {
     }
 
     return html(page("Not found", `${nav(!!user)}<h1>404</h1><p>Page not found.</p>`), { status: 404 });
-  },
-} satisfies ExportedHandler<Env>;
+}
 
 async function finishLogin(env: Env, userId: string, request: Request): Promise<Response> {
   const token = randomHex(32);
