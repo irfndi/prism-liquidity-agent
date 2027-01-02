@@ -16,7 +16,9 @@ import {
 import { readPaperDriftReport, renderPaperDriftReport } from "../engine/paper-drift.js";
 
 const CLI_PATH = join(process.cwd(), "cli", "index.ts");
-const NOW = Date.parse("2026-12-27T12:00:00.000Z");
+// The CLI defaults its trailing window to wall-clock now; seed relative to it so
+// the default-window cases never fall out of range as the calendar advances.
+const NOW = Date.now();
 const POOLS = Array.from(
   { length: 5 },
   (_, index) => `DriftPool${index + 1}11111111111111111111111111111`,
