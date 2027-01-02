@@ -364,6 +364,14 @@ collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
    before and after a run. Moving the remaining cycle reads (and the
    `cycle_health`/tracked-position parity that decides tick inputs) needs the
    single-writer proof and a per-read parity oracle.
+   **G4 proof (recorded 2027-01-02):** `docs/bsqlite-writer-proof.md` —
+   bsqlite 0.0.30 exposes a writer API (`open_rw`/`open_writer`, transactions,
+   WAL, `export_bytes`) but writer admission refuses the real ledger schema
+   with `Error.Unsupported` (expression indexes
+   `idx_positions_closed_expr`/`idx_positions_pool_closed_expr` and the
+   non-FTS5 sqlite-vec `vec_memory` virtual table). On a schema-compatible
+   copy WAL, rollback, SIGKILL recovery, cross-engine lock serialization and
+   backup/restore work. G4 stays closed; reader-only remains mandatory.
 3. **`std.tasks` / clock maturity on `0.0.29`** — no current `native/blood/*.blood`
    uses `std.tasks` (only `std.time.wall_ns()` in `readonly_mcp.blood`), so
    structured concurrency, cancellation and deterministic clocks are unproven
