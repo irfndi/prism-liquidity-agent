@@ -1676,6 +1676,24 @@ async function primaryModeDiffs(bin: string): Promise<Diff[]> {
     if (shadow.primaryFallbacks() !== 0) {
       diffs.push(`primary fallbacks ${shadow.primaryFallbacks()} !== 0`);
     }
+    const labelCounts = shadow.primaryByLabelCounters();
+    const expectedLabels = [
+      "candidate-gate",
+      "exit-ladder",
+      "exit-ordering",
+      "enter-quality",
+      "enter-skip",
+      "rebalance-lane",
+      "launch-lane",
+      "weighted-score",
+      "schedule",
+    ] as const;
+    for (const label of expectedLabels) {
+      const counters = labelCounts[label];
+      if (counters.decisions !== 1 || counters.mismatches !== 0 || counters.fallbacks !== 0) {
+        diffs.push(`primary ${label} counters ${canonical(counters)}`);
+      }
+    }
   } finally {
     await stopBloodOrchestratorShadow();
   }

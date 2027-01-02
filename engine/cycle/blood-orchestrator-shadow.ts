@@ -119,6 +119,53 @@ export interface BloodOrchestratorShadowStats {
   readonly primaryDecisions: number;
   /** Primary mode: verdicts that fell back to the TS oracle (error/timeout/mismatch). */
   readonly fallbacks: number;
+  /** Primary mode: per-label counters (the eight S4a–S4h assemblies plus `schedule`). */
+  readonly primaryByLabel: BloodOrchestratorPrimaryCounters;
+}
+
+/** Primary-dispatch labels: the S4a–S4h assembly names plus the schedule resolver. */
+const BLOOD_ORCHESTRATOR_PRIMARY_LABELS = [
+  "candidate-gate",
+  "exit-ladder",
+  "exit-ordering",
+  "enter-quality",
+  "enter-skip",
+  "rebalance-lane",
+  "launch-lane",
+  "weighted-score",
+  "schedule",
+] as const;
+
+type BloodOrchestratorPrimaryLabel = (typeof BLOOD_ORCHESTRATOR_PRIMARY_LABELS)[number];
+
+interface BloodOrchestratorPrimaryLabelCounters {
+  readonly decisions: number;
+  readonly mismatches: number;
+  readonly fallbacks: number;
+}
+
+type BloodOrchestratorPrimaryCounters = Readonly<
+  Record<BloodOrchestratorPrimaryLabel, BloodOrchestratorPrimaryLabelCounters>
+>;
+
+type MutablePrimaryLabelCounters = Record<
+  BloodOrchestratorPrimaryLabel,
+  { decisions: number; mismatches: number; fallbacks: number }
+>;
+
+function emptyPrimaryByLabel(): MutablePrimaryLabelCounters {
+  const zero = () => ({ decisions: 0, mismatches: 0, fallbacks: 0 });
+  return {
+    "candidate-gate": zero(),
+    "exit-ladder": zero(),
+    "exit-ordering": zero(),
+    "enter-quality": zero(),
+    "enter-skip": zero(),
+    "rebalance-lane": zero(),
+    "launch-lane": zero(),
+    "weighted-score": zero(),
+    schedule: zero(),
+  };
 }
 
 const DISABLED_STATS: BloodOrchestratorShadowStats = {
@@ -135,6 +182,7 @@ const DISABLED_STATS: BloodOrchestratorShadowStats = {
   oracleUnavailable: 0,
   primaryDecisions: 0,
   fallbacks: 0,
+  primaryByLabel: emptyPrimaryByLabel(),
 };
 
 /** Any enabled orchestrator mode (shadow compare or primary apply). */
@@ -354,6 +402,7 @@ class BloodOrchestratorShadow {
   private oracleUnavailableCount = 0;
   private primaryDecisionCount = 0;
   private primaryFallbackCount = 0;
+  private readonly primaryLabelCounts = emptyPrimaryByLabel();
   private closing = false;
 
   constructor(options: BloodOrchestratorShadowOptions) {
@@ -603,37 +652,44 @@ class BloodOrchestratorShadow {
    * the TS oracle verdict.
    */
   private primaryDispatch<T>(
-    label: string,
+    label: BloodOrchestratorPrimaryLabel,
     fallback: T,
     attempt: () => Promise<{ readonly value: T } | { readonly mismatch: string }>,
   ): Promise<T> {
     if (this.mode !== "primary" || this.closing) return Promise.resolve(fallback);
     const run = this.chain.then(async () => {
       if (this.closing) return fallback;
+      const counts = this.primaryLabelCounts[label];
       try {
         const outcome = await attempt();
         if ("mismatch" in outcome) {
           this.recordMismatch(outcome.mismatch);
           this.primaryFallbackCount += 1;
+          counts.mismatches += 1;
+          counts.fallbacks += 1;
           logger.warn(
             "Blood orchestrator primary verdict differs from the TS oracle — falling back to TS",
             {
               label,
               detail: outcome.mismatch,
               fallbacks: this.primaryFallbackCount,
+              labelFallbacks: counts.fallbacks,
             },
           );
           return fallback;
         }
         this.primaryDecisionCount += 1;
+        counts.decisions += 1;
         return outcome.value;
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         this.primaryFallbackCount += 1;
+        counts.fallbacks += 1;
         logger.warn("Blood orchestrator primary request failed — falling back to TS", {
           label,
           error: detail,
           fallbacks: this.primaryFallbackCount,
+          labelFallbacks: counts.fallbacks,
         });
         return fallback;
       }
@@ -1523,6 +1579,22 @@ class BloodOrchestratorShadow {
   primaryFallbacks(): number {
     return this.primaryFallbackCount;
   }
+
+  /** Primary mode: per-label applied verdict/mismatch/fallback counters. */
+  primaryByLabelCounters(): BloodOrchestratorPrimaryCounters {
+    const counts = this.primaryLabelCounts;
+    return {
+      "candidate-gate": { ...counts["candidate-gate"] },
+      "exit-ladder": { ...counts["exit-ladder"] },
+      "exit-ordering": { ...counts["exit-ordering"] },
+      "enter-quality": { ...counts["enter-quality"] },
+      "enter-skip": { ...counts["enter-skip"] },
+      "rebalance-lane": { ...counts["rebalance-lane"] },
+      "launch-lane": { ...counts["launch-lane"] },
+      "weighted-score": { ...counts["weighted-score"] },
+      schedule: { ...counts.schedule },
+    };
+  }
 }
 
 let activeShadow: BloodOrchestratorShadow | null = null;
@@ -1759,5 +1831,6 @@ export function bloodOrchestratorShadowStats(
     oracleUnavailable: activeShadow.oracleUnavailable(),
     primaryDecisions: activeShadow.primaryDecisions(),
     fallbacks: activeShadow.primaryFallbacks(),
+    primaryByLabel: activeShadow.primaryByLabelCounters(),
   };
 }

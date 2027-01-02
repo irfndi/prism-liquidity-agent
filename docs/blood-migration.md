@@ -4443,7 +4443,9 @@ with the flag unset no child spawns and the TS loop is byte-identical.
 - Telemetry: `/v1/capabilities` exposes a read-only `bloodOrchestrator` block
   (`enabled`, `mode`, `ticks`, `mismatches`, `aborts`, `p95TickMs`,
   `sidecarRssKb`, `circuitOpen`, `restarts`, `rejectedPending`); reading it
-  never spawns a child.
+  never spawns a child. Primary mode adds `primaryDecisions`, `fallbacks` and
+  `primaryByLabel` (per-label `decisions`/`mismatches`/`fallbacks` for the eight
+  S4a–S4h assemblies plus `schedule`).
 - Parity fixture: `native/blood/fixtures/orchestrator-ticks.json`, generated
   by `scripts/blood/gen-orchestrator-fixtures.ts` (the market-gate batch items
   are built from the real TS batch builder), and checked by
