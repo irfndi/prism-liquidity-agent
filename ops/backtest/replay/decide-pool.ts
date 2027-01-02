@@ -28,6 +28,7 @@ import {
   type ExitGateVerdict,
   type TrailingExitGateVerdict,
 } from "../../../engine/cycle/decide-pool.js";
+import { feeIlModelOutsideGrid } from "../../../engine/blood-fee-il-kernels.js";
 import type { HoldBiasInput, YieldRegressionDecision } from "./decide-guards-blood.js";
 import type { ReplayKernels } from "./replay-kernels.js";
 import { evaluateReplayRisk } from "./risk-replay.js";
@@ -139,7 +140,11 @@ export function evaluateReplayFeeIlExit(
     position === null
       ? false
       : kernels.guards.holdBiasSuppressed(holdBiasInputForPosition(context, position));
-  return evaluateFeeIlExit(context, { fires, holdBiasSuppressed });
+  return evaluateFeeIlExit(context, {
+    fires,
+    holdBiasSuppressed,
+    domainRejected: pool.feeIlModel !== null && feeIlModelOutsideGrid(pool.feeIlModel),
+  });
 }
 
 export function evaluateReplayTrailingStopExit(

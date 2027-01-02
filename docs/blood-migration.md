@@ -1392,8 +1392,10 @@ two were ported and two (with the float-bound half of a third) stay in TS.
   position to "no exit"), the ENTER floor and candidate leg fail closed, and every
   rejection increments the per-family `domainRejections` soak counter
   (`/v1/capabilities` → `bloodKernel.families["fee-il"]`) with an explicit warning.
-  A transiently unavailable worker or a missing legacy model keeps the fail-safe
-  EXIT policy (no exit).
+  The EXIT decision carries the rejection provenance, so the audit reason names the
+  numeric-grid domain rejection and protective EXIT instead of claiming a measured
+  ratio below 0.5 (which can be false off-grid). A transiently unavailable worker or
+  a missing legacy model keeps the fail-safe EXIT policy (no exit).
 - `native/blood/bin_utilization_kernels.blood` — the bin-utilization cross-multiplied
   compares (money-float audit F7): `bin_util_below` (strict pre-filter reject) and
   `bin_util_above` (strict candidate floor) over the integer stocked-bin count, bin-array

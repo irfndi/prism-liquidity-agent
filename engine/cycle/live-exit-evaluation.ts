@@ -1186,17 +1186,21 @@ export function createExitEvaluationHelpers(
   function checkFeeIlExit(pos: PositionRecord): Effect.Effect<AgentDecision | null, Error> {
     return Effect.gen(function* () {
       const context = liveExitContextFor(pos);
-      const fires = yield* failOpenPromise(
+      const feeIlDecision = yield* failOpenPromise(
         "cycle.fee-il-exit-blood",
         () => evaluateLiveFeeIlExit(context),
-        () => false,
+        () => ({ fires: false, domainRejected: false }),
       );
       const holdBiasSuppressed = yield* failOpenPromise(
         "cycle.fee-il-hold-bias-blood",
         () => evaluateHoldBiasSuppressionKernel(context, { pool: frame.poolAddress }),
         () => true,
       );
-      const verdict = evaluateFeeIlExit(context, { fires, holdBiasSuppressed });
+      const verdict = evaluateFeeIlExit(context, {
+        fires: feeIlDecision.fires,
+        holdBiasSuppressed,
+        domainRejected: feeIlDecision.domainRejected,
+      });
       if (!verdict.fires) return null;
       if (verdict.suppressedByHoldBias) {
         // Hold-bias: a fee/IL dip on an in-range position not yet down

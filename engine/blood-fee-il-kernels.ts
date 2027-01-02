@@ -110,6 +110,26 @@ function isSafeNonNeg(value: bigint): boolean {
   return value >= 0n && value <= MAX_SAFE;
 }
 
+/** Names of the model fields outside the JSON-safe integer grid. */
+function modelDomainFields(model: FeeIlModelFacts): readonly string[] {
+  const fields = [
+    ["fees_micro_usd", model.feesMicroUsd],
+    ["tvl_micro_usd", model.tvlMicroUsd],
+    ["ratio_ppt", model.ratioPpt],
+    ["elapsed_ms", model.elapsedMs],
+    ["conc_ppb", model.concPpb],
+    ["bin_step", model.binStep],
+  ] as const;
+  return fields.filter(([, value]) => !isSafeNonNeg(value)).map(([name]) => name);
+}
+
+/** True when a fee/IL model cannot be projected exactly onto the JSON-safe
+ *  micro-USD grid the Blood kernel consumes. The live and replay EXIT gates use
+ *  this to name a protective domain-rejection fire without dispatching. */
+export function feeIlModelOutsideGrid(model: FeeIlModelFacts | null | undefined): boolean {
+  return model === null || model === undefined ? false : modelDomainFields(model).length > 0;
+}
+
 type FeeIlArgsResult =
   | { readonly kind: "ok"; readonly args: JsonValue }
   | { readonly kind: "missing-model" }
@@ -118,17 +138,14 @@ type FeeIlArgsResult =
 function feeIlKernelArgs(input: FeeIlKernelInput): FeeIlArgsResult {
   const model = input.model;
   if (model === null || model === undefined) return { kind: "missing-model" };
-  const fields = [
-    ["fees_micro_usd", model.feesMicroUsd],
-    ["tvl_micro_usd", model.tvlMicroUsd],
-    ["ratio_ppt", model.ratioPpt],
-    ["elapsed_ms", model.elapsedMs],
-    ["conc_ppb", model.concPpb],
-    ["bin_step", model.binStep],
+  const thresholdFields = [
     ["min_fee_il_ppb", input.minFeeIlRatioPpb],
     ["candidate_threshold_ppb", input.candidateThresholdPpb],
   ] as const;
-  const outOfDomain = fields.filter(([, value]) => !isSafeNonNeg(value)).map(([name]) => name);
+  const outOfDomain = [
+    ...modelDomainFields(model),
+    ...thresholdFields.filter(([, value]) => !isSafeNonNeg(value)).map(([name]) => name),
+  ];
   if (outOfDomain.length > 0) return { kind: "out-of-domain", fields: outOfDomain };
   return {
     kind: "ok",
@@ -208,17 +225,40 @@ async function evaluateFeeIlKernel(
   }
 }
 
+/** `[fee-il]` EXIT decision with the domain-rejection provenance the audit
+ *  reason needs. */
+export interface FeeIlExitKernelVerdict {
+  /** The gate fires — either the measured ratio is below the floor or the
+   *  model hit the deterministic numeric-grid boundary. */
+  readonly fires: boolean;
+  /** True only when the fire is the protective out-of-domain fallback; the
+   *  caller must not describe it as a below-floor measured ratio. */
+  readonly domainRejected: boolean;
+}
+
+const NO_FEE_IL_EXIT: FeeIlExitKernelVerdict = { fires: false, domainRejected: false };
+
 /** `[fee-il]` EXIT gate: fail SAFE on an unavailable kernel or a missing
  *  model; a present-but-out-of-domain model FIRES (exit sovereignty). */
+export async function evaluateFeeIlExitKernelVerdict(
+  input: FeeIlKernelInput,
+  deps: FeeIlKernelDeps = {},
+): Promise<FeeIlExitKernelVerdict> {
+  if (!input.feesMeasured || !input.mature || !input.binUtilizationKnown) return NO_FEE_IL_EXIT;
+  const outcome = await evaluateFeeIlKernel(input, "exit", deps);
+  if (outcome.kind === "ok") return { fires: outcome.verdict.exitFires, domainRejected: false };
+  if (outcome.kind === "out-of-domain") {
+    return { fires: FEE_IL_DOMAIN_REJECTED_EXIT_FIRES, domainRejected: true };
+  }
+  return NO_FEE_IL_EXIT;
+}
+
+/** Boolean form for callers that only need the fire bit. */
 export async function evaluateFeeIlExitKernel(
   input: FeeIlKernelInput,
   deps: FeeIlKernelDeps = {},
 ): Promise<boolean> {
-  if (!input.feesMeasured || !input.mature || !input.binUtilizationKnown) return false;
-  const outcome = await evaluateFeeIlKernel(input, "exit", deps);
-  if (outcome.kind === "ok") return outcome.verdict.exitFires;
-  if (outcome.kind === "out-of-domain") return FEE_IL_DOMAIN_REJECTED_EXIT_FIRES;
-  return false;
+  return (await evaluateFeeIlExitKernelVerdict(input, deps)).fires;
 }
 
 /** `[fee-il-gate]` ENTER floor: fail CLOSED when protection is on and fees are

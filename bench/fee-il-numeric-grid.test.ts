@@ -24,6 +24,7 @@ import {
   evaluateFeeIlCandidateLegKernel,
   evaluateFeeIlEnterBlockedKernel,
   evaluateFeeIlExitKernel,
+  evaluateFeeIlExitKernelVerdict,
   type FeeIlKernelInput,
 } from "../engine/blood-fee-il-kernels.js";
 import {
@@ -95,6 +96,10 @@ describe("fee/IL numeric-grid cutoff (F10)", () => {
           }),
         ).toBe(expectedExit);
         expect(await evaluateFeeIlExitKernel(kernelInput(model))).toBe(expectedExit);
+        expect(await evaluateFeeIlExitKernelVerdict(kernelInput(model))).toEqual({
+          fires: expectedExit,
+          domainRejected: false,
+        });
         compared += 1;
       }
     }
@@ -112,7 +117,12 @@ describe("fee/IL numeric-grid cutoff (F10)", () => {
     };
     // An open position at a deterministic domain boundary keeps its
     // capital-protection exit instead of silently degrading to "no exit".
-    expect(await evaluateFeeIlExitKernel(kernelInput(outOfDomain))).toBe(true);
+    // The verdict marks the fire as a domain rejection, not a measured
+    // below-floor ratio, so the audit reason can say so.
+    expect(await evaluateFeeIlExitKernelVerdict(kernelInput(outOfDomain))).toEqual({
+      fires: true,
+      domainRejected: true,
+    });
     // The ENTER-side gates keep their fail-closed policy.
     expect(await evaluateFeeIlEnterBlockedKernel(kernelInput(outOfDomain))).toBe(true);
     expect(await evaluateFeeIlCandidateLegKernel(kernelInput(outOfDomain))).toBe(false);

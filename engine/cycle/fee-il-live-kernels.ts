@@ -8,14 +8,22 @@
  * `engine/blood-fee-il-kernels.ts`).
  */
 import type { PoolMetrics } from "../types.js";
-import { evaluateFeeIlExitKernel } from "../blood-fee-il-kernels.js";
+import {
+  evaluateFeeIlExitKernel,
+  evaluateFeeIlExitKernelVerdict,
+  type FeeIlExitKernelVerdict,
+} from "../blood-fee-il-kernels.js";
 import { feeIlExitGateFlags } from "./decide-pool.js";
 import type { QuantizedPoolContext } from "./quantized-pool-context.js";
 
-/** Live `[fee-il]` EXIT verdict for one quantized position context. */
-export function evaluateLiveFeeIlExit(context: QuantizedPoolContext): Promise<boolean> {
+/** Live `[fee-il]` EXIT verdict for one quantized position context. Carries
+ *  the domain-rejection provenance so the audit reason cannot claim a
+ *  below-floor ratio when the kernel fired protectively off-grid. */
+export function evaluateLiveFeeIlExit(
+  context: QuantizedPoolContext,
+): Promise<FeeIlExitKernelVerdict> {
   const flags = feeIlExitGateFlags(context);
-  return evaluateFeeIlExitKernel({
+  return evaluateFeeIlExitKernelVerdict({
     model: context.pool.feeIlModel,
     feesMeasured: flags.feesMeasured,
     mature: flags.mature,

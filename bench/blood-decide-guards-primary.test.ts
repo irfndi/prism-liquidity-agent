@@ -381,6 +381,32 @@ describe("decide-guards Blood primary", () => {
     );
   });
 
+  it("names a numeric-grid domain rejection instead of a below-floor ratio", () => {
+    const context = yieldContext({
+      currentAprPct: 183,
+      entryAprPct: 500,
+      currentValueUsd: 900,
+      holdBiasEnabled: false,
+    });
+    // The fixture ratio is 3.00 (well ABOVE the 0.5 floor), so a protective
+    // off-grid fire must not be described as "ratio below 0.5".
+    const domain = evaluateFeeIlExit(context, {
+      fires: true,
+      holdBiasSuppressed: false,
+      domainRejected: true,
+    });
+    expect(domain.fires).toBe(true);
+    expect(domain.reasoning).toContain("numeric-grid domain rejection");
+    expect(domain.reasoning).toContain("protective EXIT");
+    expect(domain.reasoning).not.toContain("below 0.5");
+    const measured = evaluateFeeIlExit(context, {
+      fires: true,
+      holdBiasSuppressed: false,
+      domainRejected: false,
+    });
+    expect(measured.reasoning).toContain("Fee/IL ratio 3.00 below 0.5");
+  });
+
   it("matches the frozen trailing confirm oracle and fails safe on the live call site", async () => {
     const cases = [
       { isLaunch: false, breached: true, breachCount: 2, requiredCycles: 2, expected: true },

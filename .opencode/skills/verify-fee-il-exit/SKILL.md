@@ -82,8 +82,9 @@ which is exactly how a kernel and its TS twin stop meaning the same thing.
 - Domain/cutoff coverage: `bench/fee-il-numeric-grid.test.ts` pins the
   micro-USD projection and the live dispatcher at $8.9M / $9.007M / $9.008M /
   $50M / $500M / $1B TVL (both verdicts) and the out-of-domain EXIT fires +
-  counter. `native/blood/fixtures/fee-il-cases.json` carries the matching
-  cutoff rows.
+  counter; `bench/blood-decide-guards-primary.test.ts` pins the distinct audit
+  reason (`numeric-grid domain rejection` vs the below-floor ratio).
+  `native/blood/fixtures/fee-il-cases.json` carries the matching cutoff rows.
 
 ## Tool and why
 
