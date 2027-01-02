@@ -1054,7 +1054,7 @@ export function initScanUniverseState(rt: LiveProgramRuntime): Effect.Effect<voi
     rt.hedgeShadowUnhedgeableNoted = new Set<string>();
     // Trailing-stop phantom-EXIT guard (#153): consecutive cycles the drawdown
     // has breached the stop. EXIT fires only after the breach persists for
-    // TRAILING_STOP_CONFIRM_CYCLES cycles, so a single noisy snapshot read
+    // TRAILING_STOP_CONFIRM_MS cycles, so a single noisy snapshot read
     // (unstable tracked-peak / value) cannot trigger EXIT churn. Session-local.
     rt.trailingStopBreachCount = new Map<string, number>();
     // BR25a: one wallet-wide position-head getProgramAccounts fetch per scan

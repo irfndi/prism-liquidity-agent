@@ -221,13 +221,11 @@ export function runNormalLaneStage(
         decision.entryStrategySpec = await rt.resolveEntryStrategySpec(
           rt.config.entryStrategyType,
           frame.volatilityStddev,
-          rt.config.volatilityExitStddev,
           frame.netDriftBins,
           frame.poolTaSignal,
           rt.config.taAthBidaskThreshold,
           frame.pool.binStep,
           rt.config.volatilityExitPriceBps,
-          rt.config.volatilityExitStddev,
         );
       }
       if (belowSpotBidAskPlan !== null) {
@@ -712,7 +710,7 @@ export function runNormalLaneStage(
       ).length;
       return {
         runnerFloorAprPct,
-        // MARKET_SCAN_RUNNER_CONFIRM_CYCLES satisfied → the launch lane owns
+        // MARKET_SCAN_RUNNER_CONFIRM_MS satisfied → the launch lane owns
         // this pool this cycle, so the normal lane is never reached for it.
         candidate:
           baseClaim === null

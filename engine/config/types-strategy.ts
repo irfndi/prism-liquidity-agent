@@ -36,16 +36,9 @@ export interface AppConfigStrategy {
   /**
    * Scale-invariant high-volatility threshold in price basis points
    * (normalized: active-bin stddev in bins × binStep ≥ this value). Default
-   * 500 bps (5%). Explicit `VOLATILITY_EXIT_STDDEV` (legacy) overrides this.
+   * 500 bps (5%).
    */
   readonly volatilityExitPriceBps?: number | undefined;
-  /**
-   * Legacy explicit raw-bin threshold (`VOLATILITY_EXIT_STDDEV`). Detected
-   * only when the operator set the key explicitly; absent otherwise so the
-   * scale-invariant price-bps comparison is the default. When present it
-   * keeps the old `stddevBins >= threshold` comparison verbatim.
-   */
-  readonly volatilityExitStddev?: number | undefined;
   /** # snapshots to use for the volatility window. */
   readonly volatilityLookbackSnapshots: number;
   /** High-vol bin range width (bins each side). Wider = more breathing room. */
@@ -100,8 +93,7 @@ export interface AppConfigStrategy {
   readonly oorRecoveryLookbackMs?: number | undefined;
   /**
    * Effective cycles of bin history used to estimate mean-reversion:
-   * derived from `oorRecoveryLookbackMs / SCAN_INTERVAL_MS` (max(2, ceil))
-   * unless the legacy explicit `OOR_RECOVERY_LOOKBACK_CYCLES` override won.
+   * derived from `oorRecoveryLookbackMs / SCAN_INTERVAL_MS` (max(2, ceil)).
    */
   readonly oorRecoveryLookbackCycles: number;
   /** Above this probability → skip REBALANCE, hold & wait. */

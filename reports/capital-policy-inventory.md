@@ -65,7 +65,7 @@ function, and `MAX_ENTRY_SIZE_PCT` still applies as a ceiling above it.
 | `ENTRY_SIZE_FLOOR_USD` | Dust floor: the smallest size an on-chain transaction is worth submitting at all. A protocol fact, not an equity function. |
 | `MIN_ENTRY_SIZE_USD` | Operator-chosen expectancy floor (the AX-X guard); it is the *override* the derived floor is maxed against. |
 | `MAX_POSITIONS_PER_POOL` | Human risk preference about diversification, not an equity function. |
-| `STOP_LOSS_PCT`, `TRAILING_STOP_PCT`, `TRAILING_STOP_CONFIRM_CYCLES` | Drawdown tolerance is a risk appetite. Scaling it with equity would change the *risk* when only the *capital* grew. |
+| `STOP_LOSS_PCT`, `TRAILING_STOP_PCT`, `TRAILING_STOP_CONFIRM_MS` | Drawdown tolerance is a risk appetite. Scaling it with equity would change the *risk* when only the *capital* grew. |
 | `MIN_FEE_IL_RATIO`, `VOLUME_AUTH_THRESHOLD`, `MIN_BIN_UTILIZATION`, `TVL_DROP_EXIT_PCT` | Market-quality thresholds. The same pool is or is not good regardless of our book size. |
 | `CONFIDENCE_THRESHOLD` | Calibration anchor; must be stable for confidence to be comparable across cycles. |
 | `EXIT_IMPACT_MAX_PCT`, `SETTLEMENT_MAX_IMPACT_PCT` | Capacity cost ceilings expressed as a share of the trade, so they already scale — a percent of a larger ticket is a larger allowance. |

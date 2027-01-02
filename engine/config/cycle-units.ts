@@ -1,11 +1,9 @@
 /**
- * Wall-clock cycle-window units (Issue #888 Phase 2).
+ * Wall-clock cycle-window units (Issue #888 Phase 2; Phase 4 retirement).
  *
- * Four gate knobs were cycle counts coupled to `SCAN_INTERVAL_MS`:
- * `OOR_GRACE_PERIOD_CYCLES`, `OOR_RECOVERY_LOOKBACK_CYCLES`,
- * `TRAILING_STOP_CONFIRM_CYCLES`, and `MARKET_SCAN_RUNNER_CONFIRM_CYCLES`.
+ * Four gate knobs used to be cycle counts coupled to `SCAN_INTERVAL_MS`.
  * Changing scan cadence silently stretched or compressed their real-time
- * windows. Their canonical knobs are now durations in milliseconds:
+ * windows. Their canonical knobs are durations in milliseconds:
  *
  *   OOR_GRACE_PERIOD_MS
  *   OOR_RECOVERY_LOOKBACK_MS
@@ -21,18 +19,18 @@
  * enforces the shared 2-cycle anti-phantom floor. An invalid cadence falls
  * back to the same 2-cycle floor (fail-safe for exit confirmation).
  *
- * Explicit operator values always outrank derivation: the legacy `*_CYCLES`
- * keys are still read as explicit overrides (preserved verbatim, including 0
- * for grace and 1 for confirm), and an explicit canonical `*_MS` key wins over
- * a default-derived duration. When both new and legacy keys are set, the
- * canonical MS key wins.
+ * The legacy `*_CYCLES` overrides are RETIRED (`RETIRED_CONFIG_KEYS`): an old
+ * profile/env pin loads without crashing and is diagnosed as retired, but it
+ * no longer overrides the duration. Only an explicit canonical `*_MS` key
+ * changes the window; otherwise the default duration is derived.
  */
 
 import * as Effect from "effect/Effect";
 import { effectiveCyclesForDurationKernel } from "../blood-config-units-kernels.js";
 import { failOpenPromise } from "../promise-seam.js";
 
-export const DEFAULT_SCAN_INTERVAL_MS = 600_000;
+/** Default start-to-start cadence used when `SCAN_INTERVAL_MS` is invalid. */
+const DEFAULT_SCAN_INTERVAL_MS = 600_000;
 
 export type CycleKnobId =
   | "oorGracePeriod"
@@ -42,76 +40,35 @@ export type CycleKnobId =
 
 export interface CycleKnobDefinition {
   readonly id: CycleKnobId;
-  /** AppConfig duration field (ms). */
-  readonly msField: string;
-  /** AppConfig effective-cycle field (derived, or explicit legacy override). */
-  readonly cyclesField: string;
   readonly msKey: string;
-  readonly cyclesKey: string;
   readonly defaultMs: number;
-  readonly minMs: number;
-  readonly maxMs?: number | undefined;
-  readonly legacyMin: number;
-  readonly legacyFallback: number;
-  readonly legacyMax?: number | undefined;
 }
 
-export const CYCLE_KNOB_DEFINITIONS: ReadonlyArray<CycleKnobDefinition> = [
+const CYCLE_KNOB_DEFINITIONS: ReadonlyArray<CycleKnobDefinition> = [
   {
     id: "oorGracePeriod",
-    msField: "oorGracePeriodMs",
-    cyclesField: "oorGracePeriodCycles",
     msKey: "OOR_GRACE_PERIOD_MS",
-    cyclesKey: "OOR_GRACE_PERIOD_CYCLES",
     defaultMs: 1_800_000,
-    minMs: 0,
-    legacyMin: 0,
-    legacyFallback: 3,
   },
   {
     id: "oorRecoveryLookback",
-    msField: "oorRecoveryLookbackMs",
-    cyclesField: "oorRecoveryLookbackCycles",
     msKey: "OOR_RECOVERY_LOOKBACK_MS",
-    cyclesKey: "OOR_RECOVERY_LOOKBACK_CYCLES",
     defaultMs: 6_000_000,
-    minMs: 0,
-    legacyMin: 3,
-    legacyFallback: 10,
   },
   {
     id: "trailingStopConfirm",
-    msField: "trailingStopConfirmMs",
-    cyclesField: "trailingStopConfirmCycles",
     msKey: "TRAILING_STOP_CONFIRM_MS",
-    cyclesKey: "TRAILING_STOP_CONFIRM_CYCLES",
     defaultMs: 1_200_000,
-    minMs: 0,
-    maxMs: 6_000_000,
-    legacyMin: 1,
-    legacyFallback: 2,
-    legacyMax: 10,
   },
   {
     id: "marketScanRunnerConfirm",
-    msField: "marketScanRunnerConfirmMs",
-    cyclesField: "marketScanRunnerConfirmCycles",
     msKey: "MARKET_SCAN_RUNNER_CONFIRM_MS",
-    cyclesKey: "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
     defaultMs: 1_200_000,
-    minMs: 0,
-    maxMs: 2_400_000,
-    legacyMin: 1,
-    legacyFallback: 2,
-    legacyMax: 4,
   },
 ];
 
 const CYCLE_KNOB_BY_ID: ReadonlyMap<string, CycleKnobDefinition> = new Map(
   CYCLE_KNOB_DEFINITIONS.map((definition) => [definition.id, definition]),
-);
-const CYCLE_KNOB_BY_CYCLES_KEY: ReadonlyMap<string, CycleKnobDefinition> = new Map(
-  CYCLE_KNOB_DEFINITIONS.map((definition) => [definition.cyclesKey, definition]),
 );
 
 export function cycleKnobDefinition(id: CycleKnobId): CycleKnobDefinition {
@@ -122,11 +79,7 @@ export function cycleKnobDefinition(id: CycleKnobId): CycleKnobDefinition {
   return definition;
 }
 
-export function cycleKnobForCyclesKey(key: string): CycleKnobDefinition | undefined {
-  return CYCLE_KNOB_BY_CYCLES_KEY.get(key);
-}
-
-type CycleDurationSource = "ms-explicit" | "legacy-cycles" | "default";
+type CycleDurationSource = "ms-explicit" | "default";
 
 export interface CycleKnobResolution {
   readonly durationMs: number;
@@ -140,18 +93,15 @@ export interface CycleKnobResolutionInput {
   readonly definition: CycleKnobDefinition;
   readonly msValue: number;
   readonly msProvided: boolean;
-  readonly legacyCyclesValue: number;
-  readonly legacyProvided: boolean;
   readonly scanIntervalMs: number;
 }
 
 /**
  * Resolve one knob's effective duration + cycles from the validated loader (or
- * config-show) layer values. Explicit canonical MS wins; otherwise an explicit
- * legacy cycle count wins verbatim; otherwise the default duration is derived
- * against the effective cadence.
+ * config-show) layer values. An explicit canonical MS key wins; otherwise the
+ * default duration is derived against the effective cadence.
  */
-export async function resolveCycleKnobResolution(
+async function resolveCycleKnobResolution(
   input: CycleKnobResolutionInput,
 ): Promise<CycleKnobResolution> {
   const { definition, scanIntervalMs } = input;
@@ -167,14 +117,6 @@ export async function resolveCycleKnobResolution(
       derived: true,
     };
   }
-  if (input.legacyProvided) {
-    return {
-      durationMs: input.legacyCyclesValue * cadence,
-      effectiveCycles: input.legacyCyclesValue,
-      durationSource: "legacy-cycles",
-      derived: false,
-    };
-  }
   return {
     durationMs: definition.defaultMs,
     effectiveCycles: await effectiveCyclesForDurationKernel(definition.defaultMs, cadence),
@@ -186,25 +128,13 @@ export async function resolveCycleKnobResolution(
 /** Fail-safe resolution used when the Blood cycle kernel seam rejects: any
  *  derived window falls back to the shared 2-cycle anti-phantom floor. */
 function cycleKnobResolutionFailSafe(input: CycleKnobResolutionInput): CycleKnobResolution {
-  const { definition, scanIntervalMs } = input;
-  const cadence =
-    Number.isFinite(scanIntervalMs) && scanIntervalMs > 0
-      ? scanIntervalMs
-      : DEFAULT_SCAN_INTERVAL_MS;
+  const { definition } = input;
   if (input.msProvided) {
     return {
       durationMs: input.msValue,
       effectiveCycles: 2,
       durationSource: "ms-explicit",
       derived: true,
-    };
-  }
-  if (input.legacyProvided) {
-    return {
-      durationMs: input.legacyCyclesValue * cadence,
-      effectiveCycles: input.legacyCyclesValue,
-      durationSource: "legacy-cycles",
-      derived: false,
     };
   }
   return {

@@ -13,7 +13,7 @@ import { failOpenPromise } from "../promise-seam.js";
 import { drawdownPct, usdToSol } from "../sol-equity.js";
 import { riskConfigFromAppConfig } from "../risk-service.js";
 import { DEFAULT_MAX_NEGATIVE_DRIFT_BINS } from "../strategy-service.js";
-import { isHighVolatility, resolveRangeHalfWidth } from "../strategy-service.js";
+import { resolveRangeHalfWidth } from "../strategy-service.js";
 import {
   buildQuantizedAccountFacts,
   buildQuantizedDecisionPolicy,
@@ -503,19 +503,16 @@ function runEvaluatePool(
       frame.recentBins.length > frame.recoveryLookback
         ? frame.recentBins.slice(frame.recentBins.length - frame.recoveryLookback)
         : frame.recentBins;
-    frame.highVol =
-      rt.config.volatilityExitStddev !== undefined
-        ? isHighVolatility(frame.volatilityStddev, rt.config.volatilityExitStddev)
-        : yield* failOpenPromise(
-            "cycle.high-volatility-blood",
-            () =>
-              isHighVolatilityPriceBps(
-                frame.volatilityStddev,
-                frame.pool.binStep,
-                rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
-              ),
-            () => false,
-          );
+    frame.highVol = yield* failOpenPromise(
+      "cycle.high-volatility-blood",
+      () =>
+        isHighVolatilityPriceBps(
+          frame.volatilityStddev,
+          frame.pool.binStep,
+          rt.config.volatilityExitPriceBps ?? DEFAULT_VOLATILITY_EXIT_PRICE_BPS,
+        ),
+      () => false,
+    );
     if (!frame.gateDegraded) {
       if (needsBloodEntryGeometry(rt, frame)) {
         yield* loadBloodEntryGeometryKernelDecisions(rt, frame);
@@ -614,13 +611,11 @@ function runEvaluatePool(
         rt.resolveEntryStrategySpec(
           rt.config.entryStrategyType,
           frame.volatilityStddev,
-          rt.config.volatilityExitStddev,
           frame.netDriftBins,
           undefined,
           undefined,
           frame.pool.binStep,
           rt.config.volatilityExitPriceBps,
-          rt.config.volatilityExitStddev,
         ),
       () => "spot" as const,
     );

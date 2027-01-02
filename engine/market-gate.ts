@@ -1247,13 +1247,6 @@ function resolveRunnerPresetConfig(enabled: boolean | undefined): RunnerPresetCo
   };
 }
 
-/** Parse a finite non-negative numeric env override; undefined when unset/invalid. */
-function parseEnvNonNegativeNumber(raw: string | undefined): number | undefined {
-  if (raw === undefined || raw.trim() === "") return undefined;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
 /** Dead-cat / macro-downtrend guard switch: the layered `AppConfig` field
  *  (`DEAD_CAT_BOUNCE_GUARD_ENABLED` via the market-scan config section), absent
  *  means enabled. Read from the layered value — never straight from
@@ -1263,12 +1256,11 @@ function resolveDeadCatBounceGuardEnabled(config: MarketScanConfigSource): boole
   return config.deadCatBounceGuardEnabled !== false;
 }
 
-/** Micro-cap floor: a positive MARKET_SCAN_MIN_TOKEN_MCAP_USD env alias wins;
- *  otherwise the canonical config field (with a 0 alias as the off fallback). */
+/** Micro-cap floor: only the canonical layered config field is read. The
+ *  positive-value `MARKET_SCAN_MIN_TOKEN_MCAP_USD` env alias is retired
+ *  (`RETIRED_CONFIG_KEYS`); a stale pin is ignored, never re-read here. */
 function resolveMinTokenMarketCapUsd(config: MarketScanConfigSource): number | undefined {
-  const envFloor = parseEnvNonNegativeNumber(process.env.MARKET_SCAN_MIN_TOKEN_MCAP_USD);
-  if (envFloor !== undefined && envFloor > 0) return envFloor;
-  return config.marketScanMinTokenMarketCapUsd ?? envFloor;
+  return config.marketScanMinTokenMarketCapUsd;
 }
 
 export function resolveMarketScanConfig(config: MarketScanConfigSource): MarketGateConfig {

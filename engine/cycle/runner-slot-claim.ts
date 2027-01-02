@@ -11,7 +11,7 @@
  * yield-ranked.
  *
  * A measured high-yield pool is admitted by the launch/runner lane only after
- * its APR print repeats (`MARKET_SCAN_RUNNER_CONFIRM_CYCLES`, the anti-spike
+ * its APR print repeats (`MARKET_SCAN_RUNNER_CONFIRM_MS`, the anti-spike
  * proof), so there is always a window in which the pool is a known runner
  * candidate that the runner lane cannot yet size. Two rules keep that window
  * from handing the slot to a lower-expectancy candidate:
@@ -37,7 +37,7 @@ export interface RunnerSlotClaim {
   readonly feeAprPct: number;
   /** Consecutive above-floor measured prints, or null when not yet read. */
   readonly confirmCount: number | null;
-  /** MARKET_SCAN_RUNNER_CONFIRM_CYCLES — the anti-spike proof length. */
+  /** MARKET_SCAN_RUNNER_CONFIRM_MS — the anti-spike proof length. */
   readonly requiredCycles: number;
 }
 

@@ -445,7 +445,6 @@ export function createSystemOneAdvisoryHost(): AdvisoryHost {
           buildSystemOneShadowHeuristic({
             entryStrategyType: rt.config.entryStrategyType,
             volatilityStddev: frame.volatilityStddev,
-            volatilityExitStddev: rt.config.volatilityExitStddev,
             volatilityExitPriceBps: rt.config.volatilityExitPriceBps,
             binStep: frame.pool.binStep,
             netDriftBins: frame.netDriftBins,

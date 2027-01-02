@@ -5,10 +5,11 @@ Every env key the engine's config loader reads, classified into exactly one of
 it in that bucket. Scope of the original audit was the 520 names in
 `engine/config/fields.ts` (`KNOWN_CONFIG_KEYS`) plus the four names already
 retired from the surface (`RETIRED_CONFIG_KEYS`). The surface has since grown
-to 624 known keys and 21 retired keys (`#1320`, EVM canary, per-venue paper
-lanes); the current inventory and pruning register is
-`docs/config-surface-diet.md`. Retired-lane rows were removed from the
-inventory below so the table only lists keys that are still on the surface.
+to 635 known keys and 27 retired keys (`#1320`, EVM canary, per-venue paper
+lanes, the phase-4 alias retirement); the current inventory and pruning
+register is `docs/config-surface-diet.md`. Retired-lane rows (including the
+phase-4 aliases) were removed from the inventory below so the table only
+lists keys that are still on the surface.
 
 The point of the audit is operator surface, not capability: a key that cannot
 change behaviour, or whose documented range is wider than what the code can
@@ -81,7 +82,7 @@ carrying them gets the retired-key diagnostic and still loads.
 | KEEP | 510 | 97.3% |
 | **Total known** | **520** | |
 
-*Counts are the 2026-12-31 snapshot; the live count is 624 known keys and 21
+*Counts are the 2026-12-31 snapshot; the live count is 635 known keys and 27
 retired keys — see `docs/config-surface-diet.md`.*
 
 The headline is uncomfortable and worth stating plainly: the surface is not
@@ -479,7 +480,6 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `MARKET_SCAN_ROTATION_APR_MULT` | `5` | number | 1 (engine/cycle/live-entry-lanes.ts) | operator decision |
 | `MARKET_SCAN_ROTATION_ARM_MS` | `1_800_000` | number | 1 (engine/cycle/scan-universe.ts) | operator decision |
 | `MARKET_SCAN_ROTATION_ENABLED` | `false` | boolean | 4 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-pool-screening.ts) | operator decision |
-| `MARKET_SCAN_RUNNER_CONFIRM_CYCLES` | `2` | number | 4 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-pool-screening.ts) | operator decision |
 | `MARKET_SCAN_RUNNER_ENABLED` | `false` | boolean | 6 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-pool-screening.ts) | operator decision |
 | `MARKET_SCAN_RUNNER_MIN_DRIFT_BINS` | `-8` | number | 5 (engine/cycle/live-decision-risk.ts, engine/cycle/live-entry-gates.ts) | operator decision |
 | `MARKET_SCAN_RUNNER_MIN_FEE_APR` | `500` | number | 5 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-pool-screening.ts) | operator decision |
@@ -527,10 +527,8 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `NORMAL_LANE_ROTATION_APR_MULT` | `3` | number | 2 (engine/cycle/live-entry-lanes.ts, engine/db-config.ts) | operator decision |
 | `NORMAL_LANE_ROTATION_ENABLED` | `false` | boolean | 3 (engine/cycle/live-entry-lanes.ts, engine/db-config.ts) | operator decision |
 | `OOR_COOLDOWN_MS` | `4 * 60 * 60 * 1000` | number | 3 (engine/cooldown.ts, engine/cycle/live-decision-execution.ts) | operator decision |
-| `OOR_GRACE_PERIOD_CYCLES` | `3` | number | 5 (engine/cycle/live-decision-risk.ts, engine/cycle/live-pool-signals.ts) | operator decision |
 | `OOR_RECOVERY_FORCE_REBALANCE_THRESHOLD` | `0.2` | number | 1 (engine/cycle/live-rebalance-evaluation.ts) | operator decision |
 | `OOR_RECOVERY_HOLD_THRESHOLD` | `0.6` | number | 3 (engine/cycle/live-decision-risk.ts, engine/cycle/live-rebalance-evaluation.ts) | operator decision |
-| `OOR_RECOVERY_LOOKBACK_CYCLES` | `10` | number | 2 (engine/cycle/live-evaluate-pool.ts, engine/cycle/startup-and-hydration.ts) | operator decision |
 | `OPENCODE_API_KEY` | `""` | string | 2 (engine/systemone-service.ts, cli/lib/doctor-systemone.ts) | operator decision |
 | `OPENCODE_ORG_ID` | `""` | string | 2 (engine/systemone-service.ts, cli/lib/doctor-systemone.ts) | operator decision |
 | `ORCA_API_URL` | `(layered)` | string | 1 (engine/orca-market-service.ts) | operator decision |
@@ -696,7 +694,6 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `TP_REARM_DIP_PCT` | `0.03` | number | 1 (engine/cycle/live-entry-lanes.ts) | operator decision |
 | `TP_REARM_ENABLED` | `false` | boolean | 3 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-pool-signals.ts) | operator decision |
 | `TP_REARM_WINDOW_MS` | `3_600_000` | number | 2 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-pool-signals.ts) | operator decision |
-| `TRAILING_STOP_CONFIRM_CYCLES` | `2` | number | 9 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-exit-evaluation.ts) | operator decision |
 | `TRAILING_STOP_PCT` | `0.1` | number | 13 (ops/backtest/replay/evaluate-pool.ts, engine/cycle/live-entry-lanes.ts) | safety floor/kill switch |
 | `TVL_DROP_EXIT_PCT` | `0.3` | number | 4 (engine/cycle/live-exit-evaluation.ts, engine/db-config.ts) | operator decision |
 | `TX_HISTORY_INTERVAL_MS` | `3_600_000` | number | 1 (engine/cycle/program-lifecycle.ts) | operator decision |
@@ -716,7 +713,6 @@ named). `—` means zero; a zero-consumer row is DEAD by definition.
 | `VERSION_POLICY_REQUIRE_SIGNATURE` | `true` | boolean | 2 (engine/update-check.ts, engine/version-policy.ts) | operator decision |
 | `VERSION_POLICY_URL` | `""` | string | 2 (engine/update-check.ts, engine/version-policy.ts) | operator decision |
 | `VOLATILITY_ADAPTIVE_RANGES` | `true` | boolean | 3 (engine/cycle/live-decision-risk.ts, engine/cycle/live-evaluate-pool.ts) | operator decision |
-| `VOLATILITY_EXIT_STDDEV` | `5` | number | 6 (engine/cycle/live-entry-lanes.ts, engine/cycle/live-evaluate-pool.ts) | operator decision |
 | `VOLATILITY_LOOKBACK_SNAPSHOTS` | `12` | number | 4 (engine/cycle/live-evaluate-pool.ts, engine/cycle/live-pool-support.ts) | operator decision |
 | `VOLATILITY_WIDE_HALF_WIDTH_BINS` | `50` | number | 1 (engine/cycle/live-rebalance-evaluation.ts) | operator decision |
 | `VOLUME_AUTH_THRESHOLD` | `DEFAULT_VOLUME_AUTH_THRESHOLD` | number | 19 (engine/contracts/strategy-and-risk.ts, ops/backtest/replay/evaluate-pool.ts) | safety floor/kill switch |

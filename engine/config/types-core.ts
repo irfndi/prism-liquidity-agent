@@ -252,8 +252,7 @@ export interface AppConfigCore {
   /**
    * Consecutive cycles the trailing-stop drawdown must persist before EXIT
    * (anti-phantom): derived from `trailingStopConfirmMs / SCAN_INTERVAL_MS`
-   * (max(2, ceil)) unless the legacy explicit `TRAILING_STOP_CONFIRM_CYCLES`
-   * override won.
+   * (max(2, ceil)).
    */
   readonly trailingStopConfirmCycles: number;
   /** Wall-clock OOR grace window (ms). */

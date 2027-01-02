@@ -14,7 +14,6 @@ import {
   KNOWN_CONFIG_KEYS,
 } from "../engine/config/fields.js";
 import { LEGACY_CONFIG_KEY_MAP } from "../engine/config/parse.js";
-import { DEPRECATED_CONFIG_KEYS } from "../engine/config/warnings.js";
 import {
   ConfigLive,
   ConfigService,
@@ -36,6 +35,10 @@ const RETIRED_KEYS = [
   "IDLE_REDEPLOY_MAX_SIZE_PCT",
   "IDLE_REDEPLOY_MAX_SIZE_USD",
   "IDLE_REDEPLOY_THRESHOLD_USD",
+  "MARKET_SCAN_MIN_TOKEN_MCAP_USD",
+  "MARKET_SCAN_RUNNER_CONFIRM_CYCLES",
+  "OOR_GRACE_PERIOD_CYCLES",
+  "OOR_RECOVERY_LOOKBACK_CYCLES",
   "PYTH_API_KEY",
   "PYTH_BASE_URL",
   "PYTH_ENABLED",
@@ -47,16 +50,9 @@ const RETIRED_KEYS = [
   "SUPPORT_RANGE_INVALIDATION_STOP_PCT",
   "SUPPORT_RANGE_MAX_HOLD_MS",
   "SUPPORT_RANGE_UPPER_PCT",
+  "TRAILING_STOP_CONFIRM_CYCLES",
+  "VOLATILITY_EXIT_STDDEV",
 ];
-
-const DEPRECATED_VALUES = new Map([
-  ["MARKET_SCAN_MIN_TOKEN_MCAP_USD", "250000"],
-  ["VOLATILITY_EXIT_STDDEV", "5"],
-  ["OOR_GRACE_PERIOD_CYCLES", "3"],
-  ["OOR_RECOVERY_LOOKBACK_CYCLES", "10"],
-  ["TRAILING_STOP_CONFIRM_CYCLES", "2"],
-  ["MARKET_SCAN_RUNNER_CONFIRM_CYCLES", "2"],
-]);
 
 async function loadConfig() {
   return Effect.runPromise(
@@ -108,22 +104,29 @@ describe("config surface diet compatibility contract", () => {
     expect(findRetiredConfigTomlKeys(retiredKeys)).toEqual([...RETIRED_KEYS].sort());
   });
 
-  it("keeps every deprecated alias on the known surface with a deprecation warning", async () => {
-    const known = new Set(KNOWN_CONFIG_KEYS);
-    expect([...DEPRECATED_CONFIG_KEYS.keys()].sort()).toEqual([...DEPRECATED_VALUES.keys()].sort());
-    for (const key of DEPRECATED_CONFIG_KEYS.keys()) {
-      expect(known.has(key), key).toBe(true);
-      expect(isRetiredConfigKey(key), key).toBe(false);
-    }
-    for (const [key, value] of DEPRECATED_VALUES) {
-      clearConfigWarnings();
-      vi.stubEnv(key, value);
-      await loadConfig();
-      const warning = configWarnings.find((w) => w.name === key);
-      expect(warning, key).toBeDefined();
-      expect(warning?.replacement, key).toBe(DEPRECATED_CONFIG_KEYS.get(key)?.replacement);
-      vi.unstubAllEnvs();
-    }
+  it("loads the retired phase-4 aliases safely and ignores them", async () => {
+    // Live prism-new carried VOLATILITY_EXIT_STDDEV=8 and
+    // MARKET_SCAN_RUNNER_CONFIRM_CYCLES=2 at a 300s cadence when this landed.
+    // A stale pin must never crash startup or override the canonical
+    // derivation.
+    vi.stubEnv("SCAN_INTERVAL_MS", "300000");
+    vi.stubEnv("VOLATILITY_EXIT_STDDEV", "8");
+    vi.stubEnv("MARKET_SCAN_RUNNER_CONFIRM_CYCLES", "2");
+    vi.stubEnv("OOR_GRACE_PERIOD_CYCLES", "0");
+    vi.stubEnv("OOR_RECOVERY_LOOKBACK_CYCLES", "4");
+    vi.stubEnv("TRAILING_STOP_CONFIRM_CYCLES", "1");
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MCAP_USD", "1000000");
+    vi.stubEnv("MARKET_SCAN_MIN_TOKEN_MARKET_CAP_USD", undefined);
+    const cfg = await loadConfig();
+    expect(cfg.marketScanRunnerConfirmMs).toBe(1_200_000);
+    expect(cfg.marketScanRunnerConfirmCycles).toBe(4); // 20 min / 5 min cadence
+    expect(cfg.oorGracePeriodMs).toBe(1_800_000);
+    expect(cfg.oorRecoveryLookbackMs).toBe(6_000_000);
+    expect(cfg.trailingStopConfirmMs).toBe(1_200_000);
+    expect(cfg.volatilityExitPriceBps).toBe(500);
+    expect(cfg.marketScanMinTokenMarketCapUsd).toBe(0);
+    expect("volatilityExitStddev" in cfg).toBe(false);
+    expect(configWarnings.some((w) => w.name === "VOLATILITY_EXIT_STDDEV")).toBe(false);
   });
 
   it("leaves migration-only JEV_* aliases unknown at runtime but migratable", () => {

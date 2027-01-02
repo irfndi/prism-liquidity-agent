@@ -753,33 +753,22 @@ export function createPoolSupportHelpers(rt: LiveProgramRuntime): PoolSupportHel
   async function resolveEntryStrategySpec(
     entryStrategyType: EntryStrategyType,
     volatilityStddev: number,
-    highVolThreshold: number | undefined,
     netDriftBins: number,
     taSignal?: TaSignal | null,
     athBidaskThreshold?: number,
     binStep?: number,
     volatilityExitPriceBps?: number,
-    legacyVolatilityExitStddev?: number,
   ): Promise<EntryStrategySpec> {
     if (entryStrategyType !== "auto") return entryStrategyType;
-    const baseArgs = {
+    return await recommendStrategy({
       volatilityStddev,
-      highVolThreshold,
       netDriftBins,
       athProximity: taSignal?.athProximity ?? null,
       athBidaskThreshold,
       atSupport: taSignal?.atSupport ?? false,
-    };
-    return await recommendStrategy(
-      binStep === undefined
-        ? baseArgs
-        : {
-            ...baseArgs,
-            binStep,
-            volatilityExitPriceBps,
-            legacyVolatilityExitStddev,
-          },
-    );
+      binStep,
+      volatilityExitPriceBps,
+    });
   }
   function resolveTailPosition(
     trackedPositions: Map<string, PositionRecord>,

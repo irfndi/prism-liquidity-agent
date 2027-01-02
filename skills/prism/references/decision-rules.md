@@ -87,7 +87,7 @@ paper prototypes) are isolated and never execute live.
 
 ## REBALANCE conditions
 
-- Drift > 60% or OOR grace expired (`OOR_GRACE_PERIOD_CYCLES`).
+- Drift > 60% or OOR grace expired (`OOR_GRACE_PERIOD_MS`).
 - Time since last rebalance > `MIN_REBALANCE_INTERVAL_MS` (default 24h).
 - Net benefit USD > `MIN_REBALANCE_NET_BENEFIT_USD`.
 - Gas cost repaid by N days of fees (`GAS_AWARE_MIN_DAYS_OF_FEES_PAID_AHEAD`).

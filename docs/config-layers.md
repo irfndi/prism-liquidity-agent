@@ -6,7 +6,7 @@ setup, `config show` provenance, v2→v3 migration, profile config↔data dir
 pairing, the Phase 3 venue-table consolidation + preset promotion, and every
 Tier 1 formula T1-1…T1-11 (`engine/config/derived-policy.ts`, Tier 0-gated,
 explicit pins win, legacy profiles byte-identical with no `prism.toml`).
-Tier 2 research registry landed: the 534-key registry is
+Tier 2 research registry landed: the 559-key registry is
 `engine/config/research-registry.ts`, the separate research doc is
 `docs/research/tier2-research-flags.md`, and `bun run docs:audit` enforces
 registry metadata plus removal of Tier 2 rows from the main reference
@@ -67,7 +67,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | **Tier 0 — Operator** | the person running Prism | ~20 keys (toml) | written by `prism setup` from a named preset; sane defaults if omitted | user-facing; long deprecation windows |
 | **Tier 1 — Derived policy** | the engine, from Tier 0 + measurements | 52 existing knobs become formulas (below) | always on, static fallback when a measurement is unknown | behaviour measured on paper first; formula is reviewed as code |
-| **Tier 2 — Research flags** | lane owners, on paper | every remaining key (534 at 2026-12-28, `KNOWN_CONFIG_KEYS` minus Tier 0/Tier 1) | off in the operator toml; documented only in a separate research doc | owner + expiry date; renew or delete |
+| **Tier 2 — Research flags** | lane owners, on paper | every remaining key (559 at 2027-01-03, `KNOWN_CONFIG_KEYS` minus Tier 0/Tier 1) | off in the operator toml; documented only in a separate research doc | owner + expiry date; renew or delete |
 
 The layered model does **not** delete capability: every Tier 1 and Tier 2
 key still exists in `config.toml` (the existing tuning file) as an explicit
@@ -188,11 +188,12 @@ key changes):
   stddev both read 100 bps; `isHighVolatilityPriceBps` fires at `>=` and
   fails closed (false) on unknown/invalid inputs. It is implemented as the
   integer kernel `volatility_price_bps_milli` / `is_high_volatility_price_bps`
-  in Lean + Blood with fixture parity. Explicit `VOLATILITY_EXIT_STDDEV`
-  remains a legacy raw-bin override that keeps the old `stddev >= threshold`
-  comparison verbatim and wins when set; it is deprecated — explicitly setting
-  it emits a loader deprecation warning (`DEPRECATED_CONFIG_KEYS`,
-  `docs/config-surface-diet.md`).
+  in Lean + Blood with fixture parity. The raw-bin `VOLATILITY_EXIT_STDDEV`
+  override was **retired in phase 4** (`RETIRED_CONFIG_KEYS`,
+  `docs/config-surface-diet.md`): the price-bps comparison is the only gate,
+  and a stale pin is ignored (retired-key diagnostic from `config.toml`,
+  inert in env). Migrate a pinned raw-bin threshold to the price move it
+  meant (`stddev_bins × binStep` bps).
 - **Wall-clock cycle windows** — `OOR_GRACE_PERIOD_MS`,
   `OOR_RECOVERY_LOOKBACK_MS`, `TRAILING_STOP_CONFIRM_MS`, and
   `MARKET_SCAN_RUNNER_CONFIRM_MS` replace cycle counts coupled to
@@ -201,12 +202,13 @@ key changes):
   (`effectiveCycleMs = SCAN_INTERVAL_MS`, start-to-start). Defaults are the
   legacy defaults × 10m (3 / 10 / 2 / 2 cycles at the default cadence), so
   existing profiles keep their behavior at `SCAN_INTERVAL_MS=600000` and
-  keep their real-time window when cadence changes. Explicit legacy
-  `*_CYCLES` keys are preserved verbatim as raw-cycle overrides; an explicit
-  canonical `*_MS` key wins when both are set. `prism config show` reports
-  derived cycle rows with `derived` provenance (rule `cycle-window`, formula,
-  duration/cadence inputs, `fallback: true` when the default duration
-  supplied the value; explicit layer values outrank derivation).
+  keep their real-time window when cadence changes. The legacy `*_CYCLES`
+  overrides were **retired in phase 4** (`RETIRED_CONFIG_KEYS`,
+  `docs/config-surface-diet.md`): only the canonical `*_MS` key changes a
+  window, and an old cycle pin is ignored (retired-key diagnostic from
+  `config.toml`, inert in env). `prism config show` no longer emits derived
+  rows for the retired cycle keys; the canonical `*_MS` keys are ordinary
+  config rows with their own layer provenance.
 
 ### 2.3 A canonical Tier 0 file
 
@@ -692,7 +694,7 @@ bid-ask flip toolkits were retired after paper evidence (`#1320`), their keys
 live in `RETIRED_CONFIG_KEYS`, and the retired-lane register is
 `docs/config-surface-diet.md`.
 
-The rest of the 534 Tier 2 keys are advanced tuning, covered by the
+The rest of the 559 Tier 2 keys are advanced tuning, covered by the
 same registry rule: hidden from the default doc, still settable in
 `config.toml`, never required for a new user. The complete name list with
 owner/expiry/paper-only metadata is in `docs/research/tier2-research-flags.md`
@@ -700,14 +702,14 @@ owner/expiry/paper-only metadata is in `docs/research/tier2-research-flags.md`
 
 ## 5. Mapping: where the 510 KEEP keys go
 
-Counts at 2026-12-28: Tier 0 **24 env keys** (plus the non-env `preset` and
+Counts at 2027-01-03 (phase 4): Tier 0 **25 env keys** (plus the non-env `preset` and
 `rpc.provider` meta keys and the structured `[venues.<id>]` tables), Tier 1
-**49**, Tier 2 **534**; 24 + 49 + 534 = 607 = `KNOWN_CONFIG_KEYS`. The
+**51**, Tier 2 **559**; 25 + 51 + 559 = 635 = `KNOWN_CONFIG_KEYS`. The
 audit-flagged keys (§10) are placed inside these tiers (the two swap caps and
 the GoPlus cache TTL are Tier 2; `LADDER_ENABLED`/`MAX_POSITIONS_PER_POOL`/
 `LAUNCH_SCAN_TOP_K` are Tier 0/Tier 1/Tier 2 respectively).
 
-### 5.1 Tier 0 keys (23)
+### 5.1 Tier 0 keys (25)
 
 `MAX_ENTRY_SIZE_PCT`, `MAX_OPEN_POSITIONS`, `MAX_PER_POOL_ALLOCATION_PCT`,
 `MAX_DAILY_DRAWDOWN_PCT`, `MAX_LOSS_PCT`, `STOP_LOSS_PCT`, `MIN_POOL_TVL_USD`,
@@ -754,7 +756,7 @@ the GoPlus cache TTL are Tier 2; `LADDER_ENABLED`/`MAX_POSITIONS_PER_POOL`/
 Each of these remains overridable from `config.toml` or env; a value that is
 not explicitly set is computed by the matching T1 rule.
 
-### 5.3 Tier 2 keys (534)
+### 5.3 Tier 2 keys (559)
 
 Grouped by subsystem with metadata in
 `docs/research/tier2-research-flags.md` and
@@ -1456,7 +1458,7 @@ equivalence verifier.
 | **4b. Derive T1-3/T1-5 (maturity, rebalance dwell)** | promote break-even hold to the default maturity/dwell path; shared identity; invariant tests for exit-vs-rebalance ordering (part of §10.3 gate check) | **Shipped** via `engine/hold-policy.ts` + AX-DERIVE `derived-money-audit.ts`; §10.3 ordering invariant test landed (`bench/yield-exit-maturity.test.ts`) | `engine/hold-policy.ts`, rebalance/exit paths, tests | **High (behaviour)** — exit timing changes | live boxes with a static `MIN_YIELD_EXIT_AGE_MS` pin keep it (explicit override wins); only unpinned configs derive |
 | **4c. Derive T1-4/T1-6 (cooldowns, thresholds)** | fee-density cooldown and round-trip-cost thresholds as default formulas; modeled fees still excluded; fallback constants unchanged | **Shipped** — T1-4 fee-density cooldowns (`engine/cooldown.ts`); T1-6 round-trip-cost thresholds in `engine/config/derived-policy.ts` (`deriveRoundTripCostUsd`, `deriveRoundTripThresholds`), applied by `applyRoundTripThresholdDefaults` only while Tier 0 `prism.toml` is active, with explicit pins winning, static floors unchanged, and `config show` T1-6 provenance | cooldown + fee gates, tests | **High (behaviour)** — re-entry and threshold behaviour changes | explicit `config.toml` pins win; derived only when Tier 0 is active and the key is unset; paper calibration before default-on |
 | **4d. Derive T1-7/T1-8/T1-9/T1-10 (topology, TVL floors, pacing)** | per-lane TVL floor inheritance, top-K/page-size, RPC pacing; plus the ladder capacity warning from §10.1 | **Shipped** — T1-7 (`engine/config/derived-policy.ts` + `applyTier1DerivedDefaults`, `config show` derived provenance); §10.1 ladder capacity warning; T1-10 pacing from `RPC_REQUESTS_PER_DAY` (`RPC_MIN_INTERVAL_MS` in `engine/config/sections/core-rpc.ts`); T1-8 per-lane TVL floor inheritance and T1-9 top-K/page-size/cycle-budget derivation in `engine/config/derived-policy.ts`, applied by `applyTier1FloorAndTopologyDefaults` only while Tier 0 `prism.toml` is active, with explicit pins winning and `config show` T1-8/T1-9 provenance | scan-set/market gate/RPC config helpers | **Medium** — scan depth and floor changes | explicit lane keys in `config.toml` win; derived only when Tier 0 is active and the key is unset |
-| **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | **Shipped** — `engine/config/research-registry.ts` (534 keys, owner/expires_on/paper_only/review_cadence/doc anchor), `engine/config/tiers.ts` classification, `docs/research/tier2-research-flags.md`, `scripts/docs-audit.ts` rule (registry metadata + no Tier 2 rows in `docs/environment.md` + no Tier 2 key in the Tier 0 surface), `docs/environment.md` trimmed to a Tier 0/Tier 1 reference plus pointer; runtime `paperOnly` startup guard disables any explicitly armed paper-only switch on live (`engine/config/paper-only-guard.ts`; Wave 4 PR 3) | docs + registry data + docs-audit check; runtime guard only acts when `PAPER_TRADING=false` and an operator layer explicitly arms a paper-only switch; absent-config AppConfig stays byte-identical | **Low** | live boxes with an exposed paper-only switch enabled through config.toml/.env/DB get it disabled with a structured warning instead of silently running the research lane |
+| **5. Hide Tier 2 + research registry** | separate research doc for Tier 2 flags; registry metadata (owner, expiry, paper-only); docs-audit rule; remove Tier 2 from the main reference table (keep a pointer) | **Shipped** — `engine/config/research-registry.ts` (559 keys currently, owner/expires_on/paper_only/review_cadence/doc anchor), `engine/config/tiers.ts` classification, `docs/research/tier2-research-flags.md`, `scripts/docs-audit.ts` rule (registry metadata + no Tier 2 rows in `docs/environment.md` + no Tier 2 key in the Tier 0 surface), `docs/environment.md` trimmed to a Tier 0/Tier 1 reference plus pointer; runtime `paperOnly` startup guard disables any explicitly armed paper-only switch on live (`engine/config/paper-only-guard.ts`; Wave 4 PR 3) | docs + registry data + docs-audit check; runtime guard only acts when `PAPER_TRADING=false` and an operator layer explicitly arms a paper-only switch; absent-config AppConfig stays byte-identical | **Low** | live boxes with an exposed paper-only switch enabled through config.toml/.env/DB get it disabled with a structured warning instead of silently running the research lane |
 | **6. Gate-semantics fixes** | ladder slot requirement/fallback unification (§10.1); launch top-k range/cap decision (§10.2); exit-vs-rebalance ordering test (§10.3); swap range declarations already shipped | **Shipped** — §10.1: both gate owners share `effectiveMaxPositionsPerPool` (no literal `?? 2`) and an explicit one-slot cap with `LADDER_ENABLED` warns at config load. §10.2: `LAUNCH_SCAN_TOP_K` loader clamps to the shared `LAUNCH_SCAN_TOP_K_MAX = 30` (same constant the wash-evidence cap and limit registry use). §10.3: ordering invariant test landed (`bench/yield-exit-maturity.test.ts` + `bench/hold-policy.test.ts`). | engine gate files + tests, lane-owner approved | **Medium/High** | each is a tiny behaviour change; ship one commit per contradiction, each reverting cleanly |
 | **7. Pack format (foundation only, after PR 1/3/5)** | extend existing `engine/config-pack.ts` (`ConfigPackV1`, Ed25519, allowlist/paper-only) with schema 2's nested Tier 0 body + Tier 1 override allowlist + measured window/compat range; local import/export using the same validator; `pack` provenance, no network | **Shipped** — `engine/config-pack.ts` keeps schema 1 verification and adds schema 2 (`tier0Toml` validated through `parseTier0TomlText`, `overrides` restricted to `TIER1_ENV_KEYS`, `measuredFrom` ISO window, `prismCompat` semver range), versioned Ed25519 domains (`prism-config-pack-v1:` / `prism-config-pack-v2:`), merged install TOML and local import/export through `buildConfigPack`/`verifyConfigPack`; no network | `engine/config-pack.ts` extension, CLI config pack path, tests | **Low** (unused without a pack file) | none until a user imports a pack; held parent #500, marketplace itself not built |
 | **8. Runtime paperOnly guard + migration equivalence (Wave 4 PR 3)** | close the direct-startup gap for `paperOnly: true` Tier 2 flags and give operators a zero-drift v2→v3 migration check | **Shipped** — `engine/config/paper-only-guard.ts` disables any explicitly armed paper-only Tier 2 activation switch on live with a structured config warning (defaults untouched; paper mode unchanged); `prism config migrate --verify-equivalent` loads the effective `AppConfig` before and after the simulated v3 layout and reports key deltas (dry-run always prints the summary; apply refuses on drift unless `--force`) | `engine/config/paper-only-guard.ts`, `engine/config-service.ts`, `cli/lib/config-migrate.ts`, `cli/config.ts`, tests | **Low** — legacy profiles with no `prism.toml` stay byte-identical; explicit operator overrides still win | a live box with a paper-only switch explicitly armed in config.toml/.env/DB now has that switch disabled (with a warning) instead of running the research lane; migration `--verify-equivalent` can refuse on real Tier 1 derivation drift |
@@ -1471,13 +1473,12 @@ gates do.
 above (`VOLATILITY_EXIT_PRICE_BPS` price-bps kernel + wall-clock `*_MS`
 cycle windows with derived cycles/provenance) supersedes the raw-bin
 `VOLATILITY_EXIT_STDDEV` default and the cadence-coupled `*_CYCLES` default
-semantics while keeping every explicit legacy override intact. The legacy
-`VOLATILITY_EXIT_STDDEV` and `*_CYCLES` keys are deprecated and explicitly
-setting one emits a loader deprecation warning (see
-`docs/config-surface-diet.md`). Precedence is unchanged: `VOLATILITY_EXIT_STDDEV`
-still wins over `VOLATILITY_EXIT_PRICE_BPS` when set, and a legacy `*_CYCLES`
-value applies only when its canonical `*_MS` key is unset (the millisecond
-duration wins when both are set).
+semantics. **Phase 4 retired those legacy keys**
+(`RETIRED_CONFIG_KEYS`, `docs/config-surface-diet.md`): a stale
+`VOLATILITY_EXIT_STDDEV` or `*_CYCLES` pin still loads but is ignored.
+Only `VOLATILITY_EXIT_PRICE_BPS` and the canonical `*_MS` windows govern.
+Migration values for the live `prism-new` pins are recorded in
+`docs/config-surface-diet.md`.
 
 **Phase 3 venue consolidation + preset promotion (shipped):** the
 42 duplicated venue paper-book keys are parsed through one shared registry
@@ -1500,7 +1501,7 @@ the default `STABLECOIN_MINTS` allowlist adds Circle `EURC`.
 - Owners and expiry dates quoted in §4.2 are defaults for the registry
   landing PR; the lane owners confirm them when they sign the research doc.
 
-## Appendix — Tier 2 key list (534)
+## Appendix — Tier 2 key list (559)
 
 The complete Tier 2 name list, grouped by subsystem with owner, expiry,
 paper-only marker and meaning, is the research doc

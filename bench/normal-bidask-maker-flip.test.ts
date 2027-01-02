@@ -607,7 +607,7 @@ async function runNormalBidAskCycles(
       normalBidaskMaxHoldHours: 0,
       tremorExitMinDrops: 0,
       redistributionTriggerBins: 0,
-      volatilityExitStddev: 999,
+      volatilityExitPriceBps: 10_000,
       ...options.config,
     },
   });

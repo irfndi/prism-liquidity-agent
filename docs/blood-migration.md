@@ -3364,7 +3364,7 @@ live paths.
   `volatility_price_bps_milli`, `is_high_volatility_price_bps` and
   `effective_cycles_for_duration`. Both families' float projections stay TypeScript at the
   ingestion edge (`engine/volatility-units.ts` quantizes bin stddev to milli-bins and divides
-  the kernel result back to float bps; the legacy raw-bin `VOLATILITY_EXIT_STDDEV` override
+  the kernel result back to float bps; the retired raw-bin `VOLATILITY_EXIT_STDDEV` override
   keeps its verbatim float comparison). The retired TS integer twins are
   `volatilityPriceBpsMilli` / `isHighVolatilityPriceBpsMilli`
   (`engine/volatility-units.ts`) and `effectiveCyclesForDuration`

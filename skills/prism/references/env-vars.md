@@ -33,7 +33,7 @@ against config-service.
 | `MAX_LOSS_PCT` | `0.15` | Loss envelope (`risk.max_loss_pct`); derives the four stop thresholds unless explicitly overridden. |
 | `STOP_LOSS_PCT` | `0.15` | Stop-loss drawdown (derived from `MAX_LOSS_PCT` when unset). |
 | `TRAILING_STOP_PCT` | `0.10` | Trailing stop drawdown. |
-| `OOR_GRACE_PERIOD_CYCLES` | `3` | Cycles before acting on OOR position. |
+| `OOR_GRACE_PERIOD_MS` | `1800000` | Wall-clock grace before acting on an OOR position. |
 | `FEE_CLAIM_INTERVAL_MS` | `86400000` | Min interval between fee claims. |
 
 ## External harness proposals (CLI/MCP DB queue)
