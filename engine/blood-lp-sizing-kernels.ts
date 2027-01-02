@@ -144,6 +144,28 @@ function oracleRow(result: LpSizingIntegerResult): OutputRow {
 }
 
 /**
+ * The safety contract as a response schema: a schema-valid row whose values
+ * break the shrink-only / hard-ceiling bounds is a parse failure. That makes
+ * `runBloodKernelPrimary` record the rejection in the shared fallback counters
+ * (instead of silently returning the oracle while the soak still reports
+ * agreement).
+ */
+function contractOutputSchema(input: LpSizingIntegerInput) {
+  return outputRowSchema.transform((rows, ctx) => {
+    const row = rows[0];
+    const result = row === undefined ? null : resultFromRow(row);
+    if (result === null || !satisfiesKernelContract(result, input)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "risk-budget-kelly response violates the shrink-only contract",
+      });
+      return z.NEVER;
+    }
+    return typedResult(result);
+  });
+}
+
+/**
  * Blood-primary integer caps. Returns null when both opt-in ceilings are off
  * (nothing to cap, the caller keeps its byte-identical size) or when an input
  * is off the integer grid (the synchronous float path stays of record). The
@@ -159,19 +181,14 @@ export async function applyRiskBudgetKellyPrimary(
   const outcome = await runBloodKernelPrimary({
     family: FAMILY,
     args: kernelArgs(input),
-    schema: outputRowSchema,
+    schema: contractOutputSchema(input),
     worker: deps.worker,
     env: deps.env,
   });
-  if (outcome.ok) {
-    const row = outcome.value[0];
-    const result = row === undefined ? null : resultFromRow(row);
-    if (result !== null && satisfiesKernelContract(result, input)) return typedResult(result);
-  } else {
-    logger.debug(
-      `[${FAMILY}] Blood LP sizing kernel unavailable (${outcome.code}: ${outcome.message}) — falling back to the TypeScript integer oracle`,
-    );
-  }
+  if (outcome.ok) return outcome.value;
+  logger.debug(
+    `[${FAMILY}] Blood LP sizing kernel unavailable (${outcome.code}: ${outcome.message}) — falling back to the TypeScript integer oracle`,
+  );
   return typedResult(computeRiskBudgetKellyInteger(input));
 }
 

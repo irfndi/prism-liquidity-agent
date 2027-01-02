@@ -530,10 +530,15 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       },
       deps,
     );
+    // Exact oracle pins for this representative: risk
+    // (5,000 × 0.02 − 0.01) / (0.12 + 0.02) = 714.214285…, Kelly clamps to
+    // 1.0, and the $500 static ceiling caps the final size. A bounded but
+    // wrong native answer (e.g. zeros with a 1.0 multiplier) must fail.
     return (
       result !== null &&
+      result.riskBudgetSizeMicroUsd === 714_214_285 &&
       result.kellyMultiplierBps === 10_000 &&
-      result.finalSizeMicroUsd <= 500_000_000
+      result.finalSizeMicroUsd === 500_000_000
     );
   },
   capital: async (deps) => {

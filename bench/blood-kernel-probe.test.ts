@@ -67,6 +67,37 @@ describe("Blood kernel soak probe", () => {
     }
   });
 
+  it("rejects a bounded but incorrect risk-budget-kelly result", async () => {
+    resetBloodKernelShadowStats();
+    const worker = createBloodKernelWorker({ binary: null });
+    worker.request = async (family) => {
+      if (family !== "risk-budget-kelly") throw new Error(`unexpected family ${family}`);
+      return JSON.stringify([
+        {
+          name: "lp-sizing",
+          risk_budget_size_micro_usd: 0,
+          kelly_multiplier_bps: 10_000,
+          final_size_micro_usd: 0,
+        },
+      ]);
+    };
+    try {
+      const report = await probeBloodKernelFamilies({
+        worker,
+        families: ["risk-budget-kelly"],
+      });
+      expect(report.ok).toBe(false);
+      expect(report.families[0]).toMatchObject({
+        family: "risk-budget-kelly",
+        executed: true,
+        mismatches: 1,
+        fallbacks: 0,
+      });
+    } finally {
+      worker.close();
+    }
+  });
+
   it("can target a single rare family", async () => {
     resetBloodKernelShadowStats();
     const worker = createBloodKernelWorker({ binary: null });

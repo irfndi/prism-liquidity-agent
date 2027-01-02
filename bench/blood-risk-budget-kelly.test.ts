@@ -19,6 +19,8 @@ import {
 import { bloodBinaryPath } from "../engine/blood-binary-path.js";
 import {
   BloodKernelWorker,
+  bloodKernelShadowStats,
+  resetBloodKernelShadowStats,
   type BloodKernelWorkerOptions,
 } from "../engine/blood-kernels-worker.js";
 import {
@@ -402,7 +404,8 @@ describe("applyRiskBudgetKellyPrimary — Blood primary dispatch", () => {
     expect(result?.kellyMultiplierBps).toBe(10_000);
   });
 
-  it("rejects a contract-violating answer and falls back to the oracle", async () => {
+  it("records a contract-violating answer as a fallback before using the oracle", async () => {
+    resetBloodKernelShadowStats();
     const worker = new StubWorker(() =>
       kernelRow({
         risk_budget_size_micro_usd: 999_000_000,
@@ -413,6 +416,10 @@ describe("applyRiskBudgetKellyPrimary — Blood primary dispatch", () => {
     const result = await applyRiskBudgetKellyPrimary(PRIMARY_ARGS, { worker });
     expect(result?.kellyMultiplierBps).toBeLessThanOrEqual(10_000);
     expect(result?.finalSizeMicroUsd).toBeLessThanOrEqual(500_000_000);
+    expect(bloodKernelShadowStats({}).families["risk-budget-kelly"]).toMatchObject({
+      calls: 1,
+      fallbacks: 1,
+    });
   });
 
   it("returns null without dispatching when both ceilings are off", async () => {
