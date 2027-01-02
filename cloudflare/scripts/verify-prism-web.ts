@@ -7,6 +7,8 @@
  * with the `main` branch source, strict UTF-8, required headers), HEAD support,
  * and the negative paths (404 for an unknown route, 405 + Allow for a POST).
  *
+ * Exit codes: 0 = all checks pass, 1 = a check failed, 2 = usage/argument error.
+ *
  * Usage:
  *   bun run scripts/verify-prism-web.ts
  *   bun run scripts/verify-prism-web.ts --base https://prism.irfndi.workers.dev
@@ -21,6 +23,7 @@ export const EXPECTED_CACHE_CONTROL = "public, max-age=300";
 const REQUEST_TIMEOUT_MS = 10_000;
 
 export interface VerifyCheck {
+  readonly id: string;
   readonly name: string;
   readonly ok: boolean;
   readonly detail: string;
@@ -48,6 +51,7 @@ interface HttpResult {
 }
 
 interface AssetSpec {
+  readonly slug: string;
   readonly path: string;
   readonly upstreamPath: string;
   readonly contentType: string;
@@ -56,12 +60,14 @@ interface AssetSpec {
 
 const ASSETS: readonly AssetSpec[] = [
   {
+    slug: "install",
     path: "/install.sh",
     upstreamPath: "/scripts/install.sh",
     contentType: "text/plain; charset=utf-8",
     requireShebang: true,
   },
   {
+    slug: "start",
     path: "/START.md",
     upstreamPath: "/START.md",
     contentType: "text/markdown; charset=utf-8",
@@ -69,16 +75,16 @@ const ASSETS: readonly AssetSpec[] = [
   },
 ];
 
-const SECURITY_HEADER_EXPECTATIONS: readonly (readonly [string, string])[] = [
-  ["X-Content-Type-Options", "nosniff"],
-  ["Referrer-Policy", "strict-origin-when-cross-origin"],
-  ["X-Frame-Options", "DENY"],
+const SECURITY_HEADER_EXPECTATIONS: readonly (readonly [string, string, string])[] = [
+  ["X-Content-Type-Options", "nosniff", "x-content-type-options"],
+  ["Referrer-Policy", "strict-origin-when-cross-origin", "referrer-policy"],
+  ["X-Frame-Options", "DENY", "x-frame-options"],
 ];
 
 const CSP_REQUIRED_DIRECTIVES = ["default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'"];
 
-function check(name: string, ok: boolean, detail: string): VerifyCheck {
-  return { name, ok, detail };
+function check(id: string, name: string, ok: boolean, detail: string): VerifyCheck {
+  return { id, name, ok, detail };
 }
 
 function errorMessage(err: unknown): string {
@@ -136,25 +142,22 @@ async function expectedSha256(
   }
 }
 
-function verifyCommonHeaders(
-  checks: VerifyCheck[],
-  label: string,
-  headers: Headers,
-  contentType: string,
-): void {
+function verifyCommonHeaders(checks: VerifyCheck[], spec: AssetSpec, headers: Headers): void {
   const actualContentType = headers.get("Content-Type") ?? "";
   checks.push(
     check(
-      `${label} Content-Type`,
-      actualContentType.toLowerCase() === contentType.toLowerCase(),
-      `actual=${JSON.stringify(actualContentType)} expected=${JSON.stringify(contentType)}`,
+      `${spec.slug}.header.content-type`,
+      `${spec.path} Content-Type`,
+      actualContentType.toLowerCase() === spec.contentType.toLowerCase(),
+      `actual=${JSON.stringify(actualContentType)} expected=${JSON.stringify(spec.contentType)}`,
     ),
   );
-  for (const [name, expected] of SECURITY_HEADER_EXPECTATIONS) {
+  for (const [name, expected, idSuffix] of SECURITY_HEADER_EXPECTATIONS) {
     const actual = headers.get(name) ?? "";
     checks.push(
       check(
-        `${label} ${name}`,
+        `${spec.slug}.header.${idSuffix}`,
+        `${spec.path} ${name}`,
         actual === expected,
         `actual=${JSON.stringify(actual)} expected=${JSON.stringify(expected)}`,
       ),
@@ -164,7 +167,8 @@ function verifyCommonHeaders(
   const missingDirectives = CSP_REQUIRED_DIRECTIVES.filter((directive) => !csp.includes(directive));
   checks.push(
     check(
-      `${label} Content-Security-Policy`,
+      `${spec.slug}.header.csp`,
+      `${spec.path} Content-Security-Policy`,
       missingDirectives.length === 0,
       missingDirectives.length === 0 ? csp : `missing=${missingDirectives.join(", ")}`,
     ),
@@ -195,25 +199,38 @@ async function verifyAsset(
     );
     expected = upstream.sha256;
     if (expected === null) {
-      checks.push(check(`${spec.path} expected SHA-256`, false, upstream.detail));
+      checks.push(
+        check(
+          `${spec.slug}.expected-sha256`,
+          `${spec.path} expected SHA-256`,
+          false,
+          upstream.detail,
+        ),
+      );
     }
   }
 
-  let result: HttpResult | null = null;
+  let result: HttpResult;
   try {
     result = await requestBytes(fetchImpl, url, { method: "GET", redirect: "follow" }, timeoutMs);
   } catch (err) {
-    checks.push(check(label, false, `request failed: ${errorMessage(err)}`));
+    checks.push(check(`${spec.slug}.status`, label, false, `request failed: ${errorMessage(err)}`));
     return;
   }
 
   checks.push(
-    check(`${label} status`, result.status === 200, `status=${result.status} expected=200`),
+    check(
+      `${spec.slug}.status`,
+      `${label} status`,
+      result.status === 200,
+      `status=${result.status} expected=200`,
+    ),
   );
-  verifyCommonHeaders(checks, spec.path, result.headers, spec.contentType);
+  verifyCommonHeaders(checks, spec, result.headers);
   const cacheControl = result.headers.get("Cache-Control") ?? "";
   checks.push(
     check(
+      `${spec.slug}.header.cache-control`,
       `${spec.path} Cache-Control`,
       cacheControl === EXPECTED_CACHE_CONTROL,
       `actual=${JSON.stringify(cacheControl)} expected=${JSON.stringify(EXPECTED_CACHE_CONTROL)}`,
@@ -223,16 +240,25 @@ async function verifyAsset(
   const text = decodeUtf8Strict(result.bytes);
   checks.push(
     check(
+      `${spec.slug}.utf8`,
       `${spec.path} strict UTF-8`,
       text !== null,
       text === null ? "body is not valid UTF-8" : `${result.bytes.length} bytes`,
     ),
   );
   if (text !== null) {
-    checks.push(check(`${spec.path} non-empty`, text.trim().length > 0, `${text.length} chars`));
+    checks.push(
+      check(
+        `${spec.slug}.non-empty`,
+        `${spec.path} non-empty`,
+        text.trim().length > 0,
+        `${text.length} chars`,
+      ),
+    );
     if (spec.requireShebang) {
       checks.push(
         check(
+          `${spec.slug}.shebang`,
           `${spec.path} shebang`,
           text.startsWith("#!/"),
           text.startsWith("#!/")
@@ -245,10 +271,18 @@ async function verifyAsset(
 
   const actualSha = await sha256Hex(result.bytes);
   if (expected === null) {
-    checks.push(check(`${spec.path} SHA-256`, false, `actual=${actualSha} expected=unavailable`));
+    checks.push(
+      check(
+        `${spec.slug}.sha256`,
+        `${spec.path} SHA-256`,
+        false,
+        `actual=${actualSha} expected=unavailable`,
+      ),
+    );
   } else {
     checks.push(
       check(
+        `${spec.slug}.sha256`,
         `${spec.path} SHA-256 matches main`,
         actualSha === expected,
         `actual=${actualSha} expected=${expected}`,
@@ -265,13 +299,25 @@ async function verifyAsset(
       timeoutMs,
     );
     checks.push(
-      check(`${headLabel} status`, head.status === 200, `status=${head.status} expected=200`),
+      check(
+        `${spec.slug}.head-status`,
+        `${headLabel} status`,
+        head.status === 200,
+        `status=${head.status} expected=200`,
+      ),
     );
     checks.push(
-      check(`${headLabel} empty body`, head.bytes.length === 0, `${head.bytes.length} bytes`),
+      check(
+        `${spec.slug}.head-empty`,
+        `${headLabel} empty body`,
+        head.bytes.length === 0,
+        `${head.bytes.length} bytes`,
+      ),
     );
   } catch (err) {
-    checks.push(check(headLabel, false, `request failed: ${errorMessage(err)}`));
+    checks.push(
+      check(`${spec.slug}.head-status`, headLabel, false, `request failed: ${errorMessage(err)}`),
+    );
   }
 }
 
@@ -292,6 +338,7 @@ async function verifyNegativePaths(options: {
     );
     checks.push(
       check(
+        "negative.unknown-404",
         `GET ${missingPath} 404`,
         notFound.status === 404,
         `status=${notFound.status} expected=404`,
@@ -299,50 +346,73 @@ async function verifyNegativePaths(options: {
     );
     checks.push(
       check(
+        "negative.unknown-nosniff",
         `GET ${missingPath} nosniff`,
         notFound.headers.get("X-Content-Type-Options") === "nosniff",
         `X-Content-Type-Options=${JSON.stringify(notFound.headers.get("X-Content-Type-Options") ?? "")}`,
       ),
     );
   } catch (err) {
-    checks.push(check(`GET ${missingPath} 404`, false, `request failed: ${errorMessage(err)}`));
+    checks.push(
+      check(
+        "negative.unknown-404",
+        `GET ${missingPath} 404`,
+        false,
+        `request failed: ${errorMessage(err)}`,
+      ),
+    );
   }
 
-  for (const path of ["/install.sh", "/START.md"]) {
+  for (const spec of ASSETS) {
     try {
       const response = await requestBytes(
         fetchImpl,
-        `${baseUrl}${path}`,
+        `${baseUrl}${spec.path}`,
         { method: "POST" },
         timeoutMs,
       );
       checks.push(
         check(
-          `POST ${path} 405`,
+          `negative.post-${spec.slug}-405`,
+          `POST ${spec.path} 405`,
           response.status === 405,
           `status=${response.status} expected=405`,
         ),
       );
       const allow = response.headers.get("Allow") ?? "";
       checks.push(
-        check(`POST ${path} Allow`, allow === "GET, HEAD", `actual=${JSON.stringify(allow)}`),
+        check(
+          `negative.post-${spec.slug}-allow`,
+          `POST ${spec.path} Allow`,
+          allow === "GET, HEAD",
+          `actual=${JSON.stringify(allow)}`,
+        ),
       );
       checks.push(
         check(
-          `POST ${path} no-store`,
+          `negative.post-${spec.slug}-cache-control`,
+          `POST ${spec.path} no-store`,
           response.headers.get("Cache-Control") === "no-store",
           `Cache-Control=${JSON.stringify(response.headers.get("Cache-Control") ?? "")}`,
         ),
       );
       checks.push(
         check(
-          `POST ${path} nosniff`,
+          `negative.post-${spec.slug}-nosniff`,
+          `POST ${spec.path} nosniff`,
           response.headers.get("X-Content-Type-Options") === "nosniff",
           `X-Content-Type-Options=${JSON.stringify(response.headers.get("X-Content-Type-Options") ?? "")}`,
         ),
       );
     } catch (err) {
-      checks.push(check(`POST ${path} 405`, false, `request failed: ${errorMessage(err)}`));
+      checks.push(
+        check(
+          `negative.post-${spec.slug}-405`,
+          `POST ${spec.path} 405`,
+          false,
+          `request failed: ${errorMessage(err)}`,
+        ),
+      );
     }
   }
 }
@@ -355,8 +425,7 @@ export async function verifyPrismWeb(options: VerifyOptions = {}): Promise<Verif
   const checks: VerifyCheck[] = [];
 
   for (const spec of ASSETS) {
-    const sha256Override =
-      spec.path === "/install.sh" ? options.installSha256 : options.startSha256;
+    const sha256Override = spec.slug === "install" ? options.installSha256 : options.startSha256;
     await verifyAsset(spec, {
       fetchImpl,
       baseUrl,
@@ -376,6 +445,35 @@ export interface CliOptions extends VerifyOptions {
   readonly help: boolean;
 }
 
+function requireValue(argv: readonly string[], index: number, flag: string): string {
+  const value = argv[index];
+  if (value === undefined || value.startsWith("--")) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return value;
+}
+
+function parseHttpUrl(value: string, flag: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${flag} must be a valid URL`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`${flag} must use http or https`);
+  }
+  return value;
+}
+
+function parseShaPin(value: string, flag: string): string {
+  const normalized = value.toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    throw new Error(`${flag} must be a 64-character hex SHA-256`);
+  }
+  return normalized;
+}
+
 export function parseArgs(argv: readonly string[]): CliOptions {
   let baseUrl: string | undefined;
   let upstreamBase: string | undefined;
@@ -388,16 +486,20 @@ export function parseArgs(argv: readonly string[]): CliOptions {
     const arg = argv[i];
     switch (arg) {
       case "--base":
-        baseUrl = argv[++i];
+        baseUrl = parseHttpUrl(requireValue(argv, i + 1, arg), arg);
+        i += 1;
         break;
       case "--upstream":
-        upstreamBase = argv[++i];
+        upstreamBase = parseHttpUrl(requireValue(argv, i + 1, arg), arg);
+        i += 1;
         break;
       case "--install-sha256":
-        installSha256 = argv[++i];
+        installSha256 = parseShaPin(requireValue(argv, i + 1, arg), arg);
+        i += 1;
         break;
       case "--start-sha256":
-        startSha256 = argv[++i];
+        startSha256 = parseShaPin(requireValue(argv, i + 1, arg), arg);
+        i += 1;
         break;
       case "--json":
         json = true;
@@ -459,6 +561,6 @@ if (isDirectRun) {
   } catch (err) {
     console.error(errorMessage(err));
     console.error(usage());
-    process.exitCode = 1;
+    process.exitCode = 2;
   }
 }

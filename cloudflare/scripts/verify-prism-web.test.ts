@@ -119,13 +119,9 @@ describe("verify-prism-web", () => {
     const failures = report.checks.filter((entry) => !entry.ok);
     expect(failures).toEqual([]);
     expect(report.ok).toBe(true);
-    expect(report.checks.some((entry) => entry.name === "/install.sh SHA-256 matches main")).toBe(
-      true,
-    );
-    expect(report.checks.some((entry) => entry.name === "POST /install.sh 405")).toBe(true);
-    expect(report.checks.some((entry) => entry.name === "GET /__prism_verify_missing__ 404")).toBe(
-      true,
-    );
+    expect(report.checks.some((entry) => entry.id === "install.sha256")).toBe(true);
+    expect(report.checks.some((entry) => entry.id === "negative.post-install-405")).toBe(true);
+    expect(report.checks.some((entry) => entry.id === "negative.unknown-404")).toBe(true);
   });
 
   it("fails when the served script differs from main", async () => {
@@ -133,9 +129,7 @@ describe("verify-prism-web", () => {
       fixtureFetch({ install: () => installResponse("#!/usr/bin/env bash\necho tampered\n") }),
     );
     expect(report.ok).toBe(false);
-    expect(
-      report.checks.find((entry) => entry.name === "/install.sh SHA-256 matches main")?.ok,
-    ).toBe(false);
+    expect(report.checks.find((entry) => entry.id === "install.sha256")?.ok).toBe(false);
   });
 
   it("fails when required security or cache headers are missing", async () => {
@@ -153,21 +147,17 @@ describe("verify-prism-web", () => {
       }),
     );
     expect(report.ok).toBe(false);
-    const failedNames = report.checks.filter((entry) => !entry.ok).map((entry) => entry.name);
-    expect(failedNames).toContain("/START.md Content-Security-Policy");
-    expect(failedNames).toContain("/START.md Cache-Control");
-    expect(failedNames).toContain("/START.md Referrer-Policy");
+    const failedNames = report.checks.filter((entry) => !entry.ok).map((entry) => entry.id);
+    expect(failedNames).toContain("start.header.csp");
+    expect(failedNames).toContain("start.header.cache-control");
+    expect(failedNames).toContain("start.header.referrer-policy");
   });
 
   it("fails closed when the upstream SHA source is unreachable", async () => {
     const report = await verify(fixtureFetch({ upstreamFails: true }));
     expect(report.ok).toBe(false);
-    expect(report.checks.find((entry) => entry.name === "/install.sh expected SHA-256")?.ok).toBe(
-      false,
-    );
-    expect(report.checks.find((entry) => entry.name === "/START.md expected SHA-256")?.ok).toBe(
-      false,
-    );
+    expect(report.checks.find((entry) => entry.id === "install.expected-sha256")?.ok).toBe(false);
+    expect(report.checks.find((entry) => entry.id === "start.expected-sha256")?.ok).toBe(false);
   });
 
   it("fails when the upstream body is not valid UTF-8", async () => {
@@ -176,9 +166,7 @@ describe("verify-prism-web", () => {
     ]);
     const report = await verify(fixtureFetch({ install: () => installResponse(invalid) }));
     expect(report.ok).toBe(false);
-    expect(report.checks.find((entry) => entry.name === "/install.sh strict UTF-8")?.ok).toBe(
-      false,
-    );
+    expect(report.checks.find((entry) => entry.id === "install.utf8")?.ok).toBe(false);
   });
 
   it("fails when an install body lacks a shebang", async () => {
@@ -186,17 +174,15 @@ describe("verify-prism-web", () => {
       fixtureFetch({ install: () => installResponse("<html>not a script</html>") }),
     );
     expect(report.ok).toBe(false);
-    expect(report.checks.find((entry) => entry.name === "/install.sh shebang")?.ok).toBe(false);
+    expect(report.checks.find((entry) => entry.id === "install.shebang")?.ok).toBe(false);
   });
 
   it("fails when negative paths return success", async () => {
     const report = await verify(fixtureFetch({ notFoundStatus: 200, methodNotAllowedStatus: 200 }));
     expect(report.ok).toBe(false);
-    expect(
-      report.checks.find((entry) => entry.name === "GET /__prism_verify_missing__ 404")?.ok,
-    ).toBe(false);
-    expect(report.checks.find((entry) => entry.name === "POST /install.sh 405")?.ok).toBe(false);
-    expect(report.checks.find((entry) => entry.name === "POST /START.md 405")?.ok).toBe(false);
+    expect(report.checks.find((entry) => entry.id === "negative.unknown-404")?.ok).toBe(false);
+    expect(report.checks.find((entry) => entry.id === "negative.post-install-405")?.ok).toBe(false);
+    expect(report.checks.find((entry) => entry.id === "negative.post-start-405")?.ok).toBe(false);
   });
 
   it("accepts pinned SHA-256 values without fetching main", async () => {
@@ -217,14 +203,20 @@ describe("verify-prism-web helpers", () => {
   });
 
   it("parses CLI arguments and rejects unknown flags", () => {
-    expect(parseArgs(["--base", "https://x.test/", "--json", "--install-sha256", "abc"])).toEqual({
+    const pin = "a".repeat(64);
+    expect(parseArgs(["--base", "https://x.test/", "--json", "--install-sha256", pin])).toEqual({
       baseUrl: "https://x.test/",
       upstreamBase: undefined,
-      installSha256: "abc",
+      installSha256: pin,
       startSha256: undefined,
       json: true,
       help: false,
     });
     expect(() => parseArgs(["--bogus"])).toThrow("unknown argument");
+    expect(() => parseArgs(["--install-sha256"])).toThrow("requires a value");
+    expect(() => parseArgs(["--base", "--json"])).toThrow("requires a value");
+    expect(() => parseArgs(["--install-sha256", "abc"])).toThrow("64-character hex");
+    expect(() => parseArgs(["--base", "not-a-url"])).toThrow("valid URL");
+    expect(parseArgs(["--install-sha256", "A".repeat(64)]).installSha256).toBe("a".repeat(64));
   });
 });
