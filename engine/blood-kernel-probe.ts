@@ -54,6 +54,7 @@ import {
   versionPolicyBlocksActionKernel,
 } from "./blood-policy-kernels.js";
 import { deriveCapitalPolicyKernel } from "./capital-policy-kernels.js";
+import { applyRiskBudgetKellyPrimary } from "./blood-lp-sizing-kernels.js";
 import { evaluatePoolScoreKernel } from "./blood-pool-score-kernels.js";
 import { buildSystemOneReportKernel } from "./systemone-report-kernel.js";
 import { evaluateSettlementProbePlanKernel } from "./blood-probe-kernels.js";
@@ -111,6 +112,7 @@ export const PROBED_BLOOD_KERNEL_FAMILIES = [
   "token2022",
   "capital",
   "capital-policy",
+  "risk-budget-kelly",
   "tvl-threshold",
   "clmm-paper",
   "fee-decay",
@@ -506,6 +508,32 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
         staticMaxPositions: 12,
       },
       deps,
+    );
+  },
+  "risk-budget-kelly": async (deps) => {
+    const result = await applyRiskBudgetKellyPrimary(
+      {
+        riskBudget: {
+          equityUsd: 5_000,
+          maxRiskPerTradePct: 0.02,
+          stopLossPct: 0.12,
+          roundTripCostPct: 0.02,
+          fixedOverheadUsd: 0.01,
+        },
+        fractionalKelly: {
+          winRate: 0.6,
+          avgWinPct: 0.1,
+          avgLossPct: 0.06,
+          sampleCount: 50,
+        },
+        staticCeilingUsd: 500,
+      },
+      deps,
+    );
+    return (
+      result !== null &&
+      result.kellyMultiplierBps === 10_000 &&
+      result.finalSizeMicroUsd <= 500_000_000
     );
   },
   capital: async (deps) => {

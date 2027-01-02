@@ -2246,6 +2246,29 @@ private def runKernel : String → List String → Option String
           prepSlippageBps overheadKnown staticMinTicketFloorMicro
       return
         s!"{result.status}|{result.binding}|{result.minTicketFloorMicro}|{result.ticketMicro}|{result.deployedCeilingMicro}|{result.maxPositions}"
+  -- LP risk-budget + fractional-Kelly sizing (integer micro-USD / bps).
+  | "risk_budget_kelly",
+      [a, b, c, d, e, f, g, h, i, j, k, l, m, n] => do
+      let equityMicro ← parseNat a
+      let staticCeilingMicro ← parseNat b
+      let riskBps ← parseNat c
+      let stopBps ← parseNat d
+      let costBps ← parseNat e
+      let overheadMicro ← parseNat f
+      let winBps ← parseNat g
+      let winReturnBps ← parseNat h
+      let lossReturnBps ← parseNat i
+      let fractionBps ← parseNat j
+      let sampleCount ← parseNat k
+      let minSamples ← parseNat l
+      let minScaleBps ← parseNat m
+      let maxScaleBps ← parseNat n
+      let result :=
+        risk_budget_kelly equityMicro staticCeilingMicro riskBps stopBps costBps
+          overheadMicro winBps winReturnBps lossReturnBps fractionBps sampleCount
+          minSamples minScaleBps maxScaleBps
+      return
+        s!"{result.riskBudgetSizeMicroUsd}|{result.kellyMultiplierBps}|{result.finalSizeMicroUsd}"
   -- Wave-riding exit integer state machine (Issue #554).
   | "wave_riding_step",
       [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o] => do

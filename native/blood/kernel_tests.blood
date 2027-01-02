@@ -7735,3 +7735,138 @@ test "dev blocklist malformed payload decodes to none" {
         .Some(_) => assert false,
     }
 }
+
+// LP risk-budget + fractional-Kelly laws: `risk_budget_kelly_*` in
+// native/lean/PrismFormal/Laws.lean.
+
+fn rb_case() -> risk_budget_kelly_kernels.RiskBudgetKellyCase {
+    risk_budget_kelly_kernels.RiskBudgetKellyCase {
+        name: "law",
+        equity_micro: 1_000_000_000,
+        static_ceiling_micro: 500_000_000,
+        risk_budget_bps: 200,
+        stop_loss_bps: 600,
+        round_trip_cost_bps: 200,
+        fixed_overhead_micro: 10_000,
+        win_rate_bps: 0,
+        avg_win_bps: 0,
+        avg_loss_bps: 0,
+        kelly_fraction_bps: 2_500,
+        sample_count: 0,
+        min_samples: 20,
+        min_scale_bps: 2_500,
+        max_scale_bps: 10_000,
+        expected_risk_budget_size_micro_usd: 0,
+        expected_kelly_multiplier_bps: 0,
+        expected_final_size_micro_usd: 0,
+    }
+}
+
+test "risk-budget-kelly prices the 2% risk checkpoint" {
+    let c = rb_case()
+    assert risk_budget_kelly_kernels.risk_budget_size_micro(c) == 249_875_000
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(c) == 10000
+    assert risk_budget_kelly_kernels.final_size_micro(c) == 249_875_000
+}
+
+test "risk-budget-kelly wider stop never sizes larger" {
+    let tight = rb_case()
+    let wide = rb_case()
+    wide.stop_loss_bps = 1_200
+    assert risk_budget_kelly_kernels.risk_budget_size_micro(wide) <
+        risk_budget_kelly_kernels.risk_budget_size_micro(tight)
+}
+
+test "risk-budget-kelly overhead consumes the risk budget" {
+    let c = rb_case()
+    c.fixed_overhead_micro = 25_000_000
+    assert risk_budget_kelly_kernels.risk_budget_size_micro(c) == 0
+    assert risk_budget_kelly_kernels.final_size_micro(c) == 0
+}
+
+test "risk-budget-kelly disabled risk is non-binding" {
+    let c = rb_case()
+    c.risk_budget_bps = 0
+    assert risk_budget_kelly_kernels.risk_budget_size_micro(c) == 500_000_000
+    assert risk_budget_kelly_kernels.final_size_micro(c) == 500_000_000
+}
+
+test "risk-budget-kelly positive edge clamps to 1.0" {
+    let c = rb_case()
+    c.win_rate_bps = 6_000
+    c.avg_win_bps = 1_000
+    c.avg_loss_bps = 600
+    c.sample_count = 50
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(c) == 10000
+}
+
+test "risk-budget-kelly negative edge throttles to the minimum" {
+    let c = rb_case()
+    c.win_rate_bps = 4_000
+    c.avg_win_bps = 500
+    c.avg_loss_bps = 1_000
+    c.sample_count = 50
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(c) == 2_500
+    assert risk_budget_kelly_kernels.final_size_micro(c) == 62_468_750
+}
+
+test "risk-budget-kelly insufficient sample is a no-op" {
+    let c = rb_case()
+    c.win_rate_bps = 4_000
+    c.avg_win_bps = 500
+    c.avg_loss_bps = 1_000
+    c.sample_count = 19
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(c) == 10000
+}
+
+test "risk-budget-kelly no losses caps at the max scale" {
+    let c = rb_case()
+    c.win_rate_bps = 6_000
+    c.avg_win_bps = 1_000
+    c.avg_loss_bps = 0
+    c.sample_count = 50
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(c) == 10000
+}
+
+test "risk-budget-kelly zero legs keep the win-rate direction" {
+    let low = rb_case()
+    low.win_rate_bps = 4_000
+    low.sample_count = 50
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(low) == 2_500
+    let high = rb_case()
+    high.win_rate_bps = 6_000
+    high.sample_count = 50
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(high) == 10000
+}
+
+test "risk-budget-kelly minimum scale cannot exceed 1.0" {
+    let c = rb_case()
+    c.win_rate_bps = 6_000
+    c.avg_win_bps = 1_000
+    c.avg_loss_bps = 600
+    c.sample_count = 50
+    c.min_scale_bps = 20_000
+    c.max_scale_bps = 20_000
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(c) == 10000
+}
+
+test "risk-budget-kelly final never exceeds the static ceiling" {
+    let c = rb_case()
+    c.static_ceiling_micro = 100_000_000
+    c.win_rate_bps = 6_000
+    c.avg_win_bps = 1_000
+    c.avg_loss_bps = 600
+    c.sample_count = 50
+    assert risk_budget_kelly_kernels.final_size_micro(c) <= c.static_ceiling_micro
+    assert risk_budget_kelly_kernels.final_size_micro(c) == 100_000_000
+}
+
+test "risk-budget-kelly zero min-samples is conservative" {
+    let c = rb_case()
+    c.win_rate_bps = 6_000
+    c.avg_win_bps = 1_000
+    c.avg_loss_bps = 600
+    c.sample_count = 50
+    c.min_samples = 0
+    assert risk_budget_kelly_kernels.kelly_multiplier_bps(c) == 10000
+}

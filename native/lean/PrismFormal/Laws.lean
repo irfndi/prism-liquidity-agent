@@ -8823,3 +8823,267 @@ theorem dev_blocklist_pin_expiry_extends :
 theorem dev_blocklist_pin_expiry_keeps_longer :
     dev_blocklist_new_expiry true true true false false 1_000_000 604_800_000 900_000_000 =
       900_000_000 := by decide
+
+/-! ## LP risk-budget + fractional-Kelly sizing laws (`risk_budget_kelly`) -/
+
+private theorem kelly_clamp_bps_le_max (value min_scale max_scale : Nat) :
+    kelly_clamp_bps value min_scale max_scale ≤ max_scale := by
+  unfold kelly_clamp_bps
+  exact Nat.min_le_right _ _
+
+theorem kelly_min_scale_bps_le_10000 (min_scale_bps : Nat) :
+    kelly_min_scale_bps min_scale_bps ≤ 10000 := by
+  unfold kelly_min_scale_bps
+  exact Nat.min_le_right _ _
+
+theorem kelly_max_scale_bps_le_10000 (min_scale_bps max_scale_bps : Nat) :
+    kelly_max_scale_bps min_scale_bps max_scale_bps ≤ 10000 := by
+  unfold kelly_max_scale_bps
+  exact Nat.min_le_right _ _
+
+theorem kelly_max_scale_bps_ge_min_scale (min_scale_bps max_scale_bps : Nat) :
+    kelly_min_scale_bps min_scale_bps ≤
+      kelly_max_scale_bps min_scale_bps max_scale_bps := by
+  unfold kelly_max_scale_bps
+  exact Nat.le_min.mpr ⟨Nat.le_max_right _ _, kelly_min_scale_bps_le_10000 _⟩
+
+/-- The shrink-only invariant: the Kelly throttle never exceeds 1.0 (10000
+bps), whatever the ledger statistics, fraction, scales or sample count say. -/
+theorem kelly_multiplier_bps_bounded
+    (win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat) :
+    kelly_multiplier_bps win_bps win_return_bps loss_return_bps fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps ≤ 10000 := by
+  unfold kelly_multiplier_bps
+  dsimp only
+  split
+  · exact Nat.le_refl 10000
+  · split
+    · split
+      · split
+        · exact kelly_max_scale_bps_le_10000 _ _
+        · exact kelly_min_scale_bps_le_10000 _
+      · split
+        · exact kelly_min_scale_bps_le_10000 _
+        · exact kelly_max_scale_bps_le_10000 _ _
+    · split
+      · exact kelly_min_scale_bps_le_10000 _
+      · split
+        · exact kelly_min_scale_bps_le_10000 _
+        · exact Nat.le_trans (kelly_clamp_bps_le_max _ _ _)
+            (kelly_max_scale_bps_le_10000 _ _)
+
+/-- Below the minimum sample threshold the throttle is a no-op: multiplier
+10000, never larger, and the ticket keeps its byte-identical size. -/
+theorem kelly_multiplier_bps_insufficient_sample
+    (win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat)
+    (h : sample_count < min_samples) :
+    kelly_multiplier_bps win_bps win_return_bps loss_return_bps fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps = 10000 := by
+  unfold kelly_multiplier_bps
+  simp [h]
+
+/-- A measured non-positive edge throttles to the clamped minimum scale (never
+above the 10000 ceiling). -/
+theorem kelly_multiplier_bps_nonpositive_edge
+    (win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat)
+    (hmin : min_samples ≠ 0) (hsc : ¬ sample_count < min_samples)
+    (hloss : loss_return_bps ≠ 0) (hwinret : win_return_bps ≠ 0)
+    (hedge : kelly_edge_positive (min win_bps 10000) win_return_bps
+      loss_return_bps = false) :
+    kelly_multiplier_bps win_bps win_return_bps loss_return_bps fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps = kelly_min_scale_bps min_scale_bps := by
+  unfold kelly_multiplier_bps
+  simp [hmin, hsc, hloss, hwinret, hedge]
+
+/-- No losing sample is an unbounded positive edge and caps at the max scale;
+with a zero win rate the edge is negative and throttles to the min scale. -/
+theorem kelly_multiplier_bps_no_losses
+    (win_bps win_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat)
+    (hmin : min_samples ≠ 0) (hsc : ¬ sample_count < min_samples)
+    (hwin : 5000 < min win_bps 10000) :
+    kelly_multiplier_bps win_bps win_return_bps 0 fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps =
+        kelly_max_scale_bps min_scale_bps max_scale_bps := by
+  unfold kelly_multiplier_bps
+  have hwin_ne : min win_bps 10000 ≠ 0 := by omega
+  by_cases hw : win_return_bps = 0
+  · simp [hmin, hsc, hw, hwin]
+  · simp [hmin, hsc, hw, hwin_ne]
+
+theorem kelly_multiplier_bps_no_wins
+    (win_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat)
+    (hmin : min_samples ≠ 0) (hsc : ¬ sample_count < min_samples)
+    (hloss : loss_return_bps ≠ 0) :
+    kelly_multiplier_bps win_bps 0 loss_return_bps fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps = kelly_min_scale_bps min_scale_bps := by
+  unfold kelly_multiplier_bps
+  simp [hmin, hsc, hloss]
+
+/-- Both return legs unmeasured: the edge sign is `2p − 1`, so a win rate
+above 50% caps at the max scale and a win rate at or below 50% throttles to the
+min scale — never NaN and never above 10000 bps. -/
+theorem kelly_multiplier_bps_zero_legs
+    (win_bps fraction_bps sample_count min_samples min_scale_bps max_scale_bps : Nat)
+    (hmin : min_samples ≠ 0) (hsc : ¬ sample_count < min_samples) :
+    kelly_multiplier_bps win_bps 0 0 fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps =
+        if 5000 < min win_bps 10000 then
+          kelly_max_scale_bps min_scale_bps max_scale_bps
+        else kelly_min_scale_bps min_scale_bps := by
+  unfold kelly_multiplier_bps
+  simp [hmin, hsc]
+
+/-- The risk-budget cap reports the static ceiling when the knob is disabled
+(0 risk budget or unknown stop), never a fabricated size. -/
+theorem risk_budget_size_micro_disabled
+    (equity_micro static_ceiling_micro risk_bps stop_bps cost_bps overhead_micro : Nat)
+    (h : risk_bps = 0 ∨ stop_bps = 0) :
+    risk_budget_size_micro equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+      overhead_micro = static_ceiling_micro := by
+  unfold risk_budget_size_micro
+  cases h with
+  | inl h => simp [h]
+  | inr h => simp [h]
+
+/-- An enabled risk budget never sizes above equity. -/
+theorem risk_budget_size_micro_le_equity
+    (equity_micro static_ceiling_micro risk_bps stop_bps cost_bps overhead_micro : Nat)
+    (hrisk : risk_bps ≠ 0) (hstop : stop_bps ≠ 0) :
+    risk_budget_size_micro equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+      overhead_micro ≤ equity_micro := by
+  unfold risk_budget_size_micro
+  have hcond : (decide (risk_bps = 0) || decide (stop_bps = 0)) = false := by
+    simp [hrisk, hstop]
+  rw [if_neg (by rw [hcond]; decide)]
+  dsimp only
+  split
+  · exact Nat.zero_le _
+  · exact Nat.min_le_left _ _
+
+/-- A tighter static ceiling never produces a larger risk-budget size. -/
+theorem risk_budget_size_micro_monotone_static
+    (equity_micro static₁ static₂ risk_bps stop_bps cost_bps overhead_micro : Nat)
+    (h : static₁ ≤ static₂) :
+    risk_budget_size_micro equity_micro static₁ risk_bps stop_bps cost_bps overhead_micro ≤
+      risk_budget_size_micro equity_micro static₂ risk_bps stop_bps cost_bps overhead_micro := by
+  unfold risk_budget_size_micro
+  by_cases hcond : (decide (risk_bps = 0) || decide (stop_bps = 0)) = true
+  · simp [hcond, h]
+  · simp [hcond]
+
+private theorem lp_mul_div_10000_le_self (a b : Nat) (hb : b ≤ 10000) :
+    (a * b) / 10000 ≤ a := by
+  have hmul : a * b ≤ a * 10000 := Nat.mul_le_mul_left a hb
+  have hdiv : (a * b) / 10000 ≤ (a * 10000) / 10000 := Nat.div_le_div_right hmul
+  have hright : (a * 10000) / 10000 = a := by
+    rw [Nat.mul_comm a 10000]
+    exact Nat.mul_div_cancel_left a (by decide : 0 < 10000)
+  omega
+
+/-- The hard-ceiling invariant: the final size never exceeds the caller's
+static ticket ceiling — the risk budget and Kelly throttle can only shrink. -/
+theorem risk_budget_kelly_final_le_static
+    (equity_micro static_ceiling_micro risk_bps stop_bps cost_bps overhead_micro
+      win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat) :
+    (risk_budget_kelly equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+      overhead_micro win_bps win_return_bps loss_return_bps fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps).finalSizeMicroUsd ≤ static_ceiling_micro := by
+  unfold risk_budget_kelly
+  have hbase : min static_ceiling_micro
+      (risk_budget_size_micro equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+        overhead_micro) ≤ static_ceiling_micro := Nat.min_le_left _ _
+  have hmult :=
+    kelly_multiplier_bps_bounded win_bps win_return_bps loss_return_bps fraction_bps
+      sample_count min_samples min_scale_bps max_scale_bps
+  exact Nat.le_trans (lp_mul_div_10000_le_self _ _ hmult) hbase
+
+/-- The final size never exceeds the reported risk-budget size either: the
+Kelly throttle is the only factor between them and it never amplifies. -/
+theorem risk_budget_kelly_final_le_risk
+    (equity_micro static_ceiling_micro risk_bps stop_bps cost_bps overhead_micro
+      win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat) :
+    (risk_budget_kelly equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+      overhead_micro win_bps win_return_bps loss_return_bps fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps).finalSizeMicroUsd ≤
+      (risk_budget_kelly equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+        overhead_micro win_bps win_return_bps loss_return_bps fraction_bps sample_count
+        min_samples min_scale_bps max_scale_bps).riskBudgetSizeMicroUsd := by
+  unfold risk_budget_kelly
+  have hmult :=
+    kelly_multiplier_bps_bounded win_bps win_return_bps loss_return_bps fraction_bps
+      sample_count min_samples min_scale_bps max_scale_bps
+  exact Nat.le_trans (lp_mul_div_10000_le_self _ _ hmult) (Nat.min_le_right _ _)
+
+/-- Monotonicity: a tighter static ceiling never produces a larger final size. -/
+theorem risk_budget_kelly_monotone_static
+    (equity_micro static₁ static₂ risk_bps stop_bps cost_bps overhead_micro
+      win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat)
+    (h : static₁ ≤ static₂) :
+    (risk_budget_kelly equity_micro static₁ risk_bps stop_bps cost_bps overhead_micro
+      win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps).finalSizeMicroUsd ≤
+      (risk_budget_kelly equity_micro static₂ risk_bps stop_bps cost_bps overhead_micro
+        win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+        min_scale_bps max_scale_bps).finalSizeMicroUsd := by
+  unfold risk_budget_kelly
+  have hrisk :=
+    risk_budget_size_micro_monotone_static equity_micro static₁ static₂ risk_bps stop_bps
+      cost_bps overhead_micro h
+  exact Nat.div_le_div_right
+    (Nat.mul_le_mul_right _ (min_le_min_of_le static₁ static₂ _ _ h hrisk))
+
+/-- The insufficient-sample path is a byte-identical no-op: final size equals
+the static-ceiling-capped base size at multiplier 10000. -/
+theorem risk_budget_kelly_insufficient_sample_noop
+    (equity_micro static_ceiling_micro risk_bps stop_bps cost_bps overhead_micro
+      win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat)
+    (h : sample_count < min_samples) :
+    (risk_budget_kelly equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+      overhead_micro win_bps win_return_bps loss_return_bps fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps).kellyMultiplierBps = 10000 ∧
+      (risk_budget_kelly equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+        overhead_micro win_bps win_return_bps loss_return_bps fraction_bps sample_count
+        min_samples min_scale_bps max_scale_bps).finalSizeMicroUsd =
+        min static_ceiling_micro
+          (risk_budget_size_micro equity_micro static_ceiling_micro risk_bps stop_bps
+            cost_bps overhead_micro) := by
+  unfold risk_budget_kelly
+  have hmult := kelly_multiplier_bps_insufficient_sample win_bps win_return_bps
+    loss_return_bps fraction_bps sample_count min_samples min_scale_bps max_scale_bps h
+  simp [hmult]
+
+/-- Pins: the memecoincourse checkpoints and the cold/positive edge branches. -/
+theorem risk_budget_kelly_pins :
+    (risk_budget_kelly 1_000_000_000 500_000_000 200 600 200 0 0 0 0 2500 0 20 2500
+      10000).riskBudgetSizeMicroUsd = 250_000_000 ∧
+    (risk_budget_kelly 1_000_000_000 500_000_000 200 600 200 0 6000 1000 600 2500 50 20
+      2500 10000).kellyMultiplierBps = 10000 ∧
+    (risk_budget_kelly 1_000_000_000 500_000_000 200 600 200 0 4000 500 1000 2500 50 20
+      2500 10000).kellyMultiplierBps = 2500 ∧
+    (risk_budget_kelly 1_000_000_000 500_000_000 200 600 200 0 6000 1000 600 2500 19 20
+      2500 10000).kellyMultiplierBps = 10000 ∧
+    (risk_budget_kelly 1_000_000_000 500_000_000 200 600 200 0 4000 500 1000 2500 50 20
+      2500 10000).finalSizeMicroUsd = 62_500_000 ∧
+    (risk_budget_kelly 1_000_000_000 100_000_000 200 600 200 0 6000 1000 600 2500 50 20
+      2500 10000).finalSizeMicroUsd = 100_000_000 ∧
+    (risk_budget_kelly 1_000_000_000 500_000_000 0 600 200 0 6000 1000 600 2500 50 20
+      2500 10000).riskBudgetSizeMicroUsd = 500_000_000 := by
+  decide
+
+/-- Pin: a wider stop (same risk budget) never sizes larger, matching the
+float calculator's monotone direction. -/
+theorem risk_budget_kelly_pin_wider_stop_shrinks :
+    (risk_budget_kelly 1_000_000_000 500_000_000 200 1200 200 0 0 0 0 2500 0 20 2500
+      10000).riskBudgetSizeMicroUsd <
+      (risk_budget_kelly 1_000_000_000 500_000_000 200 600 200 0 0 0 0 2500 0 20 2500
+        10000).riskBudgetSizeMicroUsd := by
+  decide

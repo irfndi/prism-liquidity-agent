@@ -3798,6 +3798,106 @@ def derive_capital_policy
   else capital_policy_refused
 
 
+/-! ## LP risk-budget and fractional-Kelly sizing (`engine/lp-position-sizing.ts`)
+
+Integer micro-USD / basis-point twin of the two opt-in LP sizing ceilings:
+`computeRiskBudgetSizeUsd` and `computeFractionalKellyScale`. The throttle is
+shrink-only: the Kelly multiplier never exceeds 10000 bps and the final size
+never exceeds the caller's static ticket ceiling. A risk budget of 0 or an
+unknown stop makes the risk cap non-binding and reports the static ceiling.
+
+`kelly_edge_positive` is the exact cross-multiplied Kelly edge
+`win_bps × avg_win_bps > (10000 − win_bps) × avg_loss_bps`; the payoff ratio is
+`avg_win_bps / avg_loss_bps`. Degenerate legs keep the honest direction without
+a division by zero: no losses caps at the max scale, no wins throttles to the
+min scale. -/
+
+structure RiskBudgetKellyResult where
+  riskBudgetSizeMicroUsd : Nat
+  kellyMultiplierBps : Nat
+  finalSizeMicroUsd : Nat
+  deriving DecidableEq, Repr
+
+/-- Multiplier clamp: `[min_scale, max_scale]`. -/
+def kelly_clamp_bps (value min_scale max_scale : Nat) : Nat :=
+  min (max value min_scale) max_scale
+
+/-- Clamped minimum scale: at most 1.0 (10000 bps). -/
+def kelly_min_scale_bps (min_scale_bps : Nat) : Nat :=
+  min min_scale_bps 10000
+
+/-- Clamped maximum scale: at least the minimum, at most 1.0 (10000 bps). -/
+def kelly_max_scale_bps (min_scale_bps max_scale_bps : Nat) : Nat :=
+  min (max max_scale_bps (kelly_min_scale_bps min_scale_bps)) 10000
+
+/-- Clamped conservative Kelly fraction: `[0.05, 0.5]` in bps. -/
+def kelly_fraction_bps_of (fraction_bps : Nat) : Nat :=
+  min (max fraction_bps 500) 5000
+
+/-- Strictly positive measured edge (cross-multiplied, no division). -/
+def kelly_edge_positive (win_bps win_return_bps loss_return_bps : Nat) : Bool :=
+  (10000 - win_bps) * loss_return_bps < win_bps * win_return_bps
+
+/-- Risk-budget ceiling. Disabled when `risk_bps = 0` or `stop_bps = 0`: the cap
+is non-binding and reports the static ceiling. Enabled: subtract the fixed
+overhead from `floor(equity × risk_bps / 10000)` (floored at zero), divide by
+the loss distance, and cap at equity. -/
+def risk_budget_size_micro
+    (equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+      overhead_micro : Nat) : Nat :=
+  if risk_bps = 0 || stop_bps = 0 then
+    static_ceiling_micro
+  else
+    let gross := (equity_micro * risk_bps) / 10000
+    let risk := gross - overhead_micro
+    let loss := stop_bps + cost_bps
+    if risk = 0 || loss = 0 then 0
+    else min equity_micro ((risk * 10000) / loss)
+
+/-- Fractional-Kelly multiplier in bps. An insufficient sample is a no-op
+(10000); a measured non-positive edge throttles to the minimum; a positive
+edge uses `floor(fullKellyBps × fractionBps / 10000)` clamped to
+`[minScale, maxScale]` with `maxScale <= 10000`. -/
+def kelly_multiplier_bps
+    (win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat) : Nat :=
+  if min_samples = 0 || sample_count < min_samples then
+    10000
+  else
+    let win := min win_bps 10000
+    let min_scale := kelly_min_scale_bps min_scale_bps
+    let max_scale := kelly_max_scale_bps min_scale_bps max_scale_bps
+    let fraction := kelly_fraction_bps_of fraction_bps
+    if loss_return_bps = 0 then
+      if win_return_bps = 0 then
+        if 5000 < win then max_scale else min_scale
+      else if win = 0 then min_scale else max_scale
+    else if win_return_bps = 0 then
+      min_scale
+    else if !kelly_edge_positive win win_return_bps loss_return_bps then
+      min_scale
+    else
+      let edge := win * win_return_bps - (10000 - win) * loss_return_bps
+      let full := (10000 * edge) / (loss_return_bps * win_return_bps)
+      let fractional := (full * fraction) / 10000
+      kelly_clamp_bps fractional min_scale max_scale
+
+/-- Integer micro-USD / bps risk-budget + fractional-Kelly sizing kernel. -/
+def risk_budget_kelly
+    (equity_micro static_ceiling_micro risk_bps stop_bps cost_bps overhead_micro
+      win_bps win_return_bps loss_return_bps fraction_bps sample_count min_samples
+      min_scale_bps max_scale_bps : Nat) : RiskBudgetKellyResult :=
+  let risk_size :=
+    risk_budget_size_micro equity_micro static_ceiling_micro risk_bps stop_bps cost_bps
+      overhead_micro
+  let multiplier :=
+    kelly_multiplier_bps win_bps win_return_bps loss_return_bps fraction_bps sample_count
+      min_samples min_scale_bps max_scale_bps
+  let base := min static_ceiling_micro risk_size
+  { riskBudgetSizeMicroUsd := risk_size, kellyMultiplierBps := multiplier,
+    finalSizeMicroUsd := (base * multiplier) / 10000 }
+
+
 /-! ## Wave-riding exit state machine (Issue #554, `engine/wave-riding-exit.ts` / `engine/wave-riding-exit-integer.ts`)
 
 Integer bps/ms ladder/hard-stop/security-sovereignty/stagnant-time-stop
