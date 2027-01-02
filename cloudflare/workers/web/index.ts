@@ -56,26 +56,36 @@ nav { display: flex; justify-content: space-between; align-items: center; paddin
 form { max-width: 360px; margin: 60px auto; background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 28px; }
 form h1 { font-size: 22px; margin: 0 0 18px; }
 label { display: block; font-size: 13px; color: #94a3b8; margin: 12px 0 4px; }
-input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #0a0e1a; color: #e6ebf4; font-size: 15px; }
+input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #0a0e1a; color: #e6ebf4; font-size: 16px; }
+:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.skip { position: absolute; left: 8px; top: -48px; padding: 8px 14px; background: #38bdf8; color: #06202e; font-weight: 700; border-radius: 6px; z-index: 10; transition: top 0.15s; }
+.skip:focus { top: 8px; }
 .error { color: #f87171; font-size: 14px; margin-top: 10px; }
+@media (max-width: 480px) {
+  .hero { padding: 48px 0 40px; }
+  .hero h1 { font-size: 30px; }
+  .hero p { font-size: 16px; }
+  form { margin: 24px auto; }
+}
 table { width: 100%; border-collapse: collapse; margin: 20px 0 60px; font-size: 14px; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #1f2937; }
 th { color: #94a3b8; font-weight: 600; }
 .bar { background: #38bdf8; height: 14px; border-radius: 3px; min-width: 2px; }
 h2.section { margin: 34px 0 12px; font-size: 19px; }
-.muted { color: #64748b; font-size: 13px; }
+.muted { color: #94a3b8; font-size: 13px; }
 `;
 
 function page(title: string, body: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} — Prism</title><style>${CSS}</style></head><body><div class="wrap">${body}</div></body></html>`;
+<title>${title} — Prism</title><style>${CSS}</style></head><body><a class="skip" href="#main">Skip to content</a><div class="wrap">${body}</div></body></html>`;
 }
 
 function nav(authed: boolean): string {
   const right = authed
     ? `<a class="btn secondary" href="/dashboard">Dashboard</a> <a class="btn secondary" href="/logout">Sign out</a>`
     : `<a class="btn secondary" href="/login">Sign in</a> <a class="btn" href="/signup">Get started</a>`;
-  return `<nav><a class="brand" href="/">Prism<span>.</span></a><div>${right}</div></nav>`;
+  return `<header><nav aria-label="Main"><a class="brand" href="/">Prism<span>.</span></a><div>${right}</div></nav></header>`;
 }
 
 const LANDING = `
@@ -97,16 +107,18 @@ function authForm(mode: "login" | "signup", error?: string): string {
   const isLogin = mode === "login";
   return page(isLogin ? "Sign in" : "Create account", `
 ${nav(false)}
+<main id="main">
 <form method="post" action="/${mode}">
   <h1>${isLogin ? "Sign in to Prism" : "Create your account"}</h1>
   <label for="email">Email</label>
-  <input id="email" name="email" type="email" required autocomplete="email">
+  <input id="email" name="email" type="email" required autocomplete="email"${error ? ` aria-invalid="true" aria-describedby="form-error"` : ""}>
   <label for="password">Password${isLogin ? "" : " (min 8 chars)"}</label>
-  <input id="password" name="password" type="password" required autocomplete="${isLogin ? "current-password" : "new-password"}">
-  ${error ? `<p class="error">${error}</p>` : ""}
+  <input id="password" name="password" type="password" required autocomplete="${isLogin ? "current-password" : "new-password"}"${error ? ` aria-invalid="true" aria-describedby="form-error"` : ""}>
+  ${error ? `<p class="error" role="alert" id="form-error">${error}</p>` : ""}
   <div style="margin-top:18px"><button class="btn" type="submit">${isLogin ? "Sign in" : "Sign up"}</button></div>
   <p class="muted" style="margin-top:14px">${isLogin ? `No account? <a href="/signup">Sign up</a>` : `Have an account? <a href="/login">Sign in</a>`}</p>
-</form>`);
+</form>
+</main>`);
 }
 
 function escapeHtml(s: string): string {
@@ -149,7 +161,7 @@ function bars(rows: { day: string; n: number }[]): string {
   return rows
     .map(
       (r) =>
-        `<tr><td>${r.day}</td><td>${r.n}</td><td style="width:60%"><div class="bar" style="width:${Math.max(2, Math.round((r.n / max) * 100))}%"></div></td></tr>`,
+        `<tr><td>${r.day}</td><td>${r.n}</td><td style="width:60%"><div class="bar" aria-hidden="true" style="width:${Math.max(2, Math.round((r.n / max) * 100))}%"></div></td></tr>`,
     )
     .join("");
 }
@@ -170,6 +182,7 @@ async function dashboard(env: Env, user: SessionUser): Promise<string> {
   ]);
   const body = `
 ${nav(true)}
+<main id="main">
 <h1 style="margin-top:30px">Usage analytics</h1>
 <p class="muted">Signed in as ${escapeHtml(user.email)}</p>
 <div class="grid" style="padding-bottom:10px">
@@ -178,12 +191,13 @@ ${nav(true)}
   <div class="card"><div class="stat">${logins.results.reduce((a, r) => a + r.n, 0)}</div><p>Logins (14d)</p></div>
   <div class="card"><div class="stat">${myEvents?.n ?? 0}</div><p>Your web_events</p></div>
 </div>
-<h2 class="section">Signups per day</h2>
-<table><tr><th>Day</th><th>Count</th><th></th></tr>${bars(signups.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</table>
-<h2 class="section">Logins per day</h2>
-<table><tr><th>Day</th><th>Count</th><th></th></tr>${bars(logins.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</table>
-<h2 class="section">Page views per day</h2>
-<table><tr><th>Day</th><th>Count</th><th></th></tr>${bars(views.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</table>
+<h2 class="section" id="h-signups">Signups per day</h2>
+<table aria-labelledby="h-signups"><thead><tr><th scope="col">Day</th><th scope="col">Count</th><th scope="col"><span class="sr-only">Chart</span></th></tr></thead><tbody>${bars(signups.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</tbody></table>
+<h2 class="section" id="h-logins">Logins per day</h2>
+<table aria-labelledby="h-logins"><thead><tr><th scope="col">Day</th><th scope="col">Count</th><th scope="col"><span class="sr-only">Chart</span></th></tr></thead><tbody>${bars(logins.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</tbody></table>
+<h2 class="section" id="h-views">Page views per day</h2>
+<table aria-labelledby="h-views"><thead><tr><th scope="col">Day</th><th scope="col">Count</th><th scope="col"><span class="sr-only">Chart</span></th></tr></thead><tbody>${bars(views.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</tbody></table>
+</main>
 `;
   return page("Dashboard", body);
 }
@@ -202,12 +216,12 @@ export default {
 
     if (url.pathname === "/" && request.method === "GET") {
       await trackEvent(env, "page_view", user?.id ?? null, request);
-      return html(page("Autonomous liquidity for everyone", `${nav(!!user)}${LANDING}`));
+      return html(page("Autonomous liquidity for everyone", `${nav(!!user)}<main id="main">${LANDING}</main>`));
     }
 
     if (url.pathname === "/signup" || url.pathname === "/login") {
       if (request.method === "GET") {
-        if (user) return Response.redirect(new URL("/dashboard", request.url), 302);
+        if (user) return Response.redirect(new URL("/dashboard", request.url).toString(), 302);
         return html(authForm(url.pathname === "/login" ? "login" : "signup"));
       }
       if (request.method === "POST") {
@@ -266,7 +280,7 @@ export default {
     if (url.pathname === "/logout") {
       const fetchSite = request.headers.get("Sec-Fetch-Site");
       if (fetchSite !== null && fetchSite !== "same-origin" && fetchSite !== "same-site" && fetchSite !== "none") {
-        return Response.redirect(new URL("/", request.url), 302);
+        return Response.redirect(new URL("/", request.url).toString(), 302);
       }
       const cookie = request.headers.get("Cookie") ?? "";
       const match = cookie.match(/prism_session=([a-f0-9]{64})/);
@@ -278,12 +292,12 @@ export default {
     }
 
     if (url.pathname === "/dashboard") {
-      if (!user) return Response.redirect(new URL("/login", request.url), 302);
+      if (!user) return Response.redirect(new URL("/login", request.url).toString(), 302);
       await trackEvent(env, "page_view", user.id, request);
       return html(await dashboard(env, user));
     }
 
-    return html(page("Not found", `${nav(!!user)}<h1>404</h1><p>Page not found.</p>`), { status: 404 });
+    return html(page("Not found", `${nav(!!user)}<main id="main"><h1>404</h1><p>Page not found.</p></main>`), { status: 404 });
   },
 } satisfies ExportedHandler<Env>;
 
