@@ -8,6 +8,7 @@ import { isAmbiguousSendFailure } from "../../adapter-retry.js";
 import { signedTransactionSignature } from "../../swap-output.js";
 import { getWalletSystemLamportsRequired } from "../../live-entry-budget.js";
 import { SOL_MINT, GAS_RESERVE_LAMPORTS } from "../../constants.js";
+import { assertTransactionProgramsAllowed } from "../../tx-program-allowlist.js";
 import { formatTokenAmount } from "../types-and-constants.js";
 import {
   forcedSideFromEntryOptions,
@@ -556,6 +557,10 @@ export function createEntryPosition(
         tx.recentBlockhash = blockhash;
         yield* Effect.tryPromise({
           try: () => applyLegacyTransactionGuards(tx, false, false),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        yield* Effect.try({
+          try: () => assertTransactionProgramsAllowed(tx, { context: "entry" }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
         tx.sign(wallet, positionKeypair);

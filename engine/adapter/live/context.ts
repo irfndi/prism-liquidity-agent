@@ -17,6 +17,10 @@ import { MAX_SUPPORTED_TRANSACTION_VERSION } from "../../solana-tx-version.js";
 import { BoundedTtlMap } from "../../bounded-ttl-map.js";
 import { meteredFetchWithSignal } from "../../wire-meter.js";
 import {
+  assertTransactionProgramsAllowed,
+  type TransactionSigningContext,
+} from "../../tx-program-allowlist.js";
+import {
   recordRpc429Hit,
   recordRpcBudgetExhausted,
   recordRpcFailover,
@@ -167,6 +171,7 @@ export interface AdapterRuntimeContext {
   ) => Effect.Effect<string, Error>;
   readonly sendInstructions: (
     instructions: ReadonlyArray<TransactionInstruction>,
+    context: TransactionSigningContext,
   ) => Effect.Effect<string, Error>;
   readonly confirmSignatureHttp: (
     signature: string,
@@ -1713,6 +1718,7 @@ export function createAdapterRuntimeContext(
     }
     function sendInstructions(
       instructions: ReadonlyArray<TransactionInstruction>,
+      context: TransactionSigningContext,
     ): Effect.Effect<string, Error> {
       return Effect.gen(function* () {
         if (!wallet) {
@@ -1727,6 +1733,10 @@ export function createAdapterRuntimeContext(
         tx.recentBlockhash = blockhash;
         yield* Effect.tryPromise({
           try: () => applyLegacyTransactionGuards(tx, false, false),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        yield* Effect.try({
+          try: () => assertTransactionProgramsAllowed(tx, { context }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
         tx.sign(wallet);

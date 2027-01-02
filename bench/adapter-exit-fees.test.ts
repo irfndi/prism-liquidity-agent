@@ -88,7 +88,7 @@ function makePositionData(overrides: Partial<FakePositionData> = {}): FakePositi
 function makeIx(): TransactionInstruction {
   return new TransactionInstruction({
     keys: [],
-    programId: Keypair.generate().publicKey,
+    programId: new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
     data: Buffer.from([1]),
   });
 }

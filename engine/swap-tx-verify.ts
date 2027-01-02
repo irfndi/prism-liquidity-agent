@@ -15,6 +15,7 @@ import {
 } from "@solana/spl-token";
 import bs58 from "bs58";
 import { SOL_MINT } from "./constants.js";
+import { SWAP_ALLOWED_PROGRAM_IDS } from "./tx-program-allowlist.js";
 import {
   ATA_CREATE_IDEMPOTENT,
   ATA_RECOVER_NESTED,
@@ -87,45 +88,8 @@ function pumpUserVolumeAccumulatorProgram(account: PublicKey, wallet: PublicKey)
   return null;
 }
 
-/**
- * Curated allowlist of programs a legitimate Jupiter swap transaction may
- * target: Jupiter's aggregator, SPL Token/Token-2022 + associated token
- * accounts, System/ComputeBudget/Memo/ALT, and the major Solana DEX programs
- * that Jupiter routes through. Unknown programs fail closed.
- */
-export const ALLOWED_SWAP_PROGRAM_IDS: ReadonlyArray<string> = [
-  // Jupiter aggregators
-  "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
-  "JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB",
-  "JUP3c2Uh3WA4Ng34tw6kPd2G4C5BB21Xo36Je1s32Ph",
-  // SPL / system infrastructure
-  TOKEN_PROGRAM_ID.toBase58(),
-  TOKEN_2022_PROGRAM_ID.toBase58(),
-  ASSOCIATED_TOKEN_PROGRAM_ID.toBase58(),
-  SystemProgram.programId.toBase58(),
-  ComputeBudgetProgram.programId.toBase58(),
-  "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
-  "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo",
-  // NOTE: the Address Lookup Table program is deliberately NOT allowlisted:
-  // a swap transaction must never create/extend/deactivate/close lookup
-  // tables. ALT *references* in a v0 message are resolved from fetched
-  // table accounts instead (see `addressLookupTables`).
-  // DEX / AMM programs Jupiter routes through
-  "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo", // Meteora DLMM
-  "Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB", // Meteora DAMM v1
-  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG", // Meteora DAMM v2
-  "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc", // Orca Whirlpool
-  "9W959DqEETiGZocYWCQPaJ6sBmUzgfxXfqGeTEdp3aQP", // Orca v1
-  "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8", // Raydium AMM v4
-  "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK", // Raydium CLMM
-  "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C", // Raydium CPMM
-  "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj", // Raydium LaunchLab
-  "srmqPvymJeFKQ4zGQed1GFppgkRHL9kaELCbyksJtPX", // OpenBook
-  "PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY", // Phoenix
-  "2wT8Yq49kHgDzXuPxZSaeLaH1qbmWzbcCSiD6bUUo27", // Lifinity
-  "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P", // pump.fun
-  "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", // pump.fun AMM
-];
+/** Programs a verified Jupiter swap transaction may invoke (see the preset). */
+export { SWAP_ALLOWED_PROGRAM_IDS as ALLOWED_SWAP_PROGRAM_IDS };
 
 /** Address-lookup-table contents keyed by table address, in any of the
  *  shapes callers already carry: a Map of base58 address lists, resolved
@@ -712,7 +676,7 @@ export function verifyRemoteSwapTransaction(
 ): SwapTxVerificationResult {
   const kind = tx instanceof VersionedTransaction ? "versioned" : "legacy";
   const optionReasons: string[] = [];
-  const allowedPrograms = new Set(options.allowedProgramIds ?? ALLOWED_SWAP_PROGRAM_IDS);
+  const allowedPrograms = new Set(options.allowedProgramIds ?? SWAP_ALLOWED_PROGRAM_IDS);
   const extraTransferDestinations = new Set(options.allowedTransferDestinations ?? []);
   const inputMint = parseOptionalPolicyPubkey(options.inputMint, "inputMint", optionReasons);
   const outputMint = parseOptionalPolicyPubkey(options.outputMint, "outputMint", optionReasons);

@@ -1,12 +1,19 @@
-import type {
-  AddressLookupTableAccount,
-  MessageAddressTableLookup,
-  PublicKey,
-  Transaction,
-  VersionedTransaction,
-} from "@solana/web3.js";
+import type { PublicKey } from "@solana/web3.js";
 import bs58 from "bs58";
 import * as Effect from "effect/Effect";
+import {
+  CORE_ALLOWED_PROGRAM_IDS,
+  DLMM_PRO_ALLOWED_PROGRAM_IDS,
+  SPL_TOKEN_2022_PROGRAM_ID,
+  SPL_TOKEN_PROGRAM_ID,
+  SOLANA_SYSTEM_PROGRAM_ID,
+  readTransactionInstructions,
+  type InspectedInstruction,
+  type ProgramLookupTablesInput,
+  type SignableTransaction,
+} from "./tx-program-allowlist.js";
+
+export type { SignableTransaction } from "./tx-program-allowlist.js";
 
 /**
  * Fail-closed outbound signing policy for the `Signer` boundary (issue #551,
@@ -42,8 +49,6 @@ import * as Effect from "effect/Effect";
  * `new PolicyGuardedSigner(signer, options)`.
  */
 
-export type SignableTransaction = Transaction | VersionedTransaction;
-
 export interface Signer {
   /** Base58-encoded Solana public key controlled by this signer. */
   readonly address: string;
@@ -59,35 +64,9 @@ export interface Signer {
   ) => Effect.Effect<ReadonlyArray<T>, Error>;
 }
 
-const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
-// Public Solana program ids (SPL Token, SPL Token-2022, Associated Token Account).
-const SPL_PROG_V1 = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
-const SPL_PROG_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
-const ATA_PROG_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
-const COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111";
-const MEMO_V1_PROGRAM_ID = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
-const MEMO_V2_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
-const METEORA_DLMM_PROGRAM_ID = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
-const JUPITER_V6_PROGRAM_ID = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
-// Meteora DLMM Pro and its on-chain registry. Deliberately NOT in the default
-// allowlist: DLMM Pro live execution is a separate, explicitly gated seam
-// (`DLMM_PRO_LIVE_ENABLED` / `allowDlmmProPrograms`), so a stray SDK upgrade
-// cannot widen what the cold signing path will sign.
-const METEORA_DPRO_PROG_ID = "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n";
-const METEORA_DPRO_REG_PROG_ID = "regUFehW9oycnaV2auYyfqyYjKG1W1uLNT7rtUeemQr";
-
-/** Programs a normal Prism transaction may invoke. Unknown ids fail closed. */
-const DEFAULT_ALLOWED_PROGRAM_IDS: ReadonlySet<string> = new Set([
-  SYSTEM_PROGRAM_ID,
-  SPL_PROG_V1,
-  SPL_PROG_2022,
-  ATA_PROG_ID,
-  COMPUTE_BUDGET_PROGRAM_ID,
-  MEMO_V1_PROGRAM_ID,
-  MEMO_V2_PROGRAM_ID,
-  METEORA_DLMM_PROGRAM_ID,
-  JUPITER_V6_PROGRAM_ID,
-]);
+const SYSTEM_PROGRAM_ID = SOLANA_SYSTEM_PROGRAM_ID;
+const SPL_PROG_V1 = SPL_TOKEN_PROGRAM_ID;
+const SPL_PROG_2022 = SPL_TOKEN_2022_PROGRAM_ID;
 
 const DEFAULT_MAX_NATIVE_SOL_OUTFLOW_LAMPORTS = 50_000_000_000n; // 50 SOL
 
@@ -148,10 +127,7 @@ export class SignerPolicyViolationError extends Error {
 }
 
 /** Address-lookup-table contents keyed by table address (same shapes as the swap verifier). */
-type SignerLookupTablesInput =
-  | ReadonlyMap<string, ReadonlyArray<string>>
-  | ReadonlyArray<AddressLookupTableAccount>
-  | Readonly<Record<string, ReadonlyArray<string> | undefined>>;
+type SignerLookupTablesInput = ProgramLookupTablesInput;
 
 export interface SignerPolicyOptions {
   /** Extra program ids appended to the built-in allowlist. */
@@ -175,15 +151,6 @@ interface ResolvedSignerPolicy {
   readonly maxNativeSolOutflowLamports: bigint;
   readonly allowedSetAuthorityAccounts: ReadonlySet<string>;
   readonly addressLookupTables: SignerLookupTablesInput | undefined;
-}
-
-interface InspectedInstruction {
-  readonly index: number;
-  readonly programId: string | null;
-  readonly programIdIndex: number;
-  readonly programInLookup: boolean;
-  readonly accounts: ReadonlyArray<string | null>;
-  readonly data: Uint8Array;
 }
 
 interface InstructionInspectionContext {
@@ -226,13 +193,12 @@ function canonicalAddress(value: string, label: string): string {
 }
 
 function resolvePolicy(options: SignerPolicyOptions): ResolvedSignerPolicy {
-  const allowedProgramIds = new Set<string>(DEFAULT_ALLOWED_PROGRAM_IDS);
+  const allowedProgramIds = new Set<string>(CORE_ALLOWED_PROGRAM_IDS);
   for (const programId of options.extraProgramIds ?? []) {
     allowedProgramIds.add(canonicalAddress(programId, "extraProgramIds"));
   }
   if (options.allowDlmmProPrograms === true) {
-    allowedProgramIds.add(METEORA_DPRO_PROG_ID);
-    allowedProgramIds.add(METEORA_DPRO_REG_PROG_ID);
+    for (const programId of DLMM_PRO_ALLOWED_PROGRAM_IDS) allowedProgramIds.add(programId);
   }
   const allowedSetAuthorityAccounts = new Set<string>();
   for (const account of options.allowedSetAuthorityAccounts ?? []) {
@@ -269,119 +235,6 @@ function readU64LE(data: Uint8Array, offset = 0): bigint | null {
 function readAddressAt(data: Uint8Array, offset: number): string | null {
   if (data.length < offset + 32) return null;
   return bs58.encode(data.subarray(offset, offset + 32));
-}
-
-function lookupTableAddresses(
-  tables: SignerLookupTablesInput | undefined,
-  tableKey: string,
-): ReadonlyArray<string> | null {
-  if (tables === undefined) return null;
-  if (Array.isArray(tables)) {
-    // SAFETY: Array.isArray establishes the AddressLookupTableAccount[] branch at runtime.
-    const list = tables as ReadonlyArray<AddressLookupTableAccount>;
-    const match = list.find((table) => table.key.toBase58() === tableKey);
-    return match === undefined ? null : match.state.addresses.map((address) => address.toBase58());
-  }
-  if (tables instanceof Map) return tables.get(tableKey) ?? null;
-  // SAFETY: the remaining branch is the plain record form of the lookup-table union.
-  const record = tables as Readonly<Record<string, ReadonlyArray<string> | undefined>>;
-  return record[tableKey] ?? null;
-}
-
-function canonicalLookupAddress(address: string): string | null {
-  let decoded: Uint8Array;
-  try {
-    decoded = bs58.decode(address);
-  } catch {
-    return null;
-  }
-  return decoded.length === 32 ? bs58.encode(decoded) : null;
-}
-
-/**
- * Resolve a versioned message's account keys in Solana's canonical order:
- * static keys, then ALL writable lookup keys across every table, then ALL
- * readonly lookup keys across every table. Missing tables/indexes stay `null`
- * so every consumer fails closed on an unverifiable key.
- */
-function resolveVersionedAccountKeys(
-  message: {
-    readonly version: string | number;
-    readonly staticAccountKeys: ReadonlyArray<PublicKey>;
-    readonly addressTableLookups: ReadonlyArray<MessageAddressTableLookup>;
-  },
-  tables: SignerLookupTablesInput | undefined,
-): ReadonlyArray<string | null> {
-  const keys: Array<string | null> = message.staticAccountKeys.map((key) => key.toBase58());
-  if (message.version !== 0) return keys;
-  const lookups = message.addressTableLookups.map((lookup) => ({
-    lookup,
-    addresses: lookupTableAddresses(tables, lookup.accountKey.toBase58()),
-  }));
-  for (const kind of ["writable", "readonly"] as const) {
-    for (const entry of lookups) {
-      const indexes =
-        kind === "writable" ? entry.lookup.writableIndexes : entry.lookup.readonlyIndexes;
-      for (const tableIndex of indexes ?? []) {
-        const address = entry.addresses?.[tableIndex];
-        keys.push(address === undefined ? null : canonicalLookupAddress(address));
-      }
-    }
-  }
-  return keys;
-}
-
-function legacyInstructions(tx: Transaction): ReadonlyArray<InspectedInstruction> {
-  return tx.instructions.map((instruction, index) => ({
-    index,
-    programId: instruction.programId.toBase58(),
-    programIdIndex: index,
-    programInLookup: false,
-    accounts: instruction.keys.map((meta) => meta.pubkey.toBase58()),
-    data:
-      instruction.data instanceof Uint8Array ? instruction.data : Uint8Array.from(instruction.data),
-  }));
-}
-
-function versionedInstructions(
-  tx: VersionedTransaction,
-  tables: SignerLookupTablesInput | undefined,
-): ReadonlyArray<InspectedInstruction> {
-  const message = tx.message;
-  const keys = resolveVersionedAccountKeys(message, tables);
-  const staticKeyCount = message.staticAccountKeys.length;
-  return message.compiledInstructions.map((instruction, index) => {
-    const programIdIndex = instruction.programIdIndex;
-    const programInLookup = programIdIndex >= staticKeyCount;
-    const programId =
-      programIdIndex >= 0 && programIdIndex < keys.length ? (keys[programIdIndex] ?? null) : null;
-    return {
-      index,
-      programId,
-      programIdIndex,
-      programInLookup,
-      accounts: instruction.accountKeyIndexes.map((accountIndex) =>
-        accountIndex >= 0 && accountIndex < keys.length ? (keys[accountIndex] ?? null) : null,
-      ),
-      data: instruction.data,
-    };
-  });
-}
-
-function readTransactionInstructions(
-  transaction: SignableTransaction,
-  tables: SignerLookupTablesInput | undefined,
-): ReadonlyArray<InspectedInstruction> | SignerPolicyViolationError {
-  if ("version" in transaction) {
-    return versionedInstructions(transaction, tables);
-  }
-  if ("instructions" in transaction && Array.isArray(transaction.instructions)) {
-    return legacyInstructions(transaction);
-  }
-  return new SignerPolicyViolationError({
-    code: "malformed_transaction",
-    message: "transaction is neither a legacy Transaction nor a VersionedTransaction",
-  });
 }
 
 function malformedInstruction(
@@ -597,10 +450,12 @@ function inspectTransactionPolicy(
   signerAddress: string,
   policy: ResolvedSignerPolicy,
 ): SignerPolicyViolationError | null {
-  const instructions = readTransactionInstructions(transaction, policy.addressLookupTables);
-  if (instructions instanceof SignerPolicyViolationError) return instructions;
+  const read = readTransactionInstructions(transaction, policy.addressLookupTables);
+  if (!read.ok) {
+    return new SignerPolicyViolationError({ code: "malformed_transaction", message: read.message });
+  }
   const totalOutflowLamports = { value: 0n };
-  for (const instruction of instructions) {
+  for (const instruction of read.instructions) {
     const programId = instruction.programId;
     if (programId === null) {
       return new SignerPolicyViolationError({
