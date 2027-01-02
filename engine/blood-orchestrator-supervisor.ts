@@ -18,6 +18,13 @@ import { existsSync, readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { bloodBinaryPath } from "./blood-binary-path.js";
 import {
+  bloodChildEnv,
+  bloodPassEnvRejectionIssue,
+  isSecretBloodEnvKey,
+  readBloodPassEnvKeys,
+  type BloodPassEnvRejection,
+} from "./blood-custody.js";
+import {
   BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
   bloodOrchestratorModeFromEnv,
   buildSchedulerConfig,
@@ -68,19 +75,6 @@ const DEFAULT_CIRCUIT_RESET_MS = 30_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 500;
 const DEFAULT_MAX_STDERR_BYTES = 2_048;
 const MAX_OUTPUT_FRAME_BYTES = 4 * 1024 * 1024;
-
-const DEFAULT_CHILD_ENV_KEYS = [
-  "PATH",
-  "HOME",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TZ",
-  "LD_LIBRARY_PATH",
-  "TMPDIR",
-] as const;
-
-const SECRET_ENV_KEY_RE = /(?:KEY|SECRET|TOKEN|PASS|PRIVATE|MNEMONIC|SEED|AUTH)/i;
 
 type BloodOrchestratorErrorCode =
   | "disabled"
@@ -164,19 +158,11 @@ function positiveIntEnv(
 }
 
 function passEnvKeysFrom(env: Readonly<Record<string, string | undefined>>, issues: string[]) {
-  const raw = env[BLOOD_SIDECAR_PASS_ENV];
-  if (raw === undefined || raw.trim() === "") return [];
-  const keys: string[] = [];
-  for (const part of raw.split(",")) {
-    const key = part.trim();
-    if (key.length === 0) continue;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      issues.push(`PRISM_BLOOD_SIDECAR_PASS_ENV entry ${JSON.stringify(key)} is not an env name`);
-      continue;
-    }
-    keys.push(key);
+  const selection = readBloodPassEnvKeys(env, BLOOD_SIDECAR_PASS_ENV);
+  for (const rejection of selection.rejected) {
+    issues.push(bloodPassEnvRejectionIssue(BLOOD_SIDECAR_PASS_ENV, rejection));
   }
-  return keys;
+  return selection.keys;
 }
 
 function readBloodOrchestratorConfig(
@@ -381,7 +367,7 @@ function collectSecretValues(
   }
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined || value.length < 4) continue;
-    if (SECRET_ENV_KEY_RE.test(key)) values.add(value);
+    if (isSecretBloodEnvKey(key)) values.add(value);
   }
   return [...values];
 }
@@ -491,17 +477,19 @@ export class BloodOrchestratorSupervisor {
     }
   }
 
-  private childEnv(): NodeJS.ProcessEnv {
-    const out: NodeJS.ProcessEnv = {};
-    for (const key of DEFAULT_CHILD_ENV_KEYS) {
-      const value = this.env[key];
-      if (value !== undefined) out[key] = value;
-    }
-    for (const key of this.config.passEnvKeys) {
-      const value = this.env[key];
-      if (value !== undefined) out[key] = value;
-    }
-    return out;
+  private childEnv(): Readonly<Record<string, string>> {
+    const { env, rejected } = bloodChildEnv(this.env, {
+      passEnvKeys: this.config.passEnvKeys,
+    });
+    this.noteChildEnvRejections(rejected);
+    return env;
+  }
+
+  private noteChildEnvRejections(rejected: readonly BloodPassEnvRejection[]): void {
+    if (rejected.length === 0) return;
+    this.log("warn", "blood_orchestrator_child_env_rejected", {
+      rejected: rejected.map(({ key, reason }) => ({ key, reason })),
+    });
   }
 
   private redact(text: string): string {

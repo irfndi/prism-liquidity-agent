@@ -29,6 +29,13 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { bloodBinaryPath } from "./blood-binary-path.js";
 import {
+  bloodChildEnv,
+  bloodPassEnvRejectionIssue,
+  isSecretBloodEnvKey,
+  readBloodPassEnvKeys,
+  type BloodPassEnvRejection,
+} from "./blood-custody.js";
+import {
   BloodKernelWorkerError,
   workerBatchResponseSchema,
   workerResponseSchema,
@@ -54,19 +61,6 @@ const DEFAULT_CIRCUIT_RESET_MS = 30_000;
 const DEFAULT_MAX_STDERR_BYTES = 2_048;
 const DEFAULT_MAX_PENDING_REQUESTS = 64;
 const DEFAULT_SHUTDOWN_GRACE_MS = 500;
-
-const DEFAULT_CHILD_ENV_KEYS = [
-  "PATH",
-  "HOME",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TZ",
-  "LD_LIBRARY_PATH",
-  "TMPDIR",
-] as const;
-
-const SECRET_ENV_KEY_RE = /(?:KEY|SECRET|TOKEN|PASS|PRIVATE|MNEMONIC|SEED|AUTH)/i;
 
 /** Capability selection for the sidecar: plaintext-only, no network I/O. */
 export interface BloodSidecarCapabilities {
@@ -155,19 +149,12 @@ function positiveIntEnv(
 }
 
 function passEnvKeysFrom(env: Readonly<Record<string, string | undefined>>, issues: string[]) {
-  const raw = env["PRISM_BLOOD_SIDECAR_PASS_ENV"];
-  if (raw === undefined || raw.trim() === "") return [];
-  const keys: string[] = [];
-  for (const part of raw.split(",")) {
-    const key = part.trim();
-    if (key.length === 0) continue;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      issues.push(`PRISM_BLOOD_SIDECAR_PASS_ENV entry ${JSON.stringify(key)} is not an env name`);
-      continue;
-    }
-    keys.push(key);
+  const controlKey = "PRISM_BLOOD_SIDECAR_PASS_ENV";
+  const selection = readBloodPassEnvKeys(env, controlKey);
+  for (const rejection of selection.rejected) {
+    issues.push(bloodPassEnvRejectionIssue(controlKey, rejection));
   }
-  return keys;
+  return selection.keys;
 }
 
 /**
@@ -1030,14 +1017,19 @@ export class BloodSidecarSupervisor {
     this.onStderr?.(this.redact(this.stderrTail));
   }
 
-  private childEnv() {
-    const keys = new Set<string>([...DEFAULT_CHILD_ENV_KEYS, ...this.config.passEnvKeys]);
-    const entries: Array<[string, string]> = [];
-    for (const key of keys) {
-      const value = this.env[key];
-      if (value !== undefined) entries.push([key, value]);
-    }
-    return Object.fromEntries(entries);
+  private childEnv(): Readonly<Record<string, string>> {
+    const { env, rejected } = bloodChildEnv(this.env, {
+      passEnvKeys: this.config.passEnvKeys,
+    });
+    this.noteChildEnvRejections(rejected);
+    return env;
+  }
+
+  private noteChildEnvRejections(rejected: readonly BloodPassEnvRejection[]): void {
+    if (rejected.length === 0) return;
+    this.log("warn", "blood_sidecar_child_env_rejected", {
+      rejected: rejected.map(({ key, reason }) => ({ key, reason })),
+    });
   }
 
   private redact(text: string): string {
@@ -1072,7 +1064,7 @@ function collectSecretValues(
 ): string[] {
   const names = new Set<string>(passEnvKeys);
   for (const key of Object.keys(env)) {
-    if (SECRET_ENV_KEY_RE.test(key)) names.add(key);
+    if (isSecretBloodEnvKey(key)) names.add(key);
   }
   const values = new Set<string>();
   for (const name of names) {
