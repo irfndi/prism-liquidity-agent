@@ -144,7 +144,11 @@ bounded, no start-to-start drift).
 prove writer parity; the ledger fixture is byte-identical before and after a
 Blood-driven run; Blood never opens a write handle (reader constructor only,
 handle closed per read); TS remains the sole writer and migration owner. Required
-before **any** of the 42 cycle reads moves.
+before **any** of the 42 cycle reads moves. Proof and verdict: [`docs/bsqlite-writer-proof.md`](bsqlite-writer-proof.md)
+— bsqlite 0.0.30 exposes a writer API but `open_rw` refuses the real ledger
+schema (`Error.Unsupported`: the two `positions` expression indexes and the
+non-FTS5 `vec_memory` virtual table), so G4 stays closed and Blood stays
+reader-only.
 
 **G5 — Crypto/TLS audit (`anomalyco/blood#12067`).** Required only if a retired
 module would touch RPC auth/TLS, HTTPS feeds, signing or settlement. It does not in
