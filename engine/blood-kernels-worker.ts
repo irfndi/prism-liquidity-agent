@@ -498,6 +498,7 @@ interface BloodKernelFamilyShadowState {
   calls: number;
   mismatches: number;
   fallbacks: number;
+  domainRejections: number;
   lastMismatchAtMs: number | null;
   latencies: number[];
   latencyCursor: number;
@@ -541,6 +542,9 @@ export interface BloodKernelFamilyStats {
   readonly calls: number;
   readonly mismatches: number;
   readonly fallbacks: number;
+  /** Rows rejected before dispatch because an input sits outside the family's
+   *  integer domain (a deterministic boundary, not a worker failure). */
+  readonly domainRejections: number;
   readonly lastMismatchAt: string | null;
   readonly p95LatencyMs: number;
 }
@@ -600,6 +604,7 @@ function familyShadowState(family: string): BloodKernelFamilyShadowState {
       calls: 0,
       mismatches: 0,
       fallbacks: 0,
+      domainRejections: 0,
       lastMismatchAtMs: null,
       latencies: [],
       latencyCursor: 0,
@@ -621,10 +626,18 @@ function familyStatsOf(state: BloodKernelFamilyShadowState): BloodKernelFamilySt
     calls: state.calls,
     mismatches: state.mismatches,
     fallbacks: state.fallbacks,
+    domainRejections: state.domainRejections,
     lastMismatchAt:
       state.lastMismatchAtMs === null ? null : new Date(state.lastMismatchAtMs).toISOString(),
     p95LatencyMs: p95Of(state.latencies),
   };
+}
+
+/** Record one row rejected before dispatch because an input is outside the
+ *  family's integer domain. Kept separate from `fallbacks` (worker failures)
+ *  so an explicit domain boundary is observable on its own. */
+export function recordBloodKernelDomainRejection(family: string): void {
+  familyShadowState(family).domainRejections += 1;
 }
 
 /**

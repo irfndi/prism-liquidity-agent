@@ -1790,10 +1790,10 @@ test "trailing drawdown: only a strictly exceeding drawdown fires" (seed: u64, m
 // Fee/IL integer-exact kernels: replay the Lean `fee_exit_fires` laws and the
 // strict boundary semantics of the three gates.
 
-fn fee_il_model(fees_nano: u64, ratio_ppt: u64) -> fee_il_kernels.FeeIlModel {
+fn fee_il_model(fees_micro_usd: u64, ratio_ppt: u64) -> fee_il_kernels.FeeIlModel {
     fee_il_kernels.FeeIlModel {
-        fees_nano: fees_nano,
-        tvl_nano: 100_000_000_000_000,
+        fees_micro_usd: fees_micro_usd,
+        tvl_micro_usd: 100_000_000_000_000,
         ratio_ppt: ratio_ppt,
         elapsed_ms: 600_000,
         conc_ppb: 4_000_000_000,
@@ -1839,10 +1839,36 @@ test "fee/IL flat drift caps the ratio at 20 and equality is not above or below"
     assert fee_il_kernels.candidate_passes(m, fee_il_flags(true, true, true), 19_000_000_000)
 }
 
+test "fee/IL micro-USD domain keeps deep pools evaluable past the old nano ceiling" {
+    // $1B TVL is 1e15 micro-USD: the former nano-USD scale (1e18) left the
+    // JSON-safe integer grid, silently dropping the EXIT above ~$9.007M.
+    let deep_below = fee_il_kernels.FeeIlModel {
+        fees_micro_usd: 2_823_321_818_400,
+        tvl_micro_usd: 1_000_000_000_000_000,
+        ratio_ppt: 1_020_000_000_000,
+        elapsed_ms: 600_000,
+        conc_ppb: 4_000_000_000,
+        bin_step: 10,
+    }
+    let deep_above = fee_il_kernels.FeeIlModel {
+        fees_micro_usd: 28_233_218_184_000,
+        tvl_micro_usd: 1_000_000_000_000_000,
+        ratio_ppt: 1_020_000_000_000,
+        elapsed_ms: 600_000,
+        conc_ppb: 4_000_000_000,
+        bin_step: 10,
+    }
+    assert fee_il_kernels.exit_fires(deep_below, fee_il_flags(true, true, true))
+    assert fee_il_kernels.enter_blocked(deep_below, fee_il_flags(true, true, true), 1_200_000_000)
+    assert !fee_il_kernels.exit_fires(deep_above, fee_il_flags(true, true, true))
+    assert fee_il_kernels.enter_blocked(deep_above, fee_il_flags(true, true, true), 1_200_000_000)
+    assert !fee_il_kernels.candidate_passes(deep_above, fee_il_flags(true, true, true), 1_800_000_000)
+}
+
 test "fee/IL zero TVL and zero fees never clear a positive floor" {
     let zero_tvl = fee_il_kernels.FeeIlModel {
-        fees_nano: 10_000_000_000_000,
-        tvl_nano: 0,
+        fees_micro_usd: 10_000_000_000_000,
+        tvl_micro_usd: 0,
         ratio_ppt: 1_020_000_000_000,
         elapsed_ms: 600_000,
         conc_ppb: 4_000_000_000,

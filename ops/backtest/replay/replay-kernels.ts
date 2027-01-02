@@ -14,6 +14,7 @@ import { z } from "zod";
 import type { JsonValue } from "../../../engine/types.js";
 import type { FeeIlModelFacts, PoolState } from "../../../engine/types.js";
 import type { BloodKernelBatchFallbackTask } from "../../../engine/blood-kernels-worker.js";
+import { FEE_IL_DOMAIN_REJECTED_EXIT_FIRES } from "../../../engine/blood-fee-il-kernels.js";
 import {
   stopLossFixedLegs,
   trailingDrawdownFixedLegs,
@@ -309,8 +310,8 @@ function feeIlRequest(
 ): ReplayKernelRequest<FeeIlVerdict> | null {
   const row = {
     name: "fee-il",
-    fees_nano: safeNonNegNumber(model.feesNano),
-    tvl_nano: safeNonNegNumber(model.tvlNano),
+    fees_micro_usd: safeNonNegNumber(model.feesMicroUsd),
+    tvl_micro_usd: safeNonNegNumber(model.tvlMicroUsd),
     ratio_ppt: safeNonNegNumber(model.ratioPpt),
     elapsed_ms: safeNonNegNumber(model.elapsedMs),
     conc_ppb: safeNonNegNumber(model.concPpb),
@@ -327,8 +328,8 @@ function feeIlRequest(
     expected_candidate_passes: false,
   };
   const numericFields = [
-    row.fees_nano,
-    row.tvl_nano,
+    row.fees_micro_usd,
+    row.tvl_micro_usd,
     row.ratio_ppt,
     row.elapsed_ms,
     row.conc_ppb,
@@ -787,7 +788,11 @@ export function bloodReplayKernels(resolver: ReplayKernelResolver): ReplayKernel
         minFeeIlRatioPpb: 0n,
         candidateThresholdPpb: 0n,
       });
-      return request === null ? false : resolver.resolve(request).exitFires;
+      // Same domain policy as the live EXIT gate: a present-but-off-grid model
+      // fires the exit instead of silently dropping fee/IL protection.
+      return request === null
+        ? FEE_IL_DOMAIN_REJECTED_EXIT_FIRES
+        : resolver.resolve(request).exitFires;
     },
     feeIlEnterBlocked(model, flags, minFeeIlRatioPpb) {
       if (!flags.ilProtectionEnabled || !flags.feesMeasured) return false;

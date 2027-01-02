@@ -48,7 +48,7 @@ interface Scenario {
 
 function makeScenario(rnd: () => number, hasDrift: boolean): Scenario {
   const u = (lo: number, hi: number) => lo + (hi - lo) * rnd();
-  const tvlUsd = Math.exp(u(Math.log(1_000), Math.log(5_000_000)));
+  const tvlUsd = Math.exp(u(Math.log(1_000), Math.log(1_000_000_000)));
   const prevPrice = Math.exp(u(Math.log(1e-4), Math.log(200)));
   const price = prevPrice * (1 + u(-0.25, 0.25));
   const elapsedMs = Math.round(u(30_000, 4 * 3_600_000));
@@ -192,7 +192,7 @@ describe("fee/IL integer-exact kernel — equivalence with the float oracle", ()
       const { pool, binArray, drift } = makeScenario(rnd, true);
       const exact = exactInputFor(pool, binArray, drift);
       // Force a ratio that would otherwise fire every gate.
-      const lowFeeInput = { ...exact, feesNano: 1n };
+      const lowFeeInput = { ...exact, feesMicroUsd: 1n };
       expect(
         feeIlExactExitFires(lowFeeInput, {
           feesMeasured: false,
@@ -207,8 +207,8 @@ describe("fee/IL integer-exact kernel — equivalence with the float oracle", ()
 
   it("bin-known veto: unknown bins keep the exit quiet whatever the ratio says", () => {
     const input: FeeIlExactInput = {
-      feesNano: 1n,
-      tvlNano: 1_000_000_000_000n,
+      feesMicroUsd: 1n,
+      tvlMicroUsd: 1_000_000_000_000n,
       ratioPpt: 1_020_000_000_000n,
       elapsedMs: 600_000n,
       concPpb: 5_000_000_000n,
@@ -239,8 +239,8 @@ describe("fee/IL integer-exact kernel — equivalence with the float oracle", ()
     // Build a scenario and solve for the exact fee level where the model ratio
     // equals the threshold; equality must fail every strict gate.
     const input: FeeIlExactInput = {
-      feesNano: 0n,
-      tvlNano: 1_000_000_000_000n,
+      feesMicroUsd: 0n,
+      tvlMicroUsd: 1_000_000_000_000n,
       ratioPpt: 1_020_000_000_000n, // +2% drift
       elapsedMs: 600_000n,
       concPpb: 4_000_000_000n,
@@ -256,14 +256,14 @@ describe("fee/IL integer-exact kernel — equivalence with the float oracle", ()
     ] as const) {
       const thresholdScaled = (thresholdPpb * daily) / PPT;
       const feeTvlScaled = thresholdScaled;
-      // feeTvlScaled = floor(feesNano * 1e12 / tvlNano)
-      const feesNano =
-        (feeTvlScaled * input.tvlNano + 1_000_000_000_000n - 1n) / 1_000_000_000_000n;
-      const at = { ...input, feesNano };
+      // feeTvlScaled = floor(feesMicroUsd * 1e12 / tvlMicroUsd)
+      const feesMicroUsd =
+        (feeTvlScaled * input.tvlMicroUsd + 1_000_000_000_000n - 1n) / 1_000_000_000_000n;
+      const at = { ...input, feesMicroUsd };
       const cmp = feeIlExactCompare(at, thresholdPpb);
       // Some (threshold, scale) pairs hit equality; nudge into equality if the
       // floor landed one unit below.
-      const exactInput = cmp === 0 ? at : cmp < 0 ? { ...at, feesNano: feesNano + 1n } : at;
+      const exactInput = cmp === 0 ? at : cmp < 0 ? { ...at, feesMicroUsd: feesMicroUsd + 1n } : at;
       const finalCmp = feeIlExactCompare(exactInput, thresholdPpb);
       expect(finalCmp, `${kind} equality reachable`).toBe(0);
       // Strict inequality: equality never fires a gate.
@@ -278,10 +278,10 @@ describe("fee/IL integer-exact kernel — equivalence with the float oracle", ()
       expect(feeIlExactCandidateFeeLegPasses(exactInput, true, thresholdPpb)).toBe(false);
       // One step below fires; one step above clears.
       const below =
-        finalCmp === 0 ? { ...exactInput, feesNano: exactInput.feesNano - 1n } : exactInput;
+        finalCmp === 0 ? { ...exactInput, feesMicroUsd: exactInput.feesMicroUsd - 1n } : exactInput;
       expect(feeIlExactCompare(below, thresholdPpb)).toBe(-1);
       expect(feeIlExactEnterBlocked(below, true, true, thresholdPpb)).toBe(true);
-      const above = { ...exactInput, feesNano: exactInput.feesNano + 1n };
+      const above = { ...exactInput, feesMicroUsd: exactInput.feesMicroUsd + 1n };
       expect(feeIlExactCompare(above, thresholdPpb)).toBe(1);
       expect(feeIlExactCandidateFeeLegPasses(above, true, thresholdPpb)).toBe(true);
     }
@@ -347,8 +347,8 @@ describe("fee/IL integer-exact kernel — equivalence with the float oracle", ()
 
   it("edge cases: zero TVL, zero fees, flat drift, cap at 20", () => {
     const base: FeeIlExactInput = {
-      feesNano: 1_000_000_000n,
-      tvlNano: 100_000_000_000_000n,
+      feesMicroUsd: 1_000_000_000n,
+      tvlMicroUsd: 100_000_000_000_000n,
       ratioPpt: 1_020_000_000_000n,
       elapsedMs: 600_000n,
       concPpb: 4_000_000_000n,
@@ -356,13 +356,15 @@ describe("fee/IL integer-exact kernel — equivalence with the float oracle", ()
       binStep: 10n,
     };
     // Zero TVL → ratio 0, always below every positive threshold.
-    expect(feeIlExactCompare({ ...base, tvlNano: 0n }, 500_000_000n)).toBe(-1);
+    expect(feeIlExactCompare({ ...base, tvlMicroUsd: 0n }, 500_000_000n)).toBe(-1);
     // Flat drift (ratio 1) → IL 0 → fees yield the 20 cap.
     expect(feeIlExactCompare({ ...base, ratioPpt: PPT }, 20_000_000_000n)).toBe(0);
     expect(feeIlExactCompare({ ...base, ratioPpt: PPT }, 5_000_000_000n)).toBe(1);
-    expect(feeIlExactCompare({ ...base, ratioPpt: PPT, feesNano: 0n }, 1_000_000_000n)).toBe(-1);
+    expect(feeIlExactCompare({ ...base, ratioPpt: PPT, feesMicroUsd: 0n }, 1_000_000_000n)).toBe(
+      -1,
+    );
     // The Model's own cap: a huge ratio compares equal at 20, below anything above.
-    const hugeFees = { ...base, feesNano: 10_000_000_000_000_000_000n };
+    const hugeFees = { ...base, feesMicroUsd: 10_000_000_000_000_000_000n };
     expect(feeIlExactCompare(hugeFees, 20_000_000_000n)).toBe(0);
     expect(feeIlExactCompare(hugeFees, 20_000_000_001n)).toBe(-1);
     expect(feeIlExactCompare(hugeFees, 19_000_000_000n)).toBe(1);

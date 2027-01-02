@@ -3,8 +3,10 @@
 //
 // Frozen oracle: `scripts/blood/oracle-fee-il.ts` — the fixed-point model and the three gate predicates
 // (EXIT 0.5 floor, ENTER floor, candidate x1.5). All inputs are integers in the model's
-// units (nano-USD fees/tvl, pico price ratio, ppb concentration/thresholds). Expected
-// values are the TS oracle's verdicts, so the fixture cannot drift from it.
+// units (micro-USD fees/tvl — the F8 contract — pico price ratio, ppb
+// concentration/thresholds). Expected values are the TS oracle's verdicts, so the
+// fixture cannot drift from it. The cutoff rows pin both sides of the former
+// ~$9.007M nano-USD grid ceiling and deep-pool TVLs through $1B.
 //
 // Regenerate with: bun run scripts/blood/gen-fee-il-fixtures.ts
 
@@ -31,8 +33,8 @@ const PPT = 1_000_000_000_000n;
 
 interface CaseSpec {
   readonly name: string;
-  readonly feesNano: bigint;
-  readonly tvlNano: bigint;
+  readonly feesMicroUsd: bigint;
+  readonly tvlMicroUsd: bigint;
   readonly ratioPpt: bigint;
   readonly elapsedMs: bigint;
   readonly concPpb: bigint;
@@ -48,8 +50,8 @@ interface CaseSpec {
 
 const BASE: CaseSpec = {
   name: "base",
-  feesNano: 10_000_000_000_000n,
-  tvlNano: 100_000_000_000_000n,
+  feesMicroUsd: 10_000_000_000_000n,
+  tvlMicroUsd: 100_000_000_000_000n,
   ratioPpt: 1_020_000_000_000n,
   elapsedMs: 600_000n,
   concPpb: 4_000_000_000n,
@@ -73,10 +75,11 @@ const caseOf = (name: string, patch: Partial<CaseSpec>): CaseSpec => ({
 function boundaryFees(input: FeeIlExactInput, thresholdPpb: bigint): bigint {
   const daily = feeIlExactDailyIlFemto(input);
   const thresholdScaled = (thresholdPpb * daily) / PPT;
-  const nominal = (thresholdScaled * input.tvlNano + 1_000_000_000_000n - 1n) / 1_000_000_000_000n;
+  const nominal =
+    (thresholdScaled * input.tvlMicroUsd + 1_000_000_000_000n - 1n) / 1_000_000_000_000n;
   let probe = nominal;
   for (let i = 0; i < 500; i++) {
-    if (feeIlExactCompare({ ...input, feesNano: probe }, thresholdPpb) >= 0) break;
+    if (feeIlExactCompare({ ...input, feesMicroUsd: probe }, thresholdPpb) >= 0) break;
     probe += 1n;
   }
   return probe;
@@ -94,8 +97,8 @@ function boundaryCases(): CaseSpec[] {
   for (const [variant, patch] of setups) {
     const variantCase = caseOf(`boundary-${variant}`, patch);
     const baseInput: FeeIlExactInput = {
-      feesNano: 0n,
-      tvlNano: variantCase.tvlNano,
+      feesMicroUsd: 0n,
+      tvlMicroUsd: variantCase.tvlMicroUsd,
       ratioPpt: variantCase.ratioPpt,
       elapsedMs: variantCase.elapsedMs,
       concPpb: variantCase.concPpb,
@@ -116,7 +119,7 @@ function boundaryCases(): CaseSpec[] {
         out.push(
           caseOf(`${variant}-${label}-${suffix}`, {
             ...patch,
-            feesNano: fees,
+            feesMicroUsd: fees,
             minFeeIlPpb: label === "exit-floor" ? 1_200_000_000n : threshold,
             candidateThresholdPpb: label === "candidate-x1.5" ? threshold : 1_800_000_000n,
           }),
@@ -127,9 +130,50 @@ function boundaryCases(): CaseSpec[] {
   return out;
 }
 
+function cutoffCases(): CaseSpec[] {
+  const out: CaseSpec[] = [];
+  // The former nano-USD model left the JSON-safe integer grid above ~$9.007M
+  // TVL, silently dropping the fee/IL EXIT for deeper pools. These rows pin the
+  // micro-USD model at both sides of that boundary and at deep-pool TVLs:
+  // fees anchored to the exact 0.5 EXIT-floor edge for each TVL, then one
+  // fifth (exit fires) and twice (does not fire) that level.
+  for (const tvlUsd of [8_900_000, 9_007_000, 9_008_000, 50_000_000, 500_000_000, 1_000_000_000]) {
+    const quantized = feeIlExactQuantize({
+      fees24hUsd: 0,
+      tvlUsd,
+      priceRatio: 1.02,
+      elapsedMs: 600_000,
+      concentration: 4,
+      hasDrift: true,
+      binStep: 10,
+    });
+    const input: FeeIlExactInput = {
+      feesMicroUsd: 0n,
+      tvlMicroUsd: quantized.tvlMicroUsd,
+      ratioPpt: quantized.ratioPpt,
+      elapsedMs: quantized.elapsedMs,
+      concPpb: quantized.concPpb,
+      hasDrift: true,
+      binStep: 10n,
+    };
+    const edge = boundaryFees(input, 500_000_000n);
+    out.push(
+      caseOf(`cutoff-${tvlUsd}-exit-below`, {
+        tvlMicroUsd: quantized.tvlMicroUsd,
+        feesMicroUsd: edge / 5n,
+      }),
+      caseOf(`cutoff-${tvlUsd}-exit-above`, {
+        tvlMicroUsd: quantized.tvlMicroUsd,
+        feesMicroUsd: edge * 2n,
+      }),
+    );
+  }
+  return out;
+}
+
 function flagMatrixCases(): CaseSpec[] {
   const out: CaseSpec[] = [];
-  for (const [ratioLabel, feesNano] of [
+  for (const [ratioLabel, feesMicroUsd] of [
     ["low-ratio", 1n],
     ["high-ratio", 1_000_000_000_000_000n],
   ] as const) {
@@ -141,7 +185,7 @@ function flagMatrixCases(): CaseSpec[] {
               caseOf(
                 `${ratioLabel}-measured-${feesMeasured}-mature-${mature}-bins-${binUtilizationKnown}-il-${ilProtectionEnabled}`,
                 {
-                  feesNano,
+                  feesMicroUsd,
                   feesMeasured,
                   mature,
                   binUtilizationKnown,
@@ -160,12 +204,12 @@ function flagMatrixCases(): CaseSpec[] {
 function fallbackCases(): CaseSpec[] {
   const out: CaseSpec[] = [];
   for (const binStep of [1n, 10n, 100n, 200n]) {
-    for (const feesNano of [1n, 10_000_000_000_000n, 1_000_000_000_000_000n]) {
+    for (const feesMicroUsd of [1n, 10_000_000_000_000n, 1_000_000_000_000_000n]) {
       out.push(
-        caseOf(`fallback-step-${binStep}-fees-${feesNano}`, {
+        caseOf(`fallback-step-${binStep}-fees-${feesMicroUsd}`, {
           hasDrift: false,
           binStep,
-          feesNano,
+          feesMicroUsd,
           minFeeIlPpb: 1_200_000_000n,
           candidateThresholdPpb: 1_800_000_000n,
         }),
@@ -177,8 +221,8 @@ function fallbackCases(): CaseSpec[] {
 
 function edgeCases(): CaseSpec[] {
   return [
-    caseOf("edge-zero-tvl", { tvlNano: 0n }),
-    caseOf("edge-zero-fees", { feesNano: 0n }),
+    caseOf("edge-zero-tvl", { tvlMicroUsd: 0n }),
+    caseOf("edge-zero-fees", { feesMicroUsd: 0n }),
     caseOf("edge-flat-drift", { ratioPpt: PPT }),
     caseOf("edge-ratio-clamp-low", { ratioPpt: PPT / 5n }),
     caseOf("edge-ratio-clamp-high", { ratioPpt: PPT * 5n }),
@@ -186,7 +230,7 @@ function edgeCases(): CaseSpec[] {
     caseOf("edge-long-cycle", { elapsedMs: 86_400_000n }),
     caseOf("edge-conc-max", { concPpb: feeIlExactConcentrationPpb(1_000n, 0n) }),
     caseOf("edge-conc-min", { concPpb: feeIlExactConcentrationPpb(1_000n, 100_000n) }),
-    caseOf("edge-tvl-zero-threshold-zero", { tvlNano: 0n, minFeeIlPpb: 0n }),
+    caseOf("edge-tvl-zero-threshold-zero", { tvlMicroUsd: 0n, minFeeIlPpb: 0n }),
   ];
 }
 
@@ -198,7 +242,7 @@ function randomCases(): CaseSpec[] {
     return state / 0x1_0000_0000;
   };
   for (let i = 0; i < 160; i++) {
-    const tvlUsd = Math.exp(Math.log(1_000) + next() * (Math.log(5_000_000) - Math.log(1_000)));
+    const tvlUsd = Math.exp(Math.log(1_000) + next() * (Math.log(1_000_000_000) - Math.log(1_000)));
     const feesUsd = tvlUsd * Math.exp(Math.log(1e-5) + next() * (Math.log(0.5) - Math.log(1e-5)));
     const ratio = 0.5 + next() * 1.5;
     const elapsed = Math.round(30_000 + next() * (4 * 3_600_000 - 30_000));
@@ -217,8 +261,8 @@ function randomCases(): CaseSpec[] {
     });
     out.push(
       caseOf(`random-${i}`, {
-        feesNano: quantized.feesNano,
-        tvlNano: quantized.tvlNano,
+        feesMicroUsd: quantized.feesMicroUsd,
+        tvlMicroUsd: quantized.tvlMicroUsd,
         ratioPpt: quantized.ratioPpt,
         elapsedMs: quantized.elapsedMs,
         concPpb: quantized.concPpb,
@@ -239,6 +283,7 @@ function randomCases(): CaseSpec[] {
 function specs(): CaseSpec[] {
   return [
     ...boundaryCases(),
+    ...cutoffCases(),
     ...flagMatrixCases(),
     ...fallbackCases(),
     ...edgeCases(),
@@ -249,8 +294,8 @@ function specs(): CaseSpec[] {
 export function buildFixture() {
   return specs().map((c) => {
     const input: FeeIlExactInput = {
-      feesNano: c.feesNano,
-      tvlNano: c.tvlNano,
+      feesMicroUsd: c.feesMicroUsd,
+      tvlMicroUsd: c.tvlMicroUsd,
       ratioPpt: c.ratioPpt,
       elapsedMs: c.elapsedMs,
       concPpb: c.concPpb,
@@ -264,8 +309,8 @@ export function buildFixture() {
     };
     return {
       name: c.name,
-      fees_nano: Number(c.feesNano),
-      tvl_nano: Number(c.tvlNano),
+      fees_micro_usd: Number(c.feesMicroUsd),
+      tvl_micro_usd: Number(c.tvlMicroUsd),
       ratio_ppt: Number(c.ratioPpt),
       elapsed_ms: Number(c.elapsedMs),
       conc_ppb: Number(c.concPpb),

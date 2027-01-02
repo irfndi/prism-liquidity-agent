@@ -9,11 +9,13 @@
 // The Lean twin `fee_exit_fires` (`native/lean/PrismFormal/Kernels.lean`) states the
 // flag-veto law this predicate replays; the kernel tests carry the named laws.
 //
-// Units (all integer): fees/tvl in nano-USD (x1e9), price ratio in pico-units (x1e12),
-// concentration multiplier in ppb (x1e9), cycles/day in micro (x1e6), IL fraction in
-// femto (x1e15), thresholds in ppb (x1e9). `mul_div` is floor((a*b)/c) without
-// intermediate overflow (64-bit long division loop); u64 domain bounds are documented
-// in docs/blood-migration.md.
+// Units (all integer): fees/tvl in micro-USD (x1e6 — the F8 USD contract), price
+// ratio in pico-units (x1e12), concentration multiplier in ppb (x1e9), cycles/day
+// in micro (x1e6), IL fraction in femto (x1e15), thresholds in ppb (x1e9).
+// `mul_div` is floor((a*b)/c) without intermediate overflow (64-bit long division
+// loop); the micro-USD scale keeps fees/TVL inside the JSON-safe integer grid up
+// to $9,007,199,254.74, so deep pools stay evaluable (u64 domain bounds are
+// documented in docs/blood-migration.md).
 namespace fee_il_kernels
 
 const PPB: u64 = 1_000_000_000
@@ -110,8 +112,8 @@ fn clamp_u64(v: u64, lo: u64, hi: u64) -> u64 {
 
 @derive(Copy)
 pub struct FeeIlModel {
-    pub fees_nano: u64,
-    pub tvl_nano: u64,
+    pub fees_micro_usd: u64,
+    pub tvl_micro_usd: u64,
     pub ratio_ppt: u64,
     pub elapsed_ms: u64,
     pub conc_ppb: u64,
@@ -163,7 +165,7 @@ pub fn daily_il_femto(m: FeeIlModel, has_drift: bool) -> u64 {
 
 /// Compare the capped fee/IL ratio against `threshold_ppb`: -1 below, 0 equal, 1 above.
 pub fn compare_ratio(m: FeeIlModel, has_drift: bool, threshold_ppb: u64) -> i64 {
-    if m.tvl_nano == 0 {
+    if m.tvl_micro_usd == 0 {
         if threshold_ppb == 0 {
             return 0
         }
@@ -171,7 +173,7 @@ pub fn compare_ratio(m: FeeIlModel, has_drift: bool, threshold_ppb: u64) -> i64 
     }
     let daily = daily_il_femto(m, has_drift)
     if daily == 0 {
-        let ratio_ppb = if m.fees_nano > 0 { MAX_RATIO_PPB } else { 0 }
+        let ratio_ppb = if m.fees_micro_usd > 0 { MAX_RATIO_PPB } else { 0 }
         if ratio_ppb < threshold_ppb {
             return 0 - 1
         }
@@ -180,7 +182,7 @@ pub fn compare_ratio(m: FeeIlModel, has_drift: bool, threshold_ppb: u64) -> i64 
         }
         return 0
     }
-    let fee_tvl = mul_div(m.fees_nano, RATIO_SCALE, m.tvl_nano)
+    let fee_tvl = mul_div(m.fees_micro_usd, RATIO_SCALE, m.tvl_micro_usd)
     let thr_scaled = mul_div(threshold_ppb, daily, PPT)
     if threshold_ppb < MAX_RATIO_PPB {
         if fee_tvl < thr_scaled {
@@ -229,8 +231,8 @@ pub fn candidate_passes(m: FeeIlModel, flags: FeeIlFlags, candidate_ppb: u64) ->
 @derive(std.Json)
 pub struct FeeIlCase {
     pub name: str,
-    pub fees_nano: u64,
-    pub tvl_nano: u64,
+    pub fees_micro_usd: u64,
+    pub tvl_micro_usd: u64,
     pub ratio_ppt: u64,
     pub elapsed_ms: u64,
     pub conc_ppb: u64,
@@ -254,8 +256,8 @@ pub struct CaseFile {
 
 fn model_of(c: FeeIlCase) -> FeeIlModel {
     FeeIlModel {
-        fees_nano: c.fees_nano,
-        tvl_nano: c.tvl_nano,
+        fees_micro_usd: c.fees_micro_usd,
+        tvl_micro_usd: c.tvl_micro_usd,
         ratio_ppt: c.ratio_ppt,
         elapsed_ms: c.elapsed_ms,
         conc_ppb: c.conc_ppb,

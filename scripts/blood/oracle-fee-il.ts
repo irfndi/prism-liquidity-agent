@@ -5,7 +5,10 @@
 // fixture (`native/blood/fixtures/fee-il-cases.json`) is the contract.
 //
 // Fixed-point model (all inputs integers, no float below):
-// - fees24hUsd / tvlUsd: nano-USD (×1e9) — feesNano, tvlNano.
+// - fees24hUsd / tvlUsd: micro-USD (×1e6, the F8 `engine/fixed-usd.ts` contract)
+//   — feesMicroUsd, tvlMicroUsd. Micro keeps the model inside the JSON-safe
+//   integer grid up to $9,007,199,254.74 (the former nano-USD scale cut off
+//   near $9.007M).
 // - price drift ratio r = clamp(current/previous, 0.5, 2): pico-units — ratioPpt.
 //   Fallback (no price history): 1 + binStep/1000 exactly.
 // - concentration multiplier: ppb — concPpb.
@@ -24,8 +27,8 @@ const MS_PER_DAY = 86_400_000n;
 const FEE_IL_EXIT_FLOOR_PPB = PPB / 2n;
 
 export interface FeeIlExactInput {
-  readonly feesNano: bigint;
-  readonly tvlNano: bigint;
+  readonly feesMicroUsd: bigint;
+  readonly tvlMicroUsd: bigint;
   readonly ratioPpt: bigint;
   readonly elapsedMs: bigint;
   readonly concPpb: bigint;
@@ -85,8 +88,8 @@ function quantizeScaled(value: number, scale: number): bigint {
 export function feeIlExactQuantize(input: FeeIlQuantizeInput): FeeIlExactInput {
   const clampedRatio = Math.min(Math.max(input.priceRatio, 0.5), 2);
   return {
-    feesNano: quantizeScaled(input.fees24hUsd, 1e9),
-    tvlNano: quantizeScaled(input.tvlUsd, 1e9),
+    feesMicroUsd: quantizeScaled(input.fees24hUsd, 1e6),
+    tvlMicroUsd: quantizeScaled(input.tvlUsd, 1e6),
     ratioPpt: BigInt(Math.round(clampedRatio * 1e12)),
     elapsedMs: BigInt(Math.max(0, Math.round(input.elapsedMs))),
     concPpb: BigInt(Math.max(1, Math.round(input.concentration * 1e9))),
@@ -133,13 +136,13 @@ export function feeIlExactDailyIlFemto(input: FeeIlExactInput): bigint {
 /** Compare the model's (capped at 20) fee/IL ratio against a threshold in ppb:
  *  -1 below, 0 equal, 1 above. */
 export function feeIlExactCompare(input: FeeIlExactInput, thresholdPpb: bigint): -1 | 0 | 1 {
-  if (input.tvlNano === 0n) return thresholdPpb === 0n ? 0 : -1;
+  if (input.tvlMicroUsd === 0n) return thresholdPpb === 0n ? 0 : -1;
   const dailyIlFemto = feeIlExactDailyIlFemto(input);
   if (dailyIlFemto === 0n) {
-    const ratioPpb = input.feesNano > 0n ? MAX_FEE_IL_RATIO_PPB : 0n;
+    const ratioPpb = input.feesMicroUsd > 0n ? MAX_FEE_IL_RATIO_PPB : 0n;
     return sign(ratioPpb - thresholdPpb);
   }
-  const feeTvlScaled = mulDivFloor(input.feesNano, PPT, input.tvlNano);
+  const feeTvlScaled = mulDivFloor(input.feesMicroUsd, PPT, input.tvlMicroUsd);
   const thresholdScaled = mulDivFloor(thresholdPpb, dailyIlFemto, PPT);
   if (thresholdPpb < MAX_FEE_IL_RATIO_PPB) {
     return sign(feeTvlScaled - thresholdScaled);

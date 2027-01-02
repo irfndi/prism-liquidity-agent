@@ -26,18 +26,18 @@ function baseModel(): FeeIlModelFacts {
 
 export function feeIlModelForRatio(ratio: number): FeeIlModelFacts {
   const base = baseModel();
-  if (!Number.isFinite(ratio) || ratio <= 0) return { ...base, feesNano: 0n };
+  if (!Number.isFinite(ratio) || ratio <= 0) return { ...base, feesMicroUsd: 0n };
   const threshold = BigInt(Math.round(ratio * 1e9));
-  const daily = feeIlExactDailyIlFemto({ ...base, feesNano: 0n });
-  if (daily === 0n || base.tvlNano === 0n) return base;
+  const daily = feeIlExactDailyIlFemto({ ...base, feesMicroUsd: 0n });
+  if (daily === 0n || base.tvlMicroUsd === 0n) return base;
   const scaled = (threshold * daily) / PPT;
-  let fees = (scaled * base.tvlNano + PPT - 1n) / PPT;
+  let fees = (scaled * base.tvlMicroUsd + PPT - 1n) / PPT;
   for (let i = 0; i < 1000; i++) {
-    if (feeIlExactCompare({ ...base, feesNano: fees }, threshold) >= 0) break;
+    if (feeIlExactCompare({ ...base, feesMicroUsd: fees }, threshold) >= 0) break;
     fees += 1n;
   }
-  while (fees > 0n && feeIlExactCompare({ ...base, feesNano: fees - 1n }, threshold) >= 0) {
+  while (fees > 0n && feeIlExactCompare({ ...base, feesMicroUsd: fees - 1n }, threshold) >= 0) {
     fees -= 1n;
   }
-  return { ...base, feesNano: fees };
+  return { ...base, feesMicroUsd: fees };
 }

@@ -339,6 +339,9 @@ export function evaluateVolumeAuthExit(
 export interface FeeIlExitKernelDecision {
   readonly fires: boolean;
   readonly holdBiasSuppressed: boolean;
+  /** True when `fires` comes from the fee/IL numeric-grid domain rejection
+   *  (a protective out-of-domain fire), never a measured below-floor ratio. */
+  readonly domainRejected?: boolean | undefined;
 }
 
 /** [fee-il] EXIT. Callers pass the Blood kernel verdicts (`fee-il` fire and
@@ -356,12 +359,16 @@ export function evaluateFeeIlExit(
     return holdBiasSuppressed(tag, CONFIDENCE_EXIT_FEE_IL_PPM);
   }
   const ratio = ppmToRate(pool.feeIlRatioPpm) ?? Number.NaN;
+  const reason =
+    kernel.domainRejected === true
+      ? "Fee/IL kernel numeric-grid domain rejection firing protective EXIT (model outside the integer micro-USD grid)"
+      : `Fee/IL ratio ${ratio.toFixed(2)} below 0.5`;
   return {
     tag,
     fires: true,
     suppressedByHoldBias: false,
     confidencePpm: CONFIDENCE_EXIT_FEE_IL_PPM,
-    reasoning: taggedExitReason("fee-il", `Fee/IL ratio ${ratio.toFixed(2)} below 0.5`),
+    reasoning: taggedExitReason("fee-il", reason),
   };
 }
 

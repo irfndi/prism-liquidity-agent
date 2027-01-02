@@ -2,15 +2,23 @@
  * Fee/IL model projection (integer-exact inputs for the `fee-il` Blood family).
  *
  * This is the ONLY float boundary for the fee/IL decision gates: provider USD
- * values round to nano-USD, the clamped price ratio to pico-units, the
- * concentration multiplier to ppb. The decision math itself lives in the
- * Blood `fee-il` kernel family (Phase 4 primary) and, for the synchronous
- * offline replay core, in the frozen `scripts/blood/oracle-replay-fee-il.ts` copy.
+ * values quantize to integer micro-USD (the F8 `engine/fixed-usd.ts` contract),
+ * the clamped price ratio to pico-units, the concentration multiplier to ppb.
+ * Micro-USD — not nano-USD — keeps fee/IL decision inputs inside the JSON-safe
+ * integer grid up to $9,007,199,254.74 (the safe-integer micro-USD ceiling) so
+ * deep pools above the former ~$9.007M nano-USD cutoff stay evaluable; a model
+ * still outside that grid applies the dispatcher's explicit domain policy
+ * (`engine/blood-fee-il-kernels.ts`).
+ *
+ * The decision math itself lives in the Blood `fee-il` kernel family (Phase 4
+ * primary) and, for the synchronous offline replay core, in the frozen
+ * `scripts/blood/oracle-replay-fee-il.ts` copy.
  *
  * The float `PoolMetrics.feeIlRatio` stays TypeScript for ranking/display
  * (weighted score, confidence, audit rows) — it is a projection, never a
  * gate input.
  */
+import { usdToMicroUsd } from "./fixed-usd.js";
 import type { BinArray, FeeIlModelFacts, PoolState, PriceDriftContext } from "./types.js";
 
 interface FeeIlModelInput {
@@ -23,17 +31,18 @@ interface FeeIlModelInput {
   readonly binStep: number;
 }
 
-function quantizeScaled(value: number, scale: number): bigint {
-  if (!Number.isFinite(value) || value <= 0) return 0n;
-  return BigInt(Math.round(value * scale));
+/** Non-negative integer micro-USD; absent/non-finite/non-positive input is 0. */
+function quantizeUsdMicro(value: number): bigint {
+  const micro = usdToMicroUsd(value);
+  return micro === null || micro <= 0n ? 0n : micro;
 }
 
 /** Quantize float engine inputs into the integer model. */
 function quantizeFeeIlModel(input: FeeIlModelInput): FeeIlModelFacts {
   const clampedRatio = Math.min(Math.max(input.priceRatio, 0.5), 2);
   return {
-    feesNano: quantizeScaled(input.fees24hUsd, 1e9),
-    tvlNano: quantizeScaled(input.tvlUsd, 1e9),
+    feesMicroUsd: quantizeUsdMicro(input.fees24hUsd),
+    tvlMicroUsd: quantizeUsdMicro(input.tvlUsd),
     ratioPpt: BigInt(Math.round(clampedRatio * 1e12)),
     elapsedMs: BigInt(Math.max(0, Math.round(input.elapsedMs))),
     concPpb: BigInt(Math.max(1, Math.round(input.concentration * 1e9))),

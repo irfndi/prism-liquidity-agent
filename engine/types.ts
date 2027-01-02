@@ -594,11 +594,14 @@ export interface RaydiumPaperPositionRecord {
 }
 
 /** Integer-exact fee/IL model inputs quantized at the ingestion edge
- *  (`engine/fee-il-model.ts`); the `fee-il` Blood kernel and the frozen
- *  replay oracle read these, never the float ratio. */
+ *  (`engine/fee-il-model.ts`) in integer micro-USD; the `fee-il` Blood kernel
+ *  and the frozen replay oracle read these, never the float ratio. Micro-USD
+ *  keeps the whole decision inside the JSON-safe integer grid up to
+ *  $9,007,199,254.74 of fees or TVL (the F8 USD contract), instead of the
+ *  former nano-USD ceiling of ~$9.007M. */
 export interface FeeIlModelFacts {
-  readonly feesNano: bigint;
-  readonly tvlNano: bigint;
+  readonly feesMicroUsd: bigint;
+  readonly tvlMicroUsd: bigint;
   readonly ratioPpt: bigint;
   readonly elapsedMs: bigint;
   readonly concPpb: bigint;
