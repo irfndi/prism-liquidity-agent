@@ -7,6 +7,16 @@
  * envelope shapes without reading source code.
  */
 import type { JsonValue } from "./types.js";
+import {
+  BLOOD_ORCHESTRATOR_PRIMARY_LABELS,
+  DECISION_ASSEMBLY_CATALOG,
+  DECISION_PROVENANCE_CATALOG,
+  TERMINAL_ACTION_CATALOG,
+  type BloodDecisionAssembly,
+  type BloodOrchestratorPrimaryLabel,
+  type TerminalAction,
+  type TerminalDecisionProvenance,
+} from "./terminal-action-provenance.js";
 
 const SCHEMA_PREFIX = "#/components/schemas/";
 
@@ -256,6 +266,56 @@ const runtimeSchema = {
   },
 };
 
+/**
+ * Build one schema per catalog key. The catalog IS the key union, so the cast
+ * only restates the loop's invariant for TypeScript.
+ */
+function catalogSchemaRecord<T extends string>(
+  catalog: readonly T[],
+  build: () => JsonValue,
+): Record<T, JsonValue> {
+  // SAFETY: every catalog key is written exactly once; no other keys exist.
+  return Object.fromEntries(catalog.map((key) => [key, build()])) as Record<T, JsonValue>;
+}
+
+const provenanceCountsSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: [...DECISION_PROVENANCE_CATALOG],
+  properties: catalogSchemaRecord<TerminalDecisionProvenance>(DECISION_PROVENANCE_CATALOG, () => ({
+    type: "integer",
+    minimum: 0,
+  })),
+};
+
+const terminalActionProvenanceSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["generatedAt", "total", "byAction", "byAssembly"],
+  properties: {
+    generatedAt: { type: "integer", minimum: 0 },
+    total: { type: "integer", minimum: 0 },
+    byAction: {
+      type: "object",
+      additionalProperties: false,
+      required: [...TERMINAL_ACTION_CATALOG],
+      properties: catalogSchemaRecord<TerminalAction>(
+        TERMINAL_ACTION_CATALOG,
+        () => provenanceCountsSchema,
+      ),
+    },
+    byAssembly: {
+      type: "object",
+      additionalProperties: false,
+      required: [...DECISION_ASSEMBLY_CATALOG],
+      properties: catalogSchemaRecord<BloodDecisionAssembly>(
+        DECISION_ASSEMBLY_CATALOG,
+        () => provenanceCountsSchema,
+      ),
+    },
+  },
+};
+
 const schemas = {
   ErrorEnvelope: errorEnvelopeSchema,
   SafetyPause: safetyPauseSchema,
@@ -412,29 +472,14 @@ const schemas = {
             description:
               "Primary-mode per-label counters keyed by the eight S4a–S4h assembly labels plus the schedule resolver; every label is always present.",
             additionalProperties: false,
-            required: [
-              "candidate-gate",
-              "exit-ladder",
-              "exit-ordering",
-              "enter-quality",
-              "enter-skip",
-              "rebalance-lane",
-              "launch-lane",
-              "weighted-score",
-              "schedule",
-            ],
-            properties: {
-              "candidate-gate": primaryLabelCountersSchema,
-              "exit-ladder": primaryLabelCountersSchema,
-              "exit-ordering": primaryLabelCountersSchema,
-              "enter-quality": primaryLabelCountersSchema,
-              "enter-skip": primaryLabelCountersSchema,
-              "rebalance-lane": primaryLabelCountersSchema,
-              "launch-lane": primaryLabelCountersSchema,
-              "weighted-score": primaryLabelCountersSchema,
-              schedule: primaryLabelCountersSchema,
-            },
+            required: [...BLOOD_ORCHESTRATOR_PRIMARY_LABELS],
+            properties: catalogSchemaRecord<BloodOrchestratorPrimaryLabel>(
+              BLOOD_ORCHESTRATOR_PRIMARY_LABELS,
+              () => primaryLabelCountersSchema,
+            ),
           },
+          // F11 diagnostic (optional: pre-W5 frozen v1 payloads lack it).
+          terminalActions: terminalActionProvenanceSchema,
         },
       },
       endpoints: { type: "array", items: { type: "string" } },

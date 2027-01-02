@@ -121,8 +121,16 @@ function isExitImpactLane(
   return false;
 }
 
+interface ExitImpactLegsInput {
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+}
+
 function legPrice(
-  input: ExitImpactProbeInput,
+  input: ExitImpactLegsInput & {
+    readonly tokenXPriceUsd: number | null | undefined;
+    readonly tokenYPriceUsd: number | null | undefined;
+  },
   leg: "x" | "y",
 ): { mint: string; priceUsd: number | null } {
   return leg === "x"
@@ -136,7 +144,12 @@ function legPrice(
  * Both legs major (e.g. SOL/USDC) needs no probe: the exit leg is liquid
  * by construction.
  */
-function pickSellLeg(input: ExitImpactProbeInput): { sell: "x" | "y"; buy: "x" | "y" } | null {
+function pickSellLeg(
+  input: ExitImpactLegsInput & {
+    readonly majorMints: ReadonlySet<string>;
+    readonly probeBothMajor?: boolean | undefined;
+  },
+): { sell: "x" | "y"; buy: "x" | "y" } | null {
   const xMajor = input.majorMints.has(input.tokenXMint);
   const yMajor = input.majorMints.has(input.tokenYMint);
   if (!xMajor) return { sell: "x", buy: "y" };
@@ -536,25 +549,17 @@ async function classifyExitImpactQuote(
     : { status: "within" as const, impactPct, quotedOutputUsd };
 }
 
-/** Quote the worst-case sell and classify it. Fails open on every error. */
-export function probeExitImpactQuote(
+/** Quote one already-sized sell and classify it (decimals pre-resolved). */
+function quoteExitImpactAmount(
   deps: ExitImpactQuoteDeps,
+  quoteSwap: NonNullable<AdapterApi["quoteSwap"]>,
   probe: ExitImpactProbe,
+  buyPriceUsd: number,
+  sellDecimals: number,
+  buyDecimals: number,
   maxPct: number | undefined,
 ): Effect.Effect<ExitImpactProbeOutcome, never> {
   return Effect.gen(function* () {
-    if (deps.quoteSwap === undefined) return unavailable("no Jupiter quote seam on the adapter");
-    const buyPriceUsd = probe.buyPriceUsd;
-    if (buyPriceUsd === null) return unavailable("buy-leg spot price unknown");
-    const quoteSwap = deps.quoteSwap;
-    const sellDecimals = yield* deps
-      .getTokenDecimals(probe.sellMint)
-      .pipe(Effect.catchCause(() => succeedNull<number>()));
-    if (sellDecimals === null) return unavailable("sell-leg decimals unavailable");
-    const buyDecimals = yield* deps
-      .getTokenDecimals(probe.buyMint)
-      .pipe(Effect.catchCause(() => succeedNull<number>()));
-    if (buyDecimals === null) return unavailable("buy-leg decimals unavailable");
     const amountAtomic = routeProbeAmountAtomic(
       probe.sellPriceUsd,
       sellDecimals,
@@ -611,4 +616,285 @@ export function probeExitImpactQuote(
     });
     return classified;
   }).pipe(Effect.catchCause((cause) => Effect.succeed(unavailable(describeCause(cause)))));
+}
+
+/** Quote the worst-case sell and classify it. Fails open on every error. */
+export function probeExitImpactQuote(
+  deps: ExitImpactQuoteDeps,
+  probe: ExitImpactProbe,
+  maxPct: number | undefined,
+): Effect.Effect<ExitImpactProbeOutcome, never> {
+  return Effect.gen(function* () {
+    if (deps.quoteSwap === undefined) return unavailable("no Jupiter quote seam on the adapter");
+    const buyPriceUsd = probe.buyPriceUsd;
+    if (buyPriceUsd === null) return unavailable("buy-leg spot price unknown");
+    const quoteSwap = deps.quoteSwap;
+    const sellDecimals = yield* deps
+      .getTokenDecimals(probe.sellMint)
+      .pipe(Effect.catchCause(() => succeedNull<number>()));
+    if (sellDecimals === null) return unavailable("sell-leg decimals unavailable");
+    const buyDecimals = yield* deps
+      .getTokenDecimals(probe.buyMint)
+      .pipe(Effect.catchCause(() => succeedNull<number>()));
+    if (buyDecimals === null) return unavailable("buy-leg decimals unavailable");
+    return yield* quoteExitImpactAmount(
+      deps,
+      quoteSwap,
+      probe,
+      buyPriceUsd,
+      sellDecimals,
+      buyDecimals,
+      maxPct,
+    );
+  }).pipe(Effect.catchCause((cause) => Effect.succeed(unavailable(describeCause(cause)))));
+}
+
+// ─── F3: shadow exit-impact ladder (measurement only) ───────────────────────
+
+/**
+ * Fixed USD sell sizes the shadow ladder quotes on a probed ENTER. The ladder
+ * answers "how much exit capacity does this pool actually have?" at the ticket
+ * sizes a scaling book would consider — independent of the current ticket, and
+ * never feeding any gate.
+ */
+const EXIT_IMPACT_SHADOW_LADDER_USD = [100, 250, 500, 1000] as const;
+
+/** At most this many ladder probes per scan cycle (global, across pools). */
+const EXIT_IMPACT_SHADOW_LADDER_MAX_RUNS_PER_CYCLE = 2;
+
+/** Minimum wall-clock spacing between ladder probes (rate-limit safety). */
+const EXIT_IMPACT_SHADOW_LADDER_MIN_INTERVAL_MS = 30_000;
+
+export interface ExitImpactLadderProbeInput {
+  readonly tokenXMint: string;
+  readonly tokenYMint: string;
+  readonly tokenXPriceUsd: number | null | undefined;
+  readonly tokenYPriceUsd: number | null | undefined;
+  readonly majorMints: ReadonlySet<string>;
+}
+
+/** Sell leg the ladder quotes: the same non-major leg the gate would sell. */
+export interface ExitImpactLadderProbe {
+  readonly sellMint: string;
+  readonly buyMint: string;
+  readonly sellPriceUsd: number;
+  readonly buyPriceUsd: number;
+}
+
+/**
+ * Resolve the ladder's sell quote target, or null when neither leg is a
+ * non-major token (both-major pools have a liquid exit leg by construction).
+ */
+export function resolveExitImpactLadderProbe(
+  input: ExitImpactLadderProbeInput,
+): ExitImpactLadderProbe | null {
+  const legs = pickSellLeg(input);
+  if (legs === null) return null;
+  const sellLeg = legPrice(input, legs.sell);
+  if (sellLeg.priceUsd === null) return null;
+  const buyLeg = legPrice(input, legs.buy);
+  if (buyLeg.priceUsd === null) return null;
+  return {
+    sellMint: sellLeg.mint,
+    buyMint: buyLeg.mint,
+    sellPriceUsd: sellLeg.priceUsd,
+    buyPriceUsd: buyLeg.priceUsd,
+  };
+}
+
+/** One rung of the ladder: `impactBps = round(impact × 10_000)`. */
+export interface ExitImpactLadderQuote {
+  readonly sizeUsd: number;
+  readonly status: "measured" | "refused" | "unavailable";
+  readonly impactBps: number | null;
+  readonly quotedOutputUsd: number | null;
+  readonly reason?: string | undefined;
+}
+
+export interface ExitImpactLadderObservation {
+  readonly observedAt: number;
+  readonly poolAddress: string;
+  readonly lane: string | null;
+  readonly sellMint: string;
+  readonly buyMint: string;
+  readonly quotes: readonly ExitImpactLadderQuote[];
+}
+
+export interface ExitImpactLadderInput {
+  readonly poolAddress: string;
+  readonly lane: string | null;
+  readonly probe: ExitImpactLadderProbe;
+  /** Override for tests; production uses the fixed ladder. */
+  readonly sizesUsd?: readonly number[] | undefined;
+}
+
+function impactPctToBps(impactPct: number | null): number | null {
+  if (impactPct === null || !Number.isFinite(impactPct)) return null;
+  return Math.round(impactPct * 10_000);
+}
+
+function ladderQuoteFromOutcome(
+  sizeUsd: number,
+  outcome: ExitImpactProbeOutcome,
+): ExitImpactLadderQuote {
+  if (outcome.status === "unavailable") {
+    return {
+      sizeUsd,
+      status: "unavailable",
+      impactBps: null,
+      quotedOutputUsd: null,
+      reason: outcome.reason,
+    };
+  }
+  if (outcome.status === "exceeds" && outcome.impactPct === null) {
+    return {
+      sizeUsd,
+      status: "refused",
+      impactBps: null,
+      quotedOutputUsd: null,
+      reason: outcome.reason ?? "quoted output unmeasured",
+    };
+  }
+  return {
+    sizeUsd,
+    status: "measured",
+    impactBps: impactPctToBps(outcome.impactPct),
+    quotedOutputUsd: outcome.quotedOutputUsd,
+  };
+}
+
+function unavailableLadderObservation(
+  input: ExitImpactLadderInput,
+  reason: string,
+  sizes: readonly number[],
+  observedAt: number,
+): ExitImpactLadderObservation {
+  return {
+    observedAt,
+    poolAddress: input.poolAddress,
+    lane: input.lane,
+    sellMint: input.probe.sellMint,
+    buyMint: input.probe.buyMint,
+    quotes: sizes.map((sizeUsd) => ({
+      sizeUsd,
+      status: "unavailable" as const,
+      impactBps: null,
+      quotedOutputUsd: null,
+      reason,
+    })),
+  };
+}
+
+/**
+ * Quote every fixed ladder size for one entry observation. Strictly
+ * measurement: callers fork this fire-and-forget, it never returns a failure,
+ * and it never feeds a decision. A missing quote seam or leg price resolves to
+ * a fully unavailable observation (fail-open), not an error.
+ */
+export function probeExitImpactLadder(
+  deps: ExitImpactQuoteDeps,
+  input: ExitImpactLadderInput,
+): Effect.Effect<ExitImpactLadderObservation, never> {
+  const sizes = input.sizesUsd ?? EXIT_IMPACT_SHADOW_LADDER_USD;
+  const observedAt = Date.now();
+  return Effect.gen(function* () {
+    if (deps.quoteSwap === undefined) {
+      return unavailableLadderObservation(
+        input,
+        "no Jupiter quote seam on the adapter",
+        sizes,
+        observedAt,
+      );
+    }
+    const quoteSwap = deps.quoteSwap;
+    const { probe } = input;
+    const sellDecimals = yield* deps
+      .getTokenDecimals(probe.sellMint)
+      .pipe(Effect.catchCause(() => succeedNull<number>()));
+    if (sellDecimals === null) {
+      return unavailableLadderObservation(
+        input,
+        "sell-leg decimals unavailable",
+        sizes,
+        observedAt,
+      );
+    }
+    const buyDecimals = yield* deps
+      .getTokenDecimals(probe.buyMint)
+      .pipe(Effect.catchCause(() => succeedNull<number>()));
+    if (buyDecimals === null) {
+      return unavailableLadderObservation(input, "buy-leg decimals unavailable", sizes, observedAt);
+    }
+    const quotes: ExitImpactLadderQuote[] = [];
+    for (const sizeUsd of sizes) {
+      const outcome = yield* quoteExitImpactAmount(
+        deps,
+        quoteSwap,
+        {
+          sellMint: probe.sellMint,
+          buyMint: probe.buyMint,
+          sellAmountUsd: sizeUsd,
+          sellPriceUsd: probe.sellPriceUsd,
+          buyPriceUsd: probe.buyPriceUsd,
+        },
+        probe.buyPriceUsd,
+        sellDecimals,
+        buyDecimals,
+        undefined,
+      );
+      quotes.push(ladderQuoteFromOutcome(sizeUsd, outcome));
+    }
+    return {
+      observedAt,
+      poolAddress: input.poolAddress,
+      lane: input.lane,
+      sellMint: probe.sellMint,
+      buyMint: probe.buyMint,
+      quotes,
+    };
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.succeed(unavailableLadderObservation(input, describeCause(cause), sizes, observedAt)),
+    ),
+  );
+}
+
+/** Ladder-probe budget state carried on the cycle runtime. */
+export interface ExitImpactLadderShadowBudget {
+  readonly cycleId: string | null;
+  readonly runsThisCycle: number;
+  readonly lastRunAtMs: number;
+}
+
+export interface ExitImpactLadderShadowBudgetDecision {
+  readonly allowed: boolean;
+  readonly next: ExitImpactLadderShadowBudget;
+}
+
+/**
+ * Rate-limit/budget gate for the shadow ladder: at most
+ * `maxRunsPerCycle` probes per cycle and one probe per `minIntervalMs` across
+ * cycles. Pure, so the entry path only commits the returned state when the
+ * probe is actually launched. Unknown state (test doubles) reads as "no runs".
+ */
+export function takeExitImpactLadderShadowBudget(
+  state: ExitImpactLadderShadowBudget,
+  input: {
+    readonly cycleId: string;
+    readonly nowMs: number;
+    readonly maxRunsPerCycle?: number | undefined;
+    readonly minIntervalMs?: number | undefined;
+  },
+): ExitImpactLadderShadowBudgetDecision {
+  const maxRuns = input.maxRunsPerCycle ?? EXIT_IMPACT_SHADOW_LADDER_MAX_RUNS_PER_CYCLE;
+  const minInterval = input.minIntervalMs ?? EXIT_IMPACT_SHADOW_LADDER_MIN_INTERVAL_MS;
+  const sameCycle = state.cycleId === input.cycleId;
+  const runs = sameCycle && Number.isFinite(state.runsThisCycle) ? state.runsThisCycle : 0;
+  const lastRunAtMs = Number.isFinite(state.lastRunAtMs) ? state.lastRunAtMs : 0;
+  const spaced = lastRunAtMs <= 0 || input.nowMs - lastRunAtMs >= minInterval;
+  if (runs >= maxRuns || !spaced) return { allowed: false, next: state };
+  return {
+    allowed: true,
+    next: { cycleId: input.cycleId, runsThisCycle: runs + 1, lastRunAtMs: input.nowMs },
+  };
 }

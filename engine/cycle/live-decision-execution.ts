@@ -14,7 +14,14 @@ import {
 } from "../entry-backoff.js";
 import { freeEntrySolLamports, hasNativeSolLeg } from "../entry-sol-budget.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
-import { probeExitImpactQuote, resolveExitImpactProbe } from "../exit-impact.js";
+import {
+  probeExitImpactLadder,
+  probeExitImpactQuote,
+  resolveExitImpactLadderProbe,
+  resolveExitImpactProbe,
+  takeExitImpactLadderShadowBudget,
+  type ExitImpactLadderQuote,
+} from "../exit-impact.js";
 import { deriveExitImpactMaxPct } from "../config/derived-policy.js";
 import { feesMeasuredOf } from "../fee-known-replay.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
@@ -629,6 +636,76 @@ export function createDecisionExecutionHelpers(
         });
       }
 
+      /**
+       * F3: shadow exit-impact ladder (measurement only). Quotes fixed USD sell
+       * sizes for every ENTER that reaches the execution tail, fire-and-forget,
+       * so a measured capacity curve accumulates without touching the gate.
+       * Budgeted to at most two probes per cycle, spaced at least 30s apart
+       * across cycles, so it can never storm the quote provider; every failure
+       * degrades to an unavailable observation.
+       */
+      function shadowExitImpactLadder(): Effect.Effect<void, never> {
+        if (rt.config.exitImpactLadderShadowEnabled !== true) return Effect.void;
+        if (decision.action !== "ENTER") return Effect.void;
+        // Shadow autonomous mode executes nothing — keep the probe budget for
+        // cycles that actually trade.
+        if (rt.config.autonomousTokenMode === "shadow") return Effect.void;
+        const budget = takeExitImpactLadderShadowBudget(
+          {
+            cycleId: rt.exitImpactLadderCycleId,
+            runsThisCycle: rt.exitImpactLadderRunsThisCycle,
+            lastRunAtMs: rt.exitImpactLadderLastRunAtMs,
+          },
+          { cycleId: frame.cycleId, nowMs: Date.now() },
+        );
+        if (!budget.allowed) return Effect.void;
+        const probe = resolveExitImpactLadderProbe({
+          tokenXMint: frame.pool.tokenX,
+          tokenYMint: frame.pool.tokenY,
+          tokenXPriceUsd: frame.pool.tokenXPriceUsd,
+          tokenYPriceUsd: frame.pool.tokenYPriceUsd,
+          majorMints: new Set([SOL_MINT, ...(rt.config.stablecoinMints ?? [])]),
+        });
+        if (probe === null) return Effect.void;
+        rt.exitImpactLadderCycleId = budget.next.cycleId;
+        rt.exitImpactLadderRunsThisCycle = budget.next.runsThisCycle;
+        rt.exitImpactLadderLastRunAtMs = budget.next.lastRunAtMs;
+        return Effect.forkChild(
+          probeExitImpactLadder(
+            {
+              quoteSwap: rt.adapter.quoteSwap,
+              getTokenDecimals: rt.adapter.getTokenDecimals,
+              maxSwapSlippageBps: rt.config.maxSwapSlippageBps,
+            },
+            {
+              poolAddress: frame.poolAddress,
+              lane: decision.positionMode ?? null,
+              probe,
+            },
+          ).pipe(
+            Effect.tap((observation) =>
+              Effect.sync(() => {
+                logger.info("[exit-impact-shadow] ladder", {
+                  pool: observation.poolAddress,
+                  lane: observation.lane,
+                  sellMint: observation.sellMint,
+                  buyMint: observation.buyMint,
+                  observedAt: observation.observedAt,
+                  ladder: observation.quotes.map((quote: ExitImpactLadderQuote) => ({
+                    sizeUsd: quote.sizeUsd,
+                    status: quote.status,
+                    impactBps: quote.impactBps,
+                    quotedOutputUsd: quote.quotedOutputUsd,
+                    reason: quote.reason ?? null,
+                  })),
+                });
+              }),
+            ),
+            Effect.catchCause(() => Effect.void),
+          ),
+        ).pipe(Effect.asVoid);
+      }
+
       function checkExitImpactGate(): Effect.Effect<{ done: boolean }, never> {
         // oxlint-disable-next-line complexity -- probe gate chain (enablement, shadow, measurement, exceed branches).
         return Effect.gen(function* () {
@@ -795,6 +872,7 @@ export function createDecisionExecutionHelpers(
           targetPool,
         };
 
+      yield* shadowExitImpactLadder();
       const exitImpactGate = yield* checkExitImpactGate();
       if (exitImpactGate.done)
         return {

@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDatabase } from "../engine/db.js";
+import { MAX_SUPPORTED_DB_MIGRATION_VERSION } from "../engine/harness-contracts.js";
 import { positionsClosedLedgerIndexesMigration } from "../engine/db/positions-ledger-indexes.js";
 import { runMigrations, type Migration } from "../engine/db/run-migrations.js";
 import { migrationsV001V020 } from "../engine/db/migrations/v001-v020.js";
@@ -338,7 +339,9 @@ describe("v72 schema integrity migration on a live v71 ledger", () => {
 
   it("leaves a fresh database with the same constraints and no FK violations", () => {
     const db = createDatabase(dbPath);
-    expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({ v: 72 });
+    expect(db.query("SELECT MAX(version) AS v FROM _migrations").get()).toEqual({
+      v: MAX_SUPPORTED_DB_MIGRATION_VERSION,
+    });
     // SAFETY: PRAGMA foreign_keys returns one row with an integer foreign_keys column.
     const foreignKeys = db.query("PRAGMA foreign_keys").get() as { foreign_keys: number };
     expect(foreignKeys.foreign_keys).toBe(1);

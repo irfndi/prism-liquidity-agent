@@ -254,6 +254,12 @@ function startupCore(rt: LiveProgramRuntime): Effect.Effect<void, Error> {
     // captured in the same coherent observation. Unmeasured fallbacks never seed
     // or compute the SOL baseline/drawdown.
     rt.cycleWalletValuationMeasured = false;
+    rt.cycleWalletSolUsd = null;
+    rt.cycleWalletUsdcUsd = null;
+    rt.cycleWalletTokenUsd = null;
+    rt.exitImpactLadderCycleId = null;
+    rt.exitImpactLadderRunsThisCycle = 0;
+    rt.exitImpactLadderLastRunAtMs = 0;
     rt.dailyBaselineSeedContributions =
       rt.loadedSeedContributions !== null && rt.loadedSeedContributions.day === rt.dailyBaseline.day
         ? rt.loadedSeedContributions
