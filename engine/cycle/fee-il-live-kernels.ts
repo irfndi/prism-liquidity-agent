@@ -3,7 +3,9 @@
  *
  * Both helpers read the quantized integer model (`PoolMetrics.feeIlModel` /
  * `QuantizedPoolFacts.feeIlModel`) and apply the gate's failure policy: an
- * unavailable kernel fails SAFE (no exit).
+ * unavailable kernel or a missing legacy model fails SAFE (no exit), while a
+ * present-but-out-of-domain model fires the exit (exit sovereignty — see
+ * `engine/blood-fee-il-kernels.ts`).
  */
 import type { PoolMetrics } from "../types.js";
 import { evaluateFeeIlExitKernel } from "../blood-fee-il-kernels.js";
@@ -21,6 +23,7 @@ export function evaluateLiveFeeIlExit(context: QuantizedPoolContext): Promise<bo
     ilProtectionEnabled: context.policy.ilProtectionEnabled,
     minFeeIlRatioPpb: 0n,
     candidateThresholdPpb: 0n,
+    label: context.pool.address,
   });
 }
 
@@ -38,5 +41,6 @@ export function evaluateLaunchFeeIlExit(
     ilProtectionEnabled: true,
     minFeeIlRatioPpb: 0n,
     candidateThresholdPpb: 0n,
+    label: metrics.pool.address,
   });
 }

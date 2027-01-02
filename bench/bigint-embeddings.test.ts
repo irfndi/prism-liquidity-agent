@@ -64,8 +64,8 @@ describe("bigintReviver (parse round-trip)", () => {
 
   it("round-trips the fee/IL model bigint fields", () => {
     const model = {
-      feesNano: 123n,
-      tvlNano: 456n,
+      feesMicroUsd: 123n,
+      tvlMicroUsd: 456n,
       ratioPpt: 789n,
       elapsedMs: 42n,
       concPpb: 1_000n,

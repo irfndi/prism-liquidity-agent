@@ -362,11 +362,19 @@ const schemas = {
             additionalProperties: {
               type: "object",
               additionalProperties: false,
-              required: ["calls", "mismatches", "fallbacks", "lastMismatchAt", "p95LatencyMs"],
+              required: [
+                "calls",
+                "mismatches",
+                "fallbacks",
+                "domainRejections",
+                "lastMismatchAt",
+                "p95LatencyMs",
+              ],
               properties: {
                 calls: { type: "integer", minimum: 0 },
                 mismatches: { type: "integer", minimum: 0 },
                 fallbacks: { type: "integer", minimum: 0 },
+                domainRejections: { type: "integer", minimum: 0 },
                 lastMismatchAt: { type: ["string", "null"] },
                 p95LatencyMs: { type: "number", minimum: 0 },
               },

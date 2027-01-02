@@ -198,17 +198,17 @@ __device__ static u64 fee_daily_il_femto(
 }
 
 __device__ static i64 fee_compare_ratio(
-    u64 fees_nano, u64 tvl_nano, u64 ratio_ppt, u64 elapsed_ms, u64 conc_ppb, u64 bin_step,
+    u64 fees_micro_usd, u64 tvl_micro_usd, u64 ratio_ppt, u64 elapsed_ms, u64 conc_ppb, u64 bin_step,
     u64 has_drift, u64 threshold_ppb) {
-  if (tvl_nano == 0ULL) return threshold_ppb == 0ULL ? 0 : -1;
+  if (tvl_micro_usd == 0ULL) return threshold_ppb == 0ULL ? 0 : -1;
   u64 daily = fee_daily_il_femto(ratio_ppt, elapsed_ms, conc_ppb, bin_step, has_drift);
   if (daily == 0ULL) {
-    u64 ratio_ppb = fees_nano > 0ULL ? MAX_RATIO_PPB : 0ULL;
+    u64 ratio_ppb = fees_micro_usd > 0ULL ? MAX_RATIO_PPB : 0ULL;
     if (ratio_ppb < threshold_ppb) return -1;
     if (ratio_ppb > threshold_ppb) return 1;
     return 0;
   }
-  u64 fee_tvl = fee_mul_div(fees_nano, RATIO_SCALE, tvl_nano);
+  u64 fee_tvl = fee_mul_div(fees_micro_usd, RATIO_SCALE, tvl_micro_usd);
   u64 thr_scaled = fee_mul_div(threshold_ppb, daily, PPT);
   if (threshold_ppb < MAX_RATIO_PPB) {
     if (fee_tvl < thr_scaled) return -1;
@@ -220,7 +220,7 @@ __device__ static i64 fee_compare_ratio(
   return fee_tvl >= cap_scaled ? 0 : -1;
 }
 
-// Input columns (13): fees_nano, tvl_nano, ratio_ppt, elapsed_ms, conc_ppb,
+// Input columns (13): fees_micro_usd, tvl_micro_usd, ratio_ppt, elapsed_ms, conc_ppb,
 // has_drift, bin_step, min_fee_il_ppb, candidate_threshold_ppb, fees_measured,
 // mature, bin_utilization_known, il_protection_enabled.
 // Output columns (3): exitFires, enterBlocked, candidatePasses.
@@ -228,8 +228,8 @@ extern "C" __global__ void fee_il_batch(const u64 *in, u64 *out, unsigned int n)
   unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
   const u64 *r = in + (u64)i * 13;
-  u64 fees_nano = r[0];
-  u64 tvl_nano = r[1];
+  u64 fees_micro_usd = r[0];
+  u64 tvl_micro_usd = r[1];
   u64 ratio_ppt = r[2];
   u64 elapsed_ms = r[3];
   u64 conc_ppb = r[4];
@@ -243,16 +243,16 @@ extern "C" __global__ void fee_il_batch(const u64 *in, u64 *out, unsigned int n)
   u64 il_protection_enabled = r[12];
 
   u64 exit_fires = (fees_measured && mature && bin_known)
-      ? (fee_compare_ratio(fees_nano, tvl_nano, ratio_ppt, elapsed_ms, conc_ppb, bin_step,
+      ? (fee_compare_ratio(fees_micro_usd, tvl_micro_usd, ratio_ppt, elapsed_ms, conc_ppb, bin_step,
                            has_drift, EXIT_FLOOR_PPB) < 0)
       : 0;
   u64 enter_blocked = (il_protection_enabled && fees_measured)
-      ? (fee_compare_ratio(fees_nano, tvl_nano, ratio_ppt, elapsed_ms, conc_ppb, bin_step,
+      ? (fee_compare_ratio(fees_micro_usd, tvl_micro_usd, ratio_ppt, elapsed_ms, conc_ppb, bin_step,
                            has_drift, min_fee_il_ppb) < 0)
       : 0;
   u64 candidate_passes = !fees_measured
       ? 1
-      : (fee_compare_ratio(fees_nano, tvl_nano, ratio_ppt, elapsed_ms, conc_ppb, bin_step,
+      : (fee_compare_ratio(fees_micro_usd, tvl_micro_usd, ratio_ppt, elapsed_ms, conc_ppb, bin_step,
                            has_drift, candidate_threshold_ppb) > 0);
   out[i * 3] = exit_fires ? 1ULL : 0ULL;
   out[i * 3 + 1] = enter_blocked ? 1ULL : 0ULL;

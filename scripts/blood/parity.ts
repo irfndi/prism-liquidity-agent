@@ -1527,8 +1527,8 @@ const epoch = {
 
 const feeIlCase = z.object({
   name: z.string(),
-  fees_nano: z.number(),
-  tvl_nano: z.number(),
+  fees_micro_usd: z.number(),
+  tvl_micro_usd: z.number(),
   ratio_ppt: z.number(),
   elapsed_ms: z.number(),
   conc_ppb: z.number(),
@@ -1563,8 +1563,8 @@ interface FeeIlExpectation {
 
 function feeIlInput(c: FeeIlCase): FeeIlExactInput {
   return {
-    feesNano: BigInt(c.fees_nano),
-    tvlNano: BigInt(c.tvl_nano),
+    feesMicroUsd: BigInt(c.fees_micro_usd),
+    tvlMicroUsd: BigInt(c.tvl_micro_usd),
     ratioPpt: BigInt(c.ratio_ppt),
     elapsedMs: BigInt(c.elapsed_ms),
     concPpb: BigInt(c.conc_ppb),

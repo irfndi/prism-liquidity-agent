@@ -582,8 +582,8 @@ const FAMILY_EXERCISES: Readonly<Record<ProbedBloodKernelFamily, FamilyExercise>
       (await evaluateFeeIlExitKernel(
         {
           model: {
-            feesNano: 1_411_660_909_100n,
-            tvlNano: 100_000_000_000_000n,
+            feesMicroUsd: 1_411_660_909_100n,
+            tvlMicroUsd: 100_000_000_000_000n,
             ratioPpt: 1_020_000_000_000n,
             elapsedMs: 600_000n,
             concPpb: 4_000_000_000n,

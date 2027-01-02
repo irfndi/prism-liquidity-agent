@@ -231,8 +231,8 @@ function packConfigUnits(targetRows: number | undefined): PackedBatch {
 
 const feeIlCase = z.object({
   name: z.string(),
-  fees_nano: z.number(),
-  tvl_nano: z.number(),
+  fees_micro_usd: z.number(),
+  tvl_micro_usd: z.number(),
   ratio_ppt: z.number(),
   elapsed_ms: z.number(),
   conc_ppb: z.number(),
@@ -269,8 +269,8 @@ function packFeeIl(targetRows: number | undefined): PackedBatch {
   const expected: string[] = [];
   cases.forEach((c, i) => {
     const base = i * 13;
-    input[base] = BigInt(c.fees_nano);
-    input[base + 1] = BigInt(c.tvl_nano);
+    input[base] = BigInt(c.fees_micro_usd);
+    input[base + 1] = BigInt(c.tvl_micro_usd);
     input[base + 2] = BigInt(c.ratio_ppt);
     input[base + 3] = BigInt(c.elapsed_ms);
     input[base + 4] = BigInt(c.conc_ppb);

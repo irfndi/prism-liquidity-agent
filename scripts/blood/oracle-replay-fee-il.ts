@@ -75,13 +75,13 @@ function dailyIlFemto(input: FeeIlModelFacts): bigint {
 }
 
 function compareRatio(input: FeeIlModelFacts, thresholdPpb: bigint): -1 | 0 | 1 {
-  if (input.tvlNano === 0n) return thresholdPpb === 0n ? 0 : -1;
+  if (input.tvlMicroUsd === 0n) return thresholdPpb === 0n ? 0 : -1;
   const daily = dailyIlFemto(input);
   if (daily === 0n) {
-    const ratioPpb = input.feesNano > 0n ? MAX_FEE_IL_RATIO_PPB : 0n;
+    const ratioPpb = input.feesMicroUsd > 0n ? MAX_FEE_IL_RATIO_PPB : 0n;
     return sign(ratioPpb - thresholdPpb);
   }
-  const feeTvlScaled = mulDivFloor(input.feesNano, PPT, input.tvlNano);
+  const feeTvlScaled = mulDivFloor(input.feesMicroUsd, PPT, input.tvlMicroUsd);
   const thresholdScaled = mulDivFloor(thresholdPpb, daily, PPT);
   if (thresholdPpb < MAX_FEE_IL_RATIO_PPB) {
     return sign(feeTvlScaled - thresholdScaled);

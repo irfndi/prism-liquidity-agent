@@ -210,6 +210,7 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
             calls: num({ minimum: 0, integer: true }),
             mismatches: num({ minimum: 0, integer: true }),
             fallbacks: num({ minimum: 0, integer: true }),
+            domainRejections: num({ minimum: 0, integer: true }),
             lastMismatchAt: nullable(str()),
             p95LatencyMs: num({ minimum: 0 }),
           }),

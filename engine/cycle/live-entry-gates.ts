@@ -1492,6 +1492,7 @@ export function createEntryGateHelpers(
                 ilProtectionEnabled: true,
                 minFeeIlRatioPpb,
                 candidateThresholdPpb: BigInt(policy.minFeeIlRatioPpm ?? 0) * 1500n,
+                label: frame.poolAddress,
               }),
             () => true,
           );
@@ -1700,6 +1701,7 @@ export function createEntryGateHelpers(
             ilProtectionEnabled: policy.ilProtectionEnabled,
             minFeeIlRatioPpb: BigInt(policy.minFeeIlRatioPpm) * 1000n,
             candidateThresholdPpb: BigInt(policy.minFeeIlRatioPpm) * 1500n,
+            label: frame.poolAddress,
           });
         },
         () => !pool.known.feesMeasured,

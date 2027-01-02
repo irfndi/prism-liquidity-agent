@@ -48,7 +48,12 @@ which is exactly how a kernel and its TS twin stop meaning the same thing.
 ## Where the property lives
 
 - `engine/blood-fee-il-kernels.ts` — primary `fee-il` dispatch (EXIT fails
-  SAFE; ENTER floor / candidate fail CLOSED).
+  SAFE on a transiently unavailable kernel or a missing legacy model, and
+  FIRES on a present-but-out-of-domain model to preserve exit sovereignty;
+  ENTER floor / candidate fail CLOSED). The model is integer micro-USD
+  (`engine/fee-il-model.ts`), so the grid reaches $9,007,199,254.74 of fees/TVL;
+  a residual out-of-domain hit increments
+  `bloodKernel.families["fee-il"].domainRejections` and logs a warning.
 - `engine/fee-il-model.ts` — the integer model projection; `scripts/blood/oracle-replay-fee-il.ts`
   — the frozen synchronous replay copy; `scripts/blood/oracle-fee-il.ts` — the
   frozen parity/generator oracle.
@@ -74,6 +79,11 @@ which is exactly how a kernel and its TS twin stop meaning the same thing.
 - Source scan: `bench/fee-il-exit.test.ts` fails on a bare fee/IL floor
   comparison outside `scripts/blood/oracle-replay-fee-il.ts`, and asserts the live lanes
   dispatch the Blood primary and replay uses the frozen copy.
+- Domain/cutoff coverage: `bench/fee-il-numeric-grid.test.ts` pins the
+  micro-USD projection and the live dispatcher at $8.9M / $9.007M / $9.008M /
+  $50M / $500M / $1B TVL (both verdicts) and the out-of-domain EXIT fires +
+  counter. `native/blood/fixtures/fee-il-cases.json` carries the matching
+  cutoff rows.
 
 ## Tool and why
 
@@ -168,9 +178,14 @@ A check you have never seen fail proves nothing.
 | `native/lean/PrismFormal/Laws.lean` | `modeled_never_forces_exit`, `fee_exit_requires_bin_known`, `fee_exit_launch_lane_requires_bin_known`, `bin_veto_is_the_only_difference`, `bin_veto_missing_fires_on_unknown_bins`, `bin_veto_spec_quiet_on_unknown_bins` |
 | `bench/lean-parity.test.ts` | "fee/IL EXIT matches feeIlExitFires over the full flag matrix" |
 | `bench/fee-il-exit.test.ts`, `bench/launch-position.test.ts` | real-code companion tests (not proof) |
+| `bench/fee-il-numeric-grid.test.ts`, `native/blood/fixtures/fee-il-cases.json` | micro-USD domain/cutoff rows and the out-of-domain EXIT-fires policy |
 
-Last confirmed in sync: 2026-12-22 on `refactor/fee-il-exit-one-predicate`
-(PR #774): 4-argument kernel, parity against `feeIlExitFires`, Rust shadow
-updated, `lake build` green. The Rust host was retired (#890) on 2026-12-27, so
-the shadow wrapper and cargo vectors are gone; the Lean kernel and TS predicate
-are the remaining pinned pair.
+Last confirmed in sync: 2027-01-02 on `fix/blood-fee-il-numeric-grid` (F10):
+the model moved from nano-USD to the F8 micro-USD contract (grid ceiling
+$9,007,199,254.74 instead of ~$9.007M), a present-but-out-of-domain model now
+fires the EXIT (exit sovereignty) with a `domainRejections` counter + warning
+while a transient kernel loss or missing model still fails SAFE, and cutoff
+fixtures/tests cover $8.9M / $9.007M / $9.008M / $50M / $500M / $1B. The Lean
+kernel `fee_exit_fires` is untouched (it takes the ratio, not USD). The Rust
+host was retired (#890) on 2026-12-27, so the shadow wrapper and cargo vectors
+are gone; the Lean kernel and TS predicate are the remaining pinned pair.
