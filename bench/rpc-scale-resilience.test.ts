@@ -241,6 +241,47 @@ describe("connection-level account read coalescing", () => {
     expect(coalescer.metrics().coalesced).toBe(2);
   });
 
+  it("keeps chunked value and context reads on separate coalescing keys", async () => {
+    const keys = Array.from({ length: 12 }, () => Keypair.generate().publicKey);
+    let dispatches = 0;
+    const fetchImpl = Object.assign(
+      async (_url: RequestInfo | URL, options?: RequestInit): Promise<Response> => {
+        dispatches += 1;
+        const body = await readStubRpcRequest("https://rpc.example.com", options);
+        const count = body.params?.[0]?.length ?? 0;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            result: {
+              context: { slot: 7 },
+              value: Array.from({ length: count }, () => null),
+            },
+          }),
+          { status: 200 },
+        );
+      },
+      { preconnect: () => {} },
+    );
+    const conn = createAdapterConnection(
+      "https://rpc.example.com",
+      { fetch: fetchImpl },
+      new ReadCoalescer(),
+    );
+    const [values, withContext] = await Promise.all([
+      conn.getMultipleAccountsInfo(keys),
+      conn.getMultipleAccountsInfoAndContext(keys),
+    ]);
+    expect(values).toHaveLength(12);
+    expect(withContext.value).toHaveLength(12);
+    expect(withContext.context.slot).toBe(7);
+    // Each 10-account chunk is fetched once and shared safely: web3's value
+    // read delegates to the context read, so both contracts use the same
+    // response shape internally (no cross-contract type confusion).
+    expect(dispatches).toBe(2);
+  });
+
   it("collapses concurrent identical getMultipleAccounts reads into one dispatch per chunk", async () => {
     const keys = Array.from({ length: 12 }, () => Keypair.generate().publicKey);
     let dispatches = 0;

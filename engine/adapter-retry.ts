@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { createLogger } from "./logger.js";
 import { TxSendAmbiguityError, underlyingErrorMessage } from "./errors.js";
 import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
-import { jitteredBackoffDelayMs } from "./rpc-scale-resilience.js";
+import { jitteredBackoffDelayMs, type CircuitBreakerMetrics } from "./rpc-scale-resilience.js";
 import type { JsonValue } from "./types.js";
 
 const logger = createLogger("adapter-retry");
@@ -640,16 +640,6 @@ export type CircuitBreakerState = "CLOSED" | "OPEN" | "HALF_OPEN";
 interface CircuitBreakerOptions {
   readonly failureThreshold?: number;
   readonly resetTimeoutMs?: number;
-}
-
-interface CircuitBreakerMetrics {
-  readonly state: CircuitBreakerState;
-  readonly consecutiveFailures: number;
-  readonly failures: number;
-  readonly successes: number;
-  readonly opens: number;
-  readonly rejected: number;
-  readonly lastOpenedAtMs: number | null;
 }
 
 export class CircuitBreaker {

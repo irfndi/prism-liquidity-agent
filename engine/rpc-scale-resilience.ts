@@ -152,6 +152,16 @@ export function jitteredBackoffDelayMs(input: JitteredBackoffInput): number {
   return Math.max(Math.floor(exponential + jitter), input.retryAfterMs ?? 0);
 }
 
+export interface CircuitBreakerMetrics {
+  readonly state: "CLOSED" | "OPEN" | "HALF_OPEN";
+  readonly consecutiveFailures: number;
+  readonly failures: number;
+  readonly successes: number;
+  readonly opens: number;
+  readonly rejected: number;
+  readonly lastOpenedAtMs: number | null;
+}
+
 export interface RpcEndpointMetrics {
   readonly url: string;
   readonly tier: "primary" | "fallback" | "send";
@@ -165,13 +175,5 @@ export interface RpcEndpointMetrics {
   readonly batchRejections: number;
   readonly rateLimitCooling: boolean;
   readonly rateLimitCooldownMs: number;
-  readonly breaker: {
-    readonly state: "CLOSED" | "OPEN" | "HALF_OPEN";
-    readonly consecutiveFailures: number;
-    readonly failures: number;
-    readonly successes: number;
-    readonly opens: number;
-    readonly rejected: number;
-    readonly lastOpenedAtMs: number | null;
-  };
+  readonly breaker: CircuitBreakerMetrics;
 }

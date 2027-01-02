@@ -52,16 +52,21 @@ function readConfigKey(config: AccountReadConfig | undefined): string {
 }
 
 class ChunkedAccountConnection extends Connection {
+  private readonly coalesceScope: string;
+
   constructor(
     endpoint: string,
     options?: ConnectionConfig,
     private readonly coalescer?: ReadCoalescer,
   ) {
     super(endpoint, options);
+    this.coalesceScope = endpoint;
   }
 
   private coalesce<T>(key: string, work: () => Promise<T>): Promise<T> {
-    return this.coalescer === undefined ? work() : this.coalescer.run(key, work);
+    return this.coalescer === undefined
+      ? work()
+      : this.coalescer.run(`${this.coalesceScope}|${key}`, work);
   }
 
   private readAccount<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -87,13 +92,14 @@ class ChunkedAccountConnection extends Connection {
   }
 
   private async readMultipleAccounts<T>(
+    kind: "getMultipleAccounts" | "getMultipleAccountsContext",
     publicKeys: PublicKey[],
     config: AccountReadConfig | undefined,
     fetchChunk: (chunk: PublicKey[]) => Promise<T>,
   ): Promise<T[]> {
     const chunks: T[] = [];
     for (const chunk of splitMultipleAccountsRequests(publicKeys)) {
-      const key = `getMultipleAccounts:${chunk.map((key) => key.toBase58()).join(",")}:${readConfigKey(config)}`;
+      const key = `${kind}:${chunk.map((key) => key.toBase58()).join(",")}:${readConfigKey(config)}`;
       chunks.push(await this.coalesce(key, () => fetchChunk(chunk)));
     }
     return chunks;
@@ -110,6 +116,7 @@ class ChunkedAccountConnection extends Connection {
       );
     }
     const chunks = await this.readMultipleAccounts<readonly (AccountInfo<Buffer> | null)[]>(
+      "getMultipleAccounts",
       publicKeys,
       commitmentOrConfig,
       (chunk) => super.getMultipleAccountsInfo(chunk, commitmentOrConfig),
@@ -132,7 +139,7 @@ class ChunkedAccountConnection extends Connection {
     const responses = await this.readMultipleAccounts<{
       readonly context: Context;
       readonly value: (AccountInfo<Buffer> | null)[];
-    }>(publicKeys, commitmentOrConfig, (chunk) =>
+    }>("getMultipleAccountsContext", publicKeys, commitmentOrConfig, (chunk) =>
       super.getMultipleAccountsInfoAndContext(chunk, commitmentOrConfig),
     );
     const value: (AccountInfo<Buffer> | null)[] = [];

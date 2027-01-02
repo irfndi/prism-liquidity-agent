@@ -924,7 +924,7 @@ export function createAdapterRuntimeContext(
               if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
                 return Effect.sync(() => {
                   endpoint.counters.networkFailures += 1;
-                  endpoint.counters.rotations += 1;
+                  recordEndpointRotation(endpoint);
                   recordRpcFailover();
                   logger.warn("RPC endpoint failed, rotating to next", {
                     url: redactRpcUrl(endpoint.url),
