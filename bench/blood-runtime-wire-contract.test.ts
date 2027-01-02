@@ -52,6 +52,10 @@ import {
   type OrcaPaperConfig,
 } from "../engine/orca-paper-service.js";
 import { parseRaydiumPool, type RaydiumPoolObservation } from "../engine/raydium-market-service.js";
+import type { PoolMetrics } from "../engine/types.js";
+import { evaluateReplayPool } from "../ops/backtest/replay/evaluate-pool.js";
+import { ReplayKernelSession } from "../ops/backtest/replay/kernel-batch.js";
+import { feeIlModelForRatio } from "./fixtures/fee-il-model.js";
 import {
   projectRaydiumPaperCandidateKernel,
   type RaydiumPaperConfig,
@@ -585,6 +589,75 @@ if (required && preexisting === null && !toolchain) {
           expect(failures).toEqual([]);
         } finally {
           worker.close();
+        }
+      });
+
+      it("the replay decision path produces zero kernel errors against the real binary", async () => {
+        // The offline replay drivers build kernel documents through a separate
+        // builder chain (`ops/backtest/replay/`), invisible to the live-probe
+        // capture above. A fixture-shape regression there — e.g. a missing
+        // `ops-market-guards` section — is tolerated by the lenient test shim
+        // but rejected as malformed_args by the strict binary, and the
+        // documented failure policy then silently blocks every ENTER. Drive
+        // one ENTER evaluation through a recording pass-through worker so the
+        // whole replay gate chain executes against the real binary.
+        const errors: string[] = [];
+        const inner = createBloodKernelWorker({ binary, requestTimeoutMs: 30_000 });
+        const recorder = createBloodKernelWorker({ binary: null });
+        recorder.request = (family, args) => inner.request(family, args);
+        recorder.requestBatch = async (items) => {
+          const outcomes = await inner.requestBatch(items);
+          for (const outcome of outcomes) {
+            if (!outcome.ok) {
+              errors.push(`${outcome.family}: ${outcome.error.code} (${outcome.error.message})`);
+            }
+          }
+          return outcomes;
+        };
+        try {
+          const replayMetrics: PoolMetrics = {
+            // SAFETY: wire-probe fixture — the kernel document builders only read the scalar fields set here.
+            pool: { tvlUsd: 200_000, binStep: 10 } as PoolMetrics["pool"],
+            // SAFETY: same fixture justification as above.
+            binArray: {} as PoolMetrics["binArray"],
+            tvlVelocity: 0,
+            feeIlRatio: 3,
+            feeIlModel: feeIlModelForRatio(3),
+            volumeAuthenticity: 0.9,
+            binUtilization: 0.8,
+            provenance: "datapi",
+            binUtilizationKnown: true,
+            farmAprPct: null,
+          };
+          const replaySession = new ReplayKernelSession({ worker: recorder });
+          const evaluation = await evaluateReplayPool(
+            {
+              poolAddress: "pool-a",
+              activeBinId: 100,
+              metrics: replayMetrics,
+              portfolioValueUsd: 10_000,
+              recentPnlUsd: 0,
+              trailingStopPct: 0.1,
+              risk: {
+                confidenceThreshold: 0.65,
+                maxRebalanceRangeBins: 50,
+                stopLossPct: 0.15,
+                maxPerPoolAllocationPct: 0.4,
+                maxPositionsPerPool: 2,
+              },
+              proposedSizeUsd: 9_000,
+              ilProtectionEnabled: true,
+              position: undefined,
+              openPositions: [],
+            },
+            replaySession,
+          );
+          expect(errors).toEqual([]);
+          expect(evaluation.decision.action).toBe("ENTER");
+          expect(evaluation.riskApproved).toBe(true);
+        } finally {
+          recorder.close();
+          inner.close();
         }
       });
 
