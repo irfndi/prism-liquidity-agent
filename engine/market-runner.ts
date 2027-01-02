@@ -42,9 +42,11 @@ export function runnerObservationMaxGapMs(
  * accrual), and its fee APR clears the runner floor. The drift floor keeps the
  * dip-ladder honest: a runner whose net active-bin drift sits BELOW
  * `runnerMinDriftBins` is a sustained decliner, not a shakeout — it is never
- * admitted even when its APR is enormous (the normal lane's drift-gate would
- * have rejected it). Unknown drift (no bin history) fails OPEN — it cannot
- * prove a decline, so admission is not blocked on a cold start.
+ * admitted to the runner lane even when its APR is enormous. It is not
+ * classified, so the generic `[drift-gate]` judges it on the normal lane (the
+ * `[runner-drift-gate]` attribution row only fires when that gate rejects it
+ * too). Unknown drift (no bin history) fails OPEN — it cannot prove a decline,
+ * so admission is not blocked on a cold start.
  *
  * Admission scope (`admittedPools`): the caller supplies every pool admitted
  * to the scan cycle via a managed path — watchlist, market top-K, eligible
@@ -75,7 +77,9 @@ interface MarketRunnerAprParams {
 
 /** APR/admission qualification ignoring the drift floor. Used by the
  *  [runner-drift-gate] so a known-decliner runner is rejected with its own
- *  attributable audit row instead of falling through to the normal lane. */
+ *  attributable audit row instead of being silently demoted to the normal
+ *  lane — the fall-through happens only when that lane's own drift gate
+ *  admits the pool. */
 export function isMarketRunnerAprQualified(params: MarketRunnerAprParams): boolean {
   if (!params.enabled) return false;
   if (!params.admittedPools.has(params.poolAddress)) return false;
@@ -97,18 +101,71 @@ export function isMarketRunnerPool(
   return true;
 }
 
-/** Runner drift gate verdict (true = reject): a qualified runner below the
- *  drift floor, or a cold-start runner with a known ~24h falling-knife drop. */
+/** Runner drift gate verdict (true = reject).
+ *
+ * The gate adjudicates only what NO lane would admit: an APR-qualified runner
+ * candidate whose net drift is below the runner floor AND below the normal
+ * drift gate (`MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS`), or a cold-start runner
+ * with a known ~24h falling-knife drop.
+ *
+ * Demotion is deliberate. The runner floor is part of runner CLASSIFICATION
+ * (`isMarketRunnerPool`), so a pool below it is not a runner and the generic
+ * `[drift-gate]` judges it on the normal lane. Rejecting it here too would let
+ * a runner-only floor override an operator who deliberately loosened the
+ * normal gate (floor −8 vs normal −20 at −12 drift): the pool is denied the
+ * runner posture either way, and the normal lane then admits or rejects it on
+ * its own floor — the pre-runner-gate fall-through, preserved. A candidate
+ * inside the runner floor is a runner; the (possibly stricter) normal floor
+ * never applies to it. Unknown/NaN drift fails OPEN — it cannot prove a
+ * decline (`knownKnife` covers the cold-start falling-knife case). */
 export function runnerDriftGateRejects(input: {
   readonly runnerCandidate: boolean;
   readonly netDriftBins: number;
   readonly runnerMinDriftBins?: number | undefined;
+  readonly normalMinDriftBins?: number | undefined;
   readonly knownKnife: boolean;
 }): boolean {
   if (!input.runnerCandidate) return false;
-  const driftBreached =
-    input.netDriftBins < (input.runnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS);
-  return driftBreached || input.knownKnife;
+  if (input.knownKnife) return true;
+  const runnerFloor = input.runnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS;
+  const normalFloor = input.normalMinDriftBins ?? runnerFloor;
+  return input.netDriftBins < runnerFloor && input.netDriftBins < normalFloor;
+}
+
+/** Audit/log wording for a fired `[runner-drift-gate]`. The two causes are
+ *  different decisions and must never share floor wording: a sustained
+ *  decliner sits below BOTH drift floors, while a cold-start falling knife has
+ *  no usable bin history at all (`isKnownFallingKnife` only fires when drift is
+ *  unknown), so its drift number is not evidence and must not be presented as
+ *  a floor breach. */
+export interface RunnerDriftRejectionText {
+  /** Fragments for the `logger.info` line after the "—". */
+  readonly logDetail: string;
+  /** Full `[runner-drift-gate]` audit `reasoning`. */
+  readonly reasoning: string;
+  /** Full `[runner-drift-gate]` audit `riskResult.reason`. */
+  readonly riskReason: string;
+}
+
+export function runnerDriftRejectionText(input: {
+  readonly netDriftBins: number;
+  readonly runnerMinDriftBins: number;
+  readonly normalMinDriftBins: number;
+  readonly knownKnife: boolean;
+  readonly knifeReason: string;
+}): RunnerDriftRejectionText {
+  if (input.knownKnife) {
+    return {
+      logDetail: `known falling knife (${input.knifeReason} on a non-major pool, bin drift unknown)`,
+      reasoning: `[runner-drift-gate] known falling knife — ${input.knifeReason} over ~24h on a non-major pool with no usable bin history — falling through support, no dip entry`,
+      riskReason: `[runner-drift-gate] falling knife: ${input.knifeReason}; drift unknown (${input.netDriftBins} not evaluated against the ${input.runnerMinDriftBins}/${input.normalMinDriftBins} floors)`,
+    };
+  }
+  return {
+    logDetail: `net drift ${input.netDriftBins} bins below runner floor ${input.runnerMinDriftBins} and normal floor ${input.normalMinDriftBins}`,
+    reasoning: `[runner-drift-gate] runner net drift ${input.netDriftBins} bins below both the runner floor (${input.runnerMinDriftBins}) and the normal drift gate (${input.normalMinDriftBins}) — sustained decliner, not a dip`,
+    riskReason: `[runner-drift-gate] drift ${input.netDriftBins} < ${input.runnerMinDriftBins} (runner) and < ${input.normalMinDriftBins} (normal)`,
+  };
 }
 
 interface HeldPositionApr {

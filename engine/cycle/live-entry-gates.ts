@@ -20,7 +20,11 @@ import { computeEntrySizeUsd, resolveEntrySizeActiveBinDepthFraction } from "../
 import { activeDepthCapUsdKernel } from "../blood-policy-gates.js";
 import { resolveLpEntrySizingCaps } from "../lp-position-sizing.js";
 import { tokenFailureBlockMints } from "../execution-helpers.js";
-import { DEFAULT_RUNNER_MIN_DRIFT_BINS, runnerDriftGateRejects } from "../market-runner.js";
+import {
+  DEFAULT_RUNNER_MIN_DRIFT_BINS,
+  runnerDriftGateRejects,
+  runnerDriftRejectionText,
+} from "../market-runner.js";
 import {
   evaluatePerPoolAllocationKernel,
   laneCapAllowsKernel,
@@ -1129,7 +1133,10 @@ export function createEntryGateHelpers(
       // a healthy rising pool, not buying a pool already bleeding for
       // hours. This mirrors the normal-lane drift gate's signal so the
       // rejection is attributable instead of the pool silently falling
-      // through to the generic gate.
+      // through to the generic gate. Both floors are passed: the row fires
+      // only when the normal lane's gate would reject the pool too, so a
+      // runner-only floor can never override an operator-loosened normal
+      // floor (`runnerDriftGateRejects`).
       function checkRunnerDriftGate(): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
           // AX-X falling knife: drift UNKNOWN (cold bin ring) but the
@@ -1141,11 +1148,16 @@ export function createEntryGateHelpers(
             changePct: frame.known24hPriceChangePct,
             hasNonMajorLeg: frame.poolHasNonMajorLeg,
           });
+          const runnerFloor =
+            rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS;
+          const normalFloor =
+            rt.config.marketScanMaxNegativeDriftBins ?? DEFAULT_MAX_NEGATIVE_DRIFT_BINS;
           if (
             !runnerDriftGateRejects({
               runnerCandidate: frame.isMarketRunnerCandidate(frame.poolAddress),
               netDriftBins: frame.netDriftBins,
-              runnerMinDriftBins: rt.config.marketScanRunnerMinDriftBins,
+              runnerMinDriftBins: runnerFloor,
+              normalMinDriftBins: normalFloor,
               knownKnife,
             })
           ) {
@@ -1155,8 +1167,17 @@ export function createEntryGateHelpers(
             frame.known24hPriceChangePct !== null
               ? `known 24h change ${(frame.known24hPriceChangePct * 100).toFixed(1)}%`
               : "unknown";
+          // Distinct wording per cause: a falling knife (drift unknown) must
+          // not be reported as a floor breach it was never measured against.
+          const text = runnerDriftRejectionText({
+            netDriftBins: frame.netDriftBins,
+            runnerMinDriftBins: runnerFloor,
+            normalMinDriftBins: normalFloor,
+            knownKnife,
+            knifeReason,
+          });
           logger.info(
-            `[runner-drift-gate] Rejecting runner ENTER ${frame.poolAddress} — net drift ${frame.netDriftBins} bins (floor ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}), ${knifeReason}`,
+            `[runner-drift-gate] Rejecting runner ENTER ${frame.poolAddress} — ${text.logDetail}`,
           );
           yield* rt.audit
             .recordDecision({
@@ -1165,11 +1186,11 @@ export function createEntryGateHelpers(
               poolAddress: frame.poolAddress,
               action: "ENTER",
               confidence: 0,
-              reasoning: `[runner-drift-gate] runner net drift ${frame.netDriftBins} bins below ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS} — sustained decliner, not a dip${knownKnife ? `; drift unknown but ${knifeReason} on a non-major pool (falling knife)` : ""}`,
+              reasoning: text.reasoning,
               metrics: frame.metrics,
               riskResult: {
                 approved: false,
-                reason: `[runner-drift-gate] drift ${frame.netDriftBins} < ${rt.config.marketScanRunnerMinDriftBins ?? DEFAULT_RUNNER_MIN_DRIFT_BINS}`,
+                reason: text.riskReason,
               },
               executed: false,
               paperTrading: rt.config.paperTrading,
@@ -1285,12 +1306,14 @@ export function createEntryGateHelpers(
       // the candidate conditions so a falling pool cannot clear the
       // fee/IL quality gates on fees earned before the slide. EXEMPT:
       // market-runner entries — the dip-ladder fills ON dips by design —
-      // BUT the runner lane now enforces its own drift floor in
+      // BUT the runner lane enforces its own drift floor in
       // `isMarketRunnerPool` (MARKET_SCAN_RUNNER_MIN_DRIFT_BINS), so a
-      // runner below that floor is never admitted here and falls through
-      // to this gate. Launch-lane entries (young pools have no bin history
-      // to drift) stay exempt; fallen-angel consumed the slot above — its
-      // thesis IS post-drawdown entry. Applies to the NORMAL/market lane only.
+      // runner below that floor is never classified as a runner and this
+      // gate judges it on the normal lane (`[runner-drift-gate]` above
+      // rejects it first only when THIS floor rejects it too). Launch-lane
+      // entries (young pools have no bin history to drift) stay exempt;
+      // fallen-angel consumed the slot above — its thesis IS post-drawdown
+      // entry. Applies to the NORMAL/market lane only.
       function checkDriftEnterGate(): Effect.Effect<boolean, never> {
         return Effect.gen(function* () {
           if (!(

@@ -10,6 +10,7 @@ import {
   lowestAprHeldPosition,
   resolveRotationRunnerSizeUsd,
   runnerDriftGateRejects,
+  runnerDriftRejectionText,
   shouldRotate,
 } from "../engine/market-runner.js";
 import { runnerNetAprPct } from "../engine/fee-capture.js";
@@ -111,23 +112,38 @@ describe("isMarketRunnerAprQualified + runnerDriftGateRejects", () => {
       runnerMinFeeApr: 500,
     });
     expect(candidate).toBe(true);
-    expect(
-      runnerDriftGateRejects({
-        runnerCandidate: candidate,
-        netDriftBins: -12,
-        runnerMinDriftBins: -8,
-        knownKnife: false,
-      }),
-    ).toBe(true);
-    // Healthy drift passes the drift gate.
-    expect(
-      runnerDriftGateRejects({
-        runnerCandidate: candidate,
-        netDriftBins: -5,
-        runnerMinDriftBins: -8,
-        knownKnife: false,
-      }),
-    ).toBe(false);
+    const gate = (input: {
+      netDriftBins: number;
+      runnerMinDriftBins?: number | undefined;
+      normalMinDriftBins?: number | undefined;
+    }) => runnerDriftGateRejects({ runnerCandidate: candidate, knownKnife: false, ...input });
+
+    // Both floors at their defaults (-8): below the floor rejects with the
+    // runner tag, exactly as before the normal floor was threaded through.
+    expect(gate({ netDriftBins: -12, runnerMinDriftBins: -8, normalMinDriftBins: -8 })).toBe(true);
+    expect(gate({ netDriftBins: -8, runnerMinDriftBins: -8, normalMinDriftBins: -8 })).toBe(false);
+
+    // An operator-loosened normal floor (MARKET_SCAN_MAX_NEGATIVE_DRIFT_BINS
+    // = -20) keeps a -12 pool inside the normal lane: `isMarketRunnerPool`
+    // already demotes it (the drift floor is part of classification), so the
+    // runner gate must NOT veto a pool that lane admits — the ENTER falls
+    // through instead of dying under a runner-only floor.
+    expect(classify({ netDriftBins: -12, runnerMinDriftBins: -8 })).toBe(false);
+    expect(gate({ netDriftBins: -12, runnerMinDriftBins: -8, normalMinDriftBins: -20 })).toBe(
+      false,
+    );
+    // Below both floors neither lane admits: rejected under the runner tag.
+    expect(gate({ netDriftBins: -21, runnerMinDriftBins: -8, normalMinDriftBins: -20 })).toBe(true);
+
+    // Inside the runner floor the pool IS a runner, so the (possibly
+    // stricter) normal floor never applies to it.
+    expect(classify({ netDriftBins: -6, runnerMinDriftBins: -8 })).toBe(true);
+    expect(gate({ netDriftBins: -6, runnerMinDriftBins: -8, normalMinDriftBins: -5 })).toBe(false);
+
+    // Unknown drift cannot prove a decline — the gate fails open.
+    expect(gate({ netDriftBins: Number.NaN, runnerMinDriftBins: -8, normalMinDriftBins: -8 })).toBe(
+      false,
+    );
   });
 
   it("cold-start known falling knife rejects; non-runner never gets the runner tag", () => {
@@ -161,6 +177,45 @@ describe("isMarketRunnerAprQualified + runnerDriftGateRejects", () => {
     expect(isMarketRunnerAprQualified({ ...base, enabled: false })).toBe(false);
     expect(isMarketRunnerAprQualified({ ...base, statsSource: "geckoterminal" })).toBe(false);
     expect(isMarketRunnerAprQualified({ ...base, feeAprPct: 300 })).toBe(false);
+  });
+
+  it("reports a known falling knife as a knife, never as a drift-floor breach", () => {
+    // Drift is UNKNOWN here (isKnownFallingKnife only fires when it is), so the
+    // audit row must not claim a floor the gate never measured against.
+    const knife = runnerDriftRejectionText({
+      netDriftBins: 0,
+      runnerMinDriftBins: -8,
+      normalMinDriftBins: -20,
+      knownKnife: true,
+      knifeReason: "known 24h change -31.4%",
+    });
+    expect(knife.reasoning).toContain("known falling knife");
+    expect(knife.reasoning).toContain("known 24h change -31.4%");
+    expect(knife.reasoning).toContain("no usable bin history");
+    expect(knife.reasoning).not.toContain("below both the runner floor");
+    expect(knife.riskReason).toContain("falling knife");
+    expect(knife.riskReason).toContain("drift unknown");
+    expect(knife.riskReason).not.toContain("drift 0 <");
+    expect(knife.logDetail).toContain("known falling knife");
+    expect(knife.logDetail).not.toContain("net drift");
+
+    // The decliner wording still names both floors.
+    const decliner = runnerDriftRejectionText({
+      netDriftBins: -21,
+      runnerMinDriftBins: -8,
+      normalMinDriftBins: -20,
+      knownKnife: false,
+      knifeReason: "unknown",
+    });
+    expect(decliner.reasoning).toContain("below both the runner floor (-8)");
+    expect(decliner.reasoning).toContain("normal drift gate (-20)");
+    expect(decliner.reasoning).not.toContain("known falling knife");
+    expect(decliner.riskReason).toBe(
+      "[runner-drift-gate] drift -21 < -8 (runner) and < -20 (normal)",
+    );
+    expect(decliner.logDetail).toBe(
+      "net drift -21 bins below runner floor -8 and normal floor -20",
+    );
   });
 });
 

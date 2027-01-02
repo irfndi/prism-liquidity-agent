@@ -902,6 +902,7 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     min: -100,
     max: 0,
   },
+  { envKey: "DEAD_CAT_BOUNCE_GUARD_ENABLED", kind: "boolean", field: "deadCatBounceGuardEnabled" },
   { envKey: "RUG_EXIT_LOSS_PCT", kind: "number", field: "rugExitLossPct", min: 0.05, max: 1 },
   {
     envKey: "RUG_TOKEN_BLOCK_MS",

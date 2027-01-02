@@ -84,6 +84,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "COPY_SIGNALS_V2_FEED_ID",
   "COPY_SIGNALS_V2_PUBKEYS",
   "COPY_SIGNAL_WALLETS",
+  "DEAD_CAT_BOUNCE_GUARD_ENABLED",
   "DEFILLAMA_COINS_API_URL",
   "DEFILLAMA_ENABLED",
   "DEPEG_ABSOLUTE_USD",
@@ -478,6 +479,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   "POSITION_STALE_READ_MS",
   "PRIORITY_FEE_MICRO_LAMPORTS",
   "PRISM_API_URL",
+  "PRISM_AUDIT_LOG_MAX_FILES",
+  "PRISM_AUDIT_LOG_MAX_MB",
   "PRISM_CONFIG_DIR",
   "PRISM_CREDENTIALS_FILE",
   "PRISM_DATA_DIR",
@@ -698,13 +701,16 @@ export function isUrlConfigKey(key: string): boolean {
 }
 
 /** Env-only config keys that are neither secret-shaped nor URL-bearing but
- *  must still never leave `.env`/process env (the credentials-file and
- *  sqlite-vec extension locations and account-scoping identifiers). Generic
- *  *_PATH tuning keys stay config.toml-admissible; only truly
- *  credential/traffic-redirecting slots are env-only. */
+ *  must still never leave `.env`/process env: the credentials-file and
+ *  sqlite-vec extension locations, account-scoping identifiers, and direct-read
+ *  keys whose config-file/DB value would be inert. Generic *_PATH tuning keys
+ *  stay config.toml-admissible; only truly credential/traffic-redirecting or
+ *  direct-read slots are env-only. */
 const ENV_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   "CLOUDFLARE_ACCOUNT_ID",
   "OPENCODE_ORG_ID",
+  "PRISM_AUDIT_LOG_MAX_FILES",
+  "PRISM_AUDIT_LOG_MAX_MB",
   "PRISM_CONFIG_DIR",
   "PRISM_CREDENTIALS_FILE",
   "PRISM_DATA_DIR",
@@ -740,6 +746,14 @@ export const DIRECT_ENV_READ_CONFIG_KEYS: ReadonlyMap<string, string> = new Map(
   [
     "EVM_PRIVATE_KEY",
     "optional EVM signer secret, read from process.env by the local keystore loader and the EVM CLI (keystore fallback when unset)",
+  ],
+  [
+    "PRISM_AUDIT_LOG_MAX_FILES",
+    "audit/engine log rotation archive count, read from process.env at logging module load",
+  ],
+  [
+    "PRISM_AUDIT_LOG_MAX_MB",
+    "audit/engine log rotation size cap in MiB, read from process.env at logging module load",
   ],
   [
     "PRISM_CONFIG_DIR",

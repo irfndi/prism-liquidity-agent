@@ -705,6 +705,13 @@ export interface AppConfigCore {
   /** Established-coin floor: minimum KNOWN market cap (USD) for a
    *  non-stable, non-SOL leg to pass the market gate. 0/absent disables. */
   readonly marketScanMinTokenMarketCapUsd?: number;
+  /** Dead-cat-bounce / macro-downtrend chart guard switch (default true).
+   *  Rejects a non-major leg with a known 24h-high drawdown + red 24h trend or
+   *  a sharp 1h green bounce inside a red 24h trend; major pairs are exempt and
+   *  unknown chart/mcap metadata fails open. `false` leaves only the mcap floor
+   *  active. Layered (env / config.toml / profile / DB), so an operator pin is
+   *  honored rather than read straight from `process.env`. */
+  readonly deadCatBounceGuardEnabled?: boolean;
   /** Hot-lane hard gate: reject a market candidate when a non-stable, non-SOL
    *  leg still has a live mint authority (not renounced) — dev can mint+dump.
    *  Advisory in the standalone token-risk overlay; here it is a hard reject

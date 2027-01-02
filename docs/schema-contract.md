@@ -75,7 +75,12 @@ enforced by the database, not by TypeScript.
   settlement or verdict history; it clears the link instead. A legacy link
   whose position row was already pruned before v72 is preserved in
   `schema_orphan_references` (`table_name`, `row_id`, `column_name`,
-  `ref_value`, `reason`, `quarantined_at`) before the link is set to NULL.
+  `ref_value`, `reason`, `row_payload`, `quarantined_at`) before the link is
+  set to NULL. `row_payload` is the full pre-transform row as JSON (the
+  integer `rowid` stripped — `row_id`/`ref_value` already carry the identity),
+  so a forensic operator can recover what SQLite's rebuilt constraints cannot
+  keep. The column is added idempotently (`CREATE TABLE` + a guarded
+  `ALTER TABLE … ADD COLUMN`), so a partial or repeated run is safe.
 - **Attribution keys are not position ids.** Settlement jobs that exist
   without a position row (orphan wallet sweeps and failed-entry rollbacks) used
   to overload `position_id` with `orphan:…` / `rollback:…` strings. They now

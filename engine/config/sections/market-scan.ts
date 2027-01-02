@@ -791,6 +791,13 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       marketScanMinTokenMcapUsdAlias > 0
         ? marketScanMinTokenMcapUsdAlias
         : marketScanMinTokenMarketCapUsd;
+    // Dead-cat / macro-downtrend chart guard switch (default on). Layered like
+    // every other gate knob so a `config.toml` / profile / DB pin is honored;
+    // major pairs are exempt and unknown chart/mcap metadata fails open.
+    const deadCatBounceGuardEnabled = yield* validatedBoolean(
+      "DEAD_CAT_BOUNCE_GUARD_ENABLED",
+      true,
+    );
     const marketScanRequireRenouncedMint = yield* validatedBoolean(
       "MARKET_SCAN_REQUIRE_RENOUNCED_MINT",
       true,
@@ -978,6 +985,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       marketScanExcludeStablePairs,
       marketScanMinHolders,
       marketScanMinTokenMarketCapUsd: marketScanMinTokenMarketCapUsdEffective,
+      deadCatBounceGuardEnabled,
       marketScanRequireRenouncedMint,
       marketScanVerifiedExemptMinTvlUsd,
       marketScanAllowMintAuthorityRunner,
