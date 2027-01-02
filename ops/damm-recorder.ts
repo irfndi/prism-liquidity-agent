@@ -14,14 +14,25 @@
  * clones, so DexScreener liquidityUSD is the only reserve truth recorded.
  * DAMM v2's Dex identity is Gecko dex_id `meteora-damm-v2`, DexScreener label
  * `DYN2`, and program `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`. This
- * recorder does not capture fee scheduler configuration or vault reserves.
+ * recorder does not capture vault reserves.
  *
  * Fee capture comes from the Meteora DAMM v2 Data API and is additive:
- * `pools.fee_rate_ppm` records the published `pool_config.base_fee_pct`
- * (dynamic fee state is not folded in) and `bars.fees_usd` records the
- * measured trailing-1h `fees["1h"]` USD only when the observation lands
- * within a bounded post-close window of the just-closed hourly bar. Both stay
- * strictly NULL when the API omits or malforms them — never fabricated.
+ * `pools.fee_rate_ppm` records the published `pool_config.base_fee_pct` ONLY
+ * once it is a steady-state/floor rate — never a transient launch sniper-tax
+ * print — while `pools.fee_rate_current_ppm` records the current published
+ * rate regardless (`bars.fees_usd` records the measured trailing-1h
+ * `fees["1h"]` USD only when the observation lands within a bounded post-close
+ * window of the just-closed hourly bar). The API does not publish the
+ * scheduler's opening/final bps or curve parameters, so those are never
+ * synthesized; the recorder persists what it does expose: `has_fee_scheduler`,
+ * `is_fee_scheduler_active` (recomputed against now by the API),
+ * `base_fee_mode`, `activation_type`/`activation_point`, the observation-time
+ * pool age when the activation unit is a timestamp, and a `sniper_tax` flag.
+ * Every fee/scheduler field stays strictly NULL when the API omits or
+ * malforms it — never fabricated. Existing captures without the additive
+ * columns keep reading with their recorded `fee_rate_ppm`; that value cannot
+ * be reclassified retroactively, so the steady-state-only write is the
+ * guarantee for observations captured after this change.
  *
  * Usage: bun run ops/damm-recorder.ts [--once] [--db <path>] [--status]
  *   [--prune [--retention-days <n>]]
@@ -29,7 +40,7 @@
  * --prune deletes bars older than the retention horizon and pools created
  * and last seen before it, in bounded 2,000-row chunks (default 90 days).
  */
-import { Database } from "bun:sqlite";
+import { Database, type Statement } from "bun:sqlite";
 import * as Schema from "effect/Schema";
 
 const GECKO_BASE = "https://api.geckoterminal.com/api/v2";
@@ -108,9 +119,6 @@ const DexPairSchema = Schema.Struct({
 const DexPairsPayloadSchema = Schema.Struct({
   pairs: Schema.optional(Schema.Array(DexPairSchema)),
 });
-const DammPoolConfigSchema = Schema.Struct({
-  base_fee_pct: Schema.optional(NumericInputSchema),
-});
 const DammPoolFeesSchema = Schema.Struct({
   "1h": Schema.optional(NumericInputSchema),
 });
@@ -153,9 +161,40 @@ export interface DexPairObservation {
 export interface DammPoolObservation {
   readonly address: string;
   readonly programId: string | null;
+  /**
+   * Current published `pool_config.base_fee_pct` in ppm (the API's live rate).
+   * May be a transient launch sniper-tax print while a scheduler is active.
+   */
   readonly feeRatePpm: number | null;
+  /**
+   * Steady-state/floor base fee in ppm. Equals `feeRatePpm` only when the
+   * pool has no fee scheduler or the scheduler is no longer active; NULL
+   * while a decaying scheduler is active (a launch sniper tax) or when a
+   * scheduler-enabled pool's activity is unknown. Legacy manually-built
+   * observations omit this field, which the persistence treats as the old
+   * "current rate" behavior.
+   */
+  readonly feeRateSteadyStatePpm?: number | null;
   readonly fees1hUsd: number | null;
   readonly observedAtMs: number;
+  /** `pool_config.has_fee_scheduler`; null = unknown/absent. */
+  readonly feeSchedulerHas?: boolean | null;
+  /** `pool_config.is_fee_scheduler_active`; null = unknown/absent. */
+  readonly feeSchedulerActive?: boolean | null;
+  /**
+   * `pool_config.base_fee_mode` (DAMM v2 `BaseFeeMode`): 0/1 time-scheduler
+   * linear/exponential, 2 rate limiter, 3/4 market-cap scheduler
+   * linear/exponential. Null = unknown/absent/out of range.
+   */
+  readonly feeSchedulerMode?: number | null;
+  /** `pool_config.activation_type`: 0 = slot, 1 = timestamp; null = unknown. */
+  readonly feeSchedulerActivationType?: number | null;
+  /** `pool_config.activation_point` (slot or unix seconds); null = unknown. */
+  readonly feeSchedulerActivationPoint?: number | null;
+  /** Observation time minus a timestamp activation point, in seconds. */
+  readonly feeSchedulerAgeSeconds?: number | null;
+  /** True when the pool is currently paying a decaying launch sniper tax. */
+  readonly feeSchedulerSniperTax?: boolean | null;
 }
 
 export interface FeeObservationSummary {
@@ -565,13 +604,132 @@ function validFees1hUsd(fees1hUsd: number | null): number | null {
 
 type DammPoolJsonValue = Schema.Schema.Type<typeof Schema.Json>;
 
-function decodePoolFeeRatePpm(poolConfig: DammPoolJsonValue | undefined): number | null {
+const DammPoolConfigSchema = Schema.Struct({
+  base_fee_pct: Schema.optional(Schema.Unknown),
+  has_fee_scheduler: Schema.optional(Schema.Unknown),
+  is_fee_scheduler_active: Schema.optional(Schema.Unknown),
+  base_fee_mode: Schema.optional(Schema.Unknown),
+  activation_type: Schema.optional(Schema.Unknown),
+  activation_point: Schema.optional(Schema.Unknown),
+});
+
+type DammPoolConfig = Schema.Schema.Type<typeof DammPoolConfigSchema>;
+
+function decodePoolConfig<T>(raw: T): DammPoolConfig | null {
   try {
-    const decoded = Schema.decodeUnknownSync(DammPoolConfigSchema)(poolConfig);
-    return validFeeRatePpm(numericValue(decoded.base_fee_pct));
+    return Schema.decodeUnknownSync(DammPoolConfigSchema)(raw);
   } catch {
     return null;
   }
+}
+
+function booleanValue<T>(value: T): boolean | null {
+  return Schema.is(Schema.Boolean)(value) ? value : null;
+}
+
+function integerValue<T>(value: T): number | null {
+  const parsed = numericValue(value);
+  return parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function nonNegativeInteger(value: number | null): number | null {
+  return value !== null && value >= 0 ? value : null;
+}
+
+function validBaseFeeMode(value: number | null): number | null {
+  return value !== null && value >= 0 && value <= 4 ? value : null;
+}
+
+function validActivationType(value: number | null): number | null {
+  return value === 0 || value === 1 ? value : null;
+}
+
+function activationAgeSeconds(
+  activationType: number | null,
+  activationPoint: number | null,
+  observedAtMs: number,
+): number | null {
+  if (activationType !== 1 || activationPoint === null || !Number.isFinite(observedAtMs)) {
+    return null;
+  }
+  const observedSeconds = Math.floor(observedAtMs / 1_000);
+  return observedSeconds >= activationPoint ? observedSeconds - activationPoint : null;
+}
+
+function steadyStateRateFromFlags(
+  currentFeeRatePpm: number | null,
+  hasFeeScheduler: boolean | null,
+  feeSchedulerActive: boolean | null,
+): number | null {
+  if (feeSchedulerActive === true) return null;
+  if (feeSchedulerActive === null && hasFeeScheduler === true) return null;
+  return currentFeeRatePpm;
+}
+
+interface DammPoolFeeFacts {
+  readonly feeRatePpm: number | null;
+  readonly feeRateSteadyStatePpm: number | null;
+  readonly hasFeeScheduler: boolean | null;
+  readonly feeSchedulerActive: boolean | null;
+  readonly feeSchedulerMode: number | null;
+  readonly feeSchedulerActivationType: number | null;
+  readonly feeSchedulerActivationPoint: number | null;
+  readonly feeSchedulerAgeSeconds: number | null;
+  readonly feeSchedulerSniperTax: boolean | null;
+}
+
+function nullFeeFacts(): DammPoolFeeFacts {
+  return {
+    feeRatePpm: null,
+    feeRateSteadyStatePpm: null,
+    hasFeeScheduler: null,
+    feeSchedulerActive: null,
+    feeSchedulerMode: null,
+    feeSchedulerActivationType: null,
+    feeSchedulerActivationPoint: null,
+    feeSchedulerAgeSeconds: null,
+    feeSchedulerSniperTax: null,
+  };
+}
+
+/**
+ * Observed DAMM v2 fee-scheduler facts. The Data API publishes the CURRENT
+ * `base_fee_pct` plus the scheduler flags/mode/activation anchor, but not the
+ * configured opening/final bps or curve parameters. A transient print is
+ * therefore never promoted to a steady-state rate: while the scheduler is
+ * active (or a scheduler-enabled pool's activity is unknown), the steady
+ * state stays NULL for the reader to treat as unknown.
+ */
+function decodePoolFeeFacts(
+  poolConfig: DammPoolJsonValue | undefined,
+  observedAtMs: number,
+): DammPoolFeeFacts {
+  const config = decodePoolConfig(poolConfig);
+  if (config === null) return nullFeeFacts();
+  const feeRatePpm = validFeeRatePpm(numericValue(config.base_fee_pct));
+  const hasFeeScheduler = booleanValue(config.has_fee_scheduler);
+  const feeSchedulerActive = booleanValue(config.is_fee_scheduler_active);
+  const feeSchedulerActivationType = validActivationType(integerValue(config.activation_type));
+  const feeSchedulerActivationPoint = nonNegativeInteger(integerValue(config.activation_point));
+  return {
+    feeRatePpm,
+    feeRateSteadyStatePpm: steadyStateRateFromFlags(
+      feeRatePpm,
+      hasFeeScheduler,
+      feeSchedulerActive,
+    ),
+    hasFeeScheduler,
+    feeSchedulerActive,
+    feeSchedulerMode: validBaseFeeMode(integerValue(config.base_fee_mode)),
+    feeSchedulerActivationType,
+    feeSchedulerActivationPoint,
+    feeSchedulerAgeSeconds: activationAgeSeconds(
+      feeSchedulerActivationType,
+      feeSchedulerActivationPoint,
+      observedAtMs,
+    ),
+    feeSchedulerSniperTax: feeSchedulerActive,
+  };
 }
 
 function decodePoolFees1hUsd(fees: DammPoolJsonValue | undefined): number | null {
@@ -602,12 +760,21 @@ export function parseDammPoolObservation<T>(
   if (address === null) return null;
   const programId = stringValue(payload.programId ?? undefined);
   if (programId !== null && programId !== DAMM_V2_PROGRAM_ID) return null;
+  const facts = decodePoolFeeFacts(payload.pool_config, observedAtMs);
   return {
     address,
     programId,
-    feeRatePpm: decodePoolFeeRatePpm(payload.pool_config),
+    feeRatePpm: facts.feeRatePpm,
+    feeRateSteadyStatePpm: facts.feeRateSteadyStatePpm,
     fees1hUsd: decodePoolFees1hUsd(payload.fees),
     observedAtMs,
+    feeSchedulerHas: facts.hasFeeScheduler,
+    feeSchedulerActive: facts.feeSchedulerActive,
+    feeSchedulerMode: facts.feeSchedulerMode,
+    feeSchedulerActivationType: facts.feeSchedulerActivationType,
+    feeSchedulerActivationPoint: facts.feeSchedulerActivationPoint,
+    feeSchedulerAgeSeconds: facts.feeSchedulerAgeSeconds,
+    feeSchedulerSniperTax: facts.feeSchedulerSniperTax,
   };
 }
 
@@ -662,7 +829,15 @@ export function initializeDatabase(db: Database): void {
       gecko_volume24h_usd REAL,
       dex_liquidity_usd REAL,
       dex_price_usd REAL,
-      fee_rate_ppm INTEGER
+      fee_rate_ppm INTEGER,
+      fee_rate_current_ppm INTEGER,
+      fee_scheduler_has INTEGER,
+      fee_scheduler_active INTEGER,
+      fee_scheduler_mode INTEGER,
+      fee_scheduler_activation_type INTEGER,
+      fee_scheduler_activation_point INTEGER,
+      fee_scheduler_age_seconds INTEGER,
+      fee_scheduler_sniper_tax INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_damm_pools_created ON pools(created_at_ms DESC);
     CREATE INDEX IF NOT EXISTS idx_damm_pools_last_seen ON pools(last_seen_ms DESC);
@@ -716,6 +891,14 @@ function addColumnIfMissing(
 /** Additive migration for captures created before fee columns existed. */
 function migrateFeeColumns(db: Database): void {
   addColumnIfMissing(db, "pools", "fee_rate_ppm", "INTEGER");
+  addColumnIfMissing(db, "pools", "fee_rate_current_ppm", "INTEGER");
+  addColumnIfMissing(db, "pools", "fee_scheduler_has", "INTEGER");
+  addColumnIfMissing(db, "pools", "fee_scheduler_active", "INTEGER");
+  addColumnIfMissing(db, "pools", "fee_scheduler_mode", "INTEGER");
+  addColumnIfMissing(db, "pools", "fee_scheduler_activation_type", "INTEGER");
+  addColumnIfMissing(db, "pools", "fee_scheduler_activation_point", "INTEGER");
+  addColumnIfMissing(db, "pools", "fee_scheduler_age_seconds", "INTEGER");
+  addColumnIfMissing(db, "pools", "fee_scheduler_sniper_tax", "INTEGER");
   addColumnIfMissing(db, "bars", "fees_usd", "REAL");
 }
 
@@ -783,12 +966,14 @@ function isValidMeasuredFeeUsd(value: number): boolean {
 
 /**
  * Persist DAMM v2 fee observations: `pools.fee_rate_ppm` takes the latest
- * published base fee rate (absent observations never erase a recorded value),
- * and `bars.fees_usd` takes the measured trailing-hour fee only for the bar
- * that just closed inside the alignment window. Existing bar fees are kept.
- * Aligned observations whose target bar is not stored yet are queued in
- * `pending_bar_fees` so the measurement survives an OHLCV fetch failure and
- * lands once the bar exists.
+ * STEADY-STATE/floor base fee rate (absent or transient observations never
+ * erase a recorded value), `pools.fee_rate_current_ppm` takes the current
+ * published rate (which may be a launch sniper-tax print), the scheduler
+ * metadata columns take the observed decay state, and `bars.fees_usd` takes
+ * the measured trailing-hour fee only for the bar that just closed inside the
+ * alignment window. Existing bar fees are kept. Aligned observations whose
+ * target bar is not stored yet are queued in `pending_bar_fees` so the
+ * measurement survives an OHLCV fetch failure and lands once the bar exists.
  */
 export function applyDammPoolObservations(
   db: Database,
@@ -803,17 +988,63 @@ export function applyDammPoolObservations(
   };
 }
 
+function booleanToSqlInt(value: boolean | null | undefined): number | null {
+  return value === true ? 1 : value === false ? 0 : null;
+}
+
+/**
+ * The steady-state rate an observation may write. Explicitly-null
+ * `feeRateSteadyStatePpm` (a transient sniper-tax observation) stays null;
+ * legacy manually-built observations without the field fall back to the old
+ * current-rate behavior, except when an active scheduler proves the rate is
+ * transient.
+ */
+function observationSteadyStateFeeRatePpm(observation: DammPoolObservation): number | null {
+  if (observation.feeRateSteadyStatePpm !== undefined) return observation.feeRateSteadyStatePpm;
+  if (observation.feeSchedulerActive === true) return null;
+  if (observation.feeSchedulerActive === null && observation.feeSchedulerHas === true) return null;
+  return observation.feeRatePpm;
+}
+
+function persistOnePoolFeeRate(update: Statement, observation: DammPoolObservation): boolean {
+  const { feeRatePpm } = observation;
+  if (feeRatePpm === null || !isValidFeeRatePpm(feeRatePpm)) return false;
+  const steadyState = observationSteadyStateFeeRatePpm(observation);
+  const result = update.run(
+    steadyState !== null && isValidFeeRatePpm(steadyState) ? steadyState : null,
+    feeRatePpm,
+    booleanToSqlInt(observation.feeSchedulerHas),
+    booleanToSqlInt(observation.feeSchedulerActive),
+    observation.feeSchedulerMode ?? null,
+    observation.feeSchedulerActivationType ?? null,
+    observation.feeSchedulerActivationPoint ?? null,
+    observation.feeSchedulerAgeSeconds ?? null,
+    booleanToSqlInt(observation.feeSchedulerSniperTax),
+    observation.address,
+  );
+  return result.changes > 0;
+}
+
 function persistPoolFeeRates(
   db: Database,
   observations: ReadonlyArray<DammPoolObservation>,
 ): number {
-  const updateFeeRate = db.query("UPDATE pools SET fee_rate_ppm = ? WHERE address = ?");
+  const updateFeeRate = db.query(`
+    UPDATE pools SET
+      fee_rate_ppm = COALESCE(?, fee_rate_ppm),
+      fee_rate_current_ppm = COALESCE(?, fee_rate_current_ppm),
+      fee_scheduler_has = COALESCE(?, fee_scheduler_has),
+      fee_scheduler_active = COALESCE(?, fee_scheduler_active),
+      fee_scheduler_mode = COALESCE(?, fee_scheduler_mode),
+      fee_scheduler_activation_type = COALESCE(?, fee_scheduler_activation_type),
+      fee_scheduler_activation_point = COALESCE(?, fee_scheduler_activation_point),
+      fee_scheduler_age_seconds = COALESCE(?, fee_scheduler_age_seconds),
+      fee_scheduler_sniper_tax = COALESCE(?, fee_scheduler_sniper_tax)
+    WHERE address = ?
+  `);
   let poolsRateMatched = 0;
   for (const observation of observations) {
-    const { feeRatePpm } = observation;
-    if (feeRatePpm === null || !isValidFeeRatePpm(feeRatePpm)) continue;
-    const result = updateFeeRate.run(feeRatePpm, observation.address);
-    if (result.changes > 0) poolsRateMatched += 1;
+    if (persistOnePoolFeeRate(updateFeeRate, observation)) poolsRateMatched += 1;
   }
   return poolsRateMatched;
 }

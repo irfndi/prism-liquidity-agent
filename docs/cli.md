@@ -411,7 +411,10 @@ profit factor, max drawdown, average hold and a unified promotion-readiness
 verdict. Unpriced metrics render `n/a` and are never `$0.00`. It is evidence
 only (no live strategy knob or default changes) and cannot be combined with
 `--reconcile`, `--strategy-scorecard`, `--paper-drift`, `--paper-db` or
-`--epoch-attribution`. `--damm-db` requires `--venue-scorecard`.
+`--epoch-attribution`. `--damm-db` requires `--venue-scorecard`. The recorder's
+`pools.fee_rate_ppm` is its steady-state/floor base fee: a transient launch
+sniper-tax print lives in `fee_rate_current_ppm` (with the scheduler decay
+metadata) and is never extrapolated as steady-state APR.
 
 `--venue-allocation` emits the read-only venue allocation plan as JSON over the
 `--venue-scorecard` cohorts: per-venue evidence grade, 95% Wilson win-rate

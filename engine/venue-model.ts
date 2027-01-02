@@ -111,6 +111,12 @@ export interface DlmmProPoolDetails {
   readonly expectedFeeAprPct: number | null;
   /** Measured per-pool base fee percent; absent/undefined = unknown. */
   readonly baseFeePct?: number | null | undefined;
+  /**
+   * Provider fee-collection mode (`pool_config.collect_fee_mode`): `0`
+   * OutputToken (each swap pays its fee in the output token) or `1` OnlyY.
+   * Absent/undefined = unknown; never defaulted.
+   */
+  readonly collectFeeMode?: number | null | undefined;
   /** Raw windowed fee prints (`fees.{1h,4h,12h}`); absent/undefined = unmeasured. */
   readonly fees1hUsd?: number | null | undefined;
   readonly fees4hUsd?: number | null | undefined;

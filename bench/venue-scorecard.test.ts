@@ -11,6 +11,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readVenueScorecardReport } from "../engine/venue-scorecard.js";
 import {
+  applyDammPoolObservations,
+  initializeDatabase,
+  parseDammPoolObservation,
+  upsertDiscoveredPools,
+} from "../ops/damm-recorder.js";
+import {
   venueScorecardDammLedgerParityDiffs,
   venueScorecardLedgerParityDiffs,
 } from "../scripts/blood/parity-ledger.js";
@@ -231,6 +237,118 @@ describe("venue scorecard pure metrics", () => {
       expect(damm.priced).toBe(damm.closes);
       expect(damm.netPnlUsd).not.toBeNull();
       expect(damm.avgHoldMin).toBeCloseTo(60, 10);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never extrapolates an active launch sniper tax as steady-state DAMM APR", () => {
+    const dir = mkdtempSync(join(tmpdir(), "venue-scorecard-damm-sniper-"));
+    try {
+      const dbPath = makePrismDb(join(dir, "prism.sqlite"));
+      const dammPath = join(dir, "damm-sniper.sqlite");
+      const t0Sec = 1_700_000_000;
+      const t0Ms = t0Sec * 1_000;
+      const poolAddress = "DammSniperPool111";
+      const db = new Database(dammPath, { create: true, readwrite: true });
+      try {
+        initializeDatabase(db);
+        upsertDiscoveredPools(
+          db,
+          [
+            {
+              address: poolAddress,
+              name: "SNIPE / SOL",
+              createdAtMs: t0Ms - 2 * 3_600_000,
+              token0Mint: null,
+              token1Mint: null,
+              geckoReserveUsd: null,
+              geckoVolume24hUsd: 10_000,
+            },
+          ],
+          t0Ms,
+        );
+        db.query(
+          "UPDATE pools SET dex_liquidity_usd = 50_000, gecko_volume24h_usd = 10_000 WHERE address = ?",
+        ).run(poolAddress);
+        const insert = db.query(
+          "INSERT INTO bars (pool, ts_sec, open, high, low, close, volume_usd) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        );
+        for (const offset of [0, 3_600, 25 * 3_600]) {
+          insert.run(poolAddress, t0Sec + offset, 100, 100, 100, 100, 10_000);
+        }
+        const activeSniperTax = parseDammPoolObservation(
+          {
+            address: poolAddress,
+            pool_config: {
+              base_fee_pct: 50,
+              has_fee_scheduler: true,
+              is_fee_scheduler_active: true,
+              base_fee_mode: 1,
+              activation_type: 1,
+              activation_point: t0Sec - 3_600,
+            },
+          },
+          t0Ms,
+        );
+        expect(activeSniperTax).not.toBeNull();
+        if (activeSniperTax === null) return;
+        applyDammPoolObservations(db, [activeSniperTax]);
+      } finally {
+        db.close();
+      }
+
+      const duringSniperTax = readVenueScorecardReport(
+        dbPath,
+        { now: 1_700_100_000_000, dammDbPath: dammPath },
+        { binary: null },
+      );
+      const activeRow = requireRow(duringSniperTax, "meteora-damm-v2");
+      // No steady-state fee rate was recorded yet, so the cohort cannot price
+      // any candidate: the transient 50% print is never used as steady APR.
+      expect(activeRow.closes).toBe(0);
+      expect(activeRow.priced).toBe(0);
+      expect(activeRow.netPnlUsd).toBeNull();
+      expect(activeRow.promotionReady).toBeNull();
+
+      // Once the decay ends, the settled (floor) rate is steady-state and the
+      // cohort prices its fees from that floor, not the earlier 50% print.
+      const db2 = new Database(dammPath);
+      try {
+        const settled = parseDammPoolObservation(
+          {
+            address: poolAddress,
+            pool_config: {
+              base_fee_pct: 1,
+              has_fee_scheduler: true,
+              is_fee_scheduler_active: false,
+              base_fee_mode: 1,
+              activation_type: 1,
+              activation_point: t0Sec - 3_600,
+            },
+          },
+          t0Ms + 3_600_000,
+        );
+        expect(settled).not.toBeNull();
+        if (settled === null) return;
+        applyDammPoolObservations(db2, [settled]);
+      } finally {
+        db2.close();
+      }
+      const settledReport = readVenueScorecardReport(
+        dbPath,
+        { now: 1_700_100_000_000, dammDbPath: dammPath },
+        { binary: null },
+      );
+      const settledRow = requireRow(settledReport, "meteora-damm-v2");
+      expect(settledRow.closes).toBeGreaterThan(0);
+      expect(settledRow.priced).toBe(settledRow.closes);
+      expect(settledRow.grossFeesUsd).not.toBeNull();
+      // The floor (1%) model accrues cents on this tiny share; the 50% sniper
+      // print would have been ~50x larger, so a sub-$5 fee total proves the
+      // scorecard never trained on the transient rate.
+      expect(settledRow.grossFeesUsd ?? 0).toBeGreaterThan(0);
+      expect(settledRow.grossFeesUsd ?? 0).toBeLessThan(5);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

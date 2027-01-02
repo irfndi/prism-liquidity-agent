@@ -335,8 +335,16 @@ describe("DAMM v2 fee persistence", () => {
       address: "FeePool123",
       programId: null,
       feeRatePpm: 2_500,
+      feeRateSteadyStatePpm: 2_500,
       fees1hUsd: 12.5,
       observedAtMs: BAR_CLOSE_MS,
+      feeSchedulerHas: null,
+      feeSchedulerActive: null,
+      feeSchedulerMode: null,
+      feeSchedulerActivationType: null,
+      feeSchedulerActivationPoint: null,
+      feeSchedulerAgeSeconds: null,
+      feeSchedulerSniperTax: null,
     });
   });
 
@@ -345,8 +353,16 @@ describe("DAMM v2 fee persistence", () => {
       address: "FeePool123",
       programId: null,
       feeRatePpm: null,
+      feeRateSteadyStatePpm: null,
       fees1hUsd: null,
       observedAtMs: BAR_CLOSE_MS,
+      feeSchedulerHas: null,
+      feeSchedulerActive: null,
+      feeSchedulerMode: null,
+      feeSchedulerActivationType: null,
+      feeSchedulerActivationPoint: null,
+      feeSchedulerAgeSeconds: null,
+      feeSchedulerSniperTax: null,
     });
     expect(
       parseDammPoolObservation(
@@ -465,6 +481,18 @@ describe("DAMM v2 fee persistence", () => {
         .all()
         .map((row) => row.name);
       expect(poolColumns).toContain("fee_rate_ppm");
+      expect(poolColumns).toEqual(
+        expect.arrayContaining([
+          "fee_rate_current_ppm",
+          "fee_scheduler_has",
+          "fee_scheduler_active",
+          "fee_scheduler_mode",
+          "fee_scheduler_activation_type",
+          "fee_scheduler_activation_point",
+          "fee_scheduler_age_seconds",
+          "fee_scheduler_sniper_tax",
+        ]),
+      );
       expect(barColumns).toContain("fees_usd");
       const pool = db
         .query<
@@ -669,6 +697,250 @@ describe("DAMM v2 fee persistence", () => {
         )
         .get(POOL.address, BAR_TS_SEC);
       expect(barRow?.fees_usd).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("DAMM v2 fee-scheduler decay metadata", () => {
+  const POOL = {
+    address: "SchedulerPool123",
+    name: "SNIPE / SOL",
+    createdAtMs: 1_800_000_000_000,
+    token0Mint: null,
+    token1Mint: null,
+    geckoReserveUsd: null,
+    geckoVolume24hUsd: null,
+  };
+
+  function schedulerPayload() {
+    return {
+      address: POOL.address,
+      pool_config: {
+        base_fee_pct: 34.977107,
+        has_fee_scheduler: true,
+        is_fee_scheduler_active: true,
+        base_fee_mode: 1,
+        activation_type: 1,
+        activation_point: 1_800_000_000,
+      },
+    } as const;
+  }
+
+  it("captures current vs steady-state bps and the active decay metadata", () => {
+    const observation = parseDammPoolObservation(schedulerPayload(), 1_800_000_000_000 + 3_600_000);
+    expect(observation).not.toBeNull();
+    expect(observation).toMatchObject({
+      feeRatePpm: 349_771,
+      feeRateSteadyStatePpm: null,
+      feeSchedulerHas: true,
+      feeSchedulerActive: true,
+      feeSchedulerMode: 1,
+      feeSchedulerActivationType: 1,
+      feeSchedulerActivationPoint: 1_800_000_000,
+      feeSchedulerAgeSeconds: 3_600,
+      feeSchedulerSniperTax: true,
+    });
+  });
+
+  it("publishes a settled scheduler's current rate as the steady-state floor", () => {
+    const observation = parseDammPoolObservation(
+      {
+        address: POOL.address,
+        pool_config: {
+          base_fee_pct: 1,
+          has_fee_scheduler: true,
+          is_fee_scheduler_active: false,
+          base_fee_mode: 3,
+          activation_type: 1,
+          activation_point: 1_800_000_000,
+        },
+      },
+      1_800_000_000_000 + 86_400_000,
+    );
+    expect(observation).toMatchObject({
+      feeRatePpm: 10_000,
+      feeRateSteadyStatePpm: 10_000,
+      feeSchedulerActive: false,
+      feeSchedulerMode: 3,
+      feeSchedulerSniperTax: false,
+    });
+  });
+
+  it("keeps a scheduler-enabled pool's steady-state rate unknown when activity is unknown", () => {
+    const observation = parseDammPoolObservation(
+      {
+        address: POOL.address,
+        pool_config: {
+          base_fee_pct: 5,
+          has_fee_scheduler: true,
+          activation_type: 1,
+          activation_point: 1_799_000_000,
+        },
+      },
+      1_800_000_000_000,
+    );
+    expect(observation).toMatchObject({
+      feeRatePpm: 50_000,
+      feeRateSteadyStatePpm: null,
+      feeSchedulerHas: true,
+      feeSchedulerActive: null,
+      feeSchedulerSniperTax: null,
+    });
+  });
+
+  it("treats a fixed/no-scheduler pool as steady-state and never infers slot age", () => {
+    const fixed = parseDammPoolObservation(
+      {
+        address: POOL.address,
+        pool_config: {
+          base_fee_pct: 0.25,
+          has_fee_scheduler: false,
+          is_fee_scheduler_active: false,
+          base_fee_mode: 0,
+          activation_type: 0,
+          activation_point: 361_422_008,
+        },
+      },
+      1_800_000_000_000,
+    );
+    expect(fixed).toMatchObject({
+      feeRatePpm: 2_500,
+      feeRateSteadyStatePpm: 2_500,
+      feeSchedulerHas: false,
+      feeSchedulerActive: false,
+      feeSchedulerMode: 0,
+      feeSchedulerSniperTax: false,
+    });
+    // Slot activation has no wall-clock age.
+    expect(fixed?.feeSchedulerAgeSeconds ?? null).toBeNull();
+  });
+
+  it("persists transient sniper-tax metadata without promoting it to a steady-state rate", () => {
+    const db = new Database(":memory:");
+    try {
+      initializeDatabase(db);
+      upsertDiscoveredPools(db, [POOL], 5_000);
+      const active = parseDammPoolObservation(schedulerPayload(), 1_800_000_000_000 + 60_000);
+      expect(active).not.toBeNull();
+      if (active === null) return;
+      expect(applyDammPoolObservations(db, [active])).toEqual({
+        poolsRateMatched: 1,
+        barsNewlyFilled: 0,
+        barFeesPending: 0,
+      });
+      const transient = db
+        .query<
+          {
+            readonly fee_rate_ppm: number | null;
+            readonly fee_rate_current_ppm: number | null;
+            readonly fee_scheduler_has: number | null;
+            readonly fee_scheduler_active: number | null;
+            readonly fee_scheduler_mode: number | null;
+            readonly fee_scheduler_activation_type: number | null;
+            readonly fee_scheduler_activation_point: number | null;
+            readonly fee_scheduler_age_seconds: number | null;
+            readonly fee_scheduler_sniper_tax: number | null;
+          },
+          [string]
+        >(
+          `SELECT fee_rate_ppm, fee_rate_current_ppm, fee_scheduler_has,
+             fee_scheduler_active, fee_scheduler_mode,
+             fee_scheduler_activation_type, fee_scheduler_activation_point,
+             fee_scheduler_age_seconds, fee_scheduler_sniper_tax
+           FROM pools WHERE address = ?`,
+        )
+        .get(POOL.address);
+      expect(transient).toEqual({
+        fee_rate_ppm: null,
+        fee_rate_current_ppm: 349_771,
+        fee_scheduler_has: 1,
+        fee_scheduler_active: 1,
+        fee_scheduler_mode: 1,
+        fee_scheduler_activation_type: 1,
+        fee_scheduler_activation_point: 1_800_000_000,
+        fee_scheduler_age_seconds: 60,
+        fee_scheduler_sniper_tax: 1,
+      });
+
+      // The decay ends: the current (floor) rate is now steady-state.
+      const settled = parseDammPoolObservation(
+        {
+          address: POOL.address,
+          pool_config: {
+            base_fee_pct: 1,
+            has_fee_scheduler: true,
+            is_fee_scheduler_active: false,
+            base_fee_mode: 1,
+            activation_type: 1,
+            activation_point: 1_800_000_000,
+          },
+        },
+        1_800_000_000_000 + 3_600_000,
+      );
+      expect(settled).not.toBeNull();
+      if (settled === null) return;
+      expect(applyDammPoolObservations(db, [settled]).poolsRateMatched).toBe(1);
+      const settledRow = db
+        .query<
+          {
+            readonly fee_rate_ppm: number | null;
+            readonly fee_rate_current_ppm: number | null;
+            readonly fee_scheduler_active: number | null;
+            readonly fee_scheduler_sniper_tax: number | null;
+          },
+          [string]
+        >(
+          `SELECT fee_rate_ppm, fee_rate_current_ppm, fee_scheduler_active,
+             fee_scheduler_sniper_tax FROM pools WHERE address = ?`,
+        )
+        .get(POOL.address);
+      expect(settledRow).toEqual({
+        fee_rate_ppm: 10_000,
+        fee_rate_current_ppm: 10_000,
+        fee_scheduler_active: 0,
+        fee_scheduler_sniper_tax: 0,
+      });
+
+      // A later transient print never downgrades the recorded floor.
+      const rearmed = parseDammPoolObservation(schedulerPayload(), 1_800_000_000_000 + 7_200_000);
+      expect(rearmed).not.toBeNull();
+      if (rearmed === null) return;
+      expect(applyDammPoolObservations(db, [rearmed]).poolsRateMatched).toBe(1);
+      const rearmedRow = db
+        .query<
+          {
+            readonly fee_rate_ppm: number | null;
+            readonly fee_rate_current_ppm: number | null;
+          },
+          [string]
+        >("SELECT fee_rate_ppm, fee_rate_current_ppm FROM pools WHERE address = ?")
+        .get(POOL.address);
+      expect(rearmedRow).toEqual({ fee_rate_ppm: 10_000, fee_rate_current_ppm: 349_771 });
+
+      // An absent observation erases nothing.
+      expect(
+        applyDammPoolObservations(db, [
+          {
+            address: POOL.address,
+            programId: null,
+            feeRatePpm: null,
+            fees1hUsd: null,
+            observedAtMs: 1_800_000_000_000 + 10_800_000,
+          },
+        ]),
+      ).toEqual({ poolsRateMatched: 0, barsNewlyFilled: 0, barFeesPending: 0 });
+      const unchanged = db
+        .query<
+          {
+            readonly fee_rate_ppm: number | null;
+            readonly fee_rate_current_ppm: number | null;
+          },
+          [string]
+        >("SELECT fee_rate_ppm, fee_rate_current_ppm FROM pools WHERE address = ?")
+        .get(POOL.address);
+      expect(unchanged).toEqual({ fee_rate_ppm: 10_000, fee_rate_current_ppm: 349_771 });
     } finally {
       db.close();
     }

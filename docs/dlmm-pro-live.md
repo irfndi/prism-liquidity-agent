@@ -21,12 +21,12 @@ promotion gate.
 
 ## API host & endpoints
 
-| Item | Value |
-| --- | --- |
-| Base URL (default) | `https://dlmm-pro.datapi.meteora.ag` |
-| Override | `DLMM_PRO_API_URL` (empty = built-in default) |
-| Single pool | `GET /pools/<poolAddress>` → one pool object (no envelope) |
-| Pool list | `GET /pools?page=<n>&page_size=<n>` → `{ total, pages, current_page, page_size, data: [pool, ...] }` |
+| Item               | Value                                                                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| Base URL (default) | `https://dlmm-pro.datapi.meteora.ag`                                                                 |
+| Override           | `DLMM_PRO_API_URL` (empty = built-in default)                                                        |
+| Single pool        | `GET /pools/<poolAddress>` → one pool object (no envelope)                                           |
+| Pool list          | `GET /pools?page=<n>&page_size=<n>` → `{ total, pages, current_page, page_size, data: [pool, ...] }` |
 
 The old guessed host `https://dlmm-pro-api.meteora.ag` returns **404** — it is
 not the live product API. The client keeps the `DLMM_PRO_API_URL` override and
@@ -44,21 +44,22 @@ default list; `/pools/<address>` returns 200 for live DLMM Pro pools.
 
 ## Live payload → snapshot mapping
 
-| Live field | Mapped to |
-| --- | --- |
-| `address`, `token_x`, `token_y` | pool identity + `tokenX`/`tokenY` (mint `address`, symbol, decimals, `price`) |
-| `tick_current_id` | `liquidity.currentTick` / `dlmmPro` tick data |
-| `pool_config.tick_spacing` | `dlmmPro.tickSpacing` / `spacingBps` |
-| `current_price` | `dlmmPro.priceNative` (tick+decimals derivation only when absent) |
-| `tvl` | `tvlUsd` |
-| `volume["24h"]` | `volume24hUsd` |
-| `fees["24h"]` (fallback `limit_order_fees["24h"]`) | `fees24hUsd` (measured print; never synthesized) |
-| `pool_config.base_fee_pct` | `dlmmPro.feePctNow` / `feeRatePpm`; flat `feeSchedule` ONLY when `pool_config.has_fee_scheduler === false` |
-| `pool_config.is_activated` | `dlmmPro.isActive` + ENTER activation gate |
-| `add_liquidity_enabled` / `remove_liquidity_enabled` / `swap_enabled` | deposits / withdrawals / remove-liquidity gates + `actionsDisabled` |
-| `is_blacklisted` | `safety.blacklisted` (fail-closed) |
-| `token_x`/`token_y` `.is_verified` / `freeze_authority_disabled` | `safety.verifiedX|Y` / `safety.freezeDisabledX|Y` |
-| `created_at` | `dlmmPro.poolCreatedAtMs` (already **milliseconds**; values `< 1e12` are treated as seconds) |
+| Live field                                                            | Mapped to                                                                                                  |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `address`, `token_x`, `token_y`                                       | pool identity + `tokenX`/`tokenY` (mint `address`, symbol, decimals, `price`)                              |
+| `tick_current_id`                                                     | `liquidity.currentTick` / `dlmmPro` tick data                                                              |
+| `pool_config.tick_spacing`                                            | `dlmmPro.tickSpacing` / `spacingBps`                                                                       |
+| `current_price`                                                       | `dlmmPro.priceNative` (tick+decimals derivation only when absent)                                          |
+| `tvl`                                                                 | `tvlUsd`                                                                                                   |
+| `volume["24h"]`                                                       | `volume24hUsd`                                                                                             |
+| `fees["24h"]` (fallback `limit_order_fees["24h"]`)                    | `fees24hUsd` (measured print; never synthesized)                                                           |
+| `pool_config.base_fee_pct`                                            | `dlmmPro.feePctNow` / `feeRatePpm`; flat `feeSchedule` ONLY when `pool_config.has_fee_scheduler === false` |
+| `pool_config.collect_fee_mode`                                        | `dlmmPro.collectFeeMode` (`0` OutputToken, `1` OnlyY; unknown stays null)                                  |
+| `pool_config.is_activated`                                            | `dlmmPro.isActive` + ENTER activation gate                                                                 |
+| `add_liquidity_enabled` / `remove_liquidity_enabled` / `swap_enabled` | deposits / withdrawals / remove-liquidity gates + `actionsDisabled`                                        |
+| `is_blacklisted`                                                      | `safety.blacklisted` (fail-closed)                                                                         |
+| `token_x`/`token_y` `.is_verified` / `freeze_authority_disabled`      | `safety.verifiedX`/`verifiedY` and `safety.freezeDisabledX`/`freezeDisabledY`                              |
+| `created_at`                                                          | `dlmmPro.poolCreatedAtMs` (already **milliseconds**; values `< 1e12` are treated as seconds)               |
 
 `fee_tvl_ratio["24h"]` and the API's `apr` field are the DAILY fee/TVL ratio
 the API reports; Prism computes its own annualized APR from measured 24h fees
@@ -90,12 +91,12 @@ keeps `feeSchedule: null` — the client never fabricates a decay curve from
 
 ## Verified program IDs
 
-| Program | ID | Verification |
-| --- | --- | --- |
-| Meteora DLMM Pro | `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n` | Live pool `2PraS1oYLZX24eT96wbCEosd7GHULPAiMoF7sj1HDjkF` (`GET /pools/<addr>`) is owned by this program on mainnet RPC |
-| Meteora DLMM (classic) | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | `engine/pool-kind.ts` registry constant |
-| Orca Whirlpool | `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc` | `engine/pool-kind.ts` registry constant |
-| Raydium CLMM | `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK` | `engine/pool-kind.ts` registry constant |
+| Program                | ID                                             | Verification                                                                                                           |
+| ---------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Meteora DLMM Pro       | `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`  | Live pool `2PraS1oYLZX24eT96wbCEosd7GHULPAiMoF7sj1HDjkF` (`GET /pools/<addr>`) is owned by this program on mainnet RPC |
+| Meteora DLMM (classic) | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo`  | `engine/pool-kind.ts` registry constant                                                                                |
+| Orca Whirlpool         | `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc`  | `engine/pool-kind.ts` registry constant                                                                                |
+| Raydium CLMM           | `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK` | `engine/pool-kind.ts` registry constant                                                                                |
 
 The venue registry (`engine/venue.ts`) remains the single source of
 program→venue truth; an optional payload `programId` that disagrees with the

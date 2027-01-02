@@ -543,6 +543,9 @@ function readDammRowsTs(dbPath: string): VenueScorecardDammLedgerRows {
         `database is not a damm-recorder capture (missing columns: ${missing.join(", ")})`,
       );
     }
+    // `fee_rate_ppm` is the recorder's STEADY-STATE/floor rate: a decaying
+    // launch sniper tax is recorded separately (`fee_rate_current_ppm` +
+    // `fee_scheduler_sniper_tax`) and never extrapolated as steady APR here.
     const feeRateExpr = poolsColumns.has("fee_rate_ppm") ? "fee_rate_ppm" : "NULL AS fee_rate_ppm";
     // SAFETY: the SELECT list is fixed and matches the local pool row fields.
     const poolRows = db
