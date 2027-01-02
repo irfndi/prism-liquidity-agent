@@ -46,10 +46,12 @@
 # (blacklist never exempted, hard-risk beats verified, provider outage defers
 # freeze-only liquidation, stablecoin/verified freeze exempt, security-tagged
 # EXIT arms the long loss-cap cooldown at MinReentryCooldown = 0 including on a
-# pre-existing hot-window EXIT), and NormalBidAskFlip (unfilled below-spot bid
+# pre-existing hot-window EXIT), NormalBidAskFlip (unfilled below-spot bid
 # never chases/prematurely locks, sovereign phase-1 EXITs override active maker
 # Ask, Ask strictly above active bin, timeout forces taker EXIT, filled bid
-# OOR-above lock unblocked when enabled), and EvmCanaryLane (one 1-slot lane
+# OOR-above lock unblocked when enabled), the filled-position time stop
+# (NormalBidAskFilledTimebox: zero-limit inert, unfilled/recovered never exit,
+# age monotone), and EvmCanaryLane (one 1-slot lane
 # over a non-empty operator allowlist, unknown-broadcast block until
 # reconcile, daily entry/loss/gas caps gating ENTER only, closes booked once
 # with the seat vacated, sovereign EXIT under a disabled switch, a cleared
@@ -555,6 +557,19 @@ run_must_fail NormalBidAskFlip.tla NormalBidAskFlipSovereignSuppressBuggy.cfg "b
 run_must_fail NormalBidAskFlip.tla NormalBidAskFlipAskAtActiveBuggy.cfg "buggy normal-bidask Ask placed at active bin" MakerAskStrictlyAboveActive
 run_must_fail NormalBidAskFlip.tla NormalBidAskFlipAskTimeoutBuggy.cfg "buggy normal-bidask Ask timeout fallback dropped" MakerAskTimeoutForcesTakerExit
 run_must_fail NormalBidAskFlip.tla NormalBidAskFlipFilledLockBlockedBuggy.cfg "buggy normal-bidask filled bid blocked from OOR-above lock" FilledBidNeverBlockedFromOorAboveLock
+
+# NormalBidAskFilledTimebox: exhaustive decision-table model of the opt-in
+# filled-position time stop (`NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS`), aligned
+# with engine/normal-bidask-lifecycle.ts `filledTimeboxExitFires`, the Lean
+# `filled_timebox_exit` laws and the Blood `filled_timebox_exit` kernel. A
+# zero limit is inert, an unfilled or recovered bid never exits, EXIT needs
+# the age threshold, and an older unrecovered fill never relaxes back to HOLD.
+run_must_pass NormalBidAskFilledTimebox.tla NormalBidAskFilledTimeboxFixed.cfg "NormalBidAskFilledTimeboxFixed (default-off inert, guards active, monotone age)"
+run_must_pass NormalBidAskFilledTimebox.tla NormalBidAskFilledTimeboxOnFixed.cfg "NormalBidAskFilledTimeboxOnFixed (armed: only unrecovered filled exits at/after limit)"
+run_must_fail NormalBidAskFilledTimebox.tla NormalBidAskFilledTimeboxMaxHoldOffBuggy.cfg "buggy normal-bidask filled timebox zero limit not inert" DefaultOffInert
+run_must_fail NormalBidAskFilledTimebox.tla NormalBidAskFilledTimeboxUnfilledBuggy.cfg "buggy normal-bidask filled timebox closes an unfilled bid" UnfilledNeverExits
+run_must_fail NormalBidAskFilledTimebox.tla NormalBidAskFilledTimeboxRecoveredBuggy.cfg "buggy normal-bidask filled timebox closes a recovered bid" RecoveredNeverExits
+run_must_fail NormalBidAskFilledTimebox.tla NormalBidAskFilledTimeboxAgeWindowBuggy.cfg "buggy normal-bidask filled timebox relaxes older EXIT to HOLD" FilledTimeboxAgeMonotone
 
 TLA_JOBS="${TLA_JOBS:-}"
 if [ -z "$TLA_JOBS" ]; then

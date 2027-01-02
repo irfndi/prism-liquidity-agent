@@ -186,6 +186,7 @@ export function backtestDefaultsFromAppConfig(app: AppConfig): Partial<BacktestC
     ["normalBidaskMinBandBins", app.normalBidaskMinBandBins],
     ["normalBidaskRunawayPct", app.normalBidaskRunawayPct],
     ["normalBidaskMaxHoldHours", app.normalBidaskMaxHoldHours],
+    ["normalBidaskFilledMaxHoldHours", app.normalBidaskFilledMaxHoldHours],
     ["solBidResearchEnabled", app.solBidResearchEnabled],
     ["solBidResearchDepthPct", app.solBidResearchDepthPct],
     ["solBidResearchExitSwapCostPct", app.solBidResearchExitSwapCostPct],

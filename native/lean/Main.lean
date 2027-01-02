@@ -1915,6 +1915,13 @@ private def runKernel : String → List String → Option String
       return toString
         (normal_bidask_lower_bin activeBinId halfWidthBins maxBins minBandBins emptyMarginBins
           dipOffsetBins)
+  -- W13 normal-bidask filled-position time stop (filled-timebox family).
+  | "filled_timebox_exit", [a, b, c, d] => do
+      let ageMs ← parseNat a
+      let maxHoldMs ← parseNat b
+      let filled ← parseBool c
+      let recoveredSinceFill ← parseBool d
+      return toString (filled_timebox_exit ageMs maxHoldMs filled recoveredSinceFill)
   -- W13 TA-exhaustion relative profit-floor kernels.
   | "ta_min_net_pct_cents", [a, b] => do
       let deployedCents ← parseNat a

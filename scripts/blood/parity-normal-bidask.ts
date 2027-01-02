@@ -7,6 +7,7 @@
 import type { Diff } from "./parity-types.js";
 import { z } from "zod";
 import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "../../engine/entry-range-guard.js";
+import { filledTimeboxExitFires } from "../../engine/normal-bidask-lifecycle.js";
 import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "./oracle-replay-normal-bidask.js";
 import { dipOffsetBinsForPct } from "../../engine/strategy-service.js";
 
@@ -25,10 +26,15 @@ const normalBidAskCase = z.object({
   min_band_bins: nonNegInt,
   empty_margin_bins: nonNegInt,
   dip_offset_bins: nonNegInt,
+  age_ms: nonNegInt,
+  max_hold_ms: nonNegInt,
+  filled: z.boolean(),
+  recovered_since_fill: z.boolean(),
   expected_eligible: z.boolean(),
   expected_lower_bin_id: signedInt.nullable(),
   expected_upper_bin_id: signedInt.nullable(),
   expected_band_bins: nonNegInt.nullable(),
+  expected_filled_timebox_exit: z.boolean(),
 });
 
 const normalBidAskFixture = z.object({
@@ -43,6 +49,7 @@ const normalBidAskRow = z.object({
   band_bins: nonNegInt.nullable(),
   strategy_bidask: z.boolean(),
   force_single_sided_y: z.boolean(),
+  filled_timebox_exit: z.boolean(),
 });
 
 type NormalBidAskCase = z.infer<typeof normalBidAskCase>;
@@ -55,6 +62,7 @@ interface NormalBidAskExpectation {
   readonly lowerBinId: number | null;
   readonly upperBinId: number | null;
   readonly bandBins: number | null;
+  readonly filledTimeboxExit: boolean;
 }
 
 function normalBidAskExpect(c: NormalBidAskCase): NormalBidAskExpectation {
@@ -78,6 +86,12 @@ function normalBidAskExpect(c: NormalBidAskCase): NormalBidAskExpectation {
     lowerBinId: plan?.lowerBinId ?? null,
     upperBinId: plan?.upperBinId ?? null,
     bandBins: plan?.bandBins ?? null,
+    filledTimeboxExit: filledTimeboxExitFires({
+      ageMs: c.age_ms,
+      maxHoldMs: c.max_hold_ms,
+      filled: c.filled,
+      recoveredSinceFill: c.recovered_since_fill,
+    }),
   };
 }
 
@@ -92,6 +106,7 @@ function checkFixtureText(f: NormalBidAskFixture): Diff[] {
       ["expected_lower_bin_id", want.lowerBinId, c.expected_lower_bin_id],
       ["expected_upper_bin_id", want.upperBinId, c.expected_upper_bin_id],
       ["expected_band_bins", want.bandBins, c.expected_band_bins],
+      ["expected_filled_timebox_exit", want.filledTimeboxExit, c.expected_filled_timebox_exit],
     ];
     for (const [field, now, stored] of fields) {
       if (now !== stored) {
@@ -122,6 +137,7 @@ function compareRows(f: NormalBidAskFixture, rows: ReadonlyArray<NormalBidAskRow
       ["band_bins", got.band_bins, want.bandBins],
       ["strategy_bidask", got.strategy_bidask, want.eligible],
       ["force_single_sided_y", got.force_single_sided_y, want.eligible],
+      ["filled_timebox_exit", got.filled_timebox_exit, want.filledTimeboxExit],
     ];
     for (const [field, blood, ts] of fields) {
       if (blood !== ts) {

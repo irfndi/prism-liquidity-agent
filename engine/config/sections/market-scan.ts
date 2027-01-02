@@ -747,6 +747,12 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       0,
       168,
     );
+    const normalBidaskFilledMaxHoldHours = yield* validatedNumber(
+      "NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS",
+      0,
+      0,
+      168,
+    );
     const normalBidaskRunawayPct = yield* validatedNumber("NORMAL_BIDASK_RUNAWAY_PCT", 0, 0, 200);
     // D: backtest replay fidelity — empty-bin snapshots must not reject every
     // tick (paper DB stores bins:[] so the replay admitted nothing).
@@ -959,6 +965,7 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       normalBidaskTopOffsetPct,
       normalBidaskMinBandBins,
       normalBidaskMaxHoldHours,
+      normalBidaskFilledMaxHoldHours,
       normalBidaskRunawayPct,
       backtestTolerateEmptyBins,
       marketScanTopK,

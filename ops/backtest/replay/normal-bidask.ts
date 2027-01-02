@@ -166,10 +166,17 @@ function planRequest(args: NormalBidAskKernelArgs): ReplayKernelRequest<NormalBi
         min_band_bins: args.minBandBins,
         empty_margin_bins: MIN_ENTRY_EMPTY_BIN_MARGIN,
         dip_offset_bins: args.dipOffsetBins,
+        // The family also carries the filled-position time stop; the plan
+        // resolver ignores its echoed verdict, so project the inert inputs.
+        age_ms: 0,
+        max_hold_ms: 0,
+        filled: false,
+        recovered_since_fill: false,
         expected_eligible: false,
         expected_lower_bin_id: null,
         expected_upper_bin_id: null,
         expected_band_bins: null,
+        expected_filled_timebox_exit: false,
       },
     ],
   };

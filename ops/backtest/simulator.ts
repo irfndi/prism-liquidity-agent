@@ -1091,8 +1091,10 @@ export async function runBacktestFromTicks(
    * Resting-bid lifecycle EXIT override for the opt-in below-spot BidAsk lane
    * (live `normalBidAskAboveRangeExitReason`): an UNFILLED bid left above its
    * band exits on runaway (`NORMAL_BIDASK_RUNAWAY_PCT`) or timebox
-   * (`NORMAL_BIDASK_MAX_HOLD_HOURS`). The single-sided above-range profit lock
-   * is off in replay, so a filled bid keeps the existing exit chain.
+   * (`NORMAL_BIDASK_MAX_HOLD_HOURS`); a FILLED bid still strictly below its
+   * band exits on `NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS`. The single-sided
+   * above-range profit lock is off in replay, so a filled bid that recovered
+   * keeps the existing exit chain.
    */
   async function normalBidAskLifecycleExitReason(tick: HistoryTick): Promise<string | null> {
     if (!hasPosition || positionMode !== "normal-bidask") return null;
@@ -1100,12 +1102,14 @@ export async function runBacktestFromTicks(
       config: {
         normalBidaskRunawayPct: cfg.normalBidaskRunawayPct ?? 0,
         normalBidaskMaxHoldHours: cfg.normalBidaskMaxHoldHours ?? 0,
+        normalBidaskFilledMaxHoldHours: cfg.normalBidaskFilledMaxHoldHours ?? 0,
         singleSidedOorAboveExitEnabled: false,
         oorGracePeriodMs: undefined,
       },
       pos: {
         positionMode,
         upperBinId: currentUpperBinId,
+        lowerBinId: currentLowerBinId,
         timestamp: entryTimestamp,
         outOfRangeSince: outOfRangeSinceMs,
         entryAmountXUsd: 0,
@@ -1117,6 +1121,7 @@ export async function runBacktestFromTicks(
       binStep: tick.pool.binStep,
       nowMs: tick.pool.timestamp,
       everInRange: normalBidaskEverInRange,
+      poolStateFresh: true,
     });
   }
 

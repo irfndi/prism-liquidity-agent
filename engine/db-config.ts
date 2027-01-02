@@ -991,6 +991,13 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     max: 168,
   },
   {
+    envKey: "NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS",
+    kind: "number",
+    field: "normalBidaskFilledMaxHoldHours",
+    min: 0,
+    max: 168,
+  },
+  {
     envKey: "NORMAL_BIDASK_RUNAWAY_PCT",
     kind: "number",
     field: "normalBidaskRunawayPct",

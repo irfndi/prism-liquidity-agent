@@ -14,12 +14,18 @@
 // expected value and the projected dip offset on each gate run (staleness
 // check) and diffs the Blood output.
 //
+// The filled-position time-stop fields (`age_ms`, `max_hold_ms`, `filled`,
+// `recovered_since_fill`, `expected_filled_timebox_exit`) sample every guard
+// of `filledTimeboxExitFires` (`engine/normal-bidask-lifecycle.ts`); they are
+// additive and never affect the deduplicated band-plan row set.
+//
 // Regenerate with: bun run scripts/blood/gen-normal-bidask-fixtures.ts
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MIN_ENTRY_EMPTY_BIN_MARGIN } from "../../engine/entry-range-guard.js";
+import { filledTimeboxExitFires } from "../../engine/normal-bidask-lifecycle.js";
 import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "./oracle-replay-normal-bidask.js";
 import { dipOffsetBinsForPct } from "../../engine/strategy-service.js";
 
@@ -40,10 +46,63 @@ interface NormalBidAskRow {
   readonly min_band_bins: number;
   readonly empty_margin_bins: number;
   readonly dip_offset_bins: number;
+  readonly age_ms: number;
+  readonly max_hold_ms: number;
+  readonly filled: boolean;
+  readonly recovered_since_fill: boolean;
   readonly expected_eligible: boolean;
   readonly expected_lower_bin_id: number | null;
   readonly expected_upper_bin_id: number | null;
   readonly expected_band_bins: number | null;
+  readonly expected_filled_timebox_exit: boolean;
+}
+
+interface TimeboxScenario {
+  readonly ageMs: number;
+  readonly maxHoldMs: number;
+  readonly filled: boolean;
+  readonly recoveredSinceFill: boolean;
+}
+
+const HOUR_MS = 3_600_000;
+const SIX_HOURS_MS = 6 * HOUR_MS;
+
+/**
+ * Sampled filled-timebox inputs. Cycles over every guard so each branch shows
+ * up across the committed rows: default-off, unfilled, recovered, exact
+ * boundary, one millisecond early, and the older unrecovered fire.
+ */
+const TIMEBOX_SCENARIOS: ReadonlyArray<TimeboxScenario> = [
+  { ageMs: 7 * HOUR_MS, maxHoldMs: 0, filled: true, recoveredSinceFill: false },
+  { ageMs: 7 * HOUR_MS, maxHoldMs: SIX_HOURS_MS, filled: false, recoveredSinceFill: false },
+  { ageMs: 7 * HOUR_MS, maxHoldMs: SIX_HOURS_MS, filled: true, recoveredSinceFill: true },
+  { ageMs: SIX_HOURS_MS, maxHoldMs: SIX_HOURS_MS, filled: true, recoveredSinceFill: false },
+  { ageMs: SIX_HOURS_MS - 1, maxHoldMs: SIX_HOURS_MS, filled: true, recoveredSinceFill: false },
+  { ageMs: 24 * HOUR_MS, maxHoldMs: SIX_HOURS_MS, filled: true, recoveredSinceFill: false },
+];
+
+/** Explicit branch coverage on named Lean pins (those always survive dedupe). */
+const TIMEBOX_BY_NAME = new Map<string, TimeboxScenario>([
+  ["lean-default-plan", TIMEBOX_SCENARIOS[0]!],
+  ["lean-negative-active-bin", TIMEBOX_SCENARIOS[1]!],
+  ["lean-zero-active-bin", TIMEBOX_SCENARIOS[2]!],
+  ["lean-band-clamped-to-max-minus-one", TIMEBOX_SCENARIOS[3]!],
+  ["lean-max-bins-two-clamps-band-to-one", TIMEBOX_SCENARIOS[4]!],
+  ["lean-half-width-one-floor-restores-depth", TIMEBOX_SCENARIOS[5]!],
+  ["lean-wide-half-width-120", TIMEBOX_SCENARIOS[1]!],
+  [
+    "lean-live-34-bin-full-width-60",
+    { ageMs: 1, maxHoldMs: 1, filled: true, recoveredSinceFill: false },
+  ],
+]);
+
+let timeboxIndex = 0;
+
+function timeboxFor(name: string): TimeboxScenario {
+  const scenario =
+    TIMEBOX_BY_NAME.get(name) ?? TIMEBOX_SCENARIOS[timeboxIndex % TIMEBOX_SCENARIOS.length]!;
+  timeboxIndex += 1;
+  return scenario;
 }
 
 interface CaseInput {
@@ -91,6 +150,13 @@ function planFor(name: string, input: CaseInput, dipOffsetBins: number) {
 function addCase(name: string, input: CaseInput): void {
   const dipOffsetBins = projectDipOffset(input.binStepMilli, input.dipOffsetPctMicros);
   const plan = planFor(name, input, dipOffsetBins);
+  const timebox = timeboxFor(name);
+  const timeboxExit = filledTimeboxExitFires({
+    ageMs: timebox.ageMs,
+    maxHoldMs: timebox.maxHoldMs,
+    filled: timebox.filled,
+    recoveredSinceFill: timebox.recoveredSinceFill,
+  });
   rows.push({
     name,
     enabled: input.enabled,
@@ -103,10 +169,15 @@ function addCase(name: string, input: CaseInput): void {
     min_band_bins: input.minBandBins,
     empty_margin_bins: MIN_ENTRY_EMPTY_BIN_MARGIN,
     dip_offset_bins: dipOffsetBins,
+    age_ms: timebox.ageMs,
+    max_hold_ms: timebox.maxHoldMs,
+    filled: timebox.filled,
+    recovered_since_fill: timebox.recoveredSinceFill,
     expected_eligible: plan !== null,
     expected_lower_bin_id: plan?.lowerBinId ?? null,
     expected_upper_bin_id: plan?.upperBinId ?? null,
     expected_band_bins: plan?.bandBins ?? null,
+    expected_filled_timebox_exit: timeboxExit,
   });
 }
 

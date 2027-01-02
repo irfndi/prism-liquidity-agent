@@ -51,6 +51,7 @@ import {
 } from "../scripts/blood/oracle-ta-profit-floor.js";
 import { frozenEvaluateFallingKnifeHysteresis as evaluateFallingKnifeHysteresis } from "../scripts/blood/oracle-falling-knife.js";
 import { replayResolveNormalBelowSpotBidAskPlan as resolveNormalBelowSpotBidAskPlan } from "../scripts/blood/oracle-replay-normal-bidask.js";
+import { filledTimeboxExitFires } from "../engine/normal-bidask-lifecycle.js";
 import { fractionToBps } from "../engine/downtrend-entry-guard.js";
 import {
   downtrendGuardVerdictBps,
@@ -9790,6 +9791,38 @@ describeIf("lean parity W13 profitability kernels", () => {
         expect(plan.upperBinId, label).toBeLessThan(v.activeBinId);
         expect(plan.lowerBinId, label).toBeLessThanOrEqual(plan.upperBinId);
       }
+    }
+  });
+
+  it("normal-bidask filled-timebox exit matches filledTimeboxExitFires", () => {
+    const vectors = [
+      [0, 0, true, false],
+      [86_400_000, 0, true, false],
+      [86_400_000, 0, false, false],
+      [86_400_000, 21_600_000, false, false],
+      [86_400_000, 21_600_000, false, true],
+      [86_400_000, 21_600_000, true, true],
+      [86_400_000, 21_600_000, true, false],
+      [21_600_000, 21_600_000, true, false],
+      [21_599_999, 21_600_000, true, false],
+      [0, 1, true, false],
+      [1, 1, true, false],
+      [5_000, 1, true, false],
+    ] as const;
+    for (const [ageMs, maxHoldMs, filled, recovered] of vectors) {
+      const label = `age=${ageMs} max=${maxHoldMs} filled=${filled} recovered=${recovered}`;
+      const expected = filledTimeboxExitFires({
+        ageMs,
+        maxHoldMs,
+        filled,
+        recoveredSinceFill: recovered,
+      });
+      expect(
+        runLeanBool(
+          `K.filled_timebox_exit(${ageMs}n, ${maxHoldMs}n, ${filled ? "True{}" : "False{}"}, ${recovered ? "True{}" : "False{}"})`,
+        ),
+        label,
+      ).toBe(expected);
     }
   });
 

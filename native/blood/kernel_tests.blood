@@ -3750,6 +3750,59 @@ test "normal bidask eligible bounds are below active and non-empty across random
     }
 }
 
+// W13 normal-bidask filled-position time stop (`filled_timebox_exit`): replay
+// the Lean laws `normal_bidask_filled_timebox_off_quiet`,
+// `normal_bidask_filled_timebox_unfilled_quiet`,
+// `normal_bidask_filled_timebox_recovered_quiet`,
+// `normal_bidask_filled_timebox_monotone_age`,
+// `normal_bidask_filled_timebox_exact_boundary_fires`,
+// `normal_bidask_filled_timebox_one_ms_early_quiet`,
+// `normal_bidask_filled_timebox_fires_iff` and
+// `normal_bidask_filled_timebox_pins`.
+
+test "normal bidask filled timebox default off and unfilled are inert" {
+    assert !normal_bidask_kernels.filled_timebox_exit(0, 0, true, false)
+    assert !normal_bidask_kernels.filled_timebox_exit(86_400_000, 0, true, false)
+    assert !normal_bidask_kernels.filled_timebox_exit(86_400_000, 0, false, false)
+    assert !normal_bidask_kernels.filled_timebox_exit(86_400_000, 21_600_000, false, false)
+    assert !normal_bidask_kernels.filled_timebox_exit(86_400_000, 21_600_000, false, true)
+}
+
+test "normal bidask filled timebox recovered bid never exits" {
+    assert !normal_bidask_kernels.filled_timebox_exit(86_400_000, 21_600_000, true, true)
+    assert !normal_bidask_kernels.filled_timebox_exit(0, 21_600_000, true, true)
+    assert !normal_bidask_kernels.filled_timebox_exit(0, 0, true, true)
+    assert !normal_bidask_kernels.filled_timebox_exit(86_400_000, 21_600_000, false, true)
+}
+
+test "normal bidask filled timebox boundary pins replay Lean" {
+    assert normal_bidask_kernels.filled_timebox_exit(21_600_000, 21_600_000, true, false)
+    assert !normal_bidask_kernels.filled_timebox_exit(21_599_999, 21_600_000, true, false)
+    assert normal_bidask_kernels.filled_timebox_exit(86_400_000, 21_600_000, true, false)
+    assert !normal_bidask_kernels.filled_timebox_exit(0, 0, true, false)
+    assert normal_bidask_kernels.filled_timebox_exit(1, 1, true, false)
+}
+
+test "normal bidask filled timebox monotone in age over samples" {
+    let ages = [0u64, 1, 21_599_999, 21_600_000, 21_600_001, 86_400_000]
+    for i in 0..ages.len() {
+        if normal_bidask_kernels.filled_timebox_exit(ages[i], 21_600_000, true, false) {
+            for j in i..ages.len() {
+                assert normal_bidask_kernels.filled_timebox_exit(ages[j], 21_600_000, true, false)
+            }
+        }
+    }
+}
+
+test "normal bidask filled timebox iff threshold across random inputs" (seed: u64, mut random: std.Tape) {
+    let age = random.pick(50_000_000)
+    let max_hold = random.pick(30_000_000)
+    let filled = random.pick(2) == 1
+    let recovered = random.pick(2) == 1
+    let expected = 0 < max_hold && filled && !recovered && max_hold <= age
+    assert normal_bidask_kernels.filled_timebox_exit(age, max_hold, filled, recovered) == expected
+}
+
 // W13 TA-exhaustion relative profit-floor kernels (ta-profit-floor family):
 // replay the Lean laws `ta_min_net_pct_cents_monotone_deployed`,
 // `ta_min_net_pct_cents_monotone_bps`,

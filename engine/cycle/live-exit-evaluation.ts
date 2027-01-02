@@ -697,6 +697,7 @@ export function createExitEvaluationHelpers(
             binStep: frame.pool.binStep,
             nowMs: Date.now(),
             everInRange: nbEverInRange,
+            poolStateFresh: frame.poolStateFresh,
           }),
         () => null,
       ).pipe(
