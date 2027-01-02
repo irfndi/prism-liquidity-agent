@@ -127,7 +127,7 @@ export function resolveTargetPosition(
  * the rugged token, never the base (stablecoin/SOL) leg it was paired with, so
  * a drained token cannot lock USDC/SOL out of every other pool on the market.
  */
-function rugBlockMints(input: {
+export function resolveRugBlockMints(input: {
   readonly realizedPnlUsd: number | null;
   readonly depositedUsd: number;
   readonly rugExitLossPct: number;
@@ -301,7 +301,7 @@ export function persistExitRugBlocks(
   poolAddress: string,
   input: ExitRugBlockInput,
 ): Effect.Effect<void, never> {
-  const rugMints = rugBlockMints(input);
+  const rugMints = resolveRugBlockMints(input);
   if (rugMints.length === 0) return Effect.void;
   return Effect.gen(function* () {
     const rugExpiresAt = Date.now() + input.rugTokenBlockMs;

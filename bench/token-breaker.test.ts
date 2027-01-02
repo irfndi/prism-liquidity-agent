@@ -932,3 +932,175 @@ describe("token-block read-side base-leg exemption (findBlockedToken)", () => {
     expect(nonBaseBlocked!.executed).toBe(false);
   }, 20_000);
 });
+
+// ─── Auto-learning dev-blocklist on a confirmed rug (Wave B) ────────────────
+// A confirmed rug arms token_rug_block for the drained token AND, when
+// DEV_BLOCKLIST_AUTO_LEARN_ENABLED=true, quarantines the rugged leg's on-chain
+// mint authority (deployer fallback). A different pool from the same deployer
+// is then refused at ENTER. The gate is ENTER-only: the same cycle's EXIT runs
+// untouched, and a manual allowlist entry wins over every learned row.
+
+const DEV_BLOCKLIST_DAY_MS = 86_400_000;
+const DEV_BLOCKLIST_DEPLOYER = "RugDeployer111111111111111111111111111111";
+const DEV_BLOCKLIST_SIBLING_POOL = "DeployerSiblingPool1111111111111111111111";
+
+function makeDevBlocklistAdapter(overrides: Partial<AdapterApi> = {}): AdapterApi {
+  return makeProgramAdapter(
+    new Map([
+      ...makeRugPools(),
+      [
+        DEV_BLOCKLIST_SIBLING_POOL,
+        makePool({
+          address: DEV_BLOCKLIST_SIBLING_POOL,
+          tokenX: TOKEN_C,
+          tokenY: TOKEN_D,
+          tokenXSymbol: "TOK_C",
+          tokenYSymbol: "TOK_D",
+        }),
+      ],
+    ]),
+    {
+      // The rug leg AND the sibling's X leg share one deployer; the sibling
+      // token is NOT rug-blocked, so only the learned deployer quarantine can
+      // reject it.
+      getMintAuthorities: (mint: string) =>
+        Effect.succeed({
+          mintAuthority: mint === RUG_TOKEN || mint === TOKEN_C ? DEV_BLOCKLIST_DEPLOYER : null,
+          freezeAuthority: null,
+        }),
+      ...overrides,
+    },
+  );
+}
+
+function makeDevBlocklistDatapi(): MeteoraDatapiApi {
+  return {
+    getPoolData: (addr: string) =>
+      Effect.succeed(
+        addr === RUG_POOL
+          ? makeDatapiStats({
+              address: addr,
+              tvlUsd: 60_000,
+              volume24hUsd: 30_000,
+              fees24hUsd: 300,
+            })
+          : addr === RUG_SHARED_POOL ||
+              addr === RUG_BASE_POOL ||
+              addr === DEV_BLOCKLIST_SIBLING_POOL
+            ? makeDatapiStats({ address: addr })
+            : null,
+      ),
+  };
+}
+
+describe("auto-learning dev-blocklist on a confirmed rug (Wave B)", () => {
+  it("learns the mint-authority deployer on a live rug EXIT and rejects a sibling pool at ENTER", async () => {
+    const layer = makeProgramLayer({
+      adapter: makeDevBlocklistAdapter({
+        exitPosition: () => Effect.succeed({ txSignature: "mock-tx", withdrawnUsd: 50 }),
+      }),
+      datapi: makeDevBlocklistDatapi(),
+      configOverrides: {
+        paperTrading: false,
+        watchlistPools: [RUG_POOL, DEV_BLOCKLIST_SIBLING_POOL],
+        tvlDropExitPct: 0.3,
+        stablecoinMints: new Set([RUG_BASE]),
+        devBlocklistAutoLearnEnabled: true,
+        devBlocklistTtlMs: 7 * DEV_BLOCKLIST_DAY_MS,
+      },
+    });
+
+    const test = Effect.gen(function* () {
+      const db = yield* DbService;
+      yield* seedRugExit(db);
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
+      const audit = yield* AuditService;
+      const cycle1 = yield* audit.getRecentDecisions(200);
+      const learnedRaw = yield* db
+        .getMetadata(`dev_blocklist:deployer:${DEV_BLOCKLIST_DEPLOYER}`)
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      // Cycle 2 has no position; the sibling pool must now be refused by the
+      // learned deployer quarantine (its token is not rug-blocked).
+      yield* runProgramCycle(program, { fallbackMs: 2_500 });
+      const cycle2 = yield* audit.getRecentDecisions(200);
+      return { cycle1, cycle2, learnedRaw };
+    });
+
+    // SAFETY: This test intentionally supplies an impossible error channel to exercise the failure branch; production control flow cannot reach it.
+    const r = await provideLayer(test, layer as never);
+
+    const rugExit = r.cycle1.find((d) => d.poolAddress === RUG_POOL && d.action === "EXIT");
+    expect(rugExit, "the confirmed-rug EXIT must run").toBeDefined();
+    expect(rugExit!.executed, "EXIT is never gated by the dev-blocklist").toBe(true);
+    expect(
+      r.learnedRaw,
+      "confirmed rug must quarantine the mint-authority deployer",
+    ).not.toBeNull();
+    const expiry = Number(r.learnedRaw);
+    expect(expiry).toBeGreaterThan(Date.now());
+
+    const siblingRejection = r.cycle2.find(
+      (d) =>
+        d.poolAddress === DEV_BLOCKLIST_SIBLING_POOL && d.reasoning.includes("[dev-blocklist]"),
+    );
+    expect(siblingRejection, "sibling deployer must be refused").toBeDefined();
+    expect(siblingRejection!.action).toBe("HOLD");
+    expect(siblingRejection!.executed).toBe(false);
+  }, 30_000);
+
+  it("manual allowlist exempts the deployer and default-off leaves the row inert", async () => {
+    const quarantinedUntil = Date.now() + 7 * DEV_BLOCKLIST_DAY_MS;
+
+    const allowlisted = makeProgramLayer({
+      adapter: makeDevBlocklistAdapter(),
+      datapi: makeDevBlocklistDatapi(),
+      configOverrides: {
+        paperTrading: true,
+        watchlistPools: [DEV_BLOCKLIST_SIBLING_POOL],
+        stablecoinMints: new Set([RUG_BASE]),
+        devBlocklistAutoLearnEnabled: true,
+        devBlocklistTtlMs: 7 * DEV_BLOCKLIST_DAY_MS,
+        devBlocklistAllowlist: new Set([DEV_BLOCKLIST_DEPLOYER]),
+      },
+    });
+    const defaultOff = makeProgramLayer({
+      adapter: makeDevBlocklistAdapter(),
+      datapi: makeDevBlocklistDatapi(),
+      configOverrides: {
+        paperTrading: true,
+        watchlistPools: [DEV_BLOCKLIST_SIBLING_POOL],
+        stablecoinMints: new Set([RUG_BASE]),
+        devBlocklistAutoLearnEnabled: false,
+      },
+    });
+
+    const run = (layer: ReturnType<typeof makeProgramLayer>) =>
+      provideLayer(
+        Effect.gen(function* () {
+          const db = yield* DbService;
+          yield* db.setMetadata(
+            `dev_blocklist:deployer:${DEV_BLOCKLIST_DEPLOYER}`,
+            String(quarantinedUntil),
+          );
+          yield* runProgramCycle(program, { fallbackMs: 2_500 });
+          const audit = yield* AuditService;
+          return yield* audit.getRecentDecisions(200);
+        }),
+        // SAFETY: the test layer supplies every service the program cycle
+        // requires; the cast only erases this helper's generic layer parameter.
+        layer as never,
+      );
+
+    const allowlistedDecisions = await run(allowlisted);
+    const defaultOffDecisions = await run(defaultOff);
+    for (const decisions of [allowlistedDecisions, defaultOffDecisions]) {
+      expect(
+        decisions.some(
+          (d) =>
+            d.poolAddress === DEV_BLOCKLIST_SIBLING_POOL && d.reasoning.includes("[dev-blocklist]"),
+        ),
+        "the learned row must never block while allowlisted or default-off",
+      ).toBe(false);
+    }
+  }, 30_000);
+});

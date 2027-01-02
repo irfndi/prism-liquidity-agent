@@ -191,6 +191,11 @@ export interface LiveExecDeps {
   rugExitLossPct: number;
   rugTokenBlockMs: number;
   stablecoinMints: ReadonlySet<string>;
+  /** Auto-learning dev-blocklist (opt-in default false): a confirmed rug
+   *  quarantines the rugged leg's mint authority. ENTER-only. */
+  devBlocklistAutoLearnEnabled?: boolean | undefined;
+  devBlocklistTtlMs?: number | undefined;
+  devBlocklistAllowlist?: ReadonlySet<string> | undefined;
 }
 
 export interface LiveExecPool {

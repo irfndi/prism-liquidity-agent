@@ -13,7 +13,16 @@ import { exitReasonTag } from "../exit-reason.js";
 import { exitQuoteVsMark } from "../exit-quote-mark.js";
 import { accumulateSolFlow, solFlowValue } from "../sol-flows.js";
 import { emitPositionClosedEvent } from "../companion-events.js";
-import { persist, persistExitRugBlocks, recordSignalOutcomeIfKnown } from "../execution-helpers.js";
+import {
+  persist,
+  persistExitRugBlocks,
+  recordSignalOutcomeIfKnown,
+  resolveRugBlockMints,
+} from "../execution-helpers.js";
+import {
+  devBlocklistPolicyFromConfig,
+  learnDevBlocklistDeployersForMints,
+} from "../dev-blocklist.js";
 import { chaosDrillPoint } from "../chaos-drill.js";
 import {
   AgentDecision,
@@ -101,14 +110,35 @@ function armLiveRugBlocks(
   pos: PositionRecord,
   realizedPnlUsd: number | null,
 ): Effect.Effect<void, never> {
-  return persistExitRugBlocks(deps.db, poolAddress, {
-    realizedPnlUsd,
-    depositedUsd: pos.depositedUsd,
-    rugExitLossPct: deps.rugExitLossPct,
-    rugTokenBlockMs: deps.rugTokenBlockMs,
-    stablecoinMints: deps.stablecoinMints,
-    tokenX: pool.tokenX,
-    tokenY: pool.tokenY,
+  return Effect.gen(function* () {
+    const rugMints = resolveRugBlockMints({
+      realizedPnlUsd,
+      depositedUsd: pos.depositedUsd,
+      rugExitLossPct: deps.rugExitLossPct,
+      stablecoinMints: deps.stablecoinMints,
+      tokenX: pool.tokenX,
+      tokenY: pool.tokenY,
+    });
+    yield* persistExitRugBlocks(deps.db, poolAddress, {
+      realizedPnlUsd,
+      depositedUsd: pos.depositedUsd,
+      rugExitLossPct: deps.rugExitLossPct,
+      rugTokenBlockMs: deps.rugTokenBlockMs,
+      stablecoinMints: deps.stablecoinMints,
+      tokenX: pool.tokenX,
+      tokenY: pool.tokenY,
+    });
+    // Auto-learning dev-blocklist (opt-in): the SAME confirmed-rug predicate
+    // now also quarantines the rugged leg's on-chain mint authority. Learning
+    // is post-close and strictly fail-open — an RPC/metadata failure leaves
+    // the existing token block and every exit path untouched.
+    if (!deps.devBlocklistAutoLearnEnabled || rugMints.length === 0) return;
+    yield* learnDevBlocklistDeployersForMints(
+      deps.adapter,
+      deps.db,
+      devBlocklistPolicyFromConfig(deps),
+      { mints: rugMints },
+    );
   });
 }
 

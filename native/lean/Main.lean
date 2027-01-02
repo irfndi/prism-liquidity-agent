@@ -462,6 +462,30 @@ private def runKernel : String → List String → Option String
       let base ← parseNat d
       let dyn ← parseNat e
       return toString (volume_auth_fee_rate_outlier meas fee hasCfg base dyn)
+  -- Auto-learning dev-blocklist (confirmed rug) kernels.
+  | "dev_blocklist_quarantines", [a, b, c, d, e] => do
+      let enabled ← parseBool a
+      let confirmedRug ← parseBool b
+      let deployerKnown ← parseBool c
+      let manuallyAllowlisted ← parseBool d
+      let isMajorOrSystem ← parseBool e
+      return
+        toString
+          (dev_blocklist_quarantines enabled confirmedRug deployerKnown manuallyAllowlisted
+            isMajorOrSystem)
+  | "dev_blocklist_new_expiry", [a, b, c, d, e, f, g, h] => do
+      let enabled ← parseBool a
+      let confirmedRug ← parseBool b
+      let deployerKnown ← parseBool c
+      let manuallyAllowlisted ← parseBool d
+      let isMajorOrSystem ← parseBool e
+      let nowMs ← parseNat f
+      let ttlMs ← parseNat g
+      let existing ← parseNat h
+      return
+        toString
+          (dev_blocklist_new_expiry enabled confirmedRug deployerKnown manuallyAllowlisted
+            isMajorOrSystem nowMs ttlMs existing)
   | "fee_decay_peak", [a, b, c] => do
       let prev ← parseNat a
       let cur ← parseNat b

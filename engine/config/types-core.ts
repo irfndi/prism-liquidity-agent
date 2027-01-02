@@ -437,6 +437,20 @@ export interface AppConfigCore {
    *  7 days; clamped [1h, 30 days]. Distinct from tokenFailureBlockMs so a
    *  drained token stays blocked far longer than a transient exit failure. */
   readonly rugTokenBlockMs: number;
+  /** Auto-learning dev-blocklist master switch (default false). When enabled,
+   *  a confirmed rug (the same catastrophic-loss predicate that arms
+   *  `token_rug_block`) quarantines the rugged token's on-chain mint authority
+   *  — the deployer fallback the deployer blacklist already documents — for
+   *  `devBlocklistTtlMs`. ENTER-only: never gates an EXIT. */
+  readonly devBlocklistAutoLearnEnabled?: boolean;
+  /** TTL (ms) for an auto-learned deployer quarantine. Default 7 days
+   *  (168h), clamped [1h, 720h]. A re-learn never shortens a longer existing
+   *  quarantine. */
+  readonly devBlocklistTtlMs?: number;
+  /** Operator allowlist of deployer addresses exempt from the auto-learned
+   *  quarantine (manual override). Checked before every block; an exempt
+   *  deployer can never be quarantined. */
+  readonly devBlocklistAllowlist?: ReadonlySet<string>;
   readonly minYieldExitAgeMs?: number;
   /**
    * Hard backstop: EXIT once a position has been open this long, regardless

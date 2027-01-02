@@ -489,6 +489,9 @@ export interface LiveProgramRuntime {
     rugExitLossPct: number;
     rugTokenBlockMs: number;
     stablecoinMints: ReadonlySet<string>;
+    devBlocklistAutoLearnEnabled?: boolean | undefined;
+    devBlocklistTtlMs?: number | undefined;
+    devBlocklistAllowlist?: ReadonlySet<string> | undefined;
   };
   paperCostDispatchDeps: () => {
     harvestTxCostUsdEst: number;

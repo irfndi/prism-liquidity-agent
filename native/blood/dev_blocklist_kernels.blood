@@ -1,0 +1,118 @@
+// Auto-learning dev-blocklist on confirmed rug (Wave B; `dev-blocklist` family).
+//
+// Three oracles must agree:
+// - TS source of truth: `evaluateDevBlocklistQuarantine` in
+//   `engine/dev-blocklist.ts`
+// - Lean twin: `dev_blocklist_quarantines` / `dev_blocklist_new_expiry` in
+//   `native/lean/PrismFormal/Kernels.lean` (laws in `Laws.lean`)
+// - this file
+//
+// Domain: epoch milliseconds as u64, 0 = no existing quarantine. A quarantining
+// verdict persists `max(existing, now + ttl)` so a re-learn never shortens a
+// longer quarantine; a skipped verdict preserves `existing` unchanged. The
+// boolean gates travel together so a call site cannot transpose them
+// (`blood lint`'s bool_param_flag).
+namespace dev_blocklist_kernels
+
+/// The five eligibility gates. A quarantine requires enabled, confirmed rug and
+/// a known deployer, and forbids the manual allowlist and major/system
+/// projection.
+@derive(Copy, Eq)
+pub struct DevBlocklistGates {
+    pub enabled: bool,
+    pub confirmed_rug: bool,
+    pub deployer_known: bool,
+    pub manually_allowlisted: bool,
+    pub is_major_or_system: bool,
+}
+
+/// Quarantine iff every gate is on.
+pub fn dev_blocklist_quarantines(gates: DevBlocklistGates) -> bool {
+    gates.enabled &&
+        gates.confirmed_rug &&
+        gates.deployer_known &&
+        !gates.manually_allowlisted &&
+        !gates.is_major_or_system
+}
+
+/// Expiry to persist: max(existing, now + ttl) when quarantining, else the
+/// existing value unchanged.
+pub fn dev_blocklist_new_expiry(
+    gates: DevBlocklistGates,
+    now_ms: u64,
+    ttl_ms: u64,
+    existing_expires_at_ms: u64,
+) -> u64 {
+    if !dev_blocklist_quarantines(gates) {
+        return existing_expires_at_ms
+    }
+    let proposed = now_ms + ttl_ms
+    if existing_expires_at_ms > proposed {
+        existing_expires_at_ms
+    } else {
+        proposed
+    }
+}
+
+@derive(std.Json)
+pub struct DevBlocklistCase {
+    pub name: str,
+    pub enabled: bool,
+    pub confirmed_rug: bool,
+    pub deployer_known: bool,
+    pub manually_allowlisted: bool,
+    pub is_major_or_system: bool,
+    pub now_ms: u64,
+    pub ttl_ms: u64,
+    pub existing_expires_at_ms: u64,
+    pub expected_quarantine: bool,
+    pub expected_new_expires_at_ms: u64,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<DevBlocklistCase>,
+}
+
+fn push_bool(value: bool, mut out: std.bytes.Bytes) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: DevBlocklistCase, mut out: std.bytes.Bytes) {
+    let gates = DevBlocklistGates {
+        enabled: c.enabled,
+        confirmed_rug: c.confirmed_rug,
+        deployer_known: c.deployer_known,
+        manually_allowlisted: c.manually_allowlisted,
+        is_major_or_system: c.is_major_or_system,
+    }
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"quarantine\":")
+    push_bool(dev_blocklist_quarantines(gates), mut out)
+    out.push_str(",\"newExpiresAtMs\":")
+    out.push_u64(dev_blocklist_new_expiry(gates, c.now_ms, c.ttl_ms, c.existing_expires_at_ms))
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}

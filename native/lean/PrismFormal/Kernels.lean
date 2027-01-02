@@ -3964,3 +3964,27 @@ def ata_dust_burn_verdict
   else if dust_lamports > max_dust_lamports then 10
   else if dust_usd_micros > max_dust_usd_micros then 11
   else 0
+
+/-! ## Auto-learning dev-blocklist on confirmed rug (Wave B) -/
+
+/-- Quarantine eligibility for an auto-learned deployer block: auto-learn must
+be enabled, the rug must be CONFIRMED, the deployer (mint authority) must be
+known, and neither the manual allowlist nor the major/system projection may
+exempt it. Mirrors `evaluateDevBlocklistQuarantine` in
+`engine/dev-blocklist.ts`. -/
+def dev_blocklist_quarantines
+    (enabled confirmed_rug deployer_known manually_allowlisted is_major_or_system : Bool) : Bool :=
+  enabled && confirmed_rug && deployer_known && !manually_allowlisted &&
+    !is_major_or_system
+
+/-- Expiry to persist: a quarantining learn stores at least `now_ms + ttl_ms`
+and never shortens a longer existing expiry (`max`); a skipped verdict leaves
+the existing value byte-identical. -/
+def dev_blocklist_new_expiry
+    (enabled confirmed_rug deployer_known manually_allowlisted is_major_or_system : Bool)
+    (now_ms ttl_ms existing_expires_at_ms : Nat) : Nat :=
+  if dev_blocklist_quarantines enabled confirmed_rug deployer_known manually_allowlisted
+      is_major_or_system then
+    max existing_expires_at_ms (now_ms + ttl_ms)
+  else
+    existing_expires_at_ms

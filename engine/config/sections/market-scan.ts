@@ -51,7 +51,13 @@ function tierStopFlagsFor(
 }
 
 export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs: number) {
-  const { validatedNumber, validatedBoolean, configKeyProvided, validatedEnum } = helpers;
+  const {
+    validatedNumber,
+    validatedBoolean,
+    configKeyProvided,
+    validatedEnum,
+    parsePublicKeyList,
+  } = helpers;
   return Effect.gen(function* () {
     // Loss-stop envelope (T1-11): one operator `MAX_LOSS_PCT` derives all four
     // overlapping stops unless a legacy key was pinned explicitly. Unset →
@@ -441,6 +447,21 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       3_600_000,
       604_800_000,
       2_592_000_000,
+    );
+    // Auto-learning dev-blocklist (opt-in): a confirmed rug quarantines the
+    // rugged token's mint authority (the documented deployer fallback) for a
+    // bounded TTL, so the next pool from the same deployer is refused at ENTER.
+    // Manual allowlist wins over every auto-learned row.
+    const devBlocklistAutoLearnEnabled = yield* validatedBoolean(
+      "DEV_BLOCKLIST_AUTO_LEARN_ENABLED",
+      false,
+    );
+    const devBlocklistTtlHours = yield* validatedNumber("DEV_BLOCKLIST_TTL_HOURS", 1, 168, 720);
+    const devBlocklistAllowlistRaw = yield* Config.String("DEV_BLOCKLIST_ALLOWLIST").pipe(
+      Effect.orElseSucceed(() => ""),
+    );
+    const devBlocklistAllowlist = new Set(
+      yield* parsePublicKeyList(devBlocklistAllowlistRaw, "DEV_BLOCKLIST_ALLOWLIST"),
     );
     // ── TA / filter-quality (forensics-driven, paper-first) ────────────────
     // Economic EXITs (fee/IL < 0.5, yield-regression) must not fire before fees
@@ -888,6 +909,9 @@ export function loadMarketScanSection(helpers: ConfigLoadHelpers, scanIntervalMs
       tokenFailureBlockMs,
       rugExitLossPct,
       rugTokenBlockMs,
+      devBlocklistAutoLearnEnabled,
+      devBlocklistTtlMs: devBlocklistTtlHours * 3_600_000,
+      devBlocklistAllowlist,
       minYieldExitAgeMs,
       maxPositionAgeMs,
       feeStarvationAgeMs,
