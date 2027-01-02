@@ -17,6 +17,7 @@ import {
 } from "./lib/edge-guard";
 import { registerAlertRoutes } from "./routes/alerts";
 import { registerAuthRoutes } from "./routes/auth";
+import { registerDevicePageRoutes } from "./routes/device-page";
 import { registerFeedbackRoutes } from "./routes/feedback";
 import { registerHeartbeatRoutes, runHeartbeatWatchdog } from "./routes/heartbeat";
 import { registerOpsRoutes } from "./routes/ops";
@@ -181,6 +182,7 @@ app.use("/v1/*", async (c, next) => {
   await next();
 });
 
+registerDevicePageRoutes(app);
 registerAuthRoutes(app);
 registerSiwsAuthRoutes(app);
 registerRelayRoutes(app);

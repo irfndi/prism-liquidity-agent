@@ -1,5 +1,6 @@
 # Local development secrets. Copy to `.dev.vars` and fill in.
-# NEVER commit real values — production secrets are supplied to Alchemy as env vars.
+# NEVER commit real values — production secrets are supplied to Alchemy as env
+# vars (API/Telegram) or as wrangler secrets/vars on the prism-web worker.
 
 # Telegram bot token from @BotFather (telegram-bot worker only)
 TELEGRAM_BOT_TOKEN=
@@ -15,3 +16,12 @@ BOT_API_SECRET=
 # API worker only
 FEE_WALLET_ADDRESS=
 ADMIN_API_KEY=
+
+# prism-web worker only (wrangler.web.toml; see README → "prism-web worker")
+# Comma-separated allowlist. Listed emails require ADMIN_INVITE_SECRET to sign
+# up and, only with the persisted founder flag, see aggregate analytics.
+# Unset = no admin accounts.
+ADMIN_EMAILS=
+# Operator-held invite code for allowlisted emails. Unset = listed emails
+# cannot register.
+ADMIN_INVITE_SECRET=
