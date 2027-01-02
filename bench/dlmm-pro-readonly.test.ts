@@ -193,6 +193,7 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
       pool_config: {
         tick_spacing: 4,
         base_fee_pct: 2,
+        collect_fee_mode: 1,
         has_fee_scheduler: true,
         is_fee_scheduler_active: true,
         is_activated: true,
@@ -218,6 +219,7 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
       feeSchedulerActive: true,
       launchpad: "pump.fun",
       baseFeePct: 2,
+      collectFeeMode: 1,
     });
   });
 
@@ -261,6 +263,7 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
     expect(snapshot.fees24hUsd).toBeNull();
     expect(snapshot.aprPct).toBeNull();
     expect(snapshot.feeRatePpm).toBeNull();
+    expect(details.collectFeeMode).toBeNull();
     expect(details.feeSchedule).toBeNull();
     expect(details.feePctNow).toBeNull();
     expect(details.expectedAverageFeePct).toBeNull();
@@ -325,6 +328,31 @@ describe("dlmm-pro-readonly fetch + parsing", () => {
     // Price derivation requires both decimals; unknown decimals → null price.
     expect(snapshot.dlmmPro?.priceNative).toBeNull();
     expect(snapshot.dlmmPro?.expectedAverageFeePct).toBe(0.5);
+  });
+
+  it("keeps an unknown collect-fee mode null instead of assuming a fee token", async () => {
+    for (const [collect_fee_mode, expected] of [
+      [2, null],
+      [9, null],
+      [null, null],
+      [undefined, null],
+      ["1", 1],
+      [0, 0],
+    ] as const) {
+      const snapshot = await fetchDlmmProPoolReadOnly(POOL, {
+        fetchImpl: fetchJson(
+          fixture({
+            pool_config: { collect_fee_mode, is_activated: true },
+            add_liquidity_enabled: true,
+            remove_liquidity_enabled: true,
+            swap_enabled: true,
+          }),
+        ),
+        nowMs: OBSERVED_AT,
+      });
+      expect(snapshot).not.toBeNull();
+      expect(snapshot?.dlmmPro?.collectFeeMode ?? null).toBe(expected);
+    }
   });
 
   it("keeps malformed fee schedules/numbers explicit null and never throws", async () => {
@@ -733,6 +761,8 @@ describe("dlmm-pro live payload contract (captured 2026-12-26)", () => {
     });
     expect(snapshot.dlmmPro?.feePctNow).toBe(0.01);
     expect(snapshot.dlmmPro?.expectedAverageFeePct).toBe(0.01);
+    // The captured SOL/USDC pool is OutputToken mode (`collect_fee_mode: 0`).
+    expect(snapshot.dlmmPro?.collectFeeMode).toBe(0);
     expect(snapshot.feeRatePpm).toBe(100);
     expect(snapshot.tvlUsd).toBeCloseTo(1_549.1149414941865, 8);
     expect(snapshot.volume24hUsd).toBeCloseTo(1_144_907.5761623753, 6);

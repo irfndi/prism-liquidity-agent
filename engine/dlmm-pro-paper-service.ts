@@ -103,6 +103,88 @@ export type DlmmProPaperConfig = ClmmPaperConfig & {
 export type DlmmProPaperLaneChanges = ClmmPaperLaneChanges<DlmmProPaperPositionRecord>;
 export type DlmmProPaperBookSummary = ClmmPaperBookSummary;
 
+/** DLMM Pro `CollectFeeMode`: `output-token` (0) or `only-y` (1). */
+type DlmmProFeeCollectMode = "output-token" | "only-y";
+
+/**
+ * Direction of the price move over the accrual interval. A dump sells token X
+ * for token Y; a pump buys X with Y.
+ */
+type DlmmProFeePriceDirection = "dump" | "pump" | "flat";
+
+interface DlmmProOutputTokenFee {
+  /** Token the fee is collected in (DLMM Pro output-token semantics). */
+  readonly feeToken: "x" | "y";
+  /** Accrued fee amount in the output token's own units. */
+  readonly feeTokenAmount: number;
+  /** USD value of the accrued fee at the observation's token price. */
+  readonly accrualUsd: number;
+}
+
+/** Map the provider `collect_fee_mode` integer onto the typed mode. */
+function dlmmProFeeCollectModeOf(value: number | null | undefined): DlmmProFeeCollectMode | null {
+  if (value === 0) return "output-token";
+  if (value === 1) return "only-y";
+  return null;
+}
+
+/**
+ * Price direction proxy for fee-token attribution. The live-mirror shape is a
+ * below-market single-sided quote (Y) bid, so only X→Y sells can fill it and
+ * every fill pays its fee in Y. A legacy two-sided row has no stored last
+ * price, so its net move since entry is the only direction evidence; a flat
+ * interval is attributed to the quote side (the conservative cash basis).
+ */
+function dlmmProFeePriceDirection(
+  position: Pick<
+    DlmmProPaperPositionRecord,
+    "tokenYMint" | "entryTick" | "lowerTick" | "upperTick" | "entryPriceNative"
+  >,
+  currentPrice: number,
+): DlmmProFeePriceDirection {
+  if (isLiveMirrorSingleSidedY(position)) return "dump";
+  if (!finitePositive(position.entryPriceNative) || !finitePositive(currentPrice)) return "flat";
+  if (currentPrice < position.entryPriceNative) return "dump";
+  if (currentPrice > position.entryPriceNative) return "pump";
+  return "flat";
+}
+
+/**
+ * Value an accrued fee in its DLMM Pro output token.
+ *
+ * Output-token pools take the fee from the token the trader RECEIVES: an X→Y
+ * dump pays Y (the quote, usually SOL), while a Y→X pump pays X. `OnlyY`
+ * pools always pay Y. The pool's measured fee flow is already a USD figure,
+ * so the token conversion is an identity at the observation price; the value
+ * of the model is the explicit token attribution (a dump's fee is quote cash,
+ * it does not depreciate with the crashing X mark) and the fail-closed gate:
+ * an unpriced output token credits nothing rather than a fabricated USD fee.
+ */
+function resolveDlmmProOutputTokenFee(input: {
+  readonly baseAccrualUsd: number;
+  readonly collectFeeMode: DlmmProFeeCollectMode | null;
+  readonly direction: DlmmProFeePriceDirection;
+  readonly tokenXPriceUsd: number | null;
+  readonly tokenYPriceUsd: number | null;
+}): DlmmProOutputTokenFee {
+  const feeToken =
+    input.collectFeeMode === "output-token" && input.direction === "pump" ? "x" : "y";
+  const baseAccrualUsd =
+    Number.isFinite(input.baseAccrualUsd) && input.baseAccrualUsd > 0 ? input.baseAccrualUsd : 0;
+  const feeTokenPriceUsd = feeToken === "x" ? input.tokenXPriceUsd : input.tokenYPriceUsd;
+  if (baseAccrualUsd <= 0 || !finitePositive(feeTokenPriceUsd)) {
+    return { feeToken, feeTokenAmount: 0, accrualUsd: 0 };
+  }
+  const feeTokenAmount = baseAccrualUsd / feeTokenPriceUsd;
+  // The measured pool fee is already a USD figure, so the token round-trip is
+  // an identity; return the base exactly (no float drift in the ledger).
+  return {
+    feeToken,
+    feeTokenAmount,
+    accrualUsd: Number.isFinite(feeTokenAmount) && feeTokenAmount > 0 ? baseAccrualUsd : 0,
+  };
+}
+
 export interface EvaluateDlmmProPaperLaneInput {
   readonly now: number;
   readonly config: DlmmProPaperConfig;
@@ -572,7 +654,12 @@ function liveMirrorEntryGeometry(
  * (the earlier two-sided straddle at market) fail this predicate and keep the
  * shared mark, so existing books stay readable until reset.
  */
-function isLiveMirrorSingleSidedY(position: DlmmProPaperPositionRecord): boolean {
+function isLiveMirrorSingleSidedY(
+  position: Pick<
+    DlmmProPaperPositionRecord,
+    "tokenYMint" | "entryTick" | "lowerTick" | "upperTick"
+  >,
+): boolean {
   return (
     position.tokenYMint === SOL_MINT &&
     position.entryTick !== null &&
@@ -699,11 +786,25 @@ function dlmmProPaperMarkValueUsd(
   });
 }
 
+/** Honest daily fee base: measured stable windows for a live-mirror row, scheduled base otherwise. */
+function dlmmProPaperDailyFeesUsd(
+  position: DlmmProPaperPositionRecord,
+  view: ClmmPaperObservationView,
+): number {
+  return isLiveMirrorSingleSidedY(position)
+    ? (view.stableDailyFeesUsd ?? view.fees24hUsd ?? 0)
+    : (view.fees24hUsd ?? 0);
+}
+
 /**
  * Lane accrual: the honest flat TVL share (no concentration multiplier),
  * strictly in range. A live-mirror position books the measured stable windowed
  * daily fee when the API publishes windows; legacy rows keep the scheduled
- * expected base.
+ * expected base. The fee is then attributed to its DLMM Pro output token and
+ * valued at that token's observation price (see
+ * `resolveDlmmProOutputTokenFee`): on a dump the fee is quote cash and does not
+ * depreciate with the crashing X mark, while an unpriced output token credits
+ * nothing.
  */
 function dlmmProPaperFeeAccrualUsd(
   position: DlmmProPaperPositionRecord,
@@ -711,12 +812,10 @@ function dlmmProPaperFeeAccrualUsd(
   config: ClmmPaperConfig,
   currentPrice: number,
   elapsedMs: number,
+  observation: DlmmProPoolObservation | undefined,
 ): number {
-  const feesDailyUsd = isLiveMirrorSingleSidedY(position)
-    ? (view.stableDailyFeesUsd ?? view.fees24hUsd ?? 0)
-    : (view.fees24hUsd ?? 0);
-  return computeClmmPaperFlatFeeAccrual({
-    fees24hUsd: feesDailyUsd,
+  const baseAccrualUsd = computeClmmPaperFlatFeeAccrual({
+    fees24hUsd: dlmmProPaperDailyFeesUsd(position, view),
     poolTvlUsd: view.tvlUsd ?? 0,
     positionSizeUsd: position.depositedUsd,
     entryPrice: position.entryPriceNative,
@@ -726,6 +825,14 @@ function dlmmProPaperFeeAccrualUsd(
     elapsedMs,
     refreshIntervalMs: config.refreshIntervalMs,
   });
+  if (!(baseAccrualUsd > 0)) return 0;
+  return resolveDlmmProOutputTokenFee({
+    baseAccrualUsd,
+    collectFeeMode: dlmmProFeeCollectModeOf(observation?.collectFeeMode),
+    direction: dlmmProFeePriceDirection(position, currentPrice),
+    tokenXPriceUsd: observation?.tokenXPriceUsd ?? null,
+    tokenYPriceUsd: observation?.tokenYPriceUsd ?? view.quotePriceUsd,
+  }).accrualUsd;
 }
 
 function defaultPositionId(poolAddress: string): string {
@@ -745,6 +852,10 @@ function runDlmmProPaperLane(
 ): DlmmProPaperLaneChanges {
   const config = input.config;
   const evaluationNow = input.now;
+  const observationsByPool = new Map<string, DlmmProPoolObservation>();
+  for (const observation of input.observations) {
+    observationsByPool.set(observation.poolAddress, observation);
+  }
   const adapter: ClmmPaperLaneAdapter<DlmmProPoolObservation, DlmmProPaperPositionRecord> = {
     viewObservation: (observation) =>
       dlmmProObservationView(observation, config.holdHorizonMs, evaluationNow, config),
@@ -760,7 +871,15 @@ function runDlmmProPaperLane(
         makePositionId,
       ),
     markValueUsd: dlmmProPaperMarkValueUsd,
-    feeAccrualUsd: dlmmProPaperFeeAccrualUsd,
+    feeAccrualUsd: (position, view, laneConfig, currentPrice, elapsedMs) =>
+      dlmmProPaperFeeAccrualUsd(
+        position,
+        view,
+        laneConfig,
+        currentPrice,
+        elapsedMs,
+        observationsByPool.get(position.poolAddress),
+      ),
     entryOverheadUsd: dlmmProPaperEntryOverheadUsd,
   };
   return evaluateClmmPaperLane({

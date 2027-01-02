@@ -94,6 +94,17 @@ overhead live and $0 paper) drove the honest live-mirror changes below.
   row keeps the scheduled expected base. Elapsed is capped at
   `2 × refreshIntervalMs`; out-of-range, zero fee/TVL, and invalid windows
   accrue exactly 0.
+- **Output-token fee collection.** DLMM Pro pools take each swap's fee in the
+  token the trader **receives** (`pool_config.collect_fee_mode`: `0`
+  OutputToken, `1` OnlyY). A dump sells X for Y, so a live-mirror SOL bid's
+  fills pay their fee in Y/SOL and the credit is booked as quote cash — it
+  cushions the X mark instead of depreciating with the crashing token, unlike
+  an input-token fee model. A two-sided OutputToken row's pump-side fee is
+  attributed to X, and a pump fee whose X leg is unpriced credits nothing
+  (fail closed); `OnlyY` always credits Y. The accrued USD amount is the
+  measured pool fee flow at the observation price (the API's fee windows are
+  already USD); the paper ledger does not revalue a previously accrued fee
+  balance on later token-price moves — it is a per-accrual cash basis.
 - **Entry overhead is real.** Every funded live DLMM Pro entry pays a measured
   `~0.005 SOL` (rent/fees). Paper closes debit `0.005 SOL ×` the entry SOL
   price (from `entryQuotePriceUsd` on a SOL-quoted row) or a finite `$0.30`
@@ -141,33 +152,33 @@ overhead live and $0 paper) drove the honest live-mirror changes below.
 
 ## Configuration
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `DLMM_PRO_PAPER_ENABLED` | `false` | Opt-in paper-only DLMM Pro lane (also requires `PAPER_TRADING=true`; config load refuses it outside paper trading). |
-| `DLMM_PRO_PAPER_PORTFOLIO_USD` | `1000` | Virtual starting portfolio (USD). |
-| `DLMM_PRO_PAPER_ENTRY_SIZE_USD` | `100` | Simulated entry size (USD). |
-| `DLMM_PRO_PAPER_MAX_OPEN_POSITIONS` | `3` | Max simultaneous open paper positions (1–20). |
-| `DLMM_PRO_PAPER_TOP_K` | `20` | Top DLMM Pro pools fetched/considered per refresh (1–100); ignored when `DLMM_PRO_PAPER_POOLS` is set. |
-| `DLMM_PRO_PAPER_REFRESH_INTERVAL_MS` | `60000` | Refresh interval (min 10000 ms). |
-| `DLMM_PRO_PAPER_MIN_TVL_USD` | `20000` | Admission TVL floor (USD). |
-| `DLMM_PRO_PAPER_MIN_FEE_APR_PCT` | `50` | Admission scheduled expected fee APR floor (%). |
-| `DLMM_PRO_PAPER_MIN_POOL_AGE_HOURS` | `24` | Admission pool-age floor (hours; unknown age fails closed). |
-| `DLMM_PRO_PAPER_MAX_POOL_AGE_HOURS` | `0` | Admission pool-age ceiling (hours; `0` = off). Unknown ages and older pools are rejected when armed. |
-| `DLMM_PRO_PAPER_SOL_QUOTE_ONLY` | `false` | Admit only SOL-quoted pools (tokenY = SOL); rejects `/USDC` two-sided pairs. |
-| `DLMM_PRO_PAPER_MIN_VOLUME_30M_USD` | `0` | Floor on API `volume["30m"]` USD (`0` = off; unknown fails closed). No 1m/5m window exists in the API. |
-| `DLMM_PRO_PAPER_MIN_FEE_TVL_30M_PCT` | `0` | Floor on measured `fee_tvl_ratio["30m"]` percent (`0` = off). |
-| `DLMM_PRO_PAPER_MIN_FEE_TVL_1H_PCT` | `0` | Floor on measured `fee_tvl_ratio["1h"]` percent (`0` = off). |
-| `DLMM_PRO_PAPER_MIN_BASE_FEE_PCT` | `0` | Floor on measured `pool_config.base_fee_pct` (`0` = off). |
-| `DLMM_PRO_PAPER_REQUIRE_LAUNCHPAD` | `false` | Require non-empty `launchpad` provenance (post-graduation pools). |
-| `DLMM_PRO_PAPER_REQUIRE_FEE_SCHEDULER` | `false` | Require `pool_config.has_fee_scheduler === true`. |
-| `DLMM_PRO_PAPER_SCHEDULER_MEASURED_FEE_BASIS` | `false` | Admit fee-scheduler-flagged pools lacking an API schedule curve on measured short-window `fee_tvl_ratio` annualized. |
-| `DLMM_PRO_PAPER_HOLD_HORIZON_HOURS` | `12` | Hold horizon (hours, 1–720) over which the scheduled fee curve is averaged for admission and accrual. |
-| `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT` | `0.15` | Simulated range half-width fraction (0.01–0.99). |
-| `DLMM_PRO_PAPER_TAKE_PROFIT_PCT` | `0.1` | Equity take-profit threshold fraction. |
-| `DLMM_PRO_PAPER_STOP_LOSS_PCT` | `0.15` | Equity stop-loss threshold fraction (0.01–1). |
-| `DLMM_PRO_PAPER_MAX_HOLD_HOURS` | `12` | Timebox exit (hours, 0.05–720 for DLMM Pro Paper; sub-hour values such as `0.5` enable quick launch trades). |
-| `DLMM_PRO_PAPER_POOLS` | (empty) | Optional comma-separated DLMM Pro pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the DLMM Pro API. |
-| `DLMM_PRO_API_URL` | (built-in) | Base-URL override for the DLMM Pro read-only client. |
+| Variable                                      | Default    | Meaning                                                                                                                                    |
+| --------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DLMM_PRO_PAPER_ENABLED`                      | `false`    | Opt-in paper-only DLMM Pro lane (also requires `PAPER_TRADING=true`; config load refuses it outside paper trading).                        |
+| `DLMM_PRO_PAPER_PORTFOLIO_USD`                | `1000`     | Virtual starting portfolio (USD).                                                                                                          |
+| `DLMM_PRO_PAPER_ENTRY_SIZE_USD`               | `100`      | Simulated entry size (USD).                                                                                                                |
+| `DLMM_PRO_PAPER_MAX_OPEN_POSITIONS`           | `3`        | Max simultaneous open paper positions (1–20).                                                                                              |
+| `DLMM_PRO_PAPER_TOP_K`                        | `20`       | Top DLMM Pro pools fetched/considered per refresh (1–100); ignored when `DLMM_PRO_PAPER_POOLS` is set.                                     |
+| `DLMM_PRO_PAPER_REFRESH_INTERVAL_MS`          | `60000`    | Refresh interval (min 10000 ms).                                                                                                           |
+| `DLMM_PRO_PAPER_MIN_TVL_USD`                  | `20000`    | Admission TVL floor (USD).                                                                                                                 |
+| `DLMM_PRO_PAPER_MIN_FEE_APR_PCT`              | `50`       | Admission scheduled expected fee APR floor (%).                                                                                            |
+| `DLMM_PRO_PAPER_MIN_POOL_AGE_HOURS`           | `24`       | Admission pool-age floor (hours; unknown age fails closed).                                                                                |
+| `DLMM_PRO_PAPER_MAX_POOL_AGE_HOURS`           | `0`        | Admission pool-age ceiling (hours; `0` = off). Unknown ages and older pools are rejected when armed.                                       |
+| `DLMM_PRO_PAPER_SOL_QUOTE_ONLY`               | `false`    | Admit only SOL-quoted pools (tokenY = SOL); rejects `/USDC` two-sided pairs.                                                               |
+| `DLMM_PRO_PAPER_MIN_VOLUME_30M_USD`           | `0`        | Floor on API `volume["30m"]` USD (`0` = off; unknown fails closed). No 1m/5m window exists in the API.                                     |
+| `DLMM_PRO_PAPER_MIN_FEE_TVL_30M_PCT`          | `0`        | Floor on measured `fee_tvl_ratio["30m"]` percent (`0` = off).                                                                              |
+| `DLMM_PRO_PAPER_MIN_FEE_TVL_1H_PCT`           | `0`        | Floor on measured `fee_tvl_ratio["1h"]` percent (`0` = off).                                                                               |
+| `DLMM_PRO_PAPER_MIN_BASE_FEE_PCT`             | `0`        | Floor on measured `pool_config.base_fee_pct` (`0` = off).                                                                                  |
+| `DLMM_PRO_PAPER_REQUIRE_LAUNCHPAD`            | `false`    | Require non-empty `launchpad` provenance (post-graduation pools).                                                                          |
+| `DLMM_PRO_PAPER_REQUIRE_FEE_SCHEDULER`        | `false`    | Require `pool_config.has_fee_scheduler === true`.                                                                                          |
+| `DLMM_PRO_PAPER_SCHEDULER_MEASURED_FEE_BASIS` | `false`    | Admit fee-scheduler-flagged pools lacking an API schedule curve on measured short-window `fee_tvl_ratio` annualized.                       |
+| `DLMM_PRO_PAPER_HOLD_HORIZON_HOURS`           | `12`       | Hold horizon (hours, 1–720) over which the scheduled fee curve is averaged for admission and accrual.                                      |
+| `DLMM_PRO_PAPER_RANGE_HALF_WIDTH_PCT`         | `0.15`     | Simulated range half-width fraction (0.01–0.99).                                                                                           |
+| `DLMM_PRO_PAPER_TAKE_PROFIT_PCT`              | `0.1`      | Equity take-profit threshold fraction.                                                                                                     |
+| `DLMM_PRO_PAPER_STOP_LOSS_PCT`                | `0.15`     | Equity stop-loss threshold fraction (0.01–1).                                                                                              |
+| `DLMM_PRO_PAPER_MAX_HOLD_HOURS`               | `12`       | Timebox exit (hours, 0.05–720 for DLMM Pro Paper; sub-hour values such as `0.5` enable quick launch trades).                               |
+| `DLMM_PRO_PAPER_POOLS`                        | (empty)    | Optional comma-separated DLMM Pro pool addresses to observe (pubkey-validated, fail-closed); empty = top-pools list from the DLMM Pro API. |
+| `DLMM_PRO_API_URL`                            | (built-in) | Base-URL override for the DLMM Pro read-only client.                                                                                       |
 
 ### Fast-window / launch filters (default off)
 

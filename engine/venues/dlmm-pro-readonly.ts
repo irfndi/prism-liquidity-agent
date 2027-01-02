@@ -125,6 +125,8 @@ interface RawDlmmProPoolConfig {
   readonly tick_spacing?: unknown;
   readonly baseFeePct?: unknown;
   readonly base_fee_pct?: unknown;
+  readonly collectFeeMode?: unknown;
+  readonly collect_fee_mode?: unknown;
   readonly hasFeeScheduler?: unknown;
   readonly has_fee_scheduler?: unknown;
   readonly isFeeSchedulerActive?: unknown;
@@ -217,6 +219,8 @@ interface RawDlmmProPool {
   readonly fee_schedule?: unknown;
   readonly baseFeePct?: unknown;
   readonly base_fee_pct?: unknown;
+  readonly collectFeeMode?: unknown;
+  readonly collect_fee_mode?: unknown;
   readonly activationTimeMs?: unknown;
   readonly activation_time_ms?: unknown;
   readonly activationTime?: unknown;
@@ -319,6 +323,22 @@ function readBaseFeePct(row: RawDlmmProPool): number | null {
 function readHasFeeScheduler(row: RawDlmmProPool): boolean | null {
   const config = readPoolConfig(row);
   return readBoolean(config?.hasFeeScheduler) ?? readBoolean(config?.has_fee_scheduler);
+}
+
+/**
+ * DLMM Pro fee-collection mode: `0` OutputToken, `1` OnlyY (the SDK's
+ * `CollectFeeMode`). Any other value is unknown and stays null instead of
+ * being coerced into an assumption.
+ */
+function readCollectFeeMode(row: RawDlmmProPool): number | null {
+  const config = readPoolConfig(row);
+  const value =
+    readInteger(config?.collectFeeMode) ??
+    readInteger(config?.collect_fee_mode) ??
+    readInteger(row.collectFeeMode) ??
+    readInteger(row.collect_fee_mode) ??
+    null;
+  return value === 0 || value === 1 ? value : null;
 }
 
 function readFeeSchedulerActive(row: RawDlmmProPool): boolean | null {
@@ -972,6 +992,7 @@ function parseDlmmProPool<T>(
     spacingBps: tickData.spacingBps,
     feeSchedule: fees.feeSchedule,
     baseFeePct: fees.baseFeePct,
+    collectFeeMode: readCollectFeeMode(row),
     fees1hUsd: readFeesWindowUsd(row, "1h"),
     fees4hUsd: readFeesWindowUsd(row, "4h"),
     fees12hUsd: readFeesWindowUsd(row, "12h"),

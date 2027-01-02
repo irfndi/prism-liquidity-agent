@@ -245,6 +245,12 @@ export interface DlmmProPoolObservation {
   readonly launchpad?: string | null;
   /** Measured per-pool base fee percent (never synthesized); absent = unknown. */
   readonly baseFeePct?: number | null;
+  /**
+   * Provider fee-collection mode (`pool_config.collect_fee_mode`): `0`
+   * OutputToken (fees are taken in each swap's output token) or `1` OnlyY
+   * (always token Y). Null/absent = unknown, never assumed.
+   */
+  readonly collectFeeMode?: number | null;
   readonly feeSchedule: FeeSchedule | null;
   readonly activationTimeMs: number | null;
   readonly isActive: boolean | null;

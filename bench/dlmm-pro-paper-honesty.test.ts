@@ -642,6 +642,136 @@ describe("entry overhead is debited from realized PnL", () => {
   });
 });
 
+describe("output-token fee collection: dumps pay Y, pumps pay X", () => {
+  const HIGH_FEES = {
+    tvlUsd: 1_000,
+    fees1hUsd: 24_000,
+    fees4hUsd: 24_000,
+    fees12hUsd: 24_000,
+    fees24hUsd: 24_000,
+  } as const;
+
+  it("books a dump's fee in quote cash and keeps the cushion on a further crash", async () => {
+    const position = (
+      await evaluateDlmmProPaperLane({
+        now: NOW,
+        config: paperConfig({ maxOpenPositions: 1, minTvlUsd: 0 }),
+        positions: [],
+        observations: [solObservation(HIGH_FEES)],
+        makePositionId: (pool) => `paper-${pool}`,
+      })
+    ).openedPositions[0]!;
+    expect(position).toBeDefined();
+    const firstPrice = (MIRROR_LOWER_PRICE + MIRROR_UPPER_PRICE) / 2;
+    const first = await evaluateDlmmProPaperLane({
+      now: NOW + 60_000,
+      config: paperConfig({ takeProfitPct: 0.5, stopLossPct: 0.5 }),
+      positions: [position],
+      observations: [
+        solObservation({
+          ...HIGH_FEES,
+          collectFeeMode: 0,
+          priceNative: firstPrice,
+          observedAt: NOW + 60_000,
+        }),
+      ],
+    });
+    expect(first.activeUpdates).toHaveLength(1);
+    const firstActive = first.activeUpdates[0]!;
+    const feeCredit = firstActive.cumulativeFeesUsd;
+    expect(feeCredit).toBeGreaterThan(0);
+
+    // A further dump with zero fee flow: the X mark falls, but the fee is
+    // quote cash (Y), so it must not be re-marked down with X.
+    const secondPrice = MIRROR_LOWER_PRICE + (firstPrice - MIRROR_LOWER_PRICE) * 0.2;
+    const second = await evaluateDlmmProPaperLane({
+      now: NOW + 120_000,
+      config: paperConfig({ takeProfitPct: 0.5, stopLossPct: 0.5 }),
+      positions: [firstActive],
+      observations: [
+        solObservation({
+          ...HIGH_FEES,
+          collectFeeMode: 0,
+          priceNative: secondPrice,
+          fees1hUsd: 0,
+          fees4hUsd: 0,
+          fees12hUsd: 0,
+          fees24hUsd: 0,
+          observedAt: NOW + 120_000,
+        }),
+      ],
+    });
+    expect(second.activeUpdates).toHaveLength(1);
+    const secondActive = second.activeUpdates[0]!;
+    expect(secondActive.currentValueUsd).toBeLessThan(firstActive.currentValueUsd);
+    expect(secondActive.cumulativeFeesUsd).toBeCloseTo(feeCredit, 12);
+    // The fee cushion is the full quote-cash credit. An input-token (X)
+    // counterfactual would have depreciated by the further price drop.
+    const xFeeCounterfactual = feeCredit * (secondPrice / firstPrice);
+    expect(secondActive.cumulativeFeesUsd).toBeGreaterThan(xFeeCounterfactual);
+    expect(secondActive.currentValueUsd + secondActive.cumulativeFeesUsd).toBeGreaterThan(
+      secondActive.currentValueUsd + xFeeCounterfactual,
+    );
+  });
+
+  it("attributes a two-sided pump's fee to X and OnlyY pumps to Y", async () => {
+    const legacy = mirrorPosition({
+      positionId: "dlmm-pro-paper-legacy-pump",
+      entryTick: 0,
+      lowerTick: -1_628,
+      upperTick: 1_400,
+      lowerPrice: 0.85,
+      upperPrice: 1.15,
+      entryQuotePriceUsd: 1,
+      openedAt: NOW - 60_000,
+      lastAccruedAt: NOW - 60_000,
+    });
+    const pumpConfig = paperConfig({ takeProfitPct: 0.5, stopLossPct: 0.5 });
+    const pumpObservation = (overrides: Partial<DlmmProPoolObservation> = {}) =>
+      solObservation({
+        ...HIGH_FEES,
+        priceNative: 1.1,
+        tokenXPriceUsd: 1,
+        tokenYPriceUsd: 1,
+        observedAt: NOW,
+        ...overrides,
+      });
+
+    const outputToken = await evaluateDlmmProPaperLane({
+      now: NOW,
+      config: pumpConfig,
+      positions: [legacy],
+      observations: [pumpObservation({ collectFeeMode: 0 })],
+    });
+    expect(outputToken.activeUpdates).toHaveLength(1);
+    expect(outputToken.activeUpdates[0]!.cumulativeFeesUsd).toBeGreaterThan(0);
+
+    // The pump's fee is in X: an unpriceable X leg credits nothing.
+    const unpricedX = await evaluateDlmmProPaperLane({
+      now: NOW,
+      config: pumpConfig,
+      positions: [legacy],
+      observations: [
+        pumpObservation({ collectFeeMode: 0, tokenXPriceUsd: null, tokenYPriceUsd: 1 }),
+      ],
+    });
+    expect(unpricedX.activeUpdates).toHaveLength(1);
+    expect(unpricedX.activeUpdates[0]!.cumulativeFeesUsd).toBe(0);
+
+    // OnlyY pays Y on the same pump, so an unpriced X leg is irrelevant.
+    const onlyY = await evaluateDlmmProPaperLane({
+      now: NOW,
+      config: pumpConfig,
+      positions: [legacy],
+      observations: [
+        pumpObservation({ collectFeeMode: 1, tokenXPriceUsd: null, tokenYPriceUsd: 1 }),
+      ],
+    });
+    expect(onlyY.activeUpdates).toHaveLength(1);
+    expect(onlyY.activeUpdates[0]!.cumulativeFeesUsd).toBeGreaterThan(0);
+  });
+});
+
 describe("legacy rows and the shared Raydium/Orca model stay intact", () => {
   it("classifies a pre-change SOL-quoted straddle as legacy (shared mark, not mirror)", async () => {
     const legacy = mirrorPosition({

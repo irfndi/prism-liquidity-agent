@@ -106,6 +106,7 @@ function observationFromSnapshot(
     feeSchedulerActive: details.feeSchedulerActive ?? null,
     launchpad: details.launchpad ?? null,
     baseFeePct: details.baseFeePct ?? null,
+    collectFeeMode: details.collectFeeMode ?? null,
     feeSchedule: details.feeSchedule,
     activationTimeMs: details.activationTimeMs,
     isActive: details.isActive,
