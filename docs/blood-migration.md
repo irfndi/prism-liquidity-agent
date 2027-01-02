@@ -4341,6 +4341,24 @@ rejection on crash/timeout/protocol error, structured JSON lifecycle logs with a
 supervisor correlation id, config validation, and fail-closed capability
 selection (`tls.Disabled` only until Blood TLS/crypto is audited).
 
+Every runtime Blood child (the kernel `serve` worker, frame/query `execFile`
+calls, the sidecar supervisor and the orchestrator supervisor) builds its
+environment through `engine/blood-custody.ts` `bloodChildEnv`: a fixed allowlist
+(`PATH`, `HOME`, `TMPDIR`, locale, `LD_LIBRARY_PATH`) plus strictly non-secret
+`PRISM_BLOOD_*` operational/test vars (e.g. `PRISM_BLOOD_SHIM_REQUEST_LOG`).
+`*_PASS_ENV` passthrough entries whose names look credential-bearing
+(`PRIVATE_KEY`, `SECRET`, `TOKEN`, `API_KEY`, `PASSWORD`, `WALLET`, `AUTH`,
+`WEBHOOK`, `*_RPC_URL`, …), whose values look like key material, or which nest
+another `*_PASS_ENV` control are refused with a redacted config issue; the
+spawn-time builder re-checks every entry as defense in depth. The pre-alpha
+Blood `config-layers` kernel additionally never receives `.env` secrets: the
+kernel client strips secret/credential-bearing dotenv assignments and
+value-redacts or removes secret TOML leaves before writing the payload, then
+merges the TypeScript-parsed authoritative values back into the document, so
+the kernel's output stays byte-identical to the TS oracle while the child sees
+only non-secret layers (an unprovable rewrite falls back to the TS path
+instead of leaking).
+
 Tuning keys: `PRISM_BLOOD_SIDECAR_REQUEST_TIMEOUT_MS` (2000),
 `PRISM_BLOOD_SIDECAR_RESTART_BACKOFF_MS` (100),
 `PRISM_BLOOD_SIDECAR_MAX_RESTART_BACKOFF_MS` (5000),

@@ -90,10 +90,10 @@ rl.on("line", (line) => {
     return;
   }
   if (parsed.family === "stderr") {
-    process.stderr.write("leak=" + (process.env.PRISM_TEST_TOKEN ?? "") + "\\n");
+    process.stderr.write("leak=" + (process.env.PRISM_TEST_PASSTHROUGH ?? "") + "\\n");
   }
   if (parsed.family === "noisy-stderr") {
-    process.stderr.write("token=" + (process.env.PRISM_TEST_TOKEN ?? "") + "\\n");
+    process.stderr.write("token=" + (process.env.PRISM_TEST_PASSTHROUGH ?? "") + "\\n");
     process.exit(4);
   }
   if (parsed.family === "hang") return;
@@ -138,6 +138,7 @@ const logLineSchema = z.object({
   attempts: z.number().optional(),
   maxRestarts: z.number().optional(),
   resetInMs: z.number().optional(),
+  issues: z.array(z.string()).optional(),
 });
 
 type LogLine = z.infer<typeof logLineSchema>;
@@ -246,7 +247,7 @@ describe("blood sidecar supervisor process lifecycle", () => {
     }
   });
 
-  it("injects only allowlisted env, keeps secrets off argv and out of stderr/logs", async () => {
+  it("injects only allowlisted env, refuses secret passthroughs, and keeps secrets off argv and out of stderr/logs", async () => {
     const binary = writeChild("env.js", ECHO_CHILD);
     const { lines, sink } = logCollector();
     const stderrTails: string[] = [];
@@ -255,8 +256,9 @@ describe("blood sidecar supervisor process lifecycle", () => {
       env: baseEnv({
         LEAKY_SECRET: "leaky-secret-value-456",
         PRISM_TEST_TOKEN: "super-secret-value-123",
-        PRISM_TEST_PASSTHROUGH: "allowed-value",
-        PRISM_BLOOD_SIDECAR_PASS_ENV: "PRISM_TEST_PASSTHROUGH,PRISM_TEST_TOKEN",
+        PRISM_TEST_PASSTHROUGH: "passthrough-secret-value",
+        PRISM_BLOOD_SIDECAR_PASS_ENV:
+          "PRISM_TEST_PASSTHROUGH,PRISM_TEST_TOKEN,PRISM_BLOOD_SIDECAR_PASS_ENV",
       }),
       log: sink,
       onStderr: (tail) => stderrTails.push(tail),
@@ -267,15 +269,21 @@ describe("blood sidecar supervisor process lifecycle", () => {
       expect(doc.envKeys).toContain("PATH");
       expect(doc.envKeys).toContain("PRISM_TEST_PASSTHROUGH");
       expect(doc.envKeys).not.toContain("LEAKY_SECRET");
-      expect(doc.envKeys).toContain("PRISM_TEST_TOKEN");
+      expect(doc.envKeys).not.toContain("PRISM_TEST_TOKEN");
       expect(doc.envKeys).not.toContain("PRISM_BLOOD_SIDECAR_PASS_ENV");
       expect(doc.argv).toEqual(["serve"]);
       expect(doc.argv.join(" ")).not.toContain("super-secret-value-123");
 
+      const configLogs = events(lines, "blood_sidecar_config_invalid");
+      expect(configLogs).toHaveLength(1);
+      const serializedIssues = JSON.stringify(configLogs);
+      expect(serializedIssues).toContain("PRISM_TEST_TOKEN");
+      expect(serializedIssues).not.toContain("super-secret-value-123");
+
       await supervisor.request("stderr", {});
       await waitFor(() => stderrTails.length > 0);
       expect(stderrTails.join("")).toContain("[REDACTED]");
-      expect(stderrTails.join("")).not.toContain("super-secret-value-123");
+      expect(stderrTails.join("")).not.toContain("passthrough-secret-value");
 
       await expect(supervisor.request("noisy-stderr", {})).rejects.toBeInstanceOf(
         BloodKernelWorkerError,

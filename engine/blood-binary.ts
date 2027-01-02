@@ -4,6 +4,7 @@ import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bloodBinaryPath } from "./blood-binary-path.js";
+import { bloodChildEnv } from "./blood-custody.js";
 
 /**
  * Shared Blood binary resolution and frame runner for the CLI renderers
@@ -40,6 +41,7 @@ export function bloodFrameText(
       timeout: 5_000,
       stdio: "pipe",
       input: "",
+      env: bloodChildEnv(process.env).env,
     });
     const frame = readFileSync(output, "utf8");
     return frame.length > 0 ? frame : null;
@@ -75,6 +77,7 @@ export function bloodSqliteQueryText(
       timeout: timeoutMs,
       stdio: "pipe",
       input: "",
+      env: bloodChildEnv(process.env).env,
     });
     const text = readFileSync(output, "utf8");
     return text.length > 0 ? text : null;
@@ -114,7 +117,7 @@ export function bloodSqliteQueryTextAsync(
     execFile(
       binary,
       [subcommand, dbPath, output, ...extraArgs],
-      { timeout: timeoutMs, encoding: "utf8" },
+      { timeout: timeoutMs, encoding: "utf8", env: bloodChildEnv(process.env).env },
       (error) => {
         if (error) {
           rm(dir, { recursive: true, force: true }).catch(() => {});

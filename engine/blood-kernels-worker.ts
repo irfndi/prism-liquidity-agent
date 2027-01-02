@@ -18,6 +18,7 @@ import type { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { bloodBinaryPath } from "./blood-binary-path.js";
+import { bloodChildEnv } from "./blood-custody.js";
 import {
   BloodKernelWorkerError,
   workerBatchResponseSchema,
@@ -270,7 +271,7 @@ export class BloodKernelWorker {
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(this.binary, ["serve"], {
-        env: { ...this.env },
+        env: bloodChildEnv(this.env).env,
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (error) {
