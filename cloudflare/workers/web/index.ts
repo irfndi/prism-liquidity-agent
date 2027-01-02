@@ -154,36 +154,87 @@ function bars(rows: { day: string; n: number }[]): string {
     .join("");
 }
 
+function pct(part: number, whole: number): string {
+  return whole > 0 ? `${Math.round((part / whole) * 100)}%` : "—";
+}
+
 async function dashboard(env: Env, user: SessionUser): Promise<string> {
-  const [web_users, signups, logins, views, myEvents] = await Promise.all([
+  const window = `date(created_at) >= date('now', '-13 days')`;
+  const [web_users, signups, logins, views, active, activeToday, active7d, funnel, topPages, myEvents] = await Promise.all([
     env.DB.prepare(`SELECT COUNT(*) AS n FROM web_users`).first<{ n: number }>(),
     env.DB.prepare(
-      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_users WHERE date(created_at) >= date('now', '-13 days') GROUP BY day ORDER BY day DESC LIMIT 14`,
+      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_users WHERE ${window} GROUP BY day ORDER BY day DESC LIMIT 14`,
     ).all<{ day: string; n: number }>(),
     env.DB.prepare(
-      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE kind='login' AND date(created_at) >= date('now', '-13 days') GROUP BY day ORDER BY day DESC LIMIT 14`,
+      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE kind='login' AND ${window} GROUP BY day ORDER BY day DESC LIMIT 14`,
     ).all<{ day: string; n: number }>(),
     env.DB.prepare(
-      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE kind='page_view' AND date(created_at) >= date('now', '-13 days') GROUP BY day ORDER BY day DESC LIMIT 14`,
+      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE kind='page_view' AND ${window} GROUP BY day ORDER BY day DESC LIMIT 14`,
     ).all<{ day: string; n: number }>(),
+    env.DB.prepare(
+      `SELECT date(created_at) AS day, COUNT(DISTINCT user_id) AS n FROM web_events WHERE user_id IS NOT NULL AND ${window} GROUP BY day ORDER BY day DESC LIMIT 14`,
+    ).all<{ day: string; n: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(DISTINCT user_id) AS n FROM web_events WHERE user_id IS NOT NULL AND date(created_at) = date('now')`,
+    ).first<{ n: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(DISTINCT user_id) AS n FROM web_events WHERE user_id IS NOT NULL AND date(created_at) >= date('now', '-6 days')`,
+    ).first<{ n: number }>(),
+    env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN kind='page_view' AND path='/' THEN 1 ELSE 0 END) AS landing,
+         SUM(CASE WHEN kind='page_view' AND path='/signup' THEN 1 ELSE 0 END) AS signup_views,
+         SUM(CASE WHEN kind='login' THEN 1 ELSE 0 END) AS logins,
+         SUM(CASE WHEN kind='login_failed' THEN 1 ELSE 0 END) AS login_failed
+       FROM web_events WHERE ${window}`,
+    ).first<{ landing: number | null; signup_views: number | null; logins: number | null; login_failed: number | null }>(),
+    env.DB.prepare(
+      `SELECT path, COUNT(*) AS n FROM web_events WHERE kind='page_view' AND ${window} GROUP BY path ORDER BY n DESC LIMIT 10`,
+    ).all<{ path: string; n: number }>(),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM web_events WHERE user_id = ?`).bind(user.id).first<{ n: number }>(),
   ]);
+  const signups14 = signups.results.reduce((a, r) => a + r.n, 0);
+  const logins14 = logins.results.reduce((a, r) => a + r.n, 0);
+  const landing = funnel?.landing ?? 0;
+  const signupViews = funnel?.signup_views ?? 0;
+  const loginFailed = funnel?.login_failed ?? 0;
+  const loginTotal = logins14 + loginFailed;
+  const funnelRows = [
+    ["Landing page views", String(landing), ""],
+    ["Signup form views", String(signupViews), `${pct(signupViews, landing)} of landing`],
+    ["Signups", String(signups14), `${pct(signups14, signupViews)} of signup views`],
+    ["Logins", String(logins14), ""],
+  ]
+    .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td class="muted">${r[2]}</td></tr>`)
+    .join("");
+  const topRows =
+    topPages.results.map((r) => `<tr><td>${escapeHtml(r.path)}</td><td>${r.n}</td></tr>`).join("") ||
+    `<tr><td colspan="2" class="muted">No data yet</td></tr>`;
   const body = `
 ${nav(true)}
 <h1 style="margin-top:30px">Usage analytics</h1>
-<p class="muted">Signed in as ${escapeHtml(user.email)}</p>
+<p class="muted">Signed in as ${escapeHtml(user.email)} · all dates UTC</p>
 <div class="grid" style="padding-bottom:10px">
   <div class="card"><div class="stat">${web_users?.n ?? 0}</div><p>Total accounts</p></div>
-  <div class="card"><div class="stat">${signups.results.reduce((a, r) => a + r.n, 0)}</div><p>Signups (14d)</p></div>
-  <div class="card"><div class="stat">${logins.results.reduce((a, r) => a + r.n, 0)}</div><p>Logins (14d)</p></div>
-  <div class="card"><div class="stat">${myEvents?.n ?? 0}</div><p>Your web_events</p></div>
+  <div class="card"><div class="stat">${activeToday?.n ?? 0}</div><p>Active users today</p></div>
+  <div class="card"><div class="stat">${active7d?.n ?? 0}</div><p>Active users (7d)</p></div>
+  <div class="card"><div class="stat">${signups14}</div><p>Signups (14d)</p></div>
+  <div class="card"><div class="stat">${logins14}</div><p>Logins (14d)</p></div>
+  <div class="card"><div class="stat">${pct(logins14, loginTotal)}</div><p>Login success rate (14d)</p></div>
 </div>
+<h2 class="section">Signup funnel (14d)</h2>
+<table><tr><th>Step</th><th>Count</th><th>Conversion</th></tr>${funnelRows}</table>
+<h2 class="section">Active users per day</h2>
+<table><tr><th>Day</th><th>Count</th><th></th></tr>${bars(active.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</table>
 <h2 class="section">Signups per day</h2>
 <table><tr><th>Day</th><th>Count</th><th></th></tr>${bars(signups.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</table>
 <h2 class="section">Logins per day</h2>
 <table><tr><th>Day</th><th>Count</th><th></th></tr>${bars(logins.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</table>
 <h2 class="section">Page views per day</h2>
 <table><tr><th>Day</th><th>Count</th><th></th></tr>${bars(views.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</table>
+<h2 class="section">Top pages (14d)</h2>
+<table><tr><th>Path</th><th>Views</th></tr>${topRows}</table>
+<p class="muted" style="padding-bottom:40px">Your activity: ${myEvents?.n ?? 0} events recorded for your account.</p>
 `;
   return page("Dashboard", body);
 }
@@ -208,6 +259,7 @@ export default {
     if (url.pathname === "/signup" || url.pathname === "/login") {
       if (request.method === "GET") {
         if (user) return Response.redirect(new URL("/dashboard", request.url), 302);
+        await trackEvent(env, "page_view", null, request);
         return html(authForm(url.pathname === "/login" ? "login" : "signup"));
       }
       if (request.method === "POST") {
