@@ -15,6 +15,7 @@ import type {
 import type { ClaimedReward } from "../rewards.js";
 import type { ValuedBinUsd } from "../fee-capture.js";
 import type { WashEvidence } from "../wash-forensics.js";
+import type { RpcEndpointMetrics } from "../rpc-scale-resilience.js";
 import type {
   AtaRentReclaimOptions,
   AtaRentReclaimResult,
@@ -240,6 +241,13 @@ export interface AdapterMarketApi {
    * reads. Optional so test mocks stay valid; absent reads as "no reserve".
    */
   readonly getRpcBudgetRemainingFraction?: () => number | null;
+
+  /**
+   * Per-endpoint read-path circuit-breaker and rotation metrics (redacted
+   * URLs). Observation only — never dispatches. Optional so test mocks stay
+   * valid; absent reads as "no RPC metrics".
+   */
+  readonly getRpcPoolMetrics?: () => ReadonlyArray<RpcEndpointMetrics>;
 
   readonly getPoolState: (
     poolAddress: string,

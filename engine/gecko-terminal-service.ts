@@ -79,7 +79,6 @@ const REQUEST_TIMEOUT_MS = 10_000;
 // cuts that ~30x at 60 s cadence while still retrying every minute —
 // fall-through semantics unchanged (null either way).
 const GECKO_STATS_CACHE_TTL_MS = 300_000;
-const GECKO_MISS_CACHE_TTL_MS = 60_000;
 const GECKO_MULTI_POOLS_PER_REQUEST = 30;
 const MAX_GECKO_CONDITIONAL_ENTRIES = 500;
 const geckoStatsCache = new Map<
@@ -89,7 +88,14 @@ const geckoStatsCache = new Map<
 /** Per-cache-key write generations: a delayed response (e.g. 304 from an
  *  overlapping request) cannot replace stats installed after it started. */
 const geckoStatsGeneration = new Map<string, number>();
-const geckoMissCache = new Map<string, number>();
+const geckoMissCache = new Map<
+  string,
+  { readonly rememberedAtMs: number; readonly ttlMs: number }
+>();
+/** Persistent missing/forbidden pools stay negatively cached longer than a
+ *  transient outage miss, without new config keys. */
+const GECKO_MISS_TTL_MS = 60_000;
+const GECKO_NOT_FOUND_MISS_TTL_MS = 5 * 60_000;
 /** Conditional-refresh cache: response body + ETag per request URL. A stale
  *  200 body is retained so the next refresh can send If-None-Match and reuse
  *  the parsed stats on a 304 Not Modified (0 response bytes). */
@@ -99,21 +105,22 @@ const geckoConditionalCache = new Map<
 >();
 
 function isGeckoMissCached(cacheKey: string): boolean {
-  const at = geckoMissCache.get(cacheKey);
-  if (at === undefined) return false;
-  if (Date.now() - at >= GECKO_MISS_CACHE_TTL_MS) {
+  const entry = geckoMissCache.get(cacheKey);
+  if (entry === undefined) return false;
+  if (Date.now() - entry.rememberedAtMs >= entry.ttlMs) {
     geckoMissCache.delete(cacheKey);
     return false;
   }
   return true;
 }
 
-function rememberGeckoMiss(cacheKey: string): void {
+function rememberGeckoMiss(cacheKey: string, status?: number): void {
   const now = Date.now();
-  for (const [key, at] of geckoMissCache) {
-    if (now - at >= GECKO_MISS_CACHE_TTL_MS) geckoMissCache.delete(key);
+  for (const [key, entry] of geckoMissCache) {
+    if (now - entry.rememberedAtMs >= entry.ttlMs) geckoMissCache.delete(key);
   }
-  geckoMissCache.set(cacheKey, now);
+  const ttlMs = status === 404 || status === 410 ? GECKO_NOT_FOUND_MISS_TTL_MS : GECKO_MISS_TTL_MS;
+  geckoMissCache.set(cacheKey, { rememberedAtMs: now, ttlMs });
 }
 
 /** Drop every expired entry (write-path sweep; see readGeckoStatsCache). */
@@ -531,9 +538,9 @@ async function fetchGeckoStatsOnce(input: {
 }): Promise<GeckoPoolStats | null> {
   const { poolAddress, cacheKey, url, timeoutMs, fetchImpl, baseFeeRate } = input;
   const writeVersion = geckoStatsWriteVersion(cacheKey);
-  const miss = (msg: string, data: Record<string, string | number>): null => {
+  const miss = (msg: string, data: Record<string, string | number>, status?: number): null => {
     logger.warn(msg, data);
-    rememberGeckoMiss(cacheKey);
+    rememberGeckoMiss(cacheKey, status);
     return null;
   };
   try {
@@ -545,10 +552,14 @@ async function fetchGeckoStatsOnce(input: {
         : null;
     if (from304 !== null) return from304;
     if (!res.ok) {
-      return miss("GeckoTerminal unavailable — falling through to next stats source", {
-        pool: poolAddress,
-        status: res.status,
-      });
+      return miss(
+        "GeckoTerminal unavailable — falling through to next stats source",
+        {
+          pool: poolAddress,
+          status: res.status,
+        },
+        res.status,
+      );
     }
     // SAFETY: the surrounding runtime boundary establishes the asserted JSON payload contract.
     const body = (await res.json()) as JsonValue;

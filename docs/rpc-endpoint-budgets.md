@@ -167,6 +167,62 @@ logical RPC call from `engine/rpc-credit-weight.ts`:
   turn `RPC_REQUESTS_PER_DAY` into credit enforcement. The weights are a model
   of published provider schedules, not a provider invoice.
 
+## In-flight coalescing, negative cache and per-endpoint breaker metrics
+
+The S5 canary soak (4.2 h) logged 110 endpoint rotations, 51 degraded windows,
+17 batch-account 403s and 93 HTTP 429 retries. At 100–1,000 SOL the scan set
+and exit-impact quote ladders fan out many concurrent reads of the same account,
+pool and quote inside one tick. Three read/quote-path mechanisms remove that
+duplicate work without adding a config key:
+
+- **In-flight single-flight (`ReadCoalescer`, `engine/rpc-scale-resilience.ts`).**
+  Concurrent identical `getAccountInfo` / `getMultipleAccountsInfo` reads on
+  the adapter `Connection` (`engine/adapter/live/chunked-connection.ts`,
+  keyed by pubkey(s) + commitment/slice/encoding) share one JSON-RPC dispatch.
+  Meteora Data API single-pool detail shares one fetch, DexScreener pool
+  lookups are single-flight through its request cache, and concurrent
+  identical Jupiter `quoteSwap` requests share one quote dispatch. Failures
+  are never cached — the entry clears when the promise settles.
+- **Bounded negative cache (`NegativeTtlCache`).** Persistent 404/410 pool
+  lookups are negatively cached for 5 minutes; 403 for 60 seconds; transient
+  429/5xx answers stay on the breaker/backoff path. The cache is bounded
+  (512 keys, oldest evicted); it is applied to DexScreener, GeckoTerminal and
+  Meteora Data API pool lookups. GeckoTerminal keeps its TTL-versioned
+  supersession contract (a newer response always wins over a stale one).
+- **Jittered exponential backoff with Retry-After.** `jitteredBackoffDelayMs`
+  is the single delay policy used by `retryEffectWithBackoff`; Meteora Data API
+  HTTP errors now carry their response headers so a provider `Retry-After`
+  floors the retry delay. The RPC cooldown already honours `Retry-After`.
+- **Per-endpoint breaker metrics.** Every `CircuitBreaker` exposes strict
+  counters (state, consecutive failures, total failures/successes, open
+  transitions, rejected-while-open) and the read pool exposes
+  `getRpcPoolMetrics()` snapshot per endpoint: reads, successes, 429s,
+  auth/quota errors, network failures, rotations, batch rejections, cooldown
+  remaining and the breaker block. URLs stay redacted through `redactRpcUrl`.
+
+### Measured before / after (deterministic bench harness)
+
+Measured with `bench/rpc-scale-resilience.test.ts` (wire-level dispatch counts
+at the mocked JSON-RPC boundary; same two-endpoint pool, `rpcMinIntervalMs: 0`,
+12 concurrent identical `getMintAuthorities` reads within one tick where the
+primary answers 429 and the fallback answers 200):
+
+| metric (one tick, 12 identical reads) | before coalescing | this PR |
+|---|---:|---:|
+| total wire dispatches | 24 | 2 |
+| primary 429 responses | 12 | 1 |
+| fallback re-dispatches after rotation | 12 | 1 |
+| coalescer dispatches / joins | — | 1 dispatch, 2 joins (connection test) |
+
+That is a **91.7 % reduction in duplicate wire dispatches, 429 responses and
+rotation re-dispatches** for a burst of 12 identical reads; the reduction grows
+linearly with fan-out (at 40 duplicates: 80 → 2 dispatches). The same harness
+shows a 404 pool looked up repeatedly inside the 5-minute window pays one
+provider dispatch instead of every lookup, and `Retry-After: 9 s` floors a
+1 s base backoff at 9 s. These are simulated tick measurements, not a live
+provider soak; the per-endpoint metrics above are the surface to verify the
+reduction on the canary.
+
 ## Honest limits
 
 - Only dispatch RATE is bounded, not provider weight: a batch of 100 accounts is

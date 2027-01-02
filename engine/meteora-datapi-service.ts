@@ -14,6 +14,7 @@ import { positivePriceOrNull, type PoolState } from "./types.js";
 import { usdToMicroUsdField } from "./fixed-usd.js";
 import { createLogger } from "./logger.js";
 import { retryEffectWithBackoff } from "./adapter-retry.js";
+import { NegativeTtlCache } from "./rpc-scale-resilience.js";
 import { isMintPrefixSymbol } from "./token-metadata-cache.js";
 
 const logger = createLogger("meteora-datapi");
@@ -461,11 +462,18 @@ export const MeteoraDatapiLive = Layer.effect(
 
     class MeteoraDatapiHttpError extends Error {
       readonly status: number;
-      constructor(message: string, status: number) {
+      readonly headers: Headers | undefined;
+      constructor(message: string, status: number, headers?: Headers) {
         super(message);
         this.status = status;
+        if (headers !== undefined) this.headers = headers;
       }
     }
+
+    // Persistent per-pool 403/404 stays negatively cached (bounded TTL);
+    // concurrent identical single-pool reads share one in-flight fetch.
+    const poolNegativeCache = new NegativeTtlCache(512);
+    const poolFetchesInFlight = new Map<string, Promise<MeteoraPoolStats | null>>();
 
     function markBatchSuccess(): void {
       consecutiveFailures = 0;
@@ -524,6 +532,7 @@ export const MeteoraDatapiLive = Layer.effect(
                   new MeteoraDatapiHttpError(
                     `Meteora Data API HTTP ${res.status} for ${url}`,
                     res.status,
+                    res.headers,
                   ),
                 ),
           ),
@@ -636,15 +645,9 @@ export const MeteoraDatapiLive = Layer.effect(
         return result;
       });
 
-    const getPoolData = (poolAddress: string): Effect.Effect<MeteoraPoolStats | null, never> => {
-      prunePoolStatsCache();
-      const cached = poolStatsCache.get(poolAddress);
-      if (cached && Date.now() - cached.fetchedAt < POOL_STATS_CACHE_TTL_MS) {
-        return Effect.succeed(cached.stats);
-      }
-      if (Date.now() < breakerOpenUntilMs) {
-        return Effect.succeed(null);
-      }
+    const fetchSinglePool = (
+      poolAddress: string,
+    ): Effect.Effect<MeteoraPoolStats | null, never> => {
       const url = `${baseUrl}/pools/${poolAddress}`;
       const fetchJson = retryEffectWithBackoff(
         Effect.tryPromise({
@@ -658,7 +661,13 @@ export const MeteoraDatapiLive = Layer.effect(
                   try: () => res.json() as Promise<unknown>,
                   catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
                 })
-              : Effect.fail(new Error(`Meteora Data API HTTP ${res.status} for ${url}`)),
+              : Effect.fail(
+                  new MeteoraDatapiHttpError(
+                    `Meteora Data API HTTP ${res.status} for ${url}`,
+                    res.status,
+                    res.headers,
+                  ),
+                ),
           ),
         ),
         { maxRetries: MAX_RETRIES },
@@ -680,7 +689,14 @@ export const MeteoraDatapiLive = Layer.effect(
         ),
         Effect.catch((err) =>
           Effect.sync(() => {
-            const isPoolNotFound = err instanceof Error && err.message.includes("HTTP 404");
+            const status =
+              err instanceof MeteoraDatapiHttpError
+                ? err.status
+                : err instanceof Error && err.message.includes("HTTP 404")
+                  ? 404
+                  : null;
+            const isPoolNotFound = status === 404 || status === 410;
+            if (status !== null) poolNegativeCache.remember(poolAddress, status);
             if (!isPoolNotFound) {
               consecutiveFailures++;
               if (consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
@@ -695,6 +711,29 @@ export const MeteoraDatapiLive = Layer.effect(
           }),
         ),
       );
+    };
+
+    const getPoolData = (poolAddress: string): Effect.Effect<MeteoraPoolStats | null, never> => {
+      prunePoolStatsCache();
+      const cached = poolStatsCache.get(poolAddress);
+      if (cached && Date.now() - cached.fetchedAt < POOL_STATS_CACHE_TTL_MS) {
+        return Effect.succeed(cached.stats);
+      }
+      if (poolNegativeCache.isBlocked(poolAddress)) {
+        return Effect.succeed(null);
+      }
+      if (Date.now() < breakerOpenUntilMs) {
+        return Effect.succeed(null);
+      }
+      const existing = poolFetchesInFlight.get(poolAddress);
+      if (existing !== undefined) return Effect.promise(() => existing);
+      const pending = Effect.runPromise(fetchSinglePool(poolAddress)).finally(() => {
+        if (poolFetchesInFlight.get(poolAddress) === pending) {
+          poolFetchesInFlight.delete(poolAddress);
+        }
+      });
+      poolFetchesInFlight.set(poolAddress, pending);
+      return Effect.promise(() => pending);
     };
 
     /**

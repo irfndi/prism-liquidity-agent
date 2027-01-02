@@ -654,6 +654,43 @@ export function createSwaps(
       : new SwapQuoteError({ message, status, errorCode });
   }
 
+  // Concurrent identical quote requests within a tick (for example an
+  // exit-impact ladder and an entry quote sharing a leg) share one Jupiter
+  // dispatch instead of each paying the paced slot.
+  const quoteRequestsInFlight = new Map<string, Promise<JsonValue>>();
+
+  function fetchQuotePayload(url: string, lane: "advisory" | "execution"): Promise<JsonValue> {
+    const key = `${lane}|${url}`;
+    const existing = quoteRequestsInFlight.get(key);
+    if (existing !== undefined) return existing;
+    const pending = (async () => {
+      let response: Response;
+      try {
+        response = await jupiterFetch(
+          url,
+          { headers: jupiterHeaders(), signal: AbortSignal.timeout(10_000) },
+          lane,
+        );
+      } catch (cause) {
+        throw new SwapQuoteError({
+          message: `Jupiter quote request failed: ${underlyingErrorMessage(cause)}`,
+          cause,
+        });
+      }
+      if (!response.ok) {
+        const errorCode = await readJupiterQuoteErrorDetail(response);
+        throw quoteFailure(response.status, errorCode);
+      }
+      // SAFETY: Jupiter response bodies are JSON values validated by the
+      // surrounding quote payload parser before use.
+      return (await response.json()) as JsonValue;
+    })().finally(() => {
+      if (quoteRequestsInFlight.get(key) === pending) quoteRequestsInFlight.delete(key);
+    });
+    quoteRequestsInFlight.set(key, pending);
+    return pending;
+  }
+
   function quoteSwap(request: SwapRequest): Effect.Effect<SwapQuote, Error> {
     // oxlint-disable-next-line complexity -- quote validation + detached shadow single-flight branch.
     return Effect.gen(function* () {
@@ -686,35 +723,23 @@ export function createSwaps(
           ),
         );
       }
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          jupiterFetch(
-            `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(request.inputMint)}&outputMint=${encodeURIComponent(request.outputMint)}&amount=${request.amountAtomic.toString()}&slippageBps=${request.slippageBps}&asLegacyTransaction=false${request.onlyDirectRoutes === true ? "&onlyDirectRoutes=true" : ""}`,
-            { headers: jupiterHeaders(), signal: AbortSignal.timeout(10_000) },
-            request.jupiterLane === "advisory" ? "advisory" : "execution",
-          ),
+      const quoteUrl = `https://api.jup.ag/swap/v1/quote?inputMint=${encodeURIComponent(request.inputMint)}&outputMint=${encodeURIComponent(request.outputMint)}&amount=${request.amountAtomic.toString()}&slippageBps=${request.slippageBps}&asLegacyTransaction=false${request.onlyDirectRoutes === true ? "&onlyDirectRoutes=true" : ""}`;
+      const quoteLane: "advisory" | "execution" =
+        request.jupiterLane === "advisory" ? "advisory" : "execution";
+      const payload = yield* Effect.tryPromise({
+        try: () => fetchQuotePayload(quoteUrl, quoteLane),
         // Preserve the transport text on the message: the default
         // tryPromise wrapper ("An error occurred in Effect.tryPromise")
         // hid `fetch failed`/`aborted` from settlement retry
         // classification, terminalizing an unexpired job.
         catch: (cause) =>
-          new SwapQuoteError({
-            message: `Jupiter quote request failed: ${underlyingErrorMessage(cause)}`,
-            cause,
-          }),
+          cause instanceof Error
+            ? cause
+            : new SwapQuoteError({
+                message: `Jupiter quote request failed: ${underlyingErrorMessage(cause)}`,
+                cause,
+              }),
       });
-      if (!response.ok) {
-        const errorCode = yield* failOpenPromise(
-          "jupiter.quote-error-detail",
-          () => readJupiterQuoteErrorDetail(response),
-          () => null,
-        );
-        return yield* Effect.fail(quoteFailure(response.status, errorCode));
-      }
-      const payload = yield* Effect.tryPromise(() =>
-        // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
-        response.json().then((body) => body as JsonValue),
-      );
       const quote = yield* validateQuotePayload(request, payload, Date.now());
       // SAFETY: The surrounding runtime boundary establishes the asserted contract before this value is consumed.
       quotedByRawPayload.set(quote.rawQuote as object, quote);

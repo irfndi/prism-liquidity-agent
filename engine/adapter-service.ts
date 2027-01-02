@@ -125,6 +125,7 @@ export const makeAdapterLive = (
         prefetchActiveSlices: bins.prefetchActiveSlices,
         prefetchDlmms: ctx.prefetchDlmms,
         getRpcBudgetRemainingFraction: ctx.rpcBudgetRemainingFraction,
+        getRpcPoolMetrics: ctx.rpcPoolMetrics,
       };
       return api;
     }),

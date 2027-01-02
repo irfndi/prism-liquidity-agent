@@ -4,10 +4,12 @@ import {
   type Commitment,
   type ConnectionConfig,
   type Context,
+  type GetAccountInfoConfig,
   type GetMultipleAccountsConfig,
   type PublicKey,
   type RpcResponseAndContext,
 } from "@solana/web3.js";
+import type { ReadCoalescer } from "../../rpc-scale-resilience.js";
 
 /**
  * Public Solana RPCs (for example the keyless fallback legs) cap a single
@@ -30,19 +32,90 @@ function splitMultipleAccountsRequests<T>(
   return chunks;
 }
 
+type AccountReadConfig = Commitment | GetAccountInfoConfig | GetMultipleAccountsConfig;
+
+/** Stable identity of a read's config: two reads with the same key only
+ *  coalesce when their commitment/slice/encoding request is identical. */
+function isCommitment(config: AccountReadConfig): config is Commitment {
+  return Object.prototype.toString.call(config) === "[object String]";
+}
+
+function readConfigKey(config: AccountReadConfig | undefined): string {
+  if (config === undefined) return "";
+  if (isCommitment(config)) return config;
+  const dataSlice = config.dataSlice;
+  return [
+    config.commitment ?? "",
+    dataSlice === undefined ? "" : `${dataSlice.offset}:${dataSlice.length}`,
+    config.minContextSlot ?? "",
+  ].join("|");
+}
+
 class ChunkedAccountConnection extends Connection {
+  constructor(
+    endpoint: string,
+    options?: ConnectionConfig,
+    private readonly coalescer?: ReadCoalescer,
+  ) {
+    super(endpoint, options);
+  }
+
+  private coalesce<T>(key: string, work: () => Promise<T>): Promise<T> {
+    return this.coalescer === undefined ? work() : this.coalescer.run(key, work);
+  }
+
+  private readAccount<T>(key: string, work: () => Promise<T>): Promise<T> {
+    return this.coalesce(`getAccountInfo:${key}`, work);
+  }
+
+  override async getAccountInfo(
+    publicKey: PublicKey,
+    commitmentOrConfig?: Commitment | GetAccountInfoConfig,
+  ): Promise<AccountInfo<Buffer> | null> {
+    const key = `${publicKey.toBase58()}:${readConfigKey(commitmentOrConfig)}`;
+    return this.readAccount(key, () => super.getAccountInfo(publicKey, commitmentOrConfig));
+  }
+
+  override async getAccountInfoAndContext(
+    publicKey: PublicKey,
+    commitmentOrConfig?: Commitment | GetAccountInfoConfig,
+  ): Promise<RpcResponseAndContext<AccountInfo<Buffer> | null>> {
+    const key = `context:${publicKey.toBase58()}:${readConfigKey(commitmentOrConfig)}`;
+    return this.readAccount(key, () =>
+      super.getAccountInfoAndContext(publicKey, commitmentOrConfig),
+    );
+  }
+
+  private async readMultipleAccounts<T>(
+    publicKeys: PublicKey[],
+    config: AccountReadConfig | undefined,
+    fetchChunk: (chunk: PublicKey[]) => Promise<T>,
+  ): Promise<T[]> {
+    const chunks: T[] = [];
+    for (const chunk of splitMultipleAccountsRequests(publicKeys)) {
+      const key = `getMultipleAccounts:${chunk.map((key) => key.toBase58()).join(",")}:${readConfigKey(config)}`;
+      chunks.push(await this.coalesce(key, () => fetchChunk(chunk)));
+    }
+    return chunks;
+  }
+
   override async getMultipleAccountsInfo(
     publicKeys: PublicKey[],
     commitmentOrConfig?: Commitment | GetMultipleAccountsConfig,
   ): Promise<(AccountInfo<Buffer> | null)[]> {
     if (publicKeys.length <= MAX_MULTIPLE_ACCOUNTS_PER_REQUEST) {
-      return super.getMultipleAccountsInfo(publicKeys, commitmentOrConfig);
+      const key = `${publicKeys.map((key) => key.toBase58()).join(",")}:${readConfigKey(commitmentOrConfig)}`;
+      return this.coalesce(`getMultipleAccounts:${key}`, () =>
+        super.getMultipleAccountsInfo(publicKeys, commitmentOrConfig),
+      );
     }
+    const chunks = await this.readMultipleAccounts<readonly (AccountInfo<Buffer> | null)[]>(
+      publicKeys,
+      commitmentOrConfig,
+      (chunk) => super.getMultipleAccountsInfo(chunk, commitmentOrConfig),
+    );
     const infos: (AccountInfo<Buffer> | null)[] = [];
-    for (const chunk of splitMultipleAccountsRequests(publicKeys)) {
-      const chunkInfos = await super.getMultipleAccountsInfo(chunk, commitmentOrConfig);
-      infos.push(...chunkInfos);
-    }
+    for (const chunk of chunks) infos.push(...chunk);
     return infos;
   }
 
@@ -51,12 +124,20 @@ class ChunkedAccountConnection extends Connection {
     commitmentOrConfig?: Commitment | GetMultipleAccountsConfig,
   ): Promise<RpcResponseAndContext<(AccountInfo<Buffer> | null)[]>> {
     if (publicKeys.length <= MAX_MULTIPLE_ACCOUNTS_PER_REQUEST) {
-      return super.getMultipleAccountsInfoAndContext(publicKeys, commitmentOrConfig);
+      const key = `${publicKeys.map((key) => key.toBase58()).join(",")}:${readConfigKey(commitmentOrConfig)}`;
+      return this.coalesce(`getMultipleAccountsContext:${key}`, () =>
+        super.getMultipleAccountsInfoAndContext(publicKeys, commitmentOrConfig),
+      );
     }
+    const responses = await this.readMultipleAccounts<{
+      readonly context: Context;
+      readonly value: (AccountInfo<Buffer> | null)[];
+    }>(publicKeys, commitmentOrConfig, (chunk) =>
+      super.getMultipleAccountsInfoAndContext(chunk, commitmentOrConfig),
+    );
     const value: (AccountInfo<Buffer> | null)[] = [];
     let oldestContext: Context | null = null;
-    for (const chunk of splitMultipleAccountsRequests(publicKeys)) {
-      const response = await super.getMultipleAccountsInfoAndContext(chunk, commitmentOrConfig);
+    for (const response of responses) {
       value.push(...response.value);
       if (oldestContext === null || response.context.slot < oldestContext.slot) {
         oldestContext = response.context;
@@ -67,6 +148,10 @@ class ChunkedAccountConnection extends Connection {
   }
 }
 
-export function createAdapterConnection(url: string, options?: ConnectionConfig): Connection {
-  return new ChunkedAccountConnection(url, options);
+export function createAdapterConnection(
+  url: string,
+  options?: ConnectionConfig,
+  coalescer?: ReadCoalescer,
+): Connection {
+  return new ChunkedAccountConnection(url, options, coalescer);
 }

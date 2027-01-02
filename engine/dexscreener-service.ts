@@ -9,6 +9,7 @@ import { failOpenPromise } from "./promise-seam.js";
 
 export type { DexscreenerPoolStats } from "./contracts/market-and-external.js";
 import { BoundedTtlCache, PublicProviderBreaker, RequestPacer } from "./public-data-client.js";
+import { NegativeTtlCache } from "./rpc-scale-resilience.js";
 
 /**
  * DexScreener primary secondary pool-stats source. Sits ahead of GeckoTerminal
@@ -65,6 +66,7 @@ interface DexPoolRequestOutcome {
 }
 
 const poolRequestCache = new BoundedTtlCache<DexPoolRequestOutcome>(MAX_POOL_STATS_CACHE_ENTRIES);
+const poolNegativeCache = new NegativeTtlCache(512);
 /** Conditional-refresh cache: response body + ETag per request URL so a stale
  *  normalized cache entry revalidates with If-None-Match and reuses the body
  *  on a 304 Not Modified (0 response bytes). */
@@ -95,6 +97,7 @@ function buildConditionalInit(
 export function clearDexscreenerCacheForTest(): void {
   poolStatsCache.clear();
   poolRequestCache.clear();
+  poolNegativeCache.clear();
   conditionalCache.clear();
   providerBreaker.reset();
   requestPacer.reset();
@@ -575,6 +578,7 @@ async function fetchDexscreenerPoolStatsUncached(
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const effectiveBase = resolveDexBaseUrl(options.baseUrl, process.env.DEXSCREENER_API_URL);
   const url = `${effectiveBase}/pairs/solana/${poolAddress}`;
+  const negativeKey = `${poolAddress}|${options.baseFeeRate}|${effectiveBase}`;
 
   try {
     await requestPacer.wait();
@@ -591,6 +595,7 @@ async function fetchDexscreenerPoolStatsUncached(
     }
     if (!res.ok) {
       providerBreaker.recordFailure();
+      poolNegativeCache.remember(negativeKey, res.status);
       logger.warn("DexScreener unavailable — falling through to next stats source", {
         pool: poolAddress,
         status: res.status,
@@ -628,6 +633,7 @@ export async function getDexscreenerPoolStats(
   const cacheKey = `${poolAddress}|${options.baseFeeRate}|${effectiveBase}`;
   const cached = poolStatsCache.get(cacheKey);
   if (cached !== undefined) return cached;
+  if (poolNegativeCache.isBlocked(cacheKey)) return null;
   const requestKey = `${cacheKey}|${options.timeoutMs ?? REQUEST_TIMEOUT_MS}`;
   const outcome = await poolRequestCache.getOrFetch(
     requestKey,
