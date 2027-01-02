@@ -15,6 +15,7 @@ import { setupCustomSQLite } from "../db.js";
 import {
   DbRow,
   deleteChunkedByRowid,
+  iterateRows,
   nullableBooleanColumn,
   nullableNumberColumn,
   nullableTextColumn,
@@ -446,7 +447,8 @@ export function createSnapshotStore(db: Database): SnapshotStore {
 
     getSnapshots: (poolAddress, startMs, endMs) =>
       tryDb(() => {
-        const rows = queryAll<DbRow>(
+        const snapshots: PoolSnapshot[] = [];
+        for (const row of iterateRows<DbRow>(
           db,
           `SELECT * FROM pool_snapshots
                WHERE pool_address = ? AND timestamp >= ? AND timestamp <= ?
@@ -454,8 +456,10 @@ export function createSnapshotStore(db: Database): SnapshotStore {
           poolAddress,
           startMs,
           endMs,
-        );
-        return rows.map((r) => rowToSnapshot(r));
+        )) {
+          snapshots.push(rowToSnapshot(row));
+        }
+        return snapshots;
       }),
 
     // AX-PERF: scalar projection — no bin_array_json column, no per-row
@@ -463,7 +467,8 @@ export function createSnapshotStore(db: Database): SnapshotStore {
     // DbApi.getLightSnapshots contract).
     getLightSnapshots: (poolAddress, startMs, endMs) =>
       tryDb(() => {
-        const rows = queryAll<DbRow>(
+        const snapshots: PoolSnapshot[] = [];
+        for (const row of iterateRows<DbRow>(
           db,
           `SELECT pool_address, timestamp, active_bin_id, tvl_usd, volume_24h_usd,
                       fees_24h_usd, apr, current_price, bin_step,
@@ -478,13 +483,16 @@ export function createSnapshotStore(db: Database): SnapshotStore {
           poolAddress,
           startMs,
           endMs,
-        );
-        return rows.map((r) => rowToSnapshot(r, true));
+        )) {
+          snapshots.push(rowToSnapshot(row, true));
+        }
+        return snapshots;
       }),
 
     getSnapshotSeries: (poolAddress, startMs, endMs) =>
       tryDb(() => {
-        const rows = queryAll<DbRow>(
+        const series = [];
+        for (const row of iterateRows<DbRow>(
           db,
           `SELECT timestamp, current_price, volume_24h_usd, stats_source
                FROM pool_snapshots
@@ -493,13 +501,15 @@ export function createSnapshotStore(db: Database): SnapshotStore {
           poolAddress,
           startMs,
           endMs,
-        );
-        return rows.map((r) => ({
-          timestamp: Number(r.timestamp),
-          currentPrice: Number(r.current_price),
-          volume24hUsd: Number(r.volume_24h_usd),
-          statsSource: parseStatsSource(String(r.stats_source)),
-        }));
+        )) {
+          series.push({
+            timestamp: Number(row.timestamp),
+            currentPrice: Number(row.current_price),
+            volume24hUsd: Number(row.volume_24h_usd),
+            statsSource: parseStatsSource(String(row.stats_source)),
+          });
+        }
+        return series;
       }),
 
     // R20 anchor projection: oldest row in the window + newest N rows in

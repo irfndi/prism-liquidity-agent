@@ -26,21 +26,40 @@ export type SqlValue = string | number | bigint | boolean | null | Uint8Array;
  */
 const statementCache = new WeakMap<Database, Map<string, Statement<unknown, SQLQueryBindings[]>>>();
 
+/**
+ * Hard cap on cached prepared statements per connection. Hot-loop SQL is a
+ * small static set; interpolated SQL (table names, PRAGMAs, replay column
+ * lists) could otherwise add an entry per distinct input for the daemon's
+ * lifetime. Evicting the least-recently-used entry bounds the cache without
+ * affecting the hot statements, which are re-promoted on every hit.
+ */
+const STATEMENT_CACHE_MAX_ENTRIES = 256;
+
 function cachedStatement<T>(db: Database, sql: string): Statement<T, SQLQueryBindings[]> {
   let cache = statementCache.get(db);
   if (cache === undefined) {
     cache = new Map();
     statementCache.set(db, cache);
   }
-  // SAFETY: the cache holds statements prepared from this exact SQL string on
-  // the same connection; the generic row type is supplied by the caller.
-  let statement = cache.get(sql) as Statement<T, SQLQueryBindings[]> | undefined;
-  if (statement === undefined) {
-    statement = db.prepare<T, SQLQueryBindings[]>(sql);
-    // SAFETY: a Statement with a different generic ReturnType is only read
-    // through the same SQL text and connection; the cache erases the row type.
-    cache.set(sql, statement as Statement<unknown, SQLQueryBindings[]>);
+  const cached = cache.get(sql);
+  if (cached !== undefined) {
+    // Map iterates in insertion order: re-inserting promotes the entry to
+    // most-recently-used so eviction removes genuinely cold SQL.
+    cache.delete(sql);
+    cache.set(sql, cached);
+    // SAFETY: the cache holds statements prepared from this exact SQL string on
+    // the same connection; the generic row type is supplied by the caller.
+    return cached as Statement<T, SQLQueryBindings[]>;
   }
+  const statement = db.prepare<T, SQLQueryBindings[]>(sql);
+  while (cache.size >= STATEMENT_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next();
+    if (oldest.done) break;
+    cache.delete(oldest.value);
+  }
+  // SAFETY: a Statement with a different generic ReturnType is only read
+  // through the same SQL text and connection; the cache erases the row type.
+  cache.set(sql, statement as Statement<unknown, SQLQueryBindings[]>);
   return statement;
 }
 
@@ -50,6 +69,20 @@ export function queryOne<T>(db: Database, sql: string, ...params: SQLQueryBindin
 
 export function queryAll<T>(db: Database, sql: string, ...params: SQLQueryBindings[]): T[] {
   return cachedStatement<T>(db, sql).all(...params);
+}
+
+/**
+ * Stream a result set row by row so callers keep only what they retain instead
+ * of materializing the driver's intermediate row array as well. The cached
+ * statement must not be re-entered during iteration: keep the loop body free
+ * of queries on the same connection.
+ */
+export function iterateRows<T>(
+  db: Database,
+  sql: string,
+  ...params: SQLQueryBindings[]
+): IterableIterator<T> {
+  return cachedStatement<T>(db, sql).iterate(...params);
 }
 
 /**
