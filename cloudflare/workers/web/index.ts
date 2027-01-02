@@ -34,6 +34,71 @@ function randomHex(bytes: number): string {
   return Array.from(arr).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function clientIp(request: Request): string {
+  return request.headers.get("CF-Connecting-IP") ?? "unknown";
+}
+
+/**
+ * Fixed-window rate limiter backed by the web_throttle D1 table.
+ * Returns true when the action is allowed (and consumes one unit of budget).
+ * Fail-open on DB errors so analytics/throttle outages never break auth.
+ */
+async function rateLimit(env: Env, key: string, limit: number, windowSeconds: number): Promise<boolean> {
+  try {
+    const row = await env.DB.prepare(`SELECT count, window_start FROM web_throttle WHERE key = ?`)
+      .bind(key)
+      .first<{ count: number; window_start: string }>();
+    const now = Math.floor(Date.now() / 1000);
+    if (!row || now - Math.floor(new Date(row.window_start + "Z").getTime() / 1000) >= windowSeconds) {
+      await env.DB.prepare(
+        `INSERT INTO web_throttle (key, count, window_start) VALUES (?, 1, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET count = 1, window_start = datetime('now')`,
+      )
+        .bind(key)
+        .run();
+      return true;
+    }
+    if (row.count >= limit) return false;
+    await env.DB.prepare(`UPDATE web_throttle SET count = count + 1 WHERE key = ?`).bind(key).run();
+    // Opportunistic cleanup (~2%) so attacker-rotated IPs don't grow the table unbounded.
+    if (Math.random() < 0.02) {
+      await env.DB.prepare(`DELETE FROM web_throttle WHERE window_start < datetime('now', '-2 hours')`).run();
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+/** True when this IP already logged an anonymous page_view in the last 15 minutes. */
+async function recentlyViewed(env: Env, ip: string): Promise<boolean> {
+  try {
+    const key = `view:${ip}`;
+    const row = await env.DB.prepare(`SELECT window_start FROM web_throttle WHERE key = ?`)
+      .bind(key)
+      .first<{ window_start: string }>();
+    const now = Math.floor(Date.now() / 1000);
+    if (row && now - Math.floor(new Date(row.window_start + "Z").getTime() / 1000) < 900) return true;
+    await env.DB.prepare(
+      `INSERT INTO web_throttle (key, count, window_start) VALUES (?, 0, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET window_start = datetime('now')`,
+    )
+      .bind(key)
+      .run();
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy":
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+};
+
 const CSS = `
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
@@ -196,12 +261,19 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const html = (s: string, init?: ResponseInit) =>
-      new Response(s, { ...init, headers: { "Content-Type": "text/html; charset=utf-8", ...(init?.headers ?? {}) } });
+      new Response(s, {
+        ...init,
+        headers: { "Content-Type": "text/html; charset=utf-8", ...SECURITY_HEADERS, ...(init?.headers ?? {}) },
+      });
 
     const user = await getSessionUser(env, request);
 
     if (url.pathname === "/" && request.method === "GET") {
-      await trackEvent(env, "page_view", user?.id ?? null, request);
+      // Anonymous page views are deduped per IP per 15 min so hostile traffic
+      // cannot burn the free-plan D1 write quota or fill the shared database.
+      if (user || !(await recentlyViewed(env, clientIp(request)))) {
+        await trackEvent(env, "page_view", user?.id ?? null, request);
+      }
       return html(page("Autonomous liquidity for everyone", `${nav(!!user)}${LANDING}`));
     }
 
@@ -211,6 +283,14 @@ export default {
         return html(authForm(url.pathname === "/login" ? "login" : "signup"));
       }
       if (request.method === "POST") {
+        const ip = clientIp(request);
+        const length = Number(request.headers.get("Content-Length") ?? "0");
+        if (length > 8192) return html(authForm(url.pathname === "/login" ? "login" : "signup", "Request too large."), { status: 413 });
+        const isLoginPath = url.pathname === "/login";
+        const allowed = await rateLimit(env, `${isLoginPath ? "login" : "signup"}:${ip}`, isLoginPath ? 20 : 5, isLoginPath ? 600 : 3600);
+        if (!allowed) {
+          return html(authForm(isLoginPath ? "login" : "signup", "Too many attempts — try again later."), { status: 429 });
+        }
         const fetchSite = request.headers.get("Sec-Fetch-Site");
         const origin = request.headers.get("Origin");
         const crossSite =
@@ -223,7 +303,10 @@ export default {
         const email = String(form.get("email") ?? "").trim().toLowerCase();
         const password = String(form.get("password") ?? "");
         const isLogin = url.pathname === "/login";
-        if (!email || !email.includes("@")) return html(authForm(isLogin ? "login" : "signup", "Enter a valid email."), { status: 400 });
+        if (!email || !email.includes("@") || email.length > 254)
+          return html(authForm(isLogin ? "login" : "signup", "Enter a valid email."), { status: 400 });
+        if (password.length > 1024)
+          return html(authForm(isLogin ? "login" : "signup", "Invalid email or password."), { status: 400 });
         if (!isLogin && password.length < 8) return html(authForm("signup", "Password must be at least 8 characters."), { status: 400 });
 
         if (!isLogin) {
