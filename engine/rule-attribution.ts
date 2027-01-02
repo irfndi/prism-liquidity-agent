@@ -34,6 +34,7 @@ import {
   type AttributionEnterQuery,
 } from "./blood-analytics-kernels.js";
 import { createLogger } from "./logger.js";
+import type { LpHealthKpis } from "./lp-health-kpis.js";
 
 const logger = createLogger("blood-analytics-fallback");
 
@@ -159,6 +160,12 @@ export interface RuleAttributionReport {
   /** Non-economic closes excluded from every count above (additive). */
   readonly quarantinedCloses: number;
   readonly quarantinedByReason: Readonly<Record<QuarantineReason, number>>;
+  /**
+   * Measurement-only LP health KPIs over the same economic closed cohort
+   * (additive, ledger-read callers only; absent from pure builders that have
+   * no fee columns). See `engine/lp-health-kpis.ts` for the exact formulas.
+   */
+  readonly lpHealth?: LpHealthKpis | null | undefined;
 }
 
 interface RuleAccumulator {

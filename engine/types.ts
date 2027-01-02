@@ -965,6 +965,21 @@ export interface BacktestResult {
   readonly exitsByReason?: Readonly<Record<string, number>>;
   readonly winrateByExitReason?: Readonly<Record<string, number>>;
   readonly avgHoldHoursByExitReason?: Readonly<Record<string, number>>;
+  /**
+   * Survivorship disclosure (additive): true when the replay strip ended with
+   * a position still open, so no EXIT realized it. `finalValueUsd` /
+   * `netPnlUsd` DO mark it to the last tick (the end mark is included in ROI),
+   * but `winRate` and `profitFactor` are realized-exit statistics and do not
+   * contain it. Disclosed rather than silently dropped.
+   */
+  readonly openPositionAtEnd?: boolean;
+  /**
+   * Mark-to-market delta of the still-open position at the strip's final tick
+   * relative to its booked position size (post-rebalance basis, banked fees
+   * excluded because they already accrue into the portfolio). Null when no
+   * position was open at the end.
+   */
+  readonly openPositionMarkDeltaUsd?: number | null;
 }
 
 // ─── Signal Weights (Darwinian weighting) ────────────────────────────────────

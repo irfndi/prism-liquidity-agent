@@ -30,11 +30,13 @@ import { createLogger } from "../engine/logger.js";
 import { parseArgs } from "./backtest/cli-args.js";
 import {
   buildBacktestConfigs,
+  buildBacktestSurvivorship,
   logExecutionCostWarning,
   logFeeDilutionWarning,
   logReplayLimitations,
   logSyntheticLimitations,
   processBacktestPool,
+  type BacktestPoolSkip,
 } from "./backtest/reporting.js";
 import {
   loadEvolvedReplayThresholds,
@@ -45,12 +47,7 @@ import { formatUnmodeledReplayLanesMessage } from "./backtest/replay-lanes.js";
 import type { BacktestPoolReport } from "./backtest/types.js";
 
 export { MAX_SYNTHETIC_SWEEP_SEEDS, parseArgs, parseSeedList } from "./backtest/cli-args.js";
-export {
-  createSeededRandom,
-  generateMockHistory,
-  loadSnapshots,
-  snapshotsToTicks,
-} from "./backtest/data.js";
+export { createSeededRandom, generateMockHistory, snapshotsToTicks } from "./backtest/data.js";
 export {
   backtestDefaultsFromAppConfig,
   loadEvolvedReplayThresholds,
@@ -220,8 +217,10 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
   }
 
   const poolReports: BacktestPoolReport[] = [];
+  const skippedPools: BacktestPoolSkip[] = [];
+  let sweptPools = 0;
   for (const pool of args.pools) {
-    const report = await processBacktestPool(
+    const outcome = await processBacktestPool(
       pool,
       args.source,
       args.days,
@@ -231,8 +230,16 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
       configs,
       args.json,
     );
-    if (report !== null) poolReports.push(report);
+    if (outcome.status === "analyzed") poolReports.push(outcome.report);
+    else if (outcome.status === "skipped") skippedPools.push(outcome.skip);
+    else sweptPools += 1;
   }
+  const survivorship = buildBacktestSurvivorship({
+    requestedPools: args.pools.length,
+    analyzedPools: poolReports.length,
+    sweptPools,
+    skippedPools: skippedPools.length,
+  });
   if (args.json) {
     console.log(
       JSON.stringify(
@@ -245,10 +252,26 @@ async function runBacktest(argv: ReadonlyArray<string>): Promise<void> {
             banner: parity.banner,
           },
           pools: poolReports,
+          // Survivorship disclosure (additive): requested-but-unreplayable
+          // pools (dead/collapsed/rug/no-snapshot/read-failure) are retained
+          // with an explicit reason so aggregate ROI / win rate / PF cannot
+          // silently exclude them.
+          poolsRequested: survivorship.requestedPools,
+          poolsAnalyzed: survivorship.analyzedPools,
+          poolsSwept: survivorship.sweptPools,
+          poolsSkipped: survivorship.skippedPools,
+          skippedPools,
+          survivorship,
         },
         null,
         2,
       ),
+    );
+  } else if (skippedPools.length > 0) {
+    log.warn(
+      `Survivorship: ${skippedPools.length}/${args.pools.length} requested pool(s) skipped ` +
+        `(${skippedPools.map((skip) => `${skip.poolAddress}:${skip.reason}`).join(", ")}) — ` +
+        `aggregate results cover ${poolReports.length}/${args.pools.length} pools.`,
     );
   }
 }

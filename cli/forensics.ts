@@ -50,6 +50,7 @@ import {
 } from "../engine/blood-strategy-scorecard-ledger-kernel.js";
 import { simulateCohortEntryVetoes } from "../engine/cohort-fee-il.js";
 import { classifyLedgerRow } from "../engine/ledger-classification.js";
+import { computeLpHealthKpis, type LpHealthCloseInput } from "../engine/lp-health-kpis.js";
 import {
   buildStrategyScorecardCohort,
   STRATEGY_SCORECARD_NOTE,
@@ -396,6 +397,78 @@ function resolveForensicsWindow(options: ForensicsOptions): ForensicsWindow {
 }
 
 /**
+ * Lifetime claimed fees/rewards per closed position, the fee inputs for the
+ * LP health KPIs. Missing columns (pre-v17 ledgers) map to null (unknown),
+ * never a fabricated 0 — the KPI reads those closes as fee-unmeasured.
+ */
+function readClosedClaimedFees(
+  dbPath: string,
+): ReadonlyMap<string, { readonly fees: number | null; readonly rewards: number | null }> {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    if (!tableExists(db, "positions")) return new Map();
+    const feesExpr = hasColumn(db, "positions", "cumulative_fees_claimed_usd")
+      ? "cumulative_fees_claimed_usd"
+      : "NULL";
+    const rewardsExpr = hasColumn(db, "positions", "cumulative_rewards_claimed_usd")
+      ? "cumulative_rewards_claimed_usd"
+      : "NULL";
+    // SAFETY: the SELECT projection is fixed and matches the row type below.
+    const rows = db
+      .query(
+        `SELECT position_id, ${feesExpr} AS fees, ${rewardsExpr} AS rewards
+           FROM positions WHERE closed_at IS NOT NULL`,
+      )
+      .all() as Array<{ position_id: string; fees: number | null; rewards: number | null }>;
+    const byPosition = new Map<
+      string,
+      { readonly fees: number | null; readonly rewards: number | null }
+    >();
+    for (const row of rows) {
+      byPosition.set(row.position_id, {
+        fees: row.fees === null ? null : Number(row.fees),
+        rewards: row.rewards === null ? null : Number(row.rewards),
+      });
+    }
+    return byPosition;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * LP health KPI inputs over the ECONOMIC closed cohort (quarantined
+ * non-economic rows stay in the ledger but never score, matching the
+ * attribution totals). Fee columns are read separately so the Blood
+ * `forensics-ledger` transport document is unchanged.
+ */
+function readLpHealthCloses(
+  dbPath: string,
+  positionRows: readonly PositionRow[],
+): LpHealthCloseInput[] {
+  const claimed = readClosedClaimedFees(dbPath);
+  const closes: LpHealthCloseInput[] = [];
+  for (const row of positionRows) {
+    const economic = classifyLedgerRow({
+      depositedUsd: row.deposited_usd,
+      realizedPnlUsd: row.realized_pnl_usd,
+      provenanceKind: row.provenance_kind,
+      emptyReap: row.empty_reap === null ? null : row.empty_reap === 1,
+      entryFillVerified: row.entry_fill_verified === null ? null : row.entry_fill_verified !== 0,
+      repaired: row.repaired_flag === 1,
+    }).economic;
+    if (!economic) continue;
+    const fee = claimed.get(row.position_id);
+    closes.push({
+      realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
+      claimedFeesUsd: fee?.fees ?? null,
+      claimedRewardsUsd: fee?.rewards ?? null,
+    });
+  }
+  return closes;
+}
+
+/**
  * Read the ledger read-only and build the attribution report. Opens with
  * SQLite `readonly` so a forensics run can never mutate (or migrate) the DB.
  */
@@ -418,13 +491,17 @@ export async function readForensicsReport(
   const ledger = readForensicsLedger(dbPath, deps);
   const auditRows = filterAuditRows(ledger.audit, windowMs, auditCutoff);
   const positionRows = filterClosedPositions(ledger.positions, windowMs, cutoff);
-  return await buildRuleAttributionKernelPrimary({
+  const report = await buildRuleAttributionKernelPrimary({
     decisions: auditRows.map(toDecision),
     positions: positionRows.map(toPosition),
     now,
     windowMs,
     enterLookbackMs,
   });
+  return {
+    ...report,
+    lpHealth: computeLpHealthKpis(readLpHealthCloses(dbPath, positionRows)),
+  };
 }
 
 /**

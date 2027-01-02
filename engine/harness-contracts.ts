@@ -595,6 +595,12 @@ const reportPerformanceFields = {
   retainedFeePct: optional(nullable(num({ minimum: 0, maximum: 100 }))),
   bestWinUsd: optional(nullable(num())),
   equityCurve: optional(arr({ items: obj(reportEquityCurvePointFields) })),
+  // Additive in schema v1: measurement-only LP health KPIs
+  // (`engine/lp-health-kpis.ts`). Optional so frozen pre-change payloads and
+  // the committed golden fixtures still validate unchanged.
+  feeRetentionRatio: optional(nullable(num())),
+  roundtripRate: optional(nullable(num({ minimum: 0, maximum: 1 }))),
+  roundtripTrades: optional(num({ minimum: 0, integer: true })),
   // Additive in schema v1: optional so pre-change payloads still validate.
   quarantinedTrades: optional(num({ minimum: 0, integer: true })),
   quarantinedByReason: optional(field("object")),

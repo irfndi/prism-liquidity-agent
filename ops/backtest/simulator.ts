@@ -1814,6 +1814,31 @@ export async function runBacktestFromTicks(
     return value;
   }
 
+  // Survivorship fix (measurement only): an open position at strip end was
+  // previously left at its BOOKED size in the portfolio, so a dead/collapsed
+  // pool whose loss never triggered an EXIT contributed nothing to final
+  // value / net ROI. Mark it to the final tick so the end mark is included.
+  // The realized-exit census (win rate / PF) stays realized-only and the
+  // mark is disclosed on the result instead of silently entering that census.
+  const lastTick = ticks[ticks.length - 1]!;
+  const openPositionAtEnd = hasPosition;
+  let openPositionMarkDeltaUsd: number | null = null;
+  if (openPositionAtEnd) {
+    const endValue = clmmPositionValue({
+      sizeUsd: positionSizeUsd,
+      anchorPrice: referencePrice,
+      anchorBinId: referenceBinId,
+      currentPrice: lastTick.pool.currentPrice,
+      lowerBinId: currentLowerBinId,
+      upperBinId: currentUpperBinId,
+      binStep: lastTick.pool.binStep,
+      ...positionEntryLegsUsd(),
+    });
+    openPositionMarkDeltaUsd = endValue.lpValueUsd - positionSizeUsd;
+    portfolioValue += openPositionMarkDeltaUsd;
+    totalIl += Math.max(0, endValue.hodlValueUsd - endValue.lpValueUsd);
+  }
+
   const sharpe = computeSharpeRatio(strategyReturns, ticksPerYear);
 
   const { winrateByExitReason, avgHoldHoursByExitReason } = summarizeExitStats(
@@ -1857,5 +1882,7 @@ export async function runBacktestFromTicks(
     passiveBenchmarks: computePassiveBenchmarks(ticks, cfg),
     pnlDecomposition,
     tradePnls,
+    openPositionAtEnd,
+    openPositionMarkDeltaUsd,
   };
 }

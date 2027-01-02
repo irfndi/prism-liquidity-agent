@@ -2,6 +2,7 @@
  * Replay configuration: live AppConfig defaults, evolved thresholds, and the
  * hot-window lane config. Kept pure except the fail-open DB/Config reads.
  */
+import { existsSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import { ConfigLive, ConfigService, type AppConfig } from "../../engine/config-service.js";
 import { DbLive } from "../../engine/db-service.js";
@@ -72,6 +73,11 @@ export function resolveReplayHotWindowSolBidConfig(
 export async function loadEvolvedReplayThresholds(
   dbPath: string,
 ): Promise<EvolvableThresholds | null> {
+  // Reading the evolved-threshold metadata must never CREATE a ledger: a
+  // mistyped/missing replay DB would otherwise appear as an empty database
+  // and the survivorship report would say "no snapshots" instead of
+  // "db-missing". The snapshot loader reports the missing ledger explicitly.
+  if (!existsSync(dbPath)) return null;
   const layer = DbLive(dbPath);
   const effect = Effect.gen(function* () {
     const db = yield* DbService;

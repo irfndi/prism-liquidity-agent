@@ -36,6 +36,14 @@ export interface CalibrationObservation {
 interface CohortStats {
   readonly count: number;
   readonly closedCount: number;
+  /**
+   * Closes with a null/non-finite realized PnL (additive). They stay in
+   * `count` but cannot enter win rate / profit factor; the survivorship block
+   * bounds what they could hide.
+   */
+  readonly unpricedCount: number;
+  /** Sum of deposits on unpriced closes (the worst-case loss input). */
+  readonly unpricedDepositedUsd: number;
   readonly netPnlUsd: number;
   readonly feesUsd: number;
   readonly depositedUsd: number;
@@ -43,6 +51,32 @@ interface CohortStats {
   readonly profitFactor: number | null;
   readonly wins: number;
   readonly losses: number;
+  /** Sum of positive realized PnL over priced closes. */
+  readonly grossProfitUsd: number;
+  /** Absolute sum of negative realized PnL over priced closes. */
+  readonly grossLossUsd: number;
+}
+
+/**
+ * Survivorship bounds for one cohort: what the measured win rate / profit
+ * factor / net PnL would be if EVERY unpriced close lost its full deposit.
+ * Unpriced closes are usually unpriceable withdrawals (collapsed/rugged
+ * pools) or quarantined backfill rows — dropping them silently is exactly the
+ * survivorship bias this block exists to disclose.
+ */
+interface SurvivorshipStats {
+  /** Closes excluded from win rate / profit factor (null realized PnL). */
+  readonly unpricedCount: number;
+  /** Full-deposit loss assumed for those closes (sum of known deposits). */
+  readonly unpricedDepositedUsd: number;
+  /** Unpriced closes with no positive deposit: their loss bound is unknowable. */
+  readonly unpricedWithoutDepositCount: number;
+  /** Measured net PnL minus every unpriced deposit (worst case). */
+  readonly worstCaseNetPnlUsd: number;
+  /** wins / (wins + losses + unpriced closes). */
+  readonly worstCaseWinRate: number | null;
+  /** gross profit / (gross loss + unpriced deposits). */
+  readonly worstCaseProfitFactor: number | null;
 }
 
 interface ProfitFactorResult {
@@ -167,15 +201,25 @@ function summarizeCohort(observations: ReadonlyArray<CalibrationObservation>): C
   const outcomes = summarizeTradeOutcomes(observations.map((o) => o.realizedPnlUsd));
   let feesUsd = 0;
   let depositedUsd = 0;
+  let unpricedCount = 0;
+  let unpricedDepositedUsd = 0;
   for (const obs of observations) {
     if (Number.isFinite(obs.feesClaimedUsd)) feesUsd += obs.feesClaimedUsd;
-    if (obs.depositedUsd != null && Number.isFinite(obs.depositedUsd) && obs.depositedUsd > 0) {
-      depositedUsd += obs.depositedUsd;
+    const deposit =
+      obs.depositedUsd != null && Number.isFinite(obs.depositedUsd) && obs.depositedUsd > 0
+        ? obs.depositedUsd
+        : 0;
+    if (deposit > 0) depositedUsd += deposit;
+    if (finiteNumber(obs.realizedPnlUsd) === null) {
+      unpricedCount += 1;
+      unpricedDepositedUsd += deposit;
     }
   }
   return {
     count: observations.length,
     closedCount: outcomes.count,
+    unpricedCount,
+    unpricedDepositedUsd,
     netPnlUsd: outcomes.netPnlUsd,
     feesUsd,
     depositedUsd,
@@ -183,6 +227,32 @@ function summarizeCohort(observations: ReadonlyArray<CalibrationObservation>): C
     profitFactor: outcomes.profitFactor,
     wins: outcomes.wins,
     losses: outcomes.losses,
+    grossProfitUsd: outcomes.grossProfitUsd,
+    grossLossUsd: outcomes.grossLossUsd,
+  };
+}
+
+function survivorshipOf(
+  observations: ReadonlyArray<CalibrationObservation>,
+  stats: CohortStats,
+): SurvivorshipStats {
+  let unpricedWithoutDepositCount = 0;
+  for (const obs of observations) {
+    if (finiteNumber(obs.realizedPnlUsd) !== null) continue;
+    if (obs.depositedUsd == null || !Number.isFinite(obs.depositedUsd) || obs.depositedUsd <= 0) {
+      unpricedWithoutDepositCount += 1;
+    }
+  }
+  // Worst case: every unpriced close loses the entire known deposit.
+  const decided = stats.wins + stats.losses + stats.unpricedCount;
+  const worstCaseLossPool = stats.grossLossUsd + stats.unpricedDepositedUsd;
+  return {
+    unpricedCount: stats.unpricedCount,
+    unpricedDepositedUsd: stats.unpricedDepositedUsd,
+    unpricedWithoutDepositCount,
+    worstCaseNetPnlUsd: stats.netPnlUsd - stats.unpricedDepositedUsd,
+    worstCaseWinRate: decided > 0 ? stats.wins / decided : null,
+    worstCaseProfitFactor: worstCaseLossPool > 0 ? stats.grossProfitUsd / worstCaseLossPool : null,
   };
 }
 
@@ -227,10 +297,27 @@ interface FidelityCalibrationReport {
   };
   readonly winRateGap: number | null;
   readonly profitFactorGap: number | null;
+  /**
+   * Survivorship disclosure (additive): measured stats exclude unpriced
+   * closes; this block counts them and bounds win rate / profit factor / net
+   * PnL as if every one lost its full deposit. Collapsed/dead/rug pools whose
+   * withdrawal could not be priced can therefore never silently improve the
+   * measured cohort.
+   */
+  readonly survivorship: {
+    readonly live: SurvivorshipStats;
+    readonly paper: SurvivorshipStats;
+    readonly note: string;
+  };
   readonly parity: PaperParityAssessment;
   readonly banner: string;
   readonly notes: readonly string[];
 }
+
+const SURVIVORSHIP_NOTE =
+  "measured win rate / profit factor exclude unpriced closes; worstCase* treat every " +
+  "unpriced close as a full-deposit loss so collapsed/dead/rug pools cannot silently " +
+  "improve the cohort (one with an unknown/zero deposit bounds only by its count)";
 
 function feeOverestimationFromMetadata(
   live: ReadonlyArray<CalibrationObservation>,
@@ -345,6 +432,15 @@ export function computeFidelityCalibration(
   if (biasValues.length === 0 && live.length > 0) {
     notes.push("Fee overestimation unavailable: no modeled fee metadata or paper fee cohort.");
   }
+  const liveSurvivorship = survivorshipOf(live, liveStats);
+  const paperSurvivorship = survivorshipOf(paper, paperStats);
+  if (liveStats.unpricedCount > 0 || paperStats.unpricedCount > 0) {
+    notes.push(
+      `Unpriced closes are disclosed, not dropped: live=${liveStats.unpricedCount}, ` +
+        `paper=${paperStats.unpricedCount}. Worst-case win rate / profit factor are in ` +
+        `the survivorship block (every unpriced close treated as a full-deposit loss).`,
+    );
+  }
   const zeroCohort = filtered.length === 0;
   const paperOnly = live.length === 0 && paper.length > 0;
   return {
@@ -355,6 +451,11 @@ export function computeFidelityCalibration(
     paperOnly,
     live: liveStats,
     paper: paperStats,
+    survivorship: {
+      live: liveSurvivorship,
+      paper: paperSurvivorship,
+      note: SURVIVORSHIP_NOTE,
+    },
     feeOverestimationPct: {
       mean: meanOrNull(biasValues),
       median: median(biasValues),
