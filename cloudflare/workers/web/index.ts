@@ -6,6 +6,7 @@
 interface Env {
   DB: D1Database;
   ENVIRONMENT?: string;
+  ADMIN_EMAILS?: string;
 }
 
 const encoder = new TextEncoder();
@@ -234,7 +235,45 @@ function pct(part: number, whole: number): string {
   return whole > 0 ? `${Math.round((part / whole) * 100)}%` : "—";
 }
 
+function isAdmin(env: Env, email: string): boolean {
+  const list = (env.ADMIN_EMAILS ?? "join.mantap@gmail.com")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return list.includes(email.toLowerCase());
+}
+
+async function myDashboard(env: Env, user: SessionUser): Promise<string> {
+  const window = `date(created_at) >= date('now', '-13 days') AND user_id = ?`;
+  const [myEvents, myLogins, myViews, myActivity, memberSince] = await Promise.all([
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM web_events WHERE user_id = ?`).bind(user.id).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM web_events WHERE kind='login' AND ${window}`).bind(user.id).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM web_events WHERE kind='page_view' AND ${window}`).bind(user.id).first<{ n: number }>(),
+    env.DB.prepare(
+      `SELECT date(created_at) AS day, COUNT(*) AS n FROM web_events WHERE ${window} GROUP BY day ORDER BY day DESC LIMIT 14`,
+    )
+      .bind(user.id)
+      .all<{ day: string; n: number }>(),
+    env.DB.prepare(`SELECT created_at FROM web_users WHERE id = ?`).bind(user.id).first<{ created_at: string }>(),
+  ]);
+  const body = `
+${nav(true)}
+<h1 style="margin-top:30px">Your usage</h1>
+<p class="muted">Signed in as ${escapeHtml(user.email)} · member since ${escapeHtml(memberSince?.created_at?.slice(0, 10) ?? "—")} · all dates UTC</p>
+<div class="grid" style="padding-bottom:10px">
+  <div class="card"><div class="stat">${myEvents?.n ?? 0}</div><p>Your events (all time)</p></div>
+  <div class="card"><div class="stat">${myLogins?.n ?? 0}</div><p>Your logins (14d)</p></div>
+  <div class="card"><div class="stat">${myViews?.n ?? 0}</div><p>Your page views (14d)</p></div>
+</div>
+<h2 class="section">Your activity per day</h2>
+<table><tr><th>Day</th><th>Events</th><th></th></tr>${bars(myActivity.results) || `<tr><td colspan="3" class="muted">No data yet</td></tr>`}</table>
+<p class="muted" style="padding-bottom:40px">Agent scan and position analytics arrive here once the CLI links to your account.</p>
+`;
+  return page("Dashboard", body);
+}
+
 async function dashboard(env: Env, user: SessionUser): Promise<string> {
+  if (!isAdmin(env, user.email)) return myDashboard(env, user);
   const window = `date(created_at) >= date('now', '-13 days')`;
   const [web_users, signups, logins, views, active, activeToday, active7d, funnel, topPages, myEvents] = await Promise.all([
     env.DB.prepare(`SELECT COUNT(*) AS n FROM web_users`).first<{ n: number }>(),
