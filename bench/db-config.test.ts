@@ -47,7 +47,6 @@ function baseConfig(): AppConfig {
     alertFeeMilestoneUsd: 10,
     dustExitUsd: 5,
     trailingStopConfirmCycles: 2,
-    volatilityExitStddev: 0.05,
     entryRangeHalfWidthBins: 0,
     maxRebalanceRangeBins: 50,
     oorCooldownMs: 14_400_000,
