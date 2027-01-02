@@ -6069,6 +6069,77 @@ theorem normal_bidask_pins :
       normal_bidask_upper_bin (-450) 1 3 = -454 ∧
       normal_bidask_lower_bin (-450) 20 70 60 1 3 = -513 := by decide
 
+/-! ### Normal-bidask filled-position time stop (`filled_timebox_exit`) -/
+
+/-- Default-off inert: a `0` hold limit never exits, whatever the age and
+    fill/recovery state. -/
+theorem normal_bidask_filled_timebox_off_quiet
+    (age_ms : Nat) (filled recovered_since_fill : Bool) :
+    filled_timebox_exit age_ms 0 filled recovered_since_fill = false := by
+  simp [filled_timebox_exit]
+
+/-- An UNFILLED bid never exits through the filled stop; its lifecycle stays
+    with the unfilled runaway/timebox keys. -/
+theorem normal_bidask_filled_timebox_unfilled_quiet
+    (age_ms max_hold_ms : Nat) (recovered_since_fill : Bool) :
+    filled_timebox_exit age_ms max_hold_ms false recovered_since_fill = false := by
+  simp [filled_timebox_exit]
+
+/-- A bid that recovered into or above its entry band never exits through the
+    filled stop, however old it is. -/
+theorem normal_bidask_filled_timebox_recovered_quiet
+    (age_ms max_hold_ms : Nat) (filled : Bool) :
+    filled_timebox_exit age_ms max_hold_ms filled true = false := by
+  cases filled <;> simp [filled_timebox_exit]
+
+/-- Monotone in age: an older unrecovered filled bid never relaxes an armed
+    EXIT back to HOLD. -/
+theorem normal_bidask_filled_timebox_monotone_age
+    (a b max_hold_ms : Nat) (filled recovered_since_fill : Bool)
+    (hAge : a ≤ b)
+    (hFire : filled_timebox_exit a max_hold_ms filled recovered_since_fill = true) :
+    filled_timebox_exit b max_hold_ms filled recovered_since_fill = true := by
+  by_cases hMax : 0 < max_hold_ms
+  · by_cases hFilled : filled = true
+    · by_cases hRecovered : recovered_since_fill = false
+      · have hThreshold : max_hold_ms ≤ a := by
+          have h := hFire
+          simp [filled_timebox_exit, hMax, hFilled, hRecovered] at h
+          exact h
+        have hThresholdB : max_hold_ms ≤ b := Nat.le_trans hThreshold hAge
+        simp [filled_timebox_exit, hMax, hFilled, hRecovered, hThresholdB]
+      · simp [filled_timebox_exit, hMax, hFilled, hRecovered] at hFire
+    · simp [filled_timebox_exit, hMax, hFilled] at hFire
+  · simp [filled_timebox_exit, hMax] at hFire
+
+/-- Exact boundary: age equal to the limit fires. -/
+theorem normal_bidask_filled_timebox_exact_boundary_fires :
+    filled_timebox_exit 21600000 21600000 true false = true := by decide
+
+/-- One millisecond before the limit stays quiet. -/
+theorem normal_bidask_filled_timebox_one_ms_early_quiet :
+    filled_timebox_exit 21599999 21600000 true false = false := by decide
+
+/-- Complete characterization: EXIT iff the stop is armed, the bid filled, it
+    has not recovered, and the age reached the limit. -/
+theorem normal_bidask_filled_timebox_fires_iff
+    (age_ms max_hold_ms : Nat) (filled recovered_since_fill : Bool) :
+    filled_timebox_exit age_ms max_hold_ms filled recovered_since_fill = true ↔
+      0 < max_hold_ms ∧ filled = true ∧ recovered_since_fill = false ∧
+        max_hold_ms ≤ age_ms := by
+  unfold filled_timebox_exit
+  cases filled <;> cases recovered_since_fill <;>
+    simp [Bool.and_eq_true, decide_eq_true_eq] <;> omega
+
+/-- Concrete pins mirroring the Blood/TS parity vectors. -/
+theorem normal_bidask_filled_timebox_pins :
+    filled_timebox_exit 0 0 true false = false ∧
+      filled_timebox_exit 86400000 0 true false = false ∧
+      filled_timebox_exit 86400000 21600000 false false = false ∧
+      filled_timebox_exit 86400000 21600000 true true = false ∧
+      filled_timebox_exit 86400000 21600000 true false = true ∧
+      filled_timebox_exit 1 1 true false = true := by decide
+
 /-! ## TA profit floor -/
 
 theorem ta_min_net_pct_cents_monotone_deployed (d1 d2 b : Nat) (h : d1 ≤ d2) :

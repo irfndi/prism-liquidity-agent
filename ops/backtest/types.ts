@@ -264,6 +264,7 @@ export interface BacktestConfig {
   normalBidaskMinBandBins?: number | undefined;
   normalBidaskRunawayPct?: number | undefined;
   normalBidaskMaxHoldHours?: number | undefined;
+  normalBidaskFilledMaxHoldHours?: number | undefined;
   /**
    * Paper-only SOL deep-bid research lane (`SOL_BID_RESEARCH_ENABLED`): a
    * launch-lane single-sided SOL bid band below market

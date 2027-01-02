@@ -615,9 +615,20 @@ export interface AppConfigCore {
    * Unfilled-bid timebox in hours (`NORMAL_BIDASK_MAX_HOLD_HOURS`, default 0
    * = disabled, 0..168): an UNFILLED normal-bidask bid above its band
    * EXITs with `[normal-bidask-timebox]` so a resting bid cannot starve
-   * `MAX_OPEN_POSITIONS` forever. Filled bids are never timeboxed.
+   * `MAX_OPEN_POSITIONS` forever. A bid with fill evidence is never timeboxed
+   * by this key; `NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS` owns the filled case.
    */
   readonly normalBidaskMaxHoldHours?: number;
+  /**
+   * Filled-position time stop in hours (`NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS`,
+   * default 0 = disabled, 0..168): a FILLED normal-bidask bid that is still
+   * strictly BELOW its entry band (100% token X, the unrecovered state) after
+   * this age EXITs with `[normal-bidask-filled-timebox]`. A bid that recovered
+   * into or above its band is never timeboxed (it is not the unrecovered
+   * bag-holder this stop owns), and an unfilled bid stays with
+   * `NORMAL_BIDASK_MAX_HOLD_HOURS`. `0` is completely inert.
+   */
+  readonly normalBidaskFilledMaxHoldHours?: number;
   /**
    * Unfilled-bid runaway ceiling as a PRICE percentage above the band's
    * upper edge (`NORMAL_BIDASK_RUNAWAY_PCT`, default 0 = disabled, 0..200):

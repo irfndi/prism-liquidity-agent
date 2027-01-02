@@ -2782,6 +2782,21 @@ def normal_bidask_lower_bin
     (normal_bidask_band_bins half_width_bins max_bins min_band_bins empty_margin_bins
       dip_offset_bins : Int) + 1
 
+/-! ## Filled-position time stop (normal-bidask filled-timebox family)
+
+Ported from `engine/normal-bidask-lifecycle.ts` (`filledTimeboxExitFires`).
+`age_ms` is the deterministic position age (now minus the entry timestamp) and
+`max_hold_ms` is `NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS` projected to integer
+milliseconds. EXIT fires only when the stop is armed (`max_hold_ms > 0`), the
+bid actually filled, it has NOT recovered into/above its entry band
+(`recovered_since_fill = false`), and the age reached the limit. `0` is
+completely inert, and the predicate is monotone in `age_ms`. -/
+
+def filled_timebox_exit (age_ms max_hold_ms : Nat)
+    (filled recovered_since_fill : Bool) : Bool :=
+  decide (0 < max_hold_ms) && filled && !recovered_since_fill &&
+    decide (max_hold_ms ≤ age_ms)
+
 /-! ## TA-exhaustion relative profit floor (W13 ta-profit-floor family)
 
 Ported from `engine/ta-exhaustion.ts` (`taExhaustionEffectiveMinNetUsd` /

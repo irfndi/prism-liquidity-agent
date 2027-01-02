@@ -22,6 +22,7 @@ import type { LiveProgramRuntime } from "../engine/cycle/live-program-types.js";
 import { evaluateExpectedProfitGate } from "../engine/cycle/entry-economic-gates.js";
 import { expectedEnterProfitUsd, rangeActiveShare } from "../engine/fee-capture.js";
 import {
+  filledTimeboxExitFires,
   normalBidAskAboveRangeExitReason,
   shouldSkipGenericRebalanceForNormalBidAsk,
 } from "../engine/normal-bidask-lifecycle.js";
@@ -198,6 +199,177 @@ describe("normal-bidask resting-bid lifecycle predicates", () => {
       }),
     ).toContain("[oor-above-profit-lock]");
   });
+  it("filled-timebox kernel is inert for a zero limit, unfilled, or recovered bid", () => {
+    const sixHours = 6 * 3_600_000;
+    const day = 24 * 3_600_000;
+    // Default-off is completely inert.
+    expect(
+      filledTimeboxExitFires({
+        ageMs: day,
+        maxHoldMs: 0,
+        filled: true,
+        recoveredSinceFill: false,
+      }),
+    ).toBe(false);
+    // The filled stop never owns an unfilled bid.
+    expect(
+      filledTimeboxExitFires({
+        ageMs: day,
+        maxHoldMs: sixHours,
+        filled: false,
+        recoveredSinceFill: false,
+      }),
+    ).toBe(false);
+    // A recovered bid is never timeboxed, however old.
+    expect(
+      filledTimeboxExitFires({
+        ageMs: day,
+        maxHoldMs: sixHours,
+        filled: true,
+        recoveredSinceFill: true,
+      }),
+    ).toBe(false);
+    // Exact boundary fires; one millisecond early holds.
+    expect(
+      filledTimeboxExitFires({
+        ageMs: sixHours,
+        maxHoldMs: sixHours,
+        filled: true,
+        recoveredSinceFill: false,
+      }),
+    ).toBe(true);
+    expect(
+      filledTimeboxExitFires({
+        ageMs: sixHours - 1,
+        maxHoldMs: sixHours,
+        filled: true,
+        recoveredSinceFill: false,
+      }),
+    ).toBe(false);
+    expect(
+      filledTimeboxExitFires({
+        ageMs: Number.NaN,
+        maxHoldMs: sixHours,
+        filled: true,
+        recoveredSinceFill: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("time-stops only a FILLED bid still strictly below its band", async () => {
+    const nowMs = Date.now();
+    const config = {
+      normalBidaskRunawayPct: 0,
+      normalBidaskMaxHoldHours: 0,
+      normalBidaskFilledMaxHoldHours: 6,
+    };
+    const filledOld = restingPosition({
+      timestamp: nowMs - 7 * 3_600_000,
+      cumulativeFeesClaimedUsd: 1,
+    });
+    const base = { config, pos: filledOld, binStep: BIN_STEP, nowMs, everInRange: false };
+    const exit = await normalBidAskAboveRangeExitReason({
+      ...base,
+      activeBinId: LOWER - 5,
+    });
+    expect(exit).toContain("[normal-bidask-filled-timebox]");
+    expect(exit).toContain("7.0h");
+    expect(exit).toContain(`${LOWER}..${UPPER}`);
+    // In band (recovered) never timeboxes.
+    expect(await normalBidAskAboveRangeExitReason({ ...base, activeBinId: LOWER + 1 })).toBeNull();
+    // Above its band delegates to the OOR-above lock, not the filled stop.
+    expect(await normalBidAskAboveRangeExitReason({ ...base, activeBinId: UPPER + 1 })).toBeNull();
+    // A confirmed crossing below known band geometry is fill evidence even
+    // when no in-range observation or fee was booked between scans.
+    const crossed = await normalBidAskAboveRangeExitReason({
+      ...base,
+      pos: restingPosition({ timestamp: nowMs - 7 * 3_600_000 }),
+      activeBinId: LOWER - 5,
+    });
+    expect(crossed).toContain("[normal-bidask-filled-timebox]");
+    // Without a known lower edge the crossing cannot be proven.
+    expect(
+      await normalBidAskAboveRangeExitReason({
+        ...base,
+        pos: {
+          positionMode: "normal-bidask",
+          upperBinId: UPPER,
+          timestamp: nowMs - 7 * 3_600_000,
+          outOfRangeSince: nowMs - 7 * 3_600_000,
+        },
+        activeBinId: LOWER - 5,
+      }),
+    ).toBeNull();
+    // Default-off remains inert below the band.
+    expect(
+      await normalBidAskAboveRangeExitReason({
+        ...base,
+        config: { ...config, normalBidaskFilledMaxHoldHours: 0 },
+        activeBinId: LOWER - 5,
+      }),
+    ).toBeNull();
+    // A younger fill stays held.
+    expect(
+      await normalBidAskAboveRangeExitReason({
+        ...base,
+        pos: restingPosition({
+          timestamp: nowMs - 5 * 3_600_000,
+          cumulativeFeesClaimedUsd: 1,
+        }),
+        activeBinId: LOWER - 5,
+      }),
+    ).toBeNull();
+    // Unknown band geometry never fabricates an EXIT.
+    expect(
+      await normalBidAskAboveRangeExitReason({
+        ...base,
+        pos: {
+          positionMode: "normal-bidask",
+          upperBinId: UPPER,
+          timestamp: nowMs - 7 * 3_600_000,
+          outOfRangeSince: nowMs - 7 * 3_600_000,
+          cumulativeFeesClaimedUsd: 1,
+        },
+        activeBinId: LOWER - 5,
+      }),
+    ).toBeNull();
+    expect(
+      await normalBidAskAboveRangeExitReason({
+        ...base,
+        activeBinId: Number.NaN,
+      }),
+    ).toBeNull();
+  });
+
+  it("requires fresh pool geometry for the filled time stop", async () => {
+    const nowMs = Date.now();
+    const config = {
+      normalBidaskRunawayPct: 0,
+      normalBidaskMaxHoldHours: 0,
+      normalBidaskFilledMaxHoldHours: 6,
+    };
+    const base = {
+      config,
+      pos: restingPosition({
+        timestamp: nowMs - 7 * 3_600_000,
+        cumulativeFeesClaimedUsd: 1,
+      }),
+      binStep: BIN_STEP,
+      nowMs,
+      everInRange: false,
+      activeBinId: LOWER - 5,
+    };
+    // Cached below-band geometry during a read outage cannot prove recovery.
+    expect(await normalBidAskAboveRangeExitReason({ ...base, poolStateFresh: false })).toBeNull();
+    // A fresh (or unspecified, deterministic) read still fires at the limit.
+    expect(await normalBidAskAboveRangeExitReason({ ...base, poolStateFresh: true })).toContain(
+      "[normal-bidask-filled-timebox]",
+    );
+    expect(await normalBidAskAboveRangeExitReason(base)).toContain(
+      "[normal-bidask-filled-timebox]",
+    );
+  });
+
   it("delegates non-normal-bidask rows to the existing profit lock unchanged", async () => {
     const config = {
       normalBidaskRunawayPct: 15,
@@ -331,6 +503,31 @@ describe("normal-bidask live scan loop", () => {
     expect(rows.length, stringifySafe(decisions)).toBeGreaterThan(0);
     expect(rows[0]!.action).toBe("EXIT");
     expect(rows[0]!.confidence).toBe(1);
+  });
+
+  it("EXITs a FILLED bid held below its band past the filled time stop", async () => {
+    const decisions = await runScanCycle(
+      restingPosition({
+        timestamp: Date.now() - 7 * 3_600_000,
+        cumulativeFeesClaimedUsd: 1,
+      }),
+      { activeBinId: LOWER - 5, config: { normalBidaskFilledMaxHoldHours: 6 } },
+    );
+    const rows = rowsWithTag(decisions, "[normal-bidask-filled-timebox]");
+    expect(rows.length, stringifySafe(decisions)).toBeGreaterThan(0);
+    expect(rows[0]!.action).toBe("EXIT");
+    expect(rows[0]!.confidence).toBe(1);
+  });
+
+  it("holds a FILLED bid that recovered into its band past the filled limit", async () => {
+    const decisions = await runScanCycle(
+      restingPosition({
+        timestamp: Date.now() - 7 * 3_600_000,
+        cumulativeFeesClaimedUsd: 1,
+      }),
+      { activeBinId: UPPER - 1, config: { normalBidaskFilledMaxHoldHours: 6 } },
+    );
+    expect(rowsWithTag(decisions, "[normal-bidask-filled-timebox]")).toHaveLength(0);
   });
 
   it("skips a non-SOL-quoted pool with an audited reason instead of centering Spot", async () => {
@@ -491,6 +688,7 @@ describe("normal-bidask initial OOR alert", () => {
 // ─── Config registration ────────────────────────────────────────────────────
 
 const NEW_KEYS = [
+  "NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS",
   "NORMAL_BIDASK_MAX_HOLD_HOURS",
   "NORMAL_BIDASK_MIN_BAND_BINS",
   "NORMAL_BIDASK_RUNAWAY_PCT",
@@ -525,6 +723,7 @@ describe("normal-bidask config registration", () => {
       expect(isEnvOnlyConfigKey(key)).toBe(false);
     }
     for (const field of [
+      "normalBidaskFilledMaxHoldHours",
       "normalBidaskMaxHoldHours",
       "normalBidaskMinBandBins",
       "normalBidaskRunawayPct",
@@ -541,6 +740,7 @@ describe("normal-bidask config registration", () => {
     expect(cfg.normalBidaskTopOffsetPct).toBe(0.08);
     expect(cfg.normalBidaskMinBandBins).toBe(60);
     expect(cfg.normalBidaskMaxHoldHours).toBe(0);
+    expect(cfg.normalBidaskFilledMaxHoldHours).toBe(0);
     expect(cfg.normalBidaskRunawayPct).toBe(0);
     vi.stubEnv("NORMAL_BIDASK_MIN_BAND_BINS", "80.2");
     const clamped = await loadConfig();
@@ -557,6 +757,7 @@ describe("normal-bidask config registration", () => {
     expect(findDbConfigSpec("NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED")?.kind).toBe("boolean");
     expect(findDbConfigSpec("NORMAL_BIDASK_TOP_OFFSET_PCT")?.max).toBe(0.3);
     expect(findDbConfigSpec("NORMAL_BIDASK_MAX_HOLD_HOURS")?.max).toBe(168);
+    expect(findDbConfigSpec("NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS")?.max).toBe(168);
     expect(findDbConfigSpec("NORMAL_BIDASK_RUNAWAY_PCT")?.max).toBe(200);
   });
 });

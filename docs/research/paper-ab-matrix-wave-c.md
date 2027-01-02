@@ -93,7 +93,7 @@ still a valid universe; a list that differs per arm is a second treatment.
 | --- | --- | --- | --- |
 | 1 | baseline control — live-mirror paper profile | runnable today | none beyond the shared harness block |
 | 2 | hold-time + LVR/toxic-gap + dynamic-fee + per-token cap | runnable today | `MAX_POSITION_AGE_MS`, `MIN_FEE_TO_LVR_RATIO`, `TOXIC_GAP_ENABLED`, `DYNAMIC_FEE_REGIME_ENABLED`, `MAX_POSITIONS_PER_TOKEN` |
-| 3 | below-spot BidAsk + Wave A G1/G4/G5 | switch is runnable today; the three companion knobs are **pending Wave A merge** | `NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED`, `NORMAL_BIDASK_MAX_HOLD_HOURS` (+2 reserved names, Section 12) |
+| 3 | below-spot BidAsk + Wave A G1/G4/G5 | switch and G1 are runnable today; G4/G5 remain **pending Wave A merge** | `NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED`, `NORMAL_BIDASK_MAX_HOLD_HOURS`, `NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS` (+1 reserved name, Section 12) |
 | 4 | dynamic scaling D1-D4 (size/allocator/router/Kelly) | **pending Track 2 merge**; only the Kelly slice is runnable today | `KELLY_SIZING_ENABLED`, `KELLY_FRACTION_MULTIPLIER` |
 
 Arms 3 and 4 are listed so the matrix is pre-registered as a whole. They may not
@@ -159,12 +159,14 @@ the control until it is set:
 ```
 NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED=true
 NORMAL_BIDASK_MAX_HOLD_HOURS=24        # unfilled-bid timebox; default 0 = off
+NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS=24 # filled, still-below-band time stop; default 0 = off
 ```
 
-`NORMAL_BIDASK_MAX_HOLD_HOURS` belongs in the block, not in the prose: it
-defaults to `0` (off), so an operator who copies only the enable switch runs a
-different arm — resting bids that never time out and starve `MAX_OPEN_POSITIONS`
-— and the no-mid-run-edit rule then forces a restart to fix it.
+Both timeboxes belong in the block, not in the prose: they default to `0`
+(off), so an operator who copies only the enable switch runs a different arm —
+resting bids that never time out and starve `MAX_OPEN_POSITIONS`, plus filled
+bids that can sit below their band indefinitely — and the no-mid-run-edit rule
+then forces a restart to fix it.
 
 On a non-major, SOL-quoted pool this plans a 100%-SOL `bidask` band wholly below
 the active bin, stamps `positionMode: "normal-bidask"`, and hands the position to
@@ -177,8 +179,8 @@ this arm simply takes fewer entries.
 
 | Brief says | Reality at `2a6bedca` | Plan |
 | --- | --- | --- |
-| `NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS=24` | the real knob is `NORMAL_BIDASK_MAX_HOLD_HOURS` (hours, `0`-`168`, `0` = off) and it timeboxes **unfilled** bids only — a bid with fill evidence is never timeboxed | use the real key at `24` when the arm starts; the brief's name and its "filled" semantics are both wrong |
-| `MARKET_SCAN_MIN_BASE_FEE_PCT=2` | **not a key in this repo.** The base-fee floors that exist are lane-scoped: `HOT_WINDOW_MIN_BASE_FEE_PCT`, `LAUNCH_SCAN_MIN_BASE_FEE_PCT`, `DLMM_PRO_PAPER_MIN_BASE_FEE_PCT`, `DLMM_PRO_LIVE_MIN_BASE_FEE_PCT` | reserved for Wave A G1; confirm the exact shipped name and lane scope before use |
+| `NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS=24` | **now shipped (Wave A G1)** as a distinct key (hours, `0`-`168`, `0` = off). It timeboxes a FILLED bid that is still strictly below its band and never one that recovered into/above it; `NORMAL_BIDASK_MAX_HOLD_HOURS` remains the UNFILLED timebox | set both at `24` in the arm block (Section 6) |
+| `MARKET_SCAN_MIN_BASE_FEE_PCT=2` | **not a key in this repo.** The base-fee floors that exist are lane-scoped: `HOT_WINDOW_MIN_BASE_FEE_PCT`, `LAUNCH_SCAN_MIN_BASE_FEE_PCT`, `DLMM_PRO_PAPER_MIN_BASE_FEE_PCT`, `DLMM_PRO_LIVE_MIN_BASE_FEE_PCT` | reserved for Wave A G4; confirm the exact shipped name and lane scope before use |
 | `MAX_REBALANCES_PER_POSITION=5` | **not a key in this repo.** `MAX_REBALANCE_RANGE_BINS` bounds width, not rebalance count | reserved for Wave A G2/G4; confirm the shipped name before use |
 
 The two absent names stay out of this doc's runnable block on purpose. A
@@ -187,7 +189,8 @@ an "arm" identical to the control and a false null result. When Wave A lands, ad
 the verified names here first, then start the arm.
 
 The cheap, safe part of Arm 3 is therefore available now (the enable switch plus
-the unfilled-bid timebox at the arm's own `24`), while G1/G4/G5 wait for their
+the unfilled-bid timebox and the G1 filled time stop, each at the arm's own
+`24`), while G4/G5 wait for their
 real keys.
 
 ## 7. Arm 4 — dynamic scaling, pending Track 2
@@ -303,7 +306,7 @@ Corrections, so nobody re-derives them:
 | `DYNAMIC_FEE_REGIME_ENABLED=true` | correct name; gates ENTER and fires `[fee-death]` |
 | `MAX_POSITIONS_PER_TOKEN=2` | correct name; bounds `0`-`50`, SOL/stablecoins exempt |
 | `NORMAL_ENTRY_BELOW_SPOT_BIDASK_ENABLED=true` | correct name |
-| `NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS=24` | **wrong**: the key is `NORMAL_BIDASK_MAX_HOLD_HOURS`, and it applies to *unfilled* bids only |
+| `NORMAL_BIDASK_FILLED_MAX_HOLD_HOURS=24` | correct name now (Wave A G1); bounds `0`-`168`, `0` = off; applies to filled bids still strictly below their band only (a recovered bid is never timeboxed) |
 | `MARKET_SCAN_MIN_BASE_FEE_PCT=2` | **does not exist**; lane-scoped base-fee floors only |
 | `MAX_REBALANCES_PER_POSITION=5` | **does not exist** |
 

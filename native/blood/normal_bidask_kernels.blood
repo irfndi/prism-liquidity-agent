@@ -109,6 +109,20 @@ pub fn normal_bidask_lower_bin(
         + 1
 }
 
+/// Filled-position time stop (`filled_timebox_exit` in Lean;
+/// `filledTimeboxExitFires` in `engine/normal-bidask-lifecycle.ts`). EXIT
+/// fires only when the stop is armed (`max_hold_ms > 0`), the bid filled, it
+/// has NOT recovered into/above its entry band, and the age reached the
+/// limit. `0` is completely inert; the predicate is monotone in `age_ms`.
+pub fn filled_timebox_exit(
+    age_ms: u64,
+    max_hold_ms: u64,
+    filled: bool,
+    recovered_since_fill: bool,
+) -> bool {
+    0 < max_hold_ms && filled && !recovered_since_fill && max_hold_ms <= age_ms
+}
+
 @derive(std.Json)
 pub struct NormalBidAskCase {
     pub name: str,
@@ -122,10 +136,15 @@ pub struct NormalBidAskCase {
     pub min_band_bins: u64,
     pub empty_margin_bins: u64,
     pub dip_offset_bins: u64,
+    pub age_ms: u64,
+    pub max_hold_ms: u64,
+    pub filled: bool,
+    pub recovered_since_fill: bool,
     pub expected_eligible: bool,
     pub expected_lower_bin_id: Option<i64>,
     pub expected_upper_bin_id: Option<i64>,
     pub expected_band_bins: Option<u64>,
+    pub expected_filled_timebox_exit: bool,
 }
 
 @derive(std.Json)
@@ -199,6 +218,11 @@ fn emit_row(c: NormalBidAskCase, mut out: std.bytes.Bytes) {
     push_bool(mut out, eligible)
     out.push_str(",\"force_single_sided_y\":")
     push_bool(mut out, eligible)
+    out.push_str(",\"filled_timebox_exit\":")
+    push_bool(
+        mut out,
+        filled_timebox_exit(c.age_ms, c.max_hold_ms, c.filled, c.recovered_since_fill),
+    )
     out.push_str("}")
 }
 
