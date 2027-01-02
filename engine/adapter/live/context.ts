@@ -100,6 +100,7 @@ import {
   underlyingErrorMessage,
 } from "../../errors.js";
 import { redactRpcText, redactRpcUrl } from "../../rpc-url.js";
+import { ReadCoalescer, type RpcEndpointMetrics } from "../../rpc-scale-resilience.js";
 import {
   CONFIRMATION_BLOCK_HEIGHT_CHECK_EVERY_POLLS,
   CONFIRMATION_POLL_BACKOFF_MS,
@@ -203,6 +204,8 @@ export interface AdapterRuntimeContext {
   readonly paceHeliusRequest: () => Effect.Effect<void>;
   /** Share of the read pool's daily RPC allowance still unspent (`null` = unbounded). */
   readonly rpcBudgetRemainingFraction: () => number | null;
+  /** Per-endpoint read-path circuit-breaker and rotation counters. */
+  readonly rpcPoolMetrics: () => ReadonlyArray<RpcEndpointMetrics>;
 }
 
 /**
@@ -301,6 +304,17 @@ export function createAdapterRuntimeContext(
        * one keyless host absorbed the profile and the others sat idle.
        */
       readonly budget: EndpointBudgetState;
+      /** Strict read-path counters for per-endpoint breaker observability. */
+      readonly counters: EndpointCounters;
+    }
+    interface EndpointCounters {
+      reads: number;
+      successes: number;
+      rateLimit429s: number;
+      authQuotaErrors: number;
+      networkFailures: number;
+      rotations: number;
+      batchRejections: number;
     }
     /**
      * One pacer per endpoint: its reservation queue and spacing baseline must be
@@ -444,17 +458,21 @@ export function createAdapterRuntimeContext(
       queue: AttemptQueueClock,
       retainConnection = false,
     ): Connection {
-      return createAdapterConnection(endpoint.url, {
-        commitment: "confirmed",
-        // With another leg available the pool's own 429 handler trips the
-        // throttled endpoint's cooldown and rotates on the first refusal.
-        // web3.js would otherwise re-send to that same leg five times over
-        // ~7.5s before the pool ever sees the 429. A lone leg, or a connection
-        // the caller retains (its later reads bypass rpcCall rotation), keeps
-        // web3's short in-place retry.
-        disableRetryOnRateLimit: !retainConnection && rpcEndpoints.length > 1,
-        fetch: pacedFetch(endpoint, signal, queue),
-      });
+      return createAdapterConnection(
+        endpoint.url,
+        {
+          commitment: "confirmed",
+          // With another leg available the pool's own 429 handler trips the
+          // throttled endpoint's cooldown and rotates on the first refusal.
+          // web3.js would otherwise re-send to that same leg five times over
+          // ~7.5s before the pool ever sees the 429. A lone leg, or a connection
+          // the caller retains (its later reads bypass rpcCall rotation), keeps
+          // web3's short in-place retry.
+          disableRetryOnRateLimit: !retainConnection && rpcEndpoints.length > 1,
+          fetch: pacedFetch(endpoint, signal, queue),
+        },
+        rpcReadCoalescer,
+      );
     }
     const rpcIntervalMs = config.rpcMinIntervalMs;
     const createRpcEndpoint = (
@@ -469,6 +487,15 @@ export function createAdapterRuntimeContext(
       supportsBatch: true,
       nextRpcStartAt: 0,
       budget: createEndpointBudget({ allowancePerDay, nominalIntervalMs: rpcIntervalMs }),
+      counters: {
+        reads: 0,
+        successes: 0,
+        rateLimit429s: 0,
+        authQuotaErrors: 0,
+        networkFailures: 0,
+        rotations: 0,
+        batchRejections: 0,
+      },
     });
     const rpcEndpoints: RpcEndpoint[] = rpcPoolUrls.map((url) =>
       createRpcEndpoint(url, rpcPrimaryUrlSet.has(url) ? "primary" : "fallback", null),
@@ -484,6 +511,38 @@ export function createAdapterRuntimeContext(
         rpcEndpoints.map((endpoint) => endpoint.budget),
         Date.now(),
       );
+    function recordEndpointRotation(endpoint: RpcEndpoint): void {
+      if (rpcEndpoints.length > 1) endpoint.counters.rotations += 1;
+    }
+    const rpcPoolMetrics = (): ReadonlyArray<RpcEndpointMetrics> => {
+      const now = Date.now();
+      return rpcEndpoints.map((endpoint) => {
+        const breaker = endpoint.breaker.getMetrics();
+        return {
+          url: redactRpcUrl(endpoint.url),
+          tier: endpoint.tier,
+          supportsBatch: endpoint.supportsBatch,
+          reads: endpoint.counters.reads,
+          successes: endpoint.counters.successes,
+          rateLimit429s: endpoint.counters.rateLimit429s,
+          authQuotaErrors: endpoint.counters.authQuotaErrors,
+          networkFailures: endpoint.counters.networkFailures,
+          rotations: endpoint.counters.rotations,
+          batchRejections: endpoint.counters.batchRejections,
+          rateLimitCooling: endpoint.rateLimitCooldown.isCooling(now),
+          rateLimitCooldownMs: endpoint.rateLimitCooldown.remainingMs(now),
+          breaker: {
+            state: breaker.state,
+            consecutiveFailures: breaker.consecutiveFailures,
+            failures: breaker.failures,
+            successes: breaker.successes,
+            opens: breaker.opens,
+            rejected: breaker.rejected,
+            lastOpenedAtMs: breaker.lastOpenedAtMs,
+          },
+        };
+      });
+    };
     /**
      * The profile's daily allowance is a total, not a per-leg one: it is split
      * across the read pool, so the sum of per-endpoint allowances can never
@@ -572,6 +631,10 @@ export function createAdapterRuntimeContext(
     // primary tier; spread lets all healthy configured providers share load.
     const rpcPoolStrategy = config.rpcPoolStrategy ?? "sticky";
     const dlmmCacheTtlMs = config.dlmmCacheTtlMs ?? DLMM_CACHE_TTL_MS;
+    // In-flight single-flight for identical account reads: concurrent callers
+    // in one tick share one JSON-RPC dispatch instead of each paying pacing
+    // and quota. Failures are not cached by the coalescer.
+    const rpcReadCoalescer = new ReadCoalescer();
     let rpcRoundRobinCursor = 0;
     let nextHeliusRequestAt = 0;
     // Pacing reserves its slot at the TRANSPORT boundary (`pacedFetch` above),
@@ -746,6 +809,7 @@ export function createAdapterRuntimeContext(
                 // One clock per attempt: the deadline below charges the attempt
                 // only for time it was not queued behind the transport pacer.
                 const queue = createAttemptQueueClock();
+                endpoint.counters.reads += 1;
                 return withQueueAwareTimeout(
                   Effect.tryPromise({
                     // Ordinary (non-rest, non-default) parameter: Effect passes
@@ -801,6 +865,7 @@ export function createAdapterRuntimeContext(
                 // STARTED after the leg's latest 429, or a sibling read that was
                 // already in flight would forgive the park it never honoured.
                 recordEndpointSuccess(endpoint.budget, attemptStartedAtMs);
+                endpoint.counters.successes += 1;
               }),
             ),
             Effect.catch((err) => {
@@ -829,6 +894,8 @@ export function createAdapterRuntimeContext(
               // below, preserving every caller's existing fail-open handling.
               if (isRateLimitError(err)) {
                 recordRpc429Hit();
+                endpoint.counters.rateLimit429s += 1;
+                recordEndpointRotation(endpoint);
                 endpoint.rateLimitCooldown.trip(err);
                 // This leg — and only this leg — halves its duty, which widens
                 // the spacing its pacer applies from the next reservation. The
@@ -837,6 +904,8 @@ export function createAdapterRuntimeContext(
                 // waits one (widened) interval inside its attempt.
                 recordEndpointRateLimit(endpoint.budget, Date.now());
               } else if (isAuthOrQuotaError(err)) {
+                endpoint.counters.authQuotaErrors += 1;
+                recordEndpointRotation(endpoint);
                 endpoint.rateLimitCooldown.trip(err, Date.now(), AUTH_QUOTA_QUARANTINE_MS);
               } else if (requiresBatch && isJsonRpcBatchUnsupportedError(err)) {
                 // A provider that rejects a JSON-RPC batch array returns 400.
@@ -844,6 +913,7 @@ export function createAdapterRuntimeContext(
                 // strike, no 30s rate-limit park) and rotate to a batch-capable
                 // leg; the caller falls back to individual reads if none exist.
                 endpoint.supportsBatch = false;
+                endpoint.counters.batchRejections += 1;
                 logger.warn("RPC endpoint rejected JSON-RPC batch — disabling batch for endpoint", {
                   url: redactRpcUrl(endpoint.url),
                   error: redactRpcText(err.message),
@@ -853,6 +923,8 @@ export function createAdapterRuntimeContext(
               }
               if (tried.size < rpcEndpoints.length && isRpcNetworkError(err)) {
                 return Effect.sync(() => {
+                  endpoint.counters.networkFailures += 1;
+                  recordEndpointRotation(endpoint);
                   recordRpcFailover();
                   logger.warn("RPC endpoint failed, rotating to next", {
                     url: redactRpcUrl(endpoint.url),
@@ -1772,6 +1844,7 @@ export function createAdapterRuntimeContext(
       registerCacheInvalidator,
       paceHeliusRequest,
       rpcBudgetRemainingFraction,
+      rpcPoolMetrics,
     };
   });
 }

@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import { createLogger } from "./logger.js";
 import { TxSendAmbiguityError, underlyingErrorMessage } from "./errors.js";
 import { RPC_SECRET_ENV_KEYS, redactConfiguredSecrets, redactRpcText } from "./rpc-url.js";
+import { jitteredBackoffDelayMs, type CircuitBreakerMetrics } from "./rpc-scale-resilience.js";
 import type { JsonValue } from "./types.js";
 
 const logger = createLogger("adapter-retry");
@@ -506,9 +507,12 @@ export function retryEffectWithBackoff<T, E>(
           return Effect.fail(err);
         }
         const effectiveBase = isRateLimitError(err) ? rateLimitBaseDelayMs : baseDelayMs;
-        const exponentialDelay = Math.min(maxDelayMs, effectiveBase * 2 ** attemptNumber);
-        const jitter = Math.random() * exponentialDelay * 0.5;
-        const delay = Math.max(Math.floor(exponentialDelay + jitter), retryAfterMs(err) ?? 0);
+        const delay = jitteredBackoffDelayMs({
+          attempt: attemptNumber,
+          baseDelayMs: effectiveBase,
+          maxDelayMs,
+          retryAfterMs: retryAfterMs(err),
+        });
         if (sleptMs + delay > maxTotalRetryDelayMs) {
           return Effect.sync(() =>
             logRetry(
@@ -642,6 +646,11 @@ export class CircuitBreaker {
   private state: CircuitBreakerState = "CLOSED";
   private consecutiveFailures = 0;
   private openedAt = 0;
+  private totalFailures = 0;
+  private totalSuccesses = 0;
+  private openCount = 0;
+  private rejectedCount = 0;
+  private lastOpenedAtMs: number | null = null;
   /** Identity of the HALF_OPEN probe currently in flight; null when none is active. */
   // oxlint-disable-next-line no-unused-private-class-members -- used via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private activeHalfOpenTrialId: number | null = null;
@@ -672,6 +681,7 @@ export class CircuitBreaker {
     return Effect.gen({ self: this }, function* () {
       const current = this.getState();
       if (current === "OPEN") {
+        this.rejectedCount++;
         return yield* Effect.fail(
           new CircuitBreakerOpenError({
             message: `Circuit breaker is OPEN — ${this.consecutiveFailures} consecutive failures. Reset in ${Math.max(0, this.resetTimeoutMs - (Date.now() - this.openedAt))}ms`,
@@ -679,6 +689,7 @@ export class CircuitBreaker {
         );
       }
       if (current === "HALF_OPEN" && this.activeHalfOpenTrialId !== null) {
+        this.rejectedCount++;
         return yield* Effect.fail(
           new CircuitBreakerOpenError({
             message: "Circuit breaker is HALF_OPEN — a trial is already in flight",
@@ -714,21 +725,38 @@ export class CircuitBreaker {
 
   // oxlint-disable-next-line no-unused-private-class-members -- called via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private onSuccess(): void {
+    this.totalSuccesses++;
     this.consecutiveFailures = 0;
     this.state = "CLOSED";
   }
 
   // oxlint-disable-next-line no-unused-private-class-members -- called via the Effect.gen({ self: this }) generator callback, which oxlint 1.98 does not associate with the class
   private onFailure(): void {
+    this.totalFailures++;
     this.consecutiveFailures++;
     if (this.consecutiveFailures >= this.failureThreshold) {
+      if (this.state !== "OPEN") this.openCount++;
       this.state = "OPEN";
       this.openedAt = Date.now();
+      this.lastOpenedAtMs = this.openedAt;
       logger.warn("Circuit breaker opened", {
         failures: this.consecutiveFailures,
         threshold: this.failureThreshold,
       });
     }
+  }
+
+  /** Strict per-breaker counters for per-endpoint health observability. */
+  getMetrics(): CircuitBreakerMetrics {
+    return {
+      state: this.getState(),
+      consecutiveFailures: this.consecutiveFailures,
+      failures: this.totalFailures,
+      successes: this.totalSuccesses,
+      opens: this.openCount,
+      rejected: this.rejectedCount,
+      lastOpenedAtMs: this.lastOpenedAtMs,
+    };
   }
 
   reset(): void {
