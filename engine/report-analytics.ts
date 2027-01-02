@@ -58,6 +58,7 @@ import {
   type LedgerClassification,
   type QuarantineReason,
 } from "./ledger-classification.js";
+import { computeLpHealthKpis } from "./lp-health-kpis.js";
 import { RENT_BASIS_EPOCH_MS } from "./pnl-audit.js";
 import { hasMeasuredEntryOverhead } from "./pnl.js";
 import { computeFeeEfficiency, decomposeEntryOverheadFromEvents } from "./book-economics.js";
@@ -314,6 +315,12 @@ export interface ReportPerformanceSummary {
   readonly unclampedFeeRetentionPct: number | null;
   /** Clamped [0, 100] share of claimed fees surviving negative liquidity PnL. */
   readonly retainedFeePct: number | null;
+  /** Measurement-only net-of-give-back fee retention (see `engine/lp-health-kpis.ts`). */
+  readonly feeRetentionRatio?: number | null | undefined;
+  /** Measurement-only fee-earning closes that still ended net negative (same module). */
+  readonly roundtripRate?: number | null | undefined;
+  /** Priced closes with positive fee/reward income that ended net negative. */
+  readonly roundtripTrades?: number | undefined;
   /** Largest single-trade realized profit; null when no winning priced close exists. */
   readonly bestWinUsd: number | null;
   /** Chronological cumulative realized PnL series (privacy-safe: symbols only). */
@@ -1483,6 +1490,16 @@ function computePerformanceSummary(
       ? null
       : usd.netRealizedPnlUsd - usd.claimedFeesUsd - usd.claimedRewardsUsd;
   const extras = precomputedExtras ?? summarizeReportTradeExtras(closed);
+  // Measurement-only LP health KPIs over the same closed cohort. Priced-only
+  // by construction (unpriced closes are disclosed by their counts, never
+  // assumed to be zero PnL).
+  const lpHealth = computeLpHealthKpis(
+    closed.map((position) => ({
+      realizedPnlUsd: position.realizedPnlUsd,
+      claimedFeesUsd: position.cumulativeFeesClaimedUsd,
+      claimedRewardsUsd: position.cumulativeRewardsClaimedUsd,
+    })),
+  );
 
   return {
     closedTrades: closed.length,
@@ -1514,6 +1531,9 @@ function computePerformanceSummary(
     avgHoldHours: extras.avgHoldHours,
     unclampedFeeRetentionPct: extras.unclampedFeeRetentionPct,
     retainedFeePct: extras.retainedFeePct,
+    feeRetentionRatio: lpHealth.feeRetentionRatio,
+    roundtripRate: lpHealth.roundtripRate,
+    roundtripTrades: lpHealth.roundtripCloses,
     bestWinUsd: extras.bestWinUsd,
     equityCurve: extras.equityCurve,
     quarantinedTrades: quarantine?.quarantinedTrades ?? 0,

@@ -2,6 +2,7 @@
  * Backtest data sources: the synthetic stress generator and the replay
  * snapshot loader. Both produce `HistoryTick` strips for the simulator.
  */
+import { existsSync } from "node:fs";
 import * as Effect from "effect/Effect";
 import { DbLive } from "../../engine/db-service.js";
 import { createLogger } from "../../engine/logger.js";
@@ -117,12 +118,32 @@ export function generateMockHistory(
 
 // ─── Snapshot loading (replay source) ─────────────────────────────────────────
 
-export async function loadSnapshots(
+/**
+ * Snapshot read outcome. A replay pool with no rows in the window is a
+ * DIFFERENT fact from a failed read / missing DB: the survivorship disclosure
+ * in `prism backtest --json` must name which one happened instead of letting
+ * both collapse into an empty result.
+ */
+export interface SnapshotHistory {
+  readonly snapshots: ReadonlyArray<PoolSnapshot>;
+  /** True when the ledger file itself does not exist (never created as a side effect). */
+  readonly dbMissing: boolean;
+  /** Read failure message, or null on a successful (possibly empty) read. */
+  readonly readError: string | null;
+}
+
+/**
+ * Read one pool's snapshot window, distinguishing a missing ledger and a read
+ * failure from a genuinely empty window. Opening a nonexistent path would
+ * CREATE an empty ledger as a side effect, so existence is checked first.
+ */
+export async function loadSnapshotHistory(
   dbPath: string,
   pool: string,
   endMs: number,
   days: number,
-): Promise<ReadonlyArray<PoolSnapshot>> {
+): Promise<SnapshotHistory> {
+  if (!existsSync(dbPath)) return { snapshots: [], dbMissing: true, readError: null };
   const layer = DbLive(dbPath);
   const startMs = endMs - days * 24 * 60 * 60 * 1000;
   const effect = Effect.gen(function* () {
@@ -130,14 +151,12 @@ export async function loadSnapshots(
     return yield* db.getSnapshots(pool, startMs, endMs);
   });
   try {
-    return await Effect.runPromise(Effect.provide(effect, layer));
+    const snapshots = await Effect.runPromise(Effect.provide(effect, layer));
+    return { snapshots, dbMissing: false, readError: null };
   } catch (err) {
-    log.error("Failed to load snapshots", {
-      pool,
-      dbPath,
-      err: err instanceof Error ? err.message : String(err),
-    });
-    return [];
+    const message = err instanceof Error ? err.message : String(err);
+    log.error("Failed to load snapshots", { pool, dbPath, err: message });
+    return { snapshots: [], dbMissing: false, readError: message };
   }
 }
 

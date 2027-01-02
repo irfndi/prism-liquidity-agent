@@ -27,6 +27,12 @@ interface BacktestSummaryRow {
   readonly rejects: string;
   readonly netPnlCi: BacktestSummaryCi;
   readonly profitFactorCi: BacktestSummaryCi;
+  /**
+   * Survivorship disclosure (additive): the strip ended with a position open.
+   * `netPnlUsd` includes its end mark; `winRatePct` is realized-exit-only.
+   */
+  readonly openPositionAtEnd: boolean;
+  readonly openPositionMarkDeltaUsd: number | null;
 }
 
 interface BacktestSummaryStressRow {
@@ -83,6 +89,8 @@ function summarizeConfig(configReport: BacktestConfigReport): BacktestSummaryRow
     admits: r.admitted ?? 0,
     enterAttempts: r.enterAttempts ?? 0,
     rejects: joinCounts(r.rejectionsByReason),
+    openPositionAtEnd: r.openPositionAtEnd === true,
+    openPositionMarkDeltaUsd: r.openPositionMarkDeltaUsd ?? null,
     netPnlCi: ci(
       configReport.netPnlCi.point,
       configReport.netPnlCi.low,

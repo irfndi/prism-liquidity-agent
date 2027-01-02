@@ -27,6 +27,8 @@ interface BacktestConfigJson {
     readonly totalRebalances: number;
     readonly admitted?: number;
     readonly enterAttempts?: number;
+    readonly openPositionAtEnd?: boolean;
+    readonly openPositionMarkDeltaUsd?: number | null;
   };
 }
 
@@ -133,10 +135,19 @@ describe("prism backtest (synthetic, seeded) end-to-end", () => {
     // config. The expected-profit gate now uses the capped active-bin share
     // (≤ 5× concentration) instead of the old uncapped 25×–50× model, and the
     // TA-exhaustion relative profit floor (1% of deposit) lets winners run
-    // past micro-wins, so the conservative config admits 3 of 98 attempts on
-    // this synthetic strip (net +$13.74) instead of the pre-cap-share 4/119 at
-    // $-45.78 (or 3/113 at +$7.01 without the relative floor).
-    expect(firstRows[0]?.["Net PnL"]).toBeCloseTo(13.7416, 2);
+    // past micro-wins, so the conservative config admits 3 of 98 attempts.
+    //
+    // Survivorship fix: this strip ends with a position still open. The old
+    // +$13.7416 net valued that position at its BOOKED size, silently omitting
+    // its mark-down; the replay now marks it to the final tick (disclosed as
+    // openPositionAtEnd/openPositionMarkDeltaUsd, not added to the realized
+    // win-rate census), so net is +$13.7416 − $7.5367 = +$6.2050.
+    expect(firstRows[0]?.["Net PnL"]).toBeCloseTo(6.2049, 2);
+    // SAFETY: backtest --json emits the structured report shape asserted below.
+    const json = JSON.parse(first.stdout) as BacktestJson;
+    const firstResult = json.pools[0]?.configs[0]?.result;
+    expect(firstResult?.openPositionAtEnd).toBe(true);
+    expect(firstResult?.openPositionMarkDeltaUsd).toBeCloseTo(-7.5367, 2);
     expect(firstRows[0]?.Admits).toBe("3/98");
     expect(firstRows[0]?.Rebal).toBe(0);
 

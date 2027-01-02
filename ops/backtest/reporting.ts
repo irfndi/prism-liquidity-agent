@@ -16,7 +16,7 @@ import { buildBacktestSummary, renderBacktestSummary } from "./summary.js";
 import {
   createSeededRandom,
   generateMockHistory,
-  loadSnapshots,
+  loadSnapshotHistory,
   snapshotsToTicks,
 } from "./data.js";
 import { UNMODELED_REPLAY_LANES } from "./replay-lanes.js";
@@ -268,7 +268,38 @@ async function runSeededSweep(
   log.info(`Synthetic robustness sweep: ${JSON.stringify(table)}`);
 }
 
-/** Ticks for one pool: synthetic strip or DB replay (null = no snapshots). */
+/** Why one requested replay pool could not be evaluated. */
+type BacktestPoolSkipReason = "db-missing" | "read-error" | "no-snapshots";
+
+/**
+ * One requested pool that could NOT contribute a `pools` entry. Retained in
+ * the report so a dead/collapsed/rug pool can never silently vanish from the
+ * requested set and inflate aggregate ROI / win rate / PF by survivorship.
+ */
+export interface BacktestPoolSkip {
+  readonly poolAddress: string;
+  readonly reason: BacktestPoolSkipReason;
+  readonly detail: string;
+  /** Requested-but-not-analyzed pools are always counted, never dropped. */
+  readonly requested: true;
+}
+
+/** Discriminated per-pool outcome of `processBacktestPool`. */
+export type BacktestPoolOutcome =
+  | { readonly status: "analyzed"; readonly report: BacktestPoolReport }
+  | { readonly status: "skipped"; readonly skip: BacktestPoolSkip }
+  /** Synthetic multi-seed sweep: analyzed but reported as an aggregate, not a pool row. */
+  | { readonly status: "swept"; readonly poolAddress: string };
+
+type TicksLoadOutcome =
+  | { readonly status: "loaded"; readonly ticks: HistoryTick[] }
+  | {
+      readonly status: "skipped";
+      readonly reason: BacktestPoolSkipReason;
+      readonly detail: string;
+    };
+
+/** Ticks for one pool: synthetic strip or DB replay (explicit skip reason, never null). */
 async function loadBacktestTicks(
   poolAddress: string,
   source: "synthetic" | "replay",
@@ -276,29 +307,84 @@ async function loadBacktestTicks(
   dbPath: string,
   seed: number | undefined,
   jsonMode = false,
-): Promise<HistoryTick[] | null> {
+): Promise<TicksLoadOutcome> {
   if (source === "synthetic") {
     const [random, endMs] = resolveSyntheticRandomness(seed);
     const ticks = generateMockHistory(poolAddress, days, 100_000, random, endMs);
     if (!jsonMode && seed !== undefined) {
       log.info(`  synthetic seed=${seed}`);
     }
-    return ticks;
+    return { status: "loaded", ticks };
   }
 
-  const snaps = await loadSnapshots(dbPath, poolAddress, Date.now(), days);
-  if (snaps.length === 0) {
-    if (!jsonMode) {
-      log.info(
-        `  no snapshots for ${poolAddress} in last ${days}d (db=${dbPath}). ` +
-          `Did you run the agent with ENABLE_SNAPSHOT_CAPTURE=true?`,
-      );
-    }
-    return null;
+  const history = await loadSnapshotHistory(dbPath, poolAddress, Date.now(), days);
+  if (history.dbMissing) {
+    return {
+      status: "skipped",
+      reason: "db-missing",
+      detail: `ledger not found: ${dbPath} (replay needs snapshots captured by a live/paper run)`,
+    };
   }
-  const ticks = snapshotsToTicks(snaps);
-  if (!jsonMode) log.info(`  loaded ${snaps.length} snapshots from ${dbPath}`);
-  return ticks;
+  if (history.readError !== null) {
+    return {
+      status: "skipped",
+      reason: "read-error",
+      detail: `snapshot read failed for ${poolAddress}: ${history.readError}`,
+    };
+  }
+  if (history.snapshots.length === 0) {
+    return {
+      status: "skipped",
+      reason: "no-snapshots",
+      detail:
+        `no snapshots for ${poolAddress} in the last ${days}d (db=${dbPath}); ` +
+        `dead/collapsed pools with no recent capture are retained as skipped, never dropped. ` +
+        `Did you run the agent with ENABLE_SNAPSHOT_CAPTURE=true?`,
+    };
+  }
+  if (!jsonMode) log.info(`  loaded ${history.snapshots.length} snapshots from ${dbPath}`);
+  return { status: "loaded", ticks: snapshotsToTicks(history.snapshots) };
+}
+
+/** Survivorship disclosure for a backtest run over the requested pool list. */
+export interface BacktestSurvivorship {
+  readonly requestedPools: number;
+  /** Pools with a retained `pools` report (the aggregate-ROI population). */
+  readonly analyzedPools: number;
+  /** Synthetic multi-seed sweeps: analyzed, aggregated, no per-pool row. */
+  readonly sweptPools: number;
+  readonly skippedPools: number;
+  /** analyzed / requested; null when nothing was requested. */
+  readonly coverageRatio: number | null;
+  /** True only when every requested pool contributed a report. */
+  readonly complete: boolean;
+  readonly note: string;
+}
+
+const BACKTEST_SURVIVORSHIP_NOTE =
+  "every requested pool is retained in this report: pools that cannot be replayed " +
+  "(missing ledger, read failure, or no snapshots in the window — e.g. dead/collapsed/rugged " +
+  "pools) appear in skippedPools with a reason instead of silently vanishing. Aggregate ROI, " +
+  "win rate and profit factor over `pools` are therefore explicitly bounded by " +
+  "coverageRatio; treat a run with skippedPools > 0 as a survivorship-biased sample, never as " +
+  "the full requested universe.";
+
+/** Build the additive survivorship block from the run's pool outcomes. */
+export function buildBacktestSurvivorship(input: {
+  readonly requestedPools: number;
+  readonly analyzedPools: number;
+  readonly sweptPools: number;
+  readonly skippedPools: number;
+}): BacktestSurvivorship {
+  return {
+    requestedPools: input.requestedPools,
+    analyzedPools: input.analyzedPools,
+    sweptPools: input.sweptPools,
+    skippedPools: input.skippedPools,
+    coverageRatio: input.requestedPools > 0 ? input.analyzedPools / input.requestedPools : null,
+    complete: input.skippedPools === 0 && input.sweptPools === 0,
+    note: BACKTEST_SURVIVORSHIP_NOTE,
+  };
 }
 
 /** B10: run the full 3×3 slippage × fee-haircut stress grid on one config. */
@@ -390,13 +476,25 @@ export async function processBacktestPool(
   seed: number | undefined,
   configs: ReadonlyArray<NamedBacktestConfig>,
   jsonMode = false,
-): Promise<BacktestPoolReport | null> {
+): Promise<BacktestPoolOutcome> {
   if (source === "synthetic" && seeds !== undefined) {
     await runSeededSweep(poolAddress, days, seeds, configs);
-    return null;
+    return { status: "swept", poolAddress };
   }
-  const ticks = await loadBacktestTicks(poolAddress, source, days, dbPath, seed, jsonMode);
-  if (ticks === null) return null;
+  const loaded = await loadBacktestTicks(poolAddress, source, days, dbPath, seed, jsonMode);
+  if (loaded.status === "skipped") {
+    if (!jsonMode) log.warn(`  skipped ${poolAddress}: ${loaded.detail}`);
+    return {
+      status: "skipped",
+      skip: {
+        poolAddress,
+        reason: loaded.reason,
+        detail: loaded.detail,
+        requested: true,
+      },
+    };
+  }
+  const ticks = loaded.ticks;
   const effectiveConfigs = configs.map(({ name, cfg }) => ({
     name,
     cfg: source === "synthetic" ? { ...cfg, accrueUnmeasuredFees: true } : cfg,
@@ -447,5 +545,5 @@ export async function processBacktestPool(
     bestConfig: best.name,
   };
   if (!jsonMode) log.info(`\n${renderBacktestSummary(buildBacktestSummary(poolReport))}`);
-  return poolReport;
+  return { status: "analyzed", report: poolReport };
 }

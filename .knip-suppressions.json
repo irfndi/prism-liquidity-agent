@@ -732,7 +732,6 @@
         "clmmPositionValue": {},
         "detectEnabledUnmodeledReplayLanes": {},
         "formatUnmodeledReplayLanesMessage": {},
-        "loadSnapshots": {},
         "mergeBacktestDefaults": {}
       },
       "types": {
