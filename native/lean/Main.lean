@@ -183,6 +183,16 @@ private def runKernel : String → List String → Option String
       let enabled ← parseBool a
       let count ← parseNat b
       return toString (new_bin_array_rent_abort enabled count)
+  | "rebalance_count_cap_blocked", [a, b, c] => do
+      let actionCode ← parseNat a
+      let count ← parseNat b
+      let maxRebalances ← parseNat c
+      return toString (rebalance_count_cap_blocked actionCode count maxRebalances)
+  | "rebalance_cap_action_exit", [] => some (toString rebalance_cap_action_exit)
+  | "rebalance_cap_action_rebalance", [] => some (toString rebalance_cap_action_rebalance)
+  | "rebalance_cap_action_enter", [] => some (toString rebalance_cap_action_enter)
+  | "rebalance_cap_action_hold", [] => some (toString rebalance_cap_action_hold)
+  | "rebalance_cap_action_none", [] => some (toString rebalance_cap_action_none)
   | "exit_impact_blocks", [a, b, c] => do
       let spot ← parseNat a
       let quoted ← parseNat b

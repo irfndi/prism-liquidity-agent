@@ -61,6 +61,15 @@ function usdStrictlyBelow(valueUsd: number, thresholdUsd: number): boolean {
 export interface RiskConfig {
   readonly confidenceThreshold: number;
   readonly maxRebalanceRangeBins: number;
+  /**
+   * Lifetime per-position rebalance cap (`MAX_REBALANCES_PER_POSITION`,
+   * default 0/unset = off). The live decision tail projects the position's
+   * lifetime REBALANCE count onto the `rebalance-count-cap` integer kernel and
+   * passes its verdict in `RiskContext.rebalanceCapVerdict`; this gate blocks
+   * ONLY a REBALANCE that reached the cap. Absent/0 keeps every caller
+   * byte-identical.
+   */
+  readonly maxRebalancesPerPosition?: number | undefined;
   readonly stopLossPct: number;
   readonly maxPerPoolAllocationPct: number;
   readonly maxPositionsPerPool: number;
@@ -96,6 +105,11 @@ export function evaluateRisk(
 
   // 2-7. Numbered gates run in order; the first rejection wins. Each gate
   // lives in its own checkXxxGate helper returning the rejection or null.
+  // 1a runs first: a lifetime-capped REBALANCE is a structural fact, not a
+  // confidence/judgment call.
+  const rebalanceCapRejection = checkRebalanceCountCapGate(riskConfig, decision, ctx);
+  if (rebalanceCapRejection !== null) return rebalanceCapRejection;
+
   const confidenceRejection = checkConfidenceGate(riskConfig, decision);
   if (confidenceRejection !== null) return confidenceRejection;
 
@@ -137,7 +151,33 @@ function assertApprovedEnterSize(decision: AgentDecision, result: RiskResult): R
 
 // ─── Numbered risk gates (evaluateRisk) ─────────────────────────────────────
 // Each helper returns the gate's rejection, or null when the gate passes.
-// Rejection order in evaluateRisk must stay: 2 → 2a → 3a → 3b → 4 → 5 → 6 → 7.
+// Rejection order in evaluateRisk must stay: 1 (EXIT) → 1a → 2 → 2a → 3a → 3b
+// → 4 → 5 → 6 → 7.
+
+// 1a. Lifetime rebalance cap (MAX_REBALANCES_PER_POSITION, default 0 = off).
+// EXIT already returned at gate 1, and any non-REBALANCE action passes
+// untouched, so a position at its cap can always still be closed. The live
+// decision tail dispatches the `rebalance-count-cap` integer kernel BEFORE
+// evaluateRisk and passes the verdict in `ctx.rebalanceCapVerdict`; a missing
+// verdict (cap disabled, unwired/legacy caller, unreadable ledger read) leaves
+// the decision unchanged — position management fails open, never sideways.
+function checkRebalanceCountCapGate(
+  riskConfig: RiskConfig,
+  decision: AgentDecision,
+  ctx: RiskContext,
+): RiskResult | null {
+  if (decision.action !== "REBALANCE") return null;
+  const max = riskConfig.maxRebalancesPerPosition;
+  if (max === undefined || !Number.isFinite(max) || max <= 0) return null;
+  const verdict = ctx.rebalanceCapVerdict;
+  if (verdict === undefined || !verdict.blocked) return null;
+  return {
+    approved: false,
+    reason:
+      verdict.reason ??
+      `[max-rebalances] rebalance count reached MAX_REBALANCES_PER_POSITION ${Math.floor(max)} — REBALANCE skipped (EXIT and fee claims are unaffected)`,
+  };
+}
 
 // 2. Confidence gate — a non-finite confidence (NaN/Infinity) must not pass
 // the comparison (NaN < x is false), so reject it explicitly first.
@@ -927,6 +967,7 @@ export function riskConfigFromAppConfig(config: AppConfig): RiskConfig {
   return {
     confidenceThreshold: config.confidenceThreshold,
     maxRebalanceRangeBins: config.maxRebalanceRangeBins,
+    maxRebalancesPerPosition: config.maxRebalancesPerPosition,
     stopLossPct: config.stopLossPct,
     maxPerPoolAllocationPct: config.maxPerPoolAllocationPct,
     maxPositionsPerPool: config.maxPositionsPerPool,

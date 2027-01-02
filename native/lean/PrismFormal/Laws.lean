@@ -233,6 +233,25 @@ theorem new_bin_array_abort_positive : ∀ (enabled : Bool) (count : Nat), 0 < c
   | false => rfl
   | true => simp [new_bin_array_rent_abort, h]
 
+theorem rebalance_count_cap_exit_never_blocked : ∀ (count maxRebalances : Nat), rebalance_count_cap_blocked rebalance_cap_action_exit count maxRebalances = false := by intro count maxRebalances; rfl
+
+theorem rebalance_count_cap_enter_never_blocked : ∀ (count maxRebalances : Nat), rebalance_count_cap_blocked rebalance_cap_action_enter count maxRebalances = false := by intro count maxRebalances; rfl
+
+theorem rebalance_count_cap_hold_never_blocked : ∀ (count maxRebalances : Nat), rebalance_count_cap_blocked rebalance_cap_action_hold count maxRebalances = false := by intro count maxRebalances; rfl
+
+theorem rebalance_count_cap_default_off : ∀ (action count : Nat), rebalance_count_cap_blocked action count 0 = false := by intro action count; simp [rebalance_count_cap_blocked]
+
+theorem rebalance_count_cap_enforced : ∀ (count maxRebalances : Nat), 0 < maxRebalances → maxRebalances ≤ count → rebalance_count_cap_blocked rebalance_cap_action_rebalance count maxRebalances = true := by
+  intro count maxRebalances hpos hcap
+  simp [rebalance_count_cap_blocked, rebalance_cap_action_rebalance, hpos, hcap]
+
+theorem rebalance_count_cap_monotone : ∀ (first second maxRebalances : Nat), first ≤ second → rebalance_count_cap_blocked rebalance_cap_action_rebalance first maxRebalances = true → rebalance_count_cap_blocked rebalance_cap_action_rebalance second maxRebalances = true := by
+  intro first second maxRebalances hle hblocked
+  simp [rebalance_count_cap_blocked, rebalance_cap_action_rebalance] at hblocked ⊢
+  exact ⟨hblocked.1, Nat.le_trans hblocked.2 hle⟩
+
+theorem rebalance_count_cap_non_rebalance_actions_exempt : ∀ (count maxRebalances : Nat), rebalance_count_cap_blocked rebalance_cap_action_none count maxRebalances = false := by intro count maxRebalances; rfl
+
 theorem dynamic_min_ticket_zero_pct_is_static : ∀ (static equity : Nat), dynamic_min_ticket_cents static equity 0 = static := by intro static equity; simp [dynamic_min_ticket_cents]
 
 theorem dynamic_min_ticket_ge_static : ∀ (static equity pct : Nat), static ≤ dynamic_min_ticket_cents static equity pct := by intro static equity pct; exact Nat.le_max_left _ _

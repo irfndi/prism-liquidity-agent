@@ -90,6 +90,7 @@ import { analytics } from "./parity-analytics.js";
 import { capitalPolicy } from "./parity-capital-policy.js";
 import { netEv } from "./parity-net-ev.js";
 import { binArrayRent } from "./parity-bin-array-rent.js";
+import { rebalanceCountCap } from "./parity-rebalance-count-cap.js";
 import { quoteAllowlist } from "./parity-quote-allowlist.js";
 import { ataReclaim } from "./parity-ata-reclaim.js";
 import { candidateGate } from "./parity-candidate-gate.js";
@@ -1790,6 +1791,7 @@ const FAMILIES = [
   capitalPolicy,
   netEv,
   binArrayRent,
+  rebalanceCountCap,
   quoteAllowlist,
   ataReclaim,
   candidateGate,

@@ -1,0 +1,599 @@
+{
+  "cases": [
+    {
+      "name": "cap-zero-rebalance-count-zero",
+      "action_code": 1,
+      "rebalance_count": 0,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "cap-zero-rebalance-count-five",
+      "action_code": 1,
+      "rebalance_count": 5,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "cap-zero-rebalance-count-999",
+      "action_code": 1,
+      "rebalance_count": 999,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "cap-zero-exit",
+      "action_code": 0,
+      "rebalance_count": 9,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "cap-zero-enter",
+      "action_code": 2,
+      "rebalance_count": 9,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "cap-zero-hold",
+      "action_code": 3,
+      "rebalance_count": 9,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "below-cap-zero-of-one",
+      "action_code": 1,
+      "rebalance_count": 0,
+      "max_rebalances": 1,
+      "expected_blocked": false
+    },
+    {
+      "name": "below-cap-four-of-five",
+      "action_code": 1,
+      "rebalance_count": 4,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "below-cap-nine-of-ten",
+      "action_code": 1,
+      "rebalance_count": 9,
+      "max_rebalances": 10,
+      "expected_blocked": false
+    },
+    {
+      "name": "at-cap-one-of-one",
+      "action_code": 1,
+      "rebalance_count": 1,
+      "max_rebalances": 1,
+      "expected_blocked": true
+    },
+    {
+      "name": "at-cap-five-of-five",
+      "action_code": 1,
+      "rebalance_count": 5,
+      "max_rebalances": 5,
+      "expected_blocked": true
+    },
+    {
+      "name": "above-cap-six-of-five",
+      "action_code": 1,
+      "rebalance_count": 6,
+      "max_rebalances": 5,
+      "expected_blocked": true
+    },
+    {
+      "name": "above-cap-twenty-of-three",
+      "action_code": 1,
+      "rebalance_count": 20,
+      "max_rebalances": 3,
+      "expected_blocked": true
+    },
+    {
+      "name": "exit-at-cap",
+      "action_code": 0,
+      "rebalance_count": 5,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "exit-above-cap",
+      "action_code": 0,
+      "rebalance_count": 500,
+      "max_rebalances": 1,
+      "expected_blocked": false
+    },
+    {
+      "name": "exit-no-rebalances",
+      "action_code": 0,
+      "rebalance_count": 0,
+      "max_rebalances": 1,
+      "expected_blocked": false
+    },
+    {
+      "name": "enter-above-cap",
+      "action_code": 2,
+      "rebalance_count": 7,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "hold-at-cap",
+      "action_code": 3,
+      "rebalance_count": 2,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "unknown-action-above-cap",
+      "action_code": 255,
+      "rebalance_count": 99,
+      "max_rebalances": 1,
+      "expected_blocked": false
+    },
+    {
+      "name": "wide-cap-below",
+      "action_code": 1,
+      "rebalance_count": 998,
+      "max_rebalances": 999,
+      "expected_blocked": false
+    },
+    {
+      "name": "wide-cap-at",
+      "action_code": 1,
+      "rebalance_count": 999,
+      "max_rebalances": 999,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-00",
+      "action_code": 2,
+      "rebalance_count": 0,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-01",
+      "action_code": 2,
+      "rebalance_count": 10,
+      "max_rebalances": 3,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-02",
+      "action_code": 3,
+      "rebalance_count": 8,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-03",
+      "action_code": 255,
+      "rebalance_count": 0,
+      "max_rebalances": 4,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-04",
+      "action_code": 1,
+      "rebalance_count": 1,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-05",
+      "action_code": 1,
+      "rebalance_count": 12,
+      "max_rebalances": 5,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-06",
+      "action_code": 0,
+      "rebalance_count": 9,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-07",
+      "action_code": 0,
+      "rebalance_count": 10,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-08",
+      "action_code": 0,
+      "rebalance_count": 5,
+      "max_rebalances": 4,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-09",
+      "action_code": 255,
+      "rebalance_count": 11,
+      "max_rebalances": 4,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-10",
+      "action_code": 3,
+      "rebalance_count": 3,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-11",
+      "action_code": 255,
+      "rebalance_count": 10,
+      "max_rebalances": 4,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-12",
+      "action_code": 3,
+      "rebalance_count": 6,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-13",
+      "action_code": 3,
+      "rebalance_count": 8,
+      "max_rebalances": 6,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-14",
+      "action_code": 1,
+      "rebalance_count": 2,
+      "max_rebalances": 6,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-15",
+      "action_code": 0,
+      "rebalance_count": 6,
+      "max_rebalances": 3,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-16",
+      "action_code": 3,
+      "rebalance_count": 10,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-17",
+      "action_code": 2,
+      "rebalance_count": 4,
+      "max_rebalances": 6,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-18",
+      "action_code": 1,
+      "rebalance_count": 9,
+      "max_rebalances": 1,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-19",
+      "action_code": 1,
+      "rebalance_count": 11,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-20",
+      "action_code": 2,
+      "rebalance_count": 7,
+      "max_rebalances": 8,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-21",
+      "action_code": 2,
+      "rebalance_count": 4,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-22",
+      "action_code": 2,
+      "rebalance_count": 1,
+      "max_rebalances": 8,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-23",
+      "action_code": 3,
+      "rebalance_count": 3,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-24",
+      "action_code": 0,
+      "rebalance_count": 1,
+      "max_rebalances": 3,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-25",
+      "action_code": 2,
+      "rebalance_count": 8,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-26",
+      "action_code": 3,
+      "rebalance_count": 1,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-27",
+      "action_code": 3,
+      "rebalance_count": 4,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-28",
+      "action_code": 2,
+      "rebalance_count": 5,
+      "max_rebalances": 4,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-29",
+      "action_code": 0,
+      "rebalance_count": 6,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-30",
+      "action_code": 3,
+      "rebalance_count": 4,
+      "max_rebalances": 8,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-31",
+      "action_code": 0,
+      "rebalance_count": 10,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-32",
+      "action_code": 3,
+      "rebalance_count": 11,
+      "max_rebalances": 1,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-33",
+      "action_code": 255,
+      "rebalance_count": 10,
+      "max_rebalances": 6,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-34",
+      "action_code": 1,
+      "rebalance_count": 7,
+      "max_rebalances": 6,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-35",
+      "action_code": 255,
+      "rebalance_count": 7,
+      "max_rebalances": 3,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-36",
+      "action_code": 255,
+      "rebalance_count": 12,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-37",
+      "action_code": 255,
+      "rebalance_count": 0,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-38",
+      "action_code": 255,
+      "rebalance_count": 5,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-39",
+      "action_code": 2,
+      "rebalance_count": 11,
+      "max_rebalances": 6,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-40",
+      "action_code": 3,
+      "rebalance_count": 0,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-41",
+      "action_code": 1,
+      "rebalance_count": 12,
+      "max_rebalances": 6,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-42",
+      "action_code": 1,
+      "rebalance_count": 9,
+      "max_rebalances": 5,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-43",
+      "action_code": 2,
+      "rebalance_count": 10,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-44",
+      "action_code": 255,
+      "rebalance_count": 12,
+      "max_rebalances": 4,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-45",
+      "action_code": 1,
+      "rebalance_count": 2,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-46",
+      "action_code": 255,
+      "rebalance_count": 0,
+      "max_rebalances": 6,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-47",
+      "action_code": 3,
+      "rebalance_count": 2,
+      "max_rebalances": 6,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-48",
+      "action_code": 255,
+      "rebalance_count": 10,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-49",
+      "action_code": 1,
+      "rebalance_count": 5,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-50",
+      "action_code": 255,
+      "rebalance_count": 8,
+      "max_rebalances": 3,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-51",
+      "action_code": 255,
+      "rebalance_count": 7,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-52",
+      "action_code": 1,
+      "rebalance_count": 9,
+      "max_rebalances": 2,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-53",
+      "action_code": 255,
+      "rebalance_count": 11,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-54",
+      "action_code": 0,
+      "rebalance_count": 9,
+      "max_rebalances": 5,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-55",
+      "action_code": 0,
+      "rebalance_count": 7,
+      "max_rebalances": 0,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-56",
+      "action_code": 1,
+      "rebalance_count": 4,
+      "max_rebalances": 3,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-57",
+      "action_code": 0,
+      "rebalance_count": 8,
+      "max_rebalances": 4,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-58",
+      "action_code": 1,
+      "rebalance_count": 6,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-59",
+      "action_code": 1,
+      "rebalance_count": 0,
+      "max_rebalances": 6,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-60",
+      "action_code": 0,
+      "rebalance_count": 2,
+      "max_rebalances": 7,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-61",
+      "action_code": 1,
+      "rebalance_count": 10,
+      "max_rebalances": 7,
+      "expected_blocked": true
+    },
+    {
+      "name": "seeded-62",
+      "action_code": 0,
+      "rebalance_count": 9,
+      "max_rebalances": 2,
+      "expected_blocked": false
+    },
+    {
+      "name": "seeded-63",
+      "action_code": 0,
+      "rebalance_count": 7,
+      "max_rebalances": 4,
+      "expected_blocked": false
+    }
+  ]
+}

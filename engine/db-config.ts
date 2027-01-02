@@ -594,6 +594,14 @@ const DB_CONFIG_KEY_DEFS: ReadonlyArray<DbConfigSpec> = [
     field: "maxRebalanceRangeBins",
     min: 1,
   },
+  {
+    envKey: "MAX_REBALANCES_PER_POSITION",
+    kind: "number",
+    field: "maxRebalancesPerPosition",
+    min: 0,
+    max: 1_000,
+    default: 0,
+  },
   { envKey: "OOR_COOLDOWN_MS", kind: "number", field: "oorCooldownMs", min: 0 },
   {
     envKey: "FEE_CLAIM_INTERVAL_MS",

@@ -243,6 +243,15 @@ export interface AppConfigCore {
   readonly paperUseLiveSolPrice?: boolean | undefined;
   readonly minBinUtilization: number;
   readonly maxRebalanceRangeBins: number;
+  /**
+   * Lifetime per-position rebalance cap (`MAX_REBALANCES_PER_POSITION`,
+   * default `0` = off, bounded 0-1000). Lifetime rebalances are the recorded
+   * `position_events` rows with `event = 'REBALANCE'` (no schema change); a
+   * position whose count reached the armed cap is held instead of reshaped,
+   * with an audited `[max-rebalances]` REBALANCE rejection. Only REBALANCE can
+   * ever be blocked — EXIT (and fee claims) stay sovereign.
+   */
+  readonly maxRebalancesPerPosition?: number | undefined;
   readonly watchlistPools: ReadonlyArray<string>;
   // New features
   readonly stopLossPct: number;

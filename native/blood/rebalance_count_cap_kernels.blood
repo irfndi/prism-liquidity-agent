@@ -1,0 +1,89 @@
+// Lifetime per-position rebalance-count cap (rebalance-count-cap family).
+//
+// Three oracles must agree:
+// - TS oracle: `engine/rebalance-count-cap.ts` (`rebalanceCountCapVerdict`)
+// - Lean twin: `rebalance_count_cap_blocked` in
+//   `native/lean/PrismFormal/Kernels.lean` (laws in `Laws.lean`)
+// - this file
+//
+// Action codes match the TS contract: 0 = EXIT, 1 = REBALANCE, 2 = ENTER,
+// 3 = HOLD (255 = unknown). Only REBALANCE can ever be blocked, so EXIT keeps
+// its sovereignty for every count/cap pair. The verdict is the pure integer
+// predicate `blocked = action == REBALANCE && max > 0 && count >= max`:
+// `max_rebalances == 0` disables the cap (default off), and a count below the
+// armed cap never blocks. The host projects the lifetime count from the
+// append-only `position_events` REBALANCE rows; an unreadable ledger projects
+// as zero (fail open) before it ever reaches this kernel.
+namespace rebalance_count_cap_kernels
+
+pub const ACTION_REBALANCE: u64 = 1
+
+/// Cap verdict: blocked only for a REBALANCE at/above an armed cap.
+pub fn rebalance_count_cap_blocked(
+    action_code: u64,
+    rebalance_count: u64,
+    max_rebalances: u64,
+) -> bool {
+    action_code == ACTION_REBALANCE && max_rebalances > 0 && rebalance_count >= max_rebalances
+}
+
+@derive(std.Json)
+pub struct RebalanceCountCapCase {
+    pub name: str,
+    pub action_code: u64,
+    pub rebalance_count: u64,
+    pub max_rebalances: u64,
+    pub expected_blocked: bool,
+}
+
+@derive(std.Json)
+pub struct CaseFile {
+    pub cases: Vec<RebalanceCountCapCase>,
+}
+
+fn push_bool(value: bool, mut out: std.bytes.Bytes) {
+    if value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+fn emit_row(c: RebalanceCountCapCase, mut out: std.bytes.Bytes) {
+    out.push_str("{\"name\":")
+    out.push_str(std.json.encode(c.name))
+    out.push_str(",\"blocked\":")
+    push_bool(
+        rebalance_count_cap_kernels.rebalance_count_cap_blocked(
+            c.action_code,
+            c.rebalance_count,
+            c.max_rebalances,
+        ),
+        mut out,
+    )
+    out.push_str(",\"action_code\":")
+    out.push_u64(c.action_code)
+    out.push_str(",\"rebalance_count\":")
+    out.push_u64(c.rebalance_count)
+    out.push_str(",\"max_rebalances\":")
+    out.push_u64(c.max_rebalances)
+    out.push_str("}")
+}
+
+pub fn run(text: str) -> Option<str> {
+    let file = try {
+        std.json.decode<CaseFile>(text)?
+    } catch { std.json.Bad { .. } => return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..file.cases.len() {
+        if i > 0 {
+            out.push_str(",")
+        }
+        emit_row(file.cases[i], mut out)
+    }
+    out.push_str("]")
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    let text_out = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return .None }
+    .Some(text_out)
+}
