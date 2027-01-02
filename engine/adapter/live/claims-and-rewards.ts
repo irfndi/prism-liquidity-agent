@@ -51,6 +51,7 @@ import {
   type RewardClaimSlot,
 } from "../withdrawal-settlement.js";
 import type { ClaimedReward } from "../../rewards.js";
+import { assertTransactionProgramsAllowed } from "../../tx-program-allowlist.js";
 import type { AdapterApi, FeeConversionLegResult } from "../../services.js";
 import type { AdapterRuntimeContext } from "./context.js";
 import type { PricesRuntime } from "./prices-and-metadata.js";
@@ -626,6 +627,10 @@ export function createClaimsAndRewards(
           try: () => applyLegacyTransactionGuards(tx, false, false),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
+        yield* Effect.try({
+          try: () => assertTransactionProgramsAllowed(tx, { context: "claim" }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
         tx.sign(wallet!);
         const signature = yield* sendRawTransaction(tx.serialize(), {
           skipPreflight: false,
@@ -800,6 +805,10 @@ export function createClaimsAndRewards(
             logger.error(message, { pool: poolAddress, wireSize, limit: PACKET_DATA_SIZE });
             return yield* Effect.fail(new AdapterError({ message }));
           }
+          yield* Effect.try({
+            try: () => assertTransactionProgramsAllowed(tx, { context: "claim" }),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
           tx.sign(wallet);
           const signature = yield* sendRawTransaction(tx.serialize(), {
             skipPreflight: false,
@@ -836,6 +845,10 @@ export function createClaimsAndRewards(
               logger.error(message, { pool: poolAddress, wireSize, limit: PACKET_DATA_SIZE });
               return yield* Effect.fail(new AdapterError({ message }));
             }
+            yield* Effect.try({
+              try: () => assertTransactionProgramsAllowed(tx, { context: "fee-transfer" }),
+              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+            });
             tx.sign(wallet!);
             const signature = yield* sendRawTransaction(tx.serialize(), {
               skipPreflight: false,

@@ -28,6 +28,7 @@ import {
   type ExitRewardSlot,
 } from "../withdrawal-settlement.js";
 import { finiteUsdOrNull } from "./market-and-pool.js";
+import { assertTransactionProgramsAllowed } from "../../tx-program-allowlist.js";
 import { forwardRebalanceBenefitUsd } from "../../fee-capture.js";
 import type { ClaimedReward } from "../../rewards.js";
 import {
@@ -186,6 +187,7 @@ export function createExitPosition(
             catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
           });
           const serialized = yield* Effect.try(() => {
+            assertTransactionProgramsAllowed(tx, { context: "exit" });
             tx.sign(wallet!);
             return tx.serialize();
           });
@@ -946,9 +948,9 @@ export function createExitPosition(
         // untouched (only rent for the new arrays is spent).
         for (let i = 0; i < initBinArrayInstructions.length; i += MAX_INIT_BIN_ARRAY_IXS_PER_TX) {
           const chunk = initBinArrayInstructions.slice(i, i + MAX_INIT_BIN_ARRAY_IXS_PER_TX);
-          txSignatures.push(yield* sendInstructions(chunk));
+          txSignatures.push(yield* sendInstructions(chunk, "rebalance"));
         }
-        txSignatures.push(yield* sendInstructions(rebalancePositionInstruction));
+        txSignatures.push(yield* sendInstructions(rebalancePositionInstruction, "rebalance"));
         yield* invalidateBalanceCaches;
 
         // Fill proof (same guard as entry): a rebalance that landed 0/0

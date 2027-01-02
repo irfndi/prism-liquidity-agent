@@ -1,0 +1,5 @@
+---
+"prism-liquidity-agent": patch
+---
+
+Add a defense-in-depth pre-sign program-ID allowlist at every live Solana signing boundary (`engine/tx-program-allowlist.ts`): entry, exit, atomic rebalance/init-bin-array, fee and reward claims, platform-fee transfer, empty-position reap, ATA rent reclaim, and Jupiter swap settlement all assert immediately before `sign()`/`partialSign()` that every TOP-LEVEL instruction program id is on a code-reviewed allowlist (Meteora DLMM, SPL Token/Token-2022, ATA, System, ComputeBudget, Memo, Jupiter v6; the verified swap DEX preset for Jupiter-built transactions). Unknown programs and unresolved address-lookup-table program ids fail closed with the program id, instruction index and signing context, and never reach the signer. The existing `PolicyGuardedSigner` now shares the same instruction resolver and presets (correcting an invalid 31-byte Lifinity literal to the on-chain Lifinity v2 program id). Strictly TypeScript at the signing boundary: no transaction bytes, keys or signer material cross the Blood custody boundary, and no new env/config surface is added.

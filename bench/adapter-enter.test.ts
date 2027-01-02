@@ -98,7 +98,7 @@ function makeFakeDlmm() {
         new Transaction().add(
           new TransactionInstruction({
             keys: [{ pubkey: params.positionPubKey, isSigner: true, isWritable: true }],
-            programId: Keypair.generate().publicKey,
+            programId: new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
             data: Buffer.from([1]),
           }),
         ),

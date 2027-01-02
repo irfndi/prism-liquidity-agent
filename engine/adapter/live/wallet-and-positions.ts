@@ -63,6 +63,7 @@ import {
   recordUnpricedWalletSnapshot,
 } from "../withdrawal-settlement.js";
 import { isRateLimitError } from "../../adapter-retry.js";
+import { assertTransactionProgramsAllowed } from "../../tx-program-allowlist.js";
 import {
   buildCloseAccountBatches,
   decodeReclaimTokenAccount,
@@ -1047,6 +1048,7 @@ export function createWalletAndPositions(
             try: () => applyLegacyTransactionGuards(closeTx, true, true),
             catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
           });
+          assertTransactionProgramsAllowed(closeTx, { context: "reclaim" });
           closeTx.sign(wallet!);
           const signature = yield* sendRawTransaction(closeTx.serialize(), {
             skipPreflight: false,
@@ -1590,6 +1592,10 @@ export function createWalletAndPositions(
               logger.error(message, { wireSize, limit: PACKET_DATA_SIZE });
               return yield* Effect.fail(new AdapterError({ message }));
             }
+            yield* Effect.try({
+              try: () => assertTransactionProgramsAllowed(tx, { context: "reclaim" }),
+              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+            });
             tx.sign(activeWallet);
             const signature = yield* sendRawTransaction(tx.serialize(), {
               skipPreflight: false,

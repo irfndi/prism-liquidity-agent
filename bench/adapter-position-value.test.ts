@@ -46,7 +46,7 @@ const BITMAP_FEE_SOL = 0.01180416;
 function makeIx(): TransactionInstruction {
   return new TransactionInstruction({
     keys: [],
-    programId: Keypair.generate().publicKey,
+    programId: new PublicKey("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo"),
     data: Buffer.from([1]),
   });
 }

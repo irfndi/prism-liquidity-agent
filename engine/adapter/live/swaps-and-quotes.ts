@@ -44,6 +44,10 @@ import { normalizeSimulatedInnerGroups } from "./inner-instruction-decode.js";
 import { evaluateQuoteImpact } from "../../quote-impact-cap.js";
 import { resolveTxGuardConfig } from "../../tx-priority.js";
 import {
+  assertTransactionProgramsAllowed,
+  SWAP_ALLOWED_PROGRAM_IDS,
+} from "../../tx-program-allowlist.js";
+import {
   HARD_MAX_SWAP_SLIPPAGE_BPS,
   MAX_SWAP_QUOTE_AGE_MS,
   STRING_TAG,
@@ -845,6 +849,20 @@ export function createSwaps(
             ),
           );
         }
+        yield* Effect.try({
+          try: () =>
+            assertTransactionProgramsAllowed(legacy, {
+              context: "swap",
+              allowedProgramIds: SWAP_ALLOWED_PROGRAM_IDS,
+            }),
+          catch: (cause) =>
+            swapValidationError(
+              "prepare",
+              "malformed_payload",
+              cause instanceof Error ? cause.message : "Swap transaction program allowlist failed",
+              cause,
+            ),
+        });
         legacy.sign(activeWallet);
         return {
           transactionBase64: legacy.serialize().toString("base64"),
@@ -955,6 +973,21 @@ export function createSwaps(
           ),
         );
       }
+      yield* Effect.try({
+        try: () =>
+          assertTransactionProgramsAllowed(guardedVersioned, {
+            context: "swap",
+            allowedProgramIds: SWAP_ALLOWED_PROGRAM_IDS,
+            addressLookupTables: lookupTables,
+          }),
+        catch: (cause) =>
+          swapValidationError(
+            "prepare",
+            "malformed_payload",
+            cause instanceof Error ? cause.message : "Swap transaction program allowlist failed",
+            cause,
+          ),
+      });
       guardedVersioned.sign([activeWallet]);
       return {
         transactionBase64: Buffer.from(guardedVersioned.serialize()).toString("base64"),
