@@ -53,6 +53,7 @@
     "check:file-size": "bun run scripts/check-file-size.ts",
     "check:unused-exports": "bun run scripts/check-unused-exports.ts",
     "check:migrations": "bun run scripts/check-migrations.ts",
+    "check:blood-fixtures": "bun run scripts/blood/parity.ts --fixture-only",
     "check:pr": "bun run scripts/check-pr.ts",
     "knip": "knip-bun --no-progress --check-suppressions",
     "knip:prune": "knip-bun --no-progress --prune-suppressions",

@@ -658,8 +658,8 @@ signing, tx construction/submission, RPC/TLS and SQLite stay in TypeScript.
 **Blood pre-alpha continuous-upgrade policy.** Blood is early pre-alpha with no
 back-compat before 1.0. Until Blood reaches `1.0` stable, always track and
 upgrade to the latest `anomalyco/blood` release: update the verified `BLOOD_PIN`
-and SHA-256 pins across `.github/workflows/blood-parity.yml`,
-`.github/workflows/release.yml` and local toolchains in the same commit, and fix
+and SHA-256 pins across `.github/workflows/ci.yml`,
+`.github/workflows/blood-parity.yml`, `.github/workflows/release.yml` and local toolchains in the same commit, and fix
 any pre-alpha breaking syntax, stdlib or lint change immediately so version debt
 never accumulates. `bun run blood:check-latest` (read-only, implemented in
 `scripts/blood/check-latest.ts`) parses `BLOOD_PIN` from
@@ -758,7 +758,7 @@ glibc 2.39. Numbers are wall clock from this box, not vendor claims.
 
 **Toolchain pin (0.0.30).** The lane is pinned to **Blood 0.0.30** (store vintage
 `#0a10e4f8`; `blood --version` is `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`)
-in `.github/workflows/blood-parity.yml`, the release build-bundles job
+in `.github/workflows/ci.yml`, `.github/workflows/blood-parity.yml`, the release build-bundles job
 (`.github/workflows/release.yml`) and the canary build (`.github/workflows/canary.yml`) —
 the BLOOD_PIN env var — not to `latest`: pre-alpha has no back-compat, so a compiler bump
 is a deliberate commit that re-verifies the lane. The 0.0.29 → 0.0.30 upgrade moves no
@@ -2703,7 +2703,11 @@ money in whole cents. The host keeps the float indicator projection
   all-guards-hold case returns the allow code.
 - `scripts/blood/parity.ts` (`bun run verify:blood`) — the gate: per family it fails on a stale
   fixture as well as on a disagreeing row, skips with one warning when no toolchain is present,
-  and fails closed when `BLOOD_PARITY_REQUIRED=1`. Negative controls pass: mutating one tier
+  and fails closed when `BLOOD_PARITY_REQUIRED=1`. `bun run check:blood-fixtures` runs the fast
+  fixture-only half of the same gate (`--fixture-only`) and is part of `bun run check:pr` and the
+  required CI lint job, so a TypeScript behavior change that makes committed Blood fixtures stale
+  fails before merge even on machines without a Blood toolchain; full Blood execution is
+  merge-blocking in the required CI lint job, and `verify:blood` is the local equivalent. Negative controls pass: mutating one tier
   constant, one breaker comparison, one chunk divisor, the shortfall cap constant, the epoch
   window boundary, the config-start sort, the low-yield band edge, the exit-impact cap
   constant, the capital remainder comparison, the capital bps split divisor, the fee/IL
@@ -2728,9 +2732,11 @@ money in whole cents. The host keeps the float indicator projection
   The W18 control adds 640 (priority-fee requested-price clamp dropped) field
   mismatches.
   The W19 control adds 10 (ENTER-only action restriction dropped) mismatches.
-- `.github/workflows/blood-parity.yml` — the optional CI job. Non-blocking by construction:
-  every step is `continue-on-error`, the job is not a required check, and it runs weekly as an
-  upstream-drift canary. It cannot turn `main` red.
+- `.github/workflows/blood-parity.yml` — the weekly/dispatch diagnostic canary. Non-blocking by
+  construction: every step is `continue-on-error`, the job is not a required check, and it cannot
+  turn `main` red. The merge-blocking full Blood execution lane (pinned toolchain, Blood
+  check/test, fixture parity and the real-binary wire contract) lives in the required `lint`
+  job in `.github/workflows/ci.yml`.
 - **Static analysis (`bun run blood:bandage`).** The
   [`anveld-dev/bandage`](https://github.com/anveld-dev/bandage) analyzer (dead code, duplication,
   architecture, complexity) runs over `native/blood/` as an ADVISORY lane beside the parity

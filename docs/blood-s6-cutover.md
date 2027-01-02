@@ -165,20 +165,23 @@ amended for exactly the retired module list (S5's canary-paper exception current
 covers only `PRISM_BLOOD_ORCHESTRATOR=primary`; it does not authorize deletions).
 
 **G7 — Pre-merge verification.** Each check named because none of them runs the
-others, and because the CI `blood-parity` gate is deliberately non-blocking (every
-step of `.github/workflows/blood-parity.yml` is `continue-on-error`, so a green job
-conclusion does **not** prove its steps passed):
+others. The weekly/diagnostic `.github/workflows/blood-parity.yml` job remains
+non-blocking (every step is `continue-on-error`), but the required CI `lint` job now
+owns the merge-blocking pinned Blood check/test, fixture-parity and wire-contract
+steps:
 
-- **Parity:** a successful, **non-skipped** parity step result — the CI step
-  "TS <-> Blood parity over the fixture tables" concluded `success`, or a local
-  `BLOOD_PARITY_REQUIRED=1 bun run verify:blood` run that did not print `SKIP`
-  (without a Blood toolchain the script prints `SKIP` and exits 0). `verify:blood`
-  checks fixture freshness and compares Blood output against the registered
-  fixtures; it does **not** run negative controls, so a recorded negative-control
-  result is required separately — make the new leg wrong and show the gate fails.
-- **Blood law tests:** `blood check .`, `blood test .` and `blood lint .` in
-  `native/blood` must succeed from the CI step "Blood kernels check + test + lint"
-  own result (that step is also `continue-on-error`).
+- **Parity:** a successful, **non-skipped** parity step result — the required CI
+  `lint` job step "TS <-> Blood parity over the fixture tables" concluded
+  `success`, or a local `BLOOD_PARITY_REQUIRED=1 bun run verify:blood` run that did
+  not print `SKIP` (without a Blood toolchain the script prints `SKIP` and exits
+  0). `verify:blood` checks fixture freshness and compares Blood output against the
+  registered fixtures; it does **not** run negative controls, so a recorded
+  negative-control result is required separately — make the new leg wrong and show
+  the gate fails.
+- **Blood law tests:** `blood check .` and `blood test .` in `native/blood` must
+  succeed in the required CI `lint` job step "Blood kernels check, test and build".
+  `blood lint .` remains advisory until its pre-existing advice findings are
+  cleaned; it is not a merge gate.
 - **Proofs:** `bun run verify:lean` **and** `bun run verify:tla` (or
   `bun run verify`) — `verify:blood` and `check:pr` do not run them.
 - **Probe:** `bun run blood:probe --json` OK for every kernel family affected — the

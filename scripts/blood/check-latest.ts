@@ -205,6 +205,7 @@ export function formatBloodUpgradeStatus(status: BloodUpgradeStatus): string {
   ];
   if (status.releaseUrl !== null) lines.push(`Release: ${status.releaseUrl}`);
   lines.push("Update BLOOD_PIN and SHA-256 pins in:");
+  lines.push("  - .github/workflows/ci.yml");
   lines.push("  - .github/workflows/blood-parity.yml");
   lines.push("  - .github/workflows/release.yml");
   lines.push("Latest release assets:");

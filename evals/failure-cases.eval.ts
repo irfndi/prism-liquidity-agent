@@ -140,6 +140,31 @@ const CLAIMED_CASES: ReadonlyArray<{ readonly check: EvalCheck; readonly inciden
     },
   },
   {
+    incident: "Blood parity drift risk while TypeScript production code keeps moving",
+    check: {
+      name: "pre-push gate: check:pr runs the Blood fixture staleness gate",
+      async run() {
+        await assertGateRuns(/check:blood-fixtures/, "check:blood-fixtures");
+        assertMatch(
+          packageScripts()["check:blood-fixtures"] ?? "",
+          /parity\.ts --fixture-only/,
+          "check:blood-fixtures must run the Blood parity fixture-only mode",
+        );
+        const ci = read(".github/workflows/ci.yml");
+        assertMatch(
+          ci,
+          /bun run check:blood-fixtures/,
+          "the required CI lint job must run check:blood-fixtures",
+        );
+        assertMatch(
+          ci,
+          /BLOOD_PARITY_REQUIRED:[\s\S]*?bun run scripts\/blood\/parity\.ts/,
+          "the required CI lint job must run full TS <-> Blood parity with BLOOD_PARITY_REQUIRED",
+        );
+      },
+    },
+  },
+  {
     incident:
       "CI 51814532499 / 51817871698 / 51642610239 (agents did not know the local gate existed)",
     check: {
