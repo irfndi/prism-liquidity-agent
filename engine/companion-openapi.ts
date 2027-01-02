@@ -43,6 +43,17 @@ function getOperation(
 const nullableString = { type: ["string", "null"] };
 const nullableNumber = { type: ["number", "null"] };
 
+const primaryLabelCountersSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["decisions", "mismatches", "fallbacks"],
+  properties: {
+    decisions: { type: "integer", minimum: 0 },
+    mismatches: { type: "integer", minimum: 0 },
+    fallbacks: { type: "integer", minimum: 0 },
+  },
+};
+
 const errorEnvelopeSchema = {
   type: "object",
   additionalProperties: false,
@@ -380,6 +391,7 @@ const schemas = {
           "oracleUnavailable",
           "primaryDecisions",
           "fallbacks",
+          "primaryByLabel",
         ],
         properties: {
           enabled: { type: "boolean" },
@@ -395,6 +407,34 @@ const schemas = {
           oracleUnavailable: { type: "integer", minimum: 0 },
           primaryDecisions: { type: "integer", minimum: 0 },
           fallbacks: { type: "integer", minimum: 0 },
+          primaryByLabel: {
+            type: "object",
+            description:
+              "Primary-mode per-label counters keyed by the eight S4a–S4h assembly labels plus the schedule resolver; every label is always present.",
+            additionalProperties: false,
+            required: [
+              "candidate-gate",
+              "exit-ladder",
+              "exit-ordering",
+              "enter-quality",
+              "enter-skip",
+              "rebalance-lane",
+              "launch-lane",
+              "weighted-score",
+              "schedule",
+            ],
+            properties: {
+              "candidate-gate": primaryLabelCountersSchema,
+              "exit-ladder": primaryLabelCountersSchema,
+              "exit-ordering": primaryLabelCountersSchema,
+              "enter-quality": primaryLabelCountersSchema,
+              "enter-skip": primaryLabelCountersSchema,
+              "rebalance-lane": primaryLabelCountersSchema,
+              "launch-lane": primaryLabelCountersSchema,
+              "weighted-score": primaryLabelCountersSchema,
+              schedule: primaryLabelCountersSchema,
+            },
+          },
         },
       },
       endpoints: { type: "array", items: { type: "string" } },

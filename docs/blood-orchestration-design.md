@@ -342,8 +342,10 @@ collapse and retained TS oracles/tests); the permanent TS host stays ~3–5k
 - **Boundary unchanged**: TS keeps secrets, signing, tx submission, RPC/TLS,
   HTTPS feeds and the SQLite ledger writer; `tls.Disabled` stays mandatory and
   Blood keeps no write handles.
-- **Telemetry**: `bloodOrchestrator` status exposes `mode`, `primaryDecisions`
-  and `fallbacks` beside the existing tick/mismatch/abort counters.
+- **Telemetry**: `bloodOrchestrator` status exposes `mode`, `primaryDecisions`,
+  `fallbacks` and `primaryByLabel` (per-label `decisions`/`mismatches`/`fallbacks`
+  for the eight S4a–S4h assemblies plus `schedule`) beside the existing
+  tick/mismatch/abort counters.
 
 ## 6. Risks, blockers and what would falsify the plan
 

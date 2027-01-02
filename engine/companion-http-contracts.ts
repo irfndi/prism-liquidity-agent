@@ -65,6 +65,12 @@ const optional = (contract: EnvelopeFieldContract): EnvelopeFieldContract => ({
   optional: true,
 });
 
+const primaryLabelCounters = obj({
+  decisions: num({ minimum: 0, integer: true }),
+  mismatches: num({ minimum: 0, integer: true }),
+  fallbacks: num({ minimum: 0, integer: true }),
+});
+
 const safetyPauseFields = {
   active: bool(),
   reason: str(),
@@ -223,6 +229,17 @@ export const COMPANION_V1_ENVELOPE_CONTRACTS: Readonly<
         oracleUnavailable: num({ minimum: 0, integer: true }),
         primaryDecisions: num({ minimum: 0, integer: true }),
         fallbacks: num({ minimum: 0, integer: true }),
+        primaryByLabel: obj({
+          "candidate-gate": primaryLabelCounters,
+          "exit-ladder": primaryLabelCounters,
+          "exit-ordering": primaryLabelCounters,
+          "enter-quality": primaryLabelCounters,
+          "enter-skip": primaryLabelCounters,
+          "rebalance-lane": primaryLabelCounters,
+          "launch-lane": primaryLabelCounters,
+          "weighted-score": primaryLabelCounters,
+          schedule: primaryLabelCounters,
+        }),
       }),
       endpoints: arr({ items: str() }),
     },

@@ -72,7 +72,10 @@ per-assembly count (see §1.1).
    weighted-score) counts. Proving every assembly was exercised under primary
    needs a per-label counter or a decision-mix read; today only that aggregate
    plus the kernel-level family map is available, and the aggregate cannot stand
-   in for per-assembly proof.
+   in for per-assembly proof. **Instrumented:** the follow-up build adds
+   `bloodOrchestrator.primaryByLabel` — per-label `decisions`, `mismatches` and
+   `fallbacks` for each of the eight assemblies plus `schedule` — so G3 can be
+   attested per assembly once that build is deployed and the soak window restarts.
 3. **Cadence parity over a full day.** `p95TickMs` is bounded (4.82 ms) and ticks
    advance, but cycles/day and start-to-start drift are not measured in this
    read-only pass.
@@ -135,8 +138,9 @@ service restart, so the 2027-01-01T10:55:35Z window cannot itself satisfy G3 and
 **G3 — The primary path demonstrably ran.** `primaryDecisions > 0`, **every one of
 the eight assemblies exercised at least once under primary — proven by a
 per-assembly counter or an equivalent decision-mix read, never by the aggregate
-`primaryDecisions` alone** (see §7 item 1: that counter must exist before the
-window closes), at least one EXIT decision and one close produced under primary,
+`primaryDecisions` alone** (`bloodOrchestrator.primaryByLabel` reports each of
+the eight assembly labels plus `schedule`, with per-label mismatch/fallback
+counts), at least one EXIT decision and one close produced under primary,
 and cadence parity measured (`cycles/day` within tolerance, boundary `p95TickMs`
 bounded, no start-to-start drift).
 
@@ -255,13 +259,15 @@ keeps TS as the fallback and the cross-check.
 
 ## 7. Open items for the S6 approval decision
 
-1. Per-assembly decision counters (G3): add the 8 assembly labels to the
-   `bloodOrchestrator` status. The aggregate `primaryDecisions` (which also counts
-   schedule plans) plus the kernel family map cannot attest that each assembly
-   ran, so no aggregate fallback is offered. Adding counters needs a new build and
-   a restart of the canary, and G1 resets the window on a restart — so the
-   qualifying 24 h window starts after that instrumented build is deployed, not at
-   the 2027-01-01T10:55:35Z start.
+1. Per-assembly decision counters (G3): **shipped** — the `bloodOrchestrator`
+   status exposes `primaryByLabel` with `decisions`, `mismatches` and `fallbacks`
+   for each of the eight assembly labels plus `schedule` (aggregates unchanged).
+   The aggregate `primaryDecisions` (which also counts schedule plans) plus the
+   kernel family map cannot attest that each assembly ran, so no aggregate
+   fallback is offered. Deploying the instrumented build needs a restart of the
+   canary, and G1 resets the window on a restart — so the qualifying 24 h window
+   starts after that instrumented build is deployed, not at the
+   2027-01-01T10:55:35Z start.
 2. Assembly probe coverage: `bun run blood:probe` accepts only the kernel families
    in `engine/blood-kernel-probe.ts`; the eight S4 assembly names are rejected as
    unknown, so an assembly probe (or a named check that covers them) is needed
