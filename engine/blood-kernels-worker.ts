@@ -20,7 +20,10 @@ import { z } from "zod";
 import { bloodBinaryPath } from "./blood-binary-path.js";
 import { bloodChildEnv, type BloodPassEnvRejection } from "./blood-custody.js";
 import {
+  BLOOD_KERNEL_MAX_FRAME_BYTES,
   BloodKernelWorkerError,
+  validateWorkerBatchResponse,
+  validateWorkerSingleResponse,
   workerBatchResponseSchema,
   workerResponseSchema,
   type BloodKernelBatchItem,
@@ -61,6 +64,7 @@ type PendingOutcome =
 interface PendingRequest {
   readonly family: string;
   readonly kind: "single" | "batch";
+  readonly expectedFamilies: readonly string[] | null;
   readonly resolve: (outcome: PendingOutcome) => void;
   readonly reject: (error: BloodKernelWorkerError) => void;
   readonly timer: ReturnType<typeof setTimeout>;
@@ -197,7 +201,12 @@ export class BloodKernelWorker {
       args: JSON.stringify(item.args),
     }));
     const payload = JSON.stringify({ batch });
-    return this.send(items[0]?.family ?? "batch", "batch", payload).then((outcome) => {
+    return this.send(
+      items[0]?.family ?? "batch",
+      "batch",
+      payload,
+      items.map((item) => item.family),
+    ).then((outcome) => {
       if (outcome.kind !== "batch") {
         throw new BloodKernelWorkerError(
           "protocol_error",
@@ -209,7 +218,12 @@ export class BloodKernelWorker {
     });
   }
 
-  private send(family: string, kind: "single" | "batch", payload: string): Promise<PendingOutcome> {
+  private send(
+    family: string,
+    kind: "single" | "batch",
+    payload: string,
+    expectedFamilies: readonly string[] | null = null,
+  ): Promise<PendingOutcome> {
     if (this.closed) {
       return Promise.reject(
         new BloodKernelWorkerError("unavailable", family, "Blood kernel worker is closed"),
@@ -245,7 +259,7 @@ export class BloodKernelWorker {
         this.failAll("timeout", "worker timed out on a request");
         this.killChild();
       }, this.requestTimeoutMs);
-      this.pending.set(id, { family, kind, resolve, reject, timer });
+      this.pending.set(id, { family, kind, expectedFamilies, resolve, reject, timer });
       try {
         child.stdin.write(line);
       } catch (error) {
@@ -293,20 +307,47 @@ export class BloodKernelWorker {
     unrefPipe(child.stdout);
     unrefPipe(child.stderr);
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => this.onStdout(chunk));
+    // A retired child's buffered output must never settle or fail a live
+    // child's requests, so every stream event is scoped to the current child.
+    child.stdout.on("data", (chunk: string) => {
+      if (this.child === child) this.onStdout(chunk);
+    });
+    // A child that closes stdout while still alive would otherwise leave the
+    // partial frame buffered until the request timeout. Fail closed now; an
+    // empty buffer stays with the exit handler so ordinary crashes still
+    // report `worker_crashed`.
+    child.stdout.on("end", () => {
+      if (this.child !== child) return;
+      if (this.stdoutBuffer.trim().length === 0) return;
+      this.protocolError("worker stdout closed with a truncated response frame");
+    });
     child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => this.onStderrChunk(chunk));
+    child.stderr.on("data", (chunk: string) => {
+      if (this.child === child) this.onStderrChunk(chunk);
+    });
     child.stdin.on("error", (error: Error) => {
+      if (this.child !== child) return;
       this.failAll("worker_crashed", `worker stdin failed: ${error.message}`);
     });
     child.on("error", (error: Error) => {
-      if (this.child === child) this.child = null;
+      if (this.child !== child) return;
+      this.child = null;
       this.noteStderr(error.message);
       this.failAll("worker_crashed", `worker failed to start: ${error.message}`);
     });
     child.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
-      if (this.child === child) this.child = null;
+      // killChild()/protocolError() already failed the pending requests and
+      // cleared the reference; a late exit from that retired child must not
+      // reject a restarted worker's requests.
+      if (this.child !== child) return;
+      this.child = null;
       const detail = signal === null ? `exit ${code ?? "unknown"}` : `signal ${signal}`;
+      const truncated = this.stdoutBuffer.trim().length > 0;
+      this.stdoutBuffer = "";
+      if (truncated) {
+        this.failAll("protocol_error", "worker exited with a truncated response frame");
+        return;
+      }
       this.failAll("worker_crashed", `worker exited (${detail})`);
     });
     return child;
@@ -324,15 +365,29 @@ export class BloodKernelWorker {
     this.onStderr?.(this.stderrTail);
   }
 
+  private protocolError(message: string): void {
+    this.stdoutBuffer = "";
+    this.failAll("protocol_error", message);
+    this.killChild();
+  }
+
   private onStdout(chunk: string): void {
     this.stdoutBuffer += chunk;
     for (;;) {
       const newline = this.stdoutBuffer.indexOf("\n");
       if (newline < 0) break;
-      const line = this.stdoutBuffer.slice(0, newline).trim();
+      const frame = this.stdoutBuffer.slice(0, newline);
       this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1);
+      if (Buffer.byteLength(frame, "utf8") > BLOOD_KERNEL_MAX_FRAME_BYTES) {
+        this.protocolError(`worker output line exceeded ${BLOOD_KERNEL_MAX_FRAME_BYTES} bytes`);
+        return;
+      }
+      const line = frame.trim();
       if (line.length === 0) continue;
       this.handleLine(line);
+    }
+    if (Buffer.byteLength(this.stdoutBuffer, "utf8") > BLOOD_KERNEL_MAX_FRAME_BYTES) {
+      this.protocolError(`worker output line exceeded ${BLOOD_KERNEL_MAX_FRAME_BYTES} bytes`);
     }
   }
 
@@ -342,8 +397,7 @@ export class BloodKernelWorker {
       rawParsed = JSON.parse(line);
     } catch {
       this.noteStderr(`malformed worker response line: ${line.slice(0, 200)}`);
-      this.failAll("protocol_error", "worker wrote malformed JSON");
-      this.killChild();
+      this.protocolError("worker wrote malformed JSON");
       return;
     }
     const batch = workerBatchResponseSchema.safeParse(rawParsed);
@@ -354,16 +408,16 @@ export class BloodKernelWorker {
     const parsed = workerResponseSchema.safeParse(rawParsed);
     if (!parsed.success) {
       this.noteStderr(`invalid worker response: ${parsed.error.message}`);
-      this.failAll("protocol_error", "worker response did not match the protocol schema");
-      this.killChild();
+      this.protocolError("worker response did not match the protocol schema");
       return;
     }
     this.settleResponse(parsed.data);
   }
 
   private failUncorrelated(response: WorkerResponse | WorkerBatchResponse): void {
-    const message = response.error?.message ?? "worker returned an uncorrelated response";
-    this.failAll("protocol_error", message);
+    const detail =
+      response.id === null ? "without a request id" : "with an unknown or duplicate request id";
+    this.protocolError(`worker returned an uncorrelated response ${detail}`);
   }
 
   private settleResponse(response: WorkerResponse): void {
@@ -372,9 +426,17 @@ export class BloodKernelWorker {
       return;
     }
     const pending = this.pending.get(response.id);
-    if (pending === undefined) return;
+    if (pending === undefined) {
+      this.failUncorrelated(response);
+      return;
+    }
     if (pending.kind !== "single") {
-      this.failAll("protocol_error", "worker answered a batch request with a single response");
+      this.protocolError("worker answered a batch request with a single response");
+      return;
+    }
+    const validationError = validateWorkerSingleResponse(response, pending.family);
+    if (validationError !== null) {
+      this.protocolError(`worker ${validationError}`);
       return;
     }
     if (response.ok) {
@@ -399,9 +461,22 @@ export class BloodKernelWorker {
       return;
     }
     const pending = this.pending.get(response.id);
-    if (pending === undefined) return;
+    if (pending === undefined) {
+      this.failUncorrelated(response);
+      return;
+    }
     if (pending.kind !== "batch") {
-      this.failAll("protocol_error", "worker answered a single request with a batch response");
+      this.protocolError("worker answered a single request with a batch response");
+      return;
+    }
+    const expectedFamilies = pending.expectedFamilies;
+    if (expectedFamilies === null) {
+      this.protocolError("worker batch request missing expected family metadata");
+      return;
+    }
+    const validationError = validateWorkerBatchResponse(response, expectedFamilies);
+    if (validationError !== null) {
+      this.protocolError(`worker ${validationError}`);
       return;
     }
     if (!response.ok) {

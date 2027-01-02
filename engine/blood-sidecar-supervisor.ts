@@ -36,7 +36,10 @@ import {
   type BloodPassEnvRejection,
 } from "./blood-custody.js";
 import {
+  BLOOD_KERNEL_MAX_FRAME_BYTES,
   BloodKernelWorkerError,
+  validateWorkerBatchResponse,
+  validateWorkerSingleResponse,
   workerBatchResponseSchema,
   workerResponseSchema,
   type BloodKernelBatchItem,
@@ -280,6 +283,7 @@ interface PendingRequest {
   readonly id: string;
   readonly family: string;
   readonly kind: "single" | "batch";
+  readonly expectedFamilies: readonly string[] | null;
   readonly resolve: (outcome: PendingOutcome) => void;
   readonly reject: (error: BloodKernelWorkerError) => void;
   readonly timer: ReturnType<typeof setTimeout>;
@@ -498,7 +502,12 @@ export class BloodSidecarSupervisor {
       args: JSON.stringify(item.args),
     }));
     const payload = JSON.stringify({ batch });
-    const outcome = await this.send(items[0]?.family ?? "batch", "batch", payload);
+    const outcome = await this.send(
+      items[0]?.family ?? "batch",
+      "batch",
+      payload,
+      items.map((item) => item.family),
+    );
     if (outcome.kind !== "batch") {
       throw new BloodKernelWorkerError(
         "protocol_error",
@@ -650,9 +659,27 @@ export class BloodSidecarSupervisor {
     unrefPipe(child.stdout);
     unrefPipe(child.stderr);
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => this.onStdout(chunk));
+    // A retired child's buffered output must never settle or fail a live
+    // child's requests, so every stream event is scoped to the current child.
+    child.stdout.on("data", (chunk: string) => {
+      if (this.child === child) this.onStdout(chunk);
+    });
+    // A child that closes stdout while still alive would otherwise leave the
+    // partial frame buffered until the request timeout. Fail closed now; an
+    // empty buffer stays with the exit handler so ordinary crashes still
+    // report `worker_crashed`.
+    child.stdout.on("end", () => {
+      if (this.child !== child) return;
+      if (this.stdoutBuffer.trim().length === 0) return;
+      this.protocolError(
+        "sidecar stdout closed with a truncated response frame",
+        "truncated_frame",
+      );
+    });
     child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => this.noteStderr(chunk));
+    child.stderr.on("data", (chunk: string) => {
+      if (this.child === child) this.noteStderr(chunk);
+    });
     child.stdin.on("error", (error: Error) => {
       if (this.child !== child) return;
       const message = this.redact(`sidecar stdin failed: ${error.message}`);
@@ -660,11 +687,12 @@ export class BloodSidecarSupervisor {
       this.failAll("worker_crashed", message);
     });
     child.on("error", (error: Error) => {
-      if (this.child === child) {
-        this.child = null;
-        this.childFingerprint = null;
-        untrackLiveChild(child);
-      }
+      // A late error from a retired child must not be attributed to the
+      // replacement or open the restart circuit for it.
+      if (this.child !== child) return;
+      this.child = null;
+      this.childFingerprint = null;
+      untrackLiveChild(child);
       const message = this.redact(error.message);
       this.failAll("worker_crashed", `sidecar failed to start: ${message}`);
       this.recordCrash(`spawn error: ${message}`);
@@ -723,9 +751,16 @@ export class BloodSidecarSupervisor {
       signal,
       stderrTail: this.stderrTail.length === 0 ? undefined : this.redact(this.stderrTail),
     });
-    this.failAll("worker_crashed", `Blood kernel sidecar exited (${detail})`);
+    const truncated = this.stdoutBuffer.trim().length > 0;
+    this.stdoutBuffer = "";
+    if (truncated) {
+      this.log("error", "blood_sidecar_protocol_error", { reason: "truncated_frame" });
+      this.failAll("protocol_error", "sidecar exited with a truncated response frame");
+    } else {
+      this.failAll("worker_crashed", `Blood kernel sidecar exited (${detail})`);
+    }
     if (this.closing) return;
-    this.recordCrash(detail);
+    this.recordCrash(truncated ? "protocol_error" : detail);
   }
 
   private retireChild(child: ChildProcessWithoutNullStreams): void {
@@ -780,6 +815,7 @@ export class BloodSidecarSupervisor {
     family: string,
     kind: "single" | "batch",
     payload: string,
+    expectedFamilies: readonly string[] | null = null,
   ): Promise<PendingOutcome> {
     if (this.closed) {
       return Promise.reject(
@@ -797,7 +833,7 @@ export class BloodSidecarSupervisor {
     }
     try {
       const child = await this.acquireChild();
-      return await this.dispatch(child, family, kind, payload);
+      return await this.dispatch(child, family, kind, payload, expectedFamilies);
     } catch (error) {
       if (error instanceof BloodKernelWorkerError) {
         throw new BloodKernelWorkerError(error.code, family, error.message, error.workerCode);
@@ -815,6 +851,7 @@ export class BloodSidecarSupervisor {
     family: string,
     kind: "single" | "batch",
     payload: string,
+    expectedFamilies: readonly string[] | null,
   ): Promise<PendingOutcome> {
     if (this.closed) {
       return Promise.reject(
@@ -843,7 +880,7 @@ export class BloodSidecarSupervisor {
         this.failAll("timeout", "sidecar timed out on a request");
         this.killChild();
       }, this.requestTimeoutMs);
-      this.pending.set(id, { id, family, kind, resolve, reject, timer });
+      this.pending.set(id, { id, family, kind, expectedFamilies, resolve, reject, timer });
       try {
         child.stdin.write(line, (error) => {
           if (error === undefined || error === null) return;
@@ -874,15 +911,40 @@ export class BloodSidecarSupervisor {
     }
   }
 
+  private protocolError(message: string, reason: string): void {
+    this.stdoutBuffer = "";
+    this.log("error", "blood_sidecar_protocol_error", { reason });
+    this.failAll("protocol_error", message);
+    const child = this.child;
+    if (child !== null) {
+      this.retireChild(child);
+      this.recordCrash("protocol_error");
+    }
+  }
+
   private onStdout(chunk: string): void {
     this.stdoutBuffer += chunk;
     for (;;) {
       const newline = this.stdoutBuffer.indexOf("\n");
       if (newline < 0) break;
-      const line = this.stdoutBuffer.slice(0, newline).trim();
+      const frame = this.stdoutBuffer.slice(0, newline);
       this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1);
+      if (Buffer.byteLength(frame, "utf8") > BLOOD_KERNEL_MAX_FRAME_BYTES) {
+        this.protocolError(
+          `sidecar output line exceeded ${BLOOD_KERNEL_MAX_FRAME_BYTES} bytes`,
+          "oversized_frame",
+        );
+        return;
+      }
+      const line = frame.trim();
       if (line.length === 0) continue;
       this.handleLine(line);
+    }
+    if (Buffer.byteLength(this.stdoutBuffer, "utf8") > BLOOD_KERNEL_MAX_FRAME_BYTES) {
+      this.protocolError(
+        `sidecar output line exceeded ${BLOOD_KERNEL_MAX_FRAME_BYTES} bytes`,
+        "oversized_frame",
+      );
     }
   }
 
@@ -892,9 +954,7 @@ export class BloodSidecarSupervisor {
       rawParsed = JSON.parse(line);
     } catch {
       this.noteStderr(`malformed sidecar response line: ${line.slice(0, 200)}`);
-      this.log("error", "blood_sidecar_protocol_error", { reason: "malformed_json" });
-      this.failAll("protocol_error", "sidecar wrote malformed JSON");
-      this.killChild();
+      this.protocolError("sidecar wrote malformed JSON", "malformed_json");
       return;
     }
     const batch = workerBatchResponseSchema.safeParse(rawParsed);
@@ -905,9 +965,7 @@ export class BloodSidecarSupervisor {
     const parsed = workerResponseSchema.safeParse(rawParsed);
     if (!parsed.success) {
       this.noteStderr(`invalid sidecar response: ${parsed.error.message}`);
-      this.log("error", "blood_sidecar_protocol_error", { reason: "schema_mismatch" });
-      this.failAll("protocol_error", "sidecar response did not match the protocol schema");
-      this.killChild();
+      this.protocolError("sidecar response did not match the protocol schema", "schema_mismatch");
       return;
     }
     this.settleResponse(parsed.data);
@@ -915,13 +973,30 @@ export class BloodSidecarSupervisor {
 
   private settleResponse(response: WorkerResponse): void {
     if (response.id === null) {
-      this.failAll("protocol_error", "sidecar returned an uncorrelated response");
+      this.protocolError(
+        "sidecar returned an uncorrelated response without a request id",
+        "uncorrelated_response",
+      );
       return;
     }
     const pending = this.pending.get(response.id);
-    if (pending === undefined) return;
+    if (pending === undefined) {
+      this.protocolError(
+        "sidecar returned an uncorrelated response with an unknown or duplicate request id",
+        "uncorrelated_response",
+      );
+      return;
+    }
     if (pending.kind !== "single") {
-      this.failAll("protocol_error", "sidecar answered a batch request with a single response");
+      this.protocolError(
+        "sidecar answered a batch request with a single response",
+        "response_kind_mismatch",
+      );
+      return;
+    }
+    const validationError = validateWorkerSingleResponse(response, pending.family);
+    if (validationError !== null) {
+      this.protocolError(`sidecar ${validationError}`, "response_shape_mismatch");
       return;
     }
     this.noteHealthy();
@@ -943,13 +1018,38 @@ export class BloodSidecarSupervisor {
 
   private settleBatchResponse(response: WorkerBatchResponse): void {
     if (response.id === null) {
-      this.failAll("protocol_error", "sidecar returned an uncorrelated response");
+      this.protocolError(
+        "sidecar returned an uncorrelated response without a request id",
+        "uncorrelated_response",
+      );
       return;
     }
     const pending = this.pending.get(response.id);
-    if (pending === undefined) return;
+    if (pending === undefined) {
+      this.protocolError(
+        "sidecar returned an uncorrelated response with an unknown or duplicate request id",
+        "uncorrelated_response",
+      );
+      return;
+    }
     if (pending.kind !== "batch") {
-      this.failAll("protocol_error", "sidecar answered a single request with a batch response");
+      this.protocolError(
+        "sidecar answered a single request with a batch response",
+        "response_kind_mismatch",
+      );
+      return;
+    }
+    const expectedFamilies = pending.expectedFamilies;
+    if (expectedFamilies === null) {
+      this.protocolError(
+        "sidecar batch request missing expected family metadata",
+        "response_shape_mismatch",
+      );
+      return;
+    }
+    const validationError = validateWorkerBatchResponse(response, expectedFamilies);
+    if (validationError !== null) {
+      this.protocolError(`sidecar ${validationError}`, "response_shape_mismatch");
       return;
     }
     this.noteHealthy();
