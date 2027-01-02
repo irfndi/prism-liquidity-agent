@@ -726,14 +726,16 @@ export const MeteoraDatapiLive = Layer.effect(
         return Effect.succeed(null);
       }
       const existing = poolFetchesInFlight.get(poolAddress);
-      if (existing !== undefined) return Effect.promise(() => existing);
+      if (existing !== undefined) {
+        return Effect.tryPromise(() => existing).pipe(Effect.catch(() => Effect.succeed(null)));
+      }
       const pending = Effect.runPromise(fetchSinglePool(poolAddress)).finally(() => {
         if (poolFetchesInFlight.get(poolAddress) === pending) {
           poolFetchesInFlight.delete(poolAddress);
         }
       });
       poolFetchesInFlight.set(poolAddress, pending);
-      return Effect.promise(() => pending);
+      return Effect.tryPromise(() => pending).pipe(Effect.catch(() => Effect.succeed(null)));
     };
 
     /**
