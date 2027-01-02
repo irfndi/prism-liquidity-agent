@@ -18,7 +18,7 @@ import type { Readable } from "node:stream";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { bloodBinaryPath } from "./blood-binary-path.js";
-import { bloodChildEnv } from "./blood-custody.js";
+import { bloodChildEnv, type BloodPassEnvRejection } from "./blood-custody.js";
 import {
   BloodKernelWorkerError,
   workerBatchResponseSchema,
@@ -81,6 +81,11 @@ function flagEnabled(env: Readonly<Record<string, string | undefined>>, key: str
   if (raw === undefined) return false;
   const normalized = raw.trim().toLowerCase();
   return normalized === "1" || normalized === "true" || normalized === "on";
+}
+
+function noteChildEnvRejections(rejected: readonly BloodPassEnvRejection[]): void {
+  if (rejected.length === 0) return;
+  logger.warn(JSON.stringify({ event: "blood_child_env_rejected", rejected }));
 }
 
 /** True only when the worker flag explicitly opts in (`1`, `true`, or `on`). */
@@ -270,8 +275,10 @@ export class BloodKernelWorker {
     this.stderrTail = "";
     let child: ChildProcessWithoutNullStreams;
     try {
+      const childEnv = bloodChildEnv(this.env);
+      noteChildEnvRejections(childEnv.rejected);
       child = spawn(this.binary, ["serve"], {
-        env: bloodChildEnv(this.env).env,
+        env: childEnv.env,
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (error) {

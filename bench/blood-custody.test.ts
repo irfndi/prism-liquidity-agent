@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   bloodChildEnv,
+  bloodPassEnvRejectionIssue,
   isSecretBloodEnvKey,
   readBloodPassEnvKeys,
 } from "../engine/blood-custody.js";
@@ -45,6 +46,11 @@ const envDocSchema = z.object({
   env: z.record(z.string(), z.string()),
   argv: z.array(z.string()),
   pid: z.number(),
+});
+
+const spawnRejectedLogSchema = z.object({
+  event: z.literal("blood_sidecar_child_env_rejected"),
+  rejected: z.array(z.object({ key: z.string(), reason: z.string() })),
 });
 
 const SECRET_VALUES = [
@@ -155,24 +161,35 @@ describe("blood child env allowlist", () => {
     expect(JSON.stringify(env)).not.toContain(SECRET_VALUES[0]!);
   });
 
-  it("classifies secret-shaped names and values and rejects them in PASS_ENV", () => {
+  it("classifies secret-shaped names/values and rejects them in PASS_ENV", () => {
     for (const key of [
       "WALLET_PRIVATE_KEY",
       "HELIUS_API_KEY",
       "TELEGRAM_BOT_TOKEN",
       "SOLANA_RPC_URL",
+      "SOLANA_SEND_TX_RPC_URL_FALLBACK",
       "ALERT_WEBHOOK_URL",
       "AUTH_HEADER",
       "MNEMONIC",
       "API_PASSWORD",
+      "STRIPE_SECRET_KEY",
     ]) {
       expect(isSecretBloodEnvKey(key), key).toBe(true);
     }
-    expect(isSecretBloodEnvKey("SAFE_VALUE")).toBe(false);
-    expect(isSecretBloodEnvKey("PRISM_BLOOD_SHIM_REQUEST_LOG")).toBe(false);
+    for (const key of [
+      "SAFE_VALUE",
+      "PRISM_BLOOD_SHIM_REQUEST_LOG",
+      "KEYBOARD_LAYOUT",
+      "AUTHOR_EMAIL",
+      "SAFE_PASSTHROUGH",
+      "RPC_MIN_INTERVAL_MS",
+      "TOKENIZER_PATH",
+      "MONKEY",
+    ]) {
+      expect(isSecretBloodEnvKey(key), key).toBe(false);
+    }
 
-    const issues: string[] = [];
-    const keys = readBloodPassEnvKeys(
+    const selection = readBloodPassEnvKeys(
       {
         PRISM_BLOOD_SIDECAR_PASS_ENV:
           "SAFE_VALUE,WALLET_PRIVATE_KEY,PRISM_BLOOD_SIDECAR_PASS_ENV,HELIUS_API_KEY,not-valid,JSON_BLOB",
@@ -182,9 +199,18 @@ describe("blood child env allowlist", () => {
         JSON_BLOB: '{"privateKey":"redacted"}',
       },
       "PRISM_BLOOD_SIDECAR_PASS_ENV",
-      issues,
     );
-    expect(keys).toEqual(["SAFE_VALUE"]);
+    expect(selection.keys).toEqual(["SAFE_VALUE"]);
+    expect(selection.rejected).toEqual([
+      { key: "WALLET_PRIVATE_KEY", reason: "secret_name" },
+      { key: "PRISM_BLOOD_SIDECAR_PASS_ENV", reason: "control_variable" },
+      { key: "HELIUS_API_KEY", reason: "secret_name" },
+      { key: "not-valid", reason: "invalid_name" },
+      { key: "JSON_BLOB", reason: "secret_value" },
+    ]);
+    const issues = selection.rejected.map((rejection) =>
+      bloodPassEnvRejectionIssue("PRISM_BLOOD_SIDECAR_PASS_ENV", rejection),
+    );
     expect(issues).toHaveLength(5);
     expect(issues.some((issue) => issue.includes("WALLET_PRIVATE_KEY"))).toBe(true);
     expect(issues.some((issue) => issue.includes("HELIUS_API_KEY"))).toBe(true);
@@ -193,11 +219,13 @@ describe("blood child env allowlist", () => {
     expect(issues.join(" ")).not.toContain(SECRET_VALUES[1]!);
 
     const config = readBloodSidecarSupervisorConfig({
-      PRISM_BLOOD_SIDECAR_PASS_ENV: "SAFE_VALUE,TELEGRAM_BOT_TOKEN",
+      PRISM_BLOOD_SIDECAR_PASS_ENV: "SAFE_VALUE,TELEGRAM_BOT_TOKEN,KEYBOARD_LAYOUT,AUTHOR_EMAIL",
       SAFE_VALUE: "ok",
+      KEYBOARD_LAYOUT: "us",
+      AUTHOR_EMAIL: "author@example.test",
       TELEGRAM_BOT_TOKEN: SECRET_VALUES[3]!,
     });
-    expect(config.config.passEnvKeys).toEqual(["SAFE_VALUE"]);
+    expect(config.config.passEnvKeys).toEqual(["SAFE_VALUE", "KEYBOARD_LAYOUT", "AUTHOR_EMAIL"]);
     expect(config.issues.some((issue) => issue.includes("TELEGRAM_BOT_TOKEN"))).toBe(true);
   });
 });
@@ -252,6 +280,32 @@ describe("blood child env real spawns", () => {
       expect(doc.env.SAFE_PASSTHROUGH).toBe("allowed-value");
       expect(doc.env).not.toHaveProperty("PRISM_TEST_TOKEN");
       expect(JSON.stringify(doc.env)).not.toContain("sidecar-secret-value");
+    } finally {
+      supervisor.close();
+    }
+  });
+
+  it("emits a structured warning when the spawn-time builder refuses a passthrough", async () => {
+    const logs: string[] = [];
+    const supervisor = new BloodSidecarSupervisor({
+      binary: ENV_PROBE,
+      env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      // Bypasses config-time validation to exercise the spawn-time re-check.
+      config: { passEnvKeys: ["WALLET_PRIVATE_KEY"] },
+      log: (line) => logs.push(line),
+    });
+    try {
+      const raw = await supervisor.request("env", {});
+      const doc = envDocSchema.parse(JSON.parse(raw));
+      expect(doc.env).not.toHaveProperty("WALLET_PRIVATE_KEY");
+      const rejectedLogs = logs.flatMap((line) => {
+        const parsed = spawnRejectedLogSchema.safeParse(JSON.parse(line));
+        return parsed.success ? [parsed.data] : [];
+      });
+      expect(rejectedLogs).toHaveLength(1);
+      expect(rejectedLogs[0]?.rejected).toEqual([
+        { key: "WALLET_PRIVATE_KEY", reason: "secret_name" },
+      ]);
     } finally {
       supervisor.close();
     }
@@ -358,5 +412,38 @@ describe("config-layers secret fence", () => {
       expect(existsSync(logPath)).toBe(false);
       expect(parseDotEnvText(dotenv)).toEqual(parseDotEnvTextTs(dotenv));
     });
+  });
+
+  it("reports the kernel fallback reason without changing the null contract", () => {
+    const reasons: Array<"unavailable" | "unsanitizable" | "kernel_error"> = [];
+    const onFallback = (reason: "unavailable" | "unsanitizable" | "kernel_error") => {
+      reasons.push(reason);
+    };
+    const leaky = "WALLET_PRIVATE_KEY=wallet-private-value-0\nNOTE=wallet-private-value-0";
+    expect(
+      runConfigLayersKernelCases([{ name: ".env", configToml: null, dotenv: leaky, env: [] }], {
+        binary: CONFIG_PROBE,
+        onFallback,
+      }),
+    ).toBeNull();
+    expect(reasons).toEqual(["unsanitizable"]);
+
+    reasons.length = 0;
+    expect(
+      runConfigLayersKernelCases(
+        [{ name: ".env", configToml: null, dotenv: "SAFE_VALUE=ok", env: [] }],
+        { binary: null, onFallback },
+      ),
+    ).toBeNull();
+    expect(reasons).toEqual(["unavailable"]);
+
+    reasons.length = 0;
+    expect(
+      runConfigLayersKernelCases(
+        [{ name: ".env", configToml: null, dotenv: "SAFE_VALUE=ok", env: [] }],
+        { binary: "/bin/false", onFallback },
+      ),
+    ).toBeNull();
+    expect(reasons).toEqual(["kernel_error"]);
   });
 });

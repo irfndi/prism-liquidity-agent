@@ -17,7 +17,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { bloodBinaryPath } from "./blood-binary-path.js";
-import { bloodChildEnv, isSecretBloodEnvKey, readBloodPassEnvKeys } from "./blood-custody.js";
+import {
+  bloodChildEnv,
+  bloodPassEnvRejectionIssue,
+  isSecretBloodEnvKey,
+  readBloodPassEnvKeys,
+  type BloodPassEnvRejection,
+} from "./blood-custody.js";
 import {
   BLOOD_ORCHESTRATOR_PROTOCOL_VERSION,
   bloodOrchestratorModeFromEnv,
@@ -152,7 +158,11 @@ function positiveIntEnv(
 }
 
 function passEnvKeysFrom(env: Readonly<Record<string, string | undefined>>, issues: string[]) {
-  return readBloodPassEnvKeys(env, BLOOD_SIDECAR_PASS_ENV, issues);
+  const selection = readBloodPassEnvKeys(env, BLOOD_SIDECAR_PASS_ENV);
+  for (const rejection of selection.rejected) {
+    issues.push(bloodPassEnvRejectionIssue(BLOOD_SIDECAR_PASS_ENV, rejection));
+  }
+  return selection.keys;
 }
 
 function readBloodOrchestratorConfig(
@@ -468,7 +478,18 @@ export class BloodOrchestratorSupervisor {
   }
 
   private childEnv(): Readonly<Record<string, string>> {
-    return bloodChildEnv(this.env, { passEnvKeys: this.config.passEnvKeys }).env;
+    const { env, rejected } = bloodChildEnv(this.env, {
+      passEnvKeys: this.config.passEnvKeys,
+    });
+    this.noteChildEnvRejections(rejected);
+    return env;
+  }
+
+  private noteChildEnvRejections(rejected: readonly BloodPassEnvRejection[]): void {
+    if (rejected.length === 0) return;
+    this.log("warn", "blood_orchestrator_child_env_rejected", {
+      rejected: rejected.map(({ key, reason }) => ({ key, reason })),
+    });
   }
 
   private redact(text: string): string {

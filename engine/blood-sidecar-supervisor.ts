@@ -28,7 +28,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { bloodBinaryPath } from "./blood-binary-path.js";
-import { bloodChildEnv, isSecretBloodEnvKey, readBloodPassEnvKeys } from "./blood-custody.js";
+import {
+  bloodChildEnv,
+  bloodPassEnvRejectionIssue,
+  isSecretBloodEnvKey,
+  readBloodPassEnvKeys,
+  type BloodPassEnvRejection,
+} from "./blood-custody.js";
 import {
   BloodKernelWorkerError,
   workerBatchResponseSchema,
@@ -143,7 +149,12 @@ function positiveIntEnv(
 }
 
 function passEnvKeysFrom(env: Readonly<Record<string, string | undefined>>, issues: string[]) {
-  return readBloodPassEnvKeys(env, "PRISM_BLOOD_SIDECAR_PASS_ENV", issues);
+  const controlKey = "PRISM_BLOOD_SIDECAR_PASS_ENV";
+  const selection = readBloodPassEnvKeys(env, controlKey);
+  for (const rejection of selection.rejected) {
+    issues.push(bloodPassEnvRejectionIssue(controlKey, rejection));
+  }
+  return selection.keys;
 }
 
 /**
@@ -1007,7 +1018,18 @@ export class BloodSidecarSupervisor {
   }
 
   private childEnv(): Readonly<Record<string, string>> {
-    return bloodChildEnv(this.env, { passEnvKeys: this.config.passEnvKeys }).env;
+    const { env, rejected } = bloodChildEnv(this.env, {
+      passEnvKeys: this.config.passEnvKeys,
+    });
+    this.noteChildEnvRejections(rejected);
+    return env;
+  }
+
+  private noteChildEnvRejections(rejected: readonly BloodPassEnvRejection[]): void {
+    if (rejected.length === 0) return;
+    this.log("warn", "blood_sidecar_child_env_rejected", {
+      rejected: rejected.map(({ key, reason }) => ({ key, reason })),
+    });
   }
 
   private redact(text: string): string {

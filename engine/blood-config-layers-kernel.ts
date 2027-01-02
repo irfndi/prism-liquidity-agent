@@ -75,6 +75,14 @@ export interface ConfigLayersKernelDeps {
   /** Explicit binary path; `null` forces the TS fallback (tests/outage). */
   readonly binary?: string | null | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /**
+   * Distinguishes a custody refusal (`unsanitizable`) from a missing binary
+   * (`unavailable`) or a failed/malformed kernel run (`kernel_error`) without
+   * changing the null-return contract callers already handle.
+   */
+  readonly onFallback?:
+    | ((reason: "unavailable" | "unsanitizable" | "kernel_error") => void)
+    | undefined;
 }
 
 interface PreparedCase {
@@ -268,20 +276,24 @@ export function runConfigLayersKernelCases(
   deps: ConfigLayersKernelDeps = {},
 ): ReadonlyArray<ConfigLayersDocument> | null {
   if (cases.length === 0) return [];
+  const fallback = (reason: "unavailable" | "unsanitizable" | "kernel_error"): null => {
+    deps.onFallback?.(reason);
+    return null;
+  };
   const prepared: PreparedCase[] = [];
   for (const input of cases) {
     const safe = prepareCase(input);
-    if (safe === null) return null;
+    if (safe === null) return fallback("unsanitizable");
     prepared.push(safe);
   }
   const binary = resolveBinary(deps);
-  if (binary === null) return null;
+  if (binary === null) return fallback("unavailable");
   const payload = encodeCases(prepared);
-  if (payload === null) return null;
+  if (payload === null) return fallback("unsanitizable");
   const text = bloodFrameText(binary, CONFIG_LAYERS_FAMILY, payload);
-  if (text === null) return null;
+  if (text === null) return fallback("kernel_error");
   const docs = verifyOutput(text, prepared);
-  if (docs === null) return null;
+  if (docs === null) return fallback("kernel_error");
   return docs.map((doc, index) => {
     const safe = prepared[index];
     return safe === undefined ? doc : mergeCustodyFields(doc, safe);

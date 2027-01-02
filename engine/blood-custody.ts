@@ -43,15 +43,32 @@ const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PASS_ENV_SUFFIX = "_PASS_ENV";
 
 /**
- * Secret-shaped env NAME pattern. Deliberately broad: `HELIUS_API_KEY`,
- * `WALLET_PRIVATE_KEY`, `TELEGRAM_BOT_TOKEN`, `SOLANA_SEND_TX_RPC_URL`,
- * webhook URLs, auth headers, mnemonics and seeds all match. Generic `PASS`
- * is not matched on its own (that would reject `SAFE_PASSTHROUGH`); password
- * shapes are matched explicitly and `*_PASS_ENV` control variables are
- * rejected separately by `isBloodPassEnvControlKey`.
+ * `_`-delimited name segments that mark a credential-bearing variable.
+ * Segment matching (rather than substring matching) keeps innocent names
+ * such as `KEYBOARD_LAYOUT` and `AUTHOR_EMAIL` out of the refusal gate while
+ * still rejecting `HELIUS_API_KEY`, `AUTH_HEADER`, `WALLET_PRIVATE_KEY` and
+ * `TELEGRAM_BOT_TOKEN`.
  */
-const SECRET_ENV_NAME_RE =
-  /(?:PRIVATE|SECRET|TOKEN|PASSWORD|PASSPHRASE|PASSCODE|KEY|WALLET|CREDENTIAL|AUTH|BEARER|MNEMONIC|SEED|WEBHOOK|RPC_URL)/i;
+const SECRET_ENV_TOKENS: ReadonlySet<string> = new Set([
+  "PRIVATE",
+  "SECRET",
+  "TOKEN",
+  "PASSWORD",
+  "PASSPHRASE",
+  "PASSCODE",
+  "KEY",
+  "WALLET",
+  "CREDENTIAL",
+  "CREDENTIALS",
+  "AUTH",
+  "BEARER",
+  "MNEMONIC",
+  "SEED",
+  "WEBHOOK",
+]);
+
+/** Keyed RPC endpoint overrides are credential-bearing even without a KEY token. */
+const RPC_URL_TOKEN_RE = /(?:^|_)RPC_URL(?:$|_)/i;
 
 const PRIVATE_KEY_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 const STRIPE_SECRET_RE = /^(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}$/;
@@ -65,9 +82,14 @@ type BloodPassEnvRejectionReason =
   | "secret_name"
   | "secret_value";
 
-interface BloodPassEnvRejection {
+export interface BloodPassEnvRejection {
   readonly key: string;
   readonly reason: BloodPassEnvRejectionReason;
+}
+
+interface BloodPassEnvSelection {
+  readonly keys: readonly string[];
+  readonly rejected: readonly BloodPassEnvRejection[];
 }
 
 interface BloodChildEnvOptions {
@@ -82,9 +104,13 @@ interface BloodChildEnvResult {
   readonly rejected: readonly BloodPassEnvRejection[];
 }
 
-/** True when an env name matches a credential-bearing shape. */
+/** True when an env name carries a credential-bearing token/segment. */
 export function isSecretBloodEnvKey(key: string): boolean {
-  return SECRET_ENV_NAME_RE.test(key);
+  if (RPC_URL_TOKEN_RE.test(key)) return true;
+  return key
+    .toUpperCase()
+    .split("_")
+    .some((segment) => SECRET_ENV_TOKENS.has(segment));
 }
 
 /** True for the `*_PASS_ENV` control variables themselves (never child env). */
@@ -184,40 +210,60 @@ export function bloodChildEnv(
 }
 
 /**
+ * Human-readable issue for one refusal, owned by the caller's config wording.
+ * The structured shape stays available for spawn-time diagnostics.
+ */
+export function bloodPassEnvRejectionIssue(
+  controlKey: string,
+  rejection: BloodPassEnvRejection,
+): string {
+  switch (rejection.reason) {
+    case "invalid_name":
+      return `${controlKey} entry ${JSON.stringify(rejection.key)} is not an env name`;
+    case "control_variable":
+      return `${controlKey} entry ${rejection.key} is a passthrough control variable — refused`;
+    case "secret_name":
+      return `${controlKey} entry ${rejection.key} looks secret-bearing — refused`;
+    case "secret_value":
+      return `${controlKey} entry ${rejection.key} carries a secret-shaped value — refused`;
+  }
+}
+
+/**
  * Parse and validate a `PRISM_BLOOD_*_PASS_ENV` list. Invalid names,
- * passthrough control variables and secret-shaped names/values are reported as
- * issues (names only, never values) and never returned, so a supervisor's
- * effective config only ever contains keys that are safe to hand to the child.
+ * passthrough control variables and secret-shaped names/values come back as
+ * the same structured refusals `bloodChildEnv` emits, so a supervisor can
+ * format config issues from one taxonomy and key behaviour off `reason`.
  */
 export function readBloodPassEnvKeys(
   env: Readonly<Record<string, string | undefined>>,
   controlKey: string,
-  issues: string[],
-): string[] {
+): BloodPassEnvSelection {
   const raw = env[controlKey];
-  if (raw === undefined || raw.trim() === "") return [];
+  const rejected: BloodPassEnvRejection[] = [];
+  if (raw === undefined || raw.trim() === "") return { keys: [], rejected };
   const keys: string[] = [];
   for (const part of raw.split(",")) {
     const key = part.trim();
     if (key.length === 0) continue;
     if (!ENV_NAME_RE.test(key)) {
-      issues.push(`${controlKey} entry ${JSON.stringify(key)} is not an env name`);
+      rejected.push(rejection(key, "invalid_name"));
       continue;
     }
     if (isBloodPassEnvControlKey(key)) {
-      issues.push(`${controlKey} entry ${key} is a passthrough control variable — refused`);
+      rejected.push(rejection(key, "control_variable"));
       continue;
     }
     if (isSecretBloodEnvKey(key)) {
-      issues.push(`${controlKey} entry ${key} looks secret-bearing — refused`);
+      rejected.push(rejection(key, "secret_name"));
       continue;
     }
     const value = env[key];
     if (value !== undefined && looksLikeSecretValue(value)) {
-      issues.push(`${controlKey} entry ${key} carries a secret-shaped value — refused`);
+      rejected.push(rejection(key, "secret_value"));
       continue;
     }
     keys.push(key);
   }
-  return keys;
+  return { keys, rejected };
 }

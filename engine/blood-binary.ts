@@ -4,7 +4,8 @@ import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bloodBinaryPath } from "./blood-binary-path.js";
-import { bloodChildEnv } from "./blood-custody.js";
+import { bloodChildEnv, type BloodPassEnvRejection } from "./blood-custody.js";
+import { createLogger } from "./logger.js";
 
 /**
  * Shared Blood binary resolution and frame runner for the CLI renderers
@@ -21,6 +22,20 @@ import { bloodChildEnv } from "./blood-custody.js";
  *   4. Development fallback — `native/blood/.out/prism-blood-kernels` (the parity
  *      build produced by `bun run scripts/blood/parity.ts --build`).
  */
+
+const log = createLogger("BloodBinary");
+
+function noteChildEnvRejections(rejected: readonly BloodPassEnvRejection[]): void {
+  if (rejected.length === 0) return;
+  log.warn(JSON.stringify({ event: "blood_child_env_rejected", rejected }));
+}
+
+/** One-shot renderers/query runners get the same allowlisted child env. */
+function frameChildEnv(): Readonly<Record<string, string>> {
+  const { env, rejected } = bloodChildEnv(process.env);
+  noteChildEnvRejections(rejected);
+  return env;
+}
 
 /**
  * Run one Blood frame over a JSON payload. The payload goes over a temp file and the
@@ -41,7 +56,7 @@ export function bloodFrameText(
       timeout: 5_000,
       stdio: "pipe",
       input: "",
-      env: bloodChildEnv(process.env).env,
+      env: frameChildEnv(),
     });
     const frame = readFileSync(output, "utf8");
     return frame.length > 0 ? frame : null;
@@ -77,7 +92,7 @@ export function bloodSqliteQueryText(
       timeout: timeoutMs,
       stdio: "pipe",
       input: "",
-      env: bloodChildEnv(process.env).env,
+      env: frameChildEnv(),
     });
     const text = readFileSync(output, "utf8");
     return text.length > 0 ? text : null;
@@ -117,7 +132,7 @@ export function bloodSqliteQueryTextAsync(
     execFile(
       binary,
       [subcommand, dbPath, output, ...extraArgs],
-      { timeout: timeoutMs, encoding: "utf8", env: bloodChildEnv(process.env).env },
+      { timeout: timeoutMs, encoding: "utf8", env: frameChildEnv() },
       (error) => {
         if (error) {
           rm(dir, { recursive: true, force: true }).catch(() => {});
