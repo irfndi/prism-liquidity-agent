@@ -1,9 +1,22 @@
-import { Keypair } from "@solana/web3.js";
+import { Keypair, PublicKey } from "@solana/web3.js";
 import type { StrategyParameters } from "@meteora-ag/dlmm";
 import { BN } from "@coral-xyz/anchor";
 import * as Effect from "effect/Effect";
 import { createLogger } from "../../logger.js";
-import { AdapterError, PositionEnterError, underlyingErrorMessage } from "../../errors.js";
+import {
+  AdapterError,
+  EntryBinArrayRentError,
+  PositionEnterError,
+  underlyingErrorMessage,
+} from "../../errors.js";
+import { deriveBinArrayPda } from "../../bin-layout.js";
+import {
+  binArrayIndicesForRange,
+  finishBinArrayExistenceRead,
+  newBinArrayRentDecision,
+  newBinArrayRentSkipReason,
+  type BinArrayExistenceRead,
+} from "../../entry-bin-array-rent.js";
 import { isAmbiguousSendFailure } from "../../adapter-retry.js";
 import { signedTransactionSignature } from "../../swap-output.js";
 import { getWalletSystemLamportsRequired } from "../../live-entry-budget.js";
@@ -55,7 +68,19 @@ interface EntrySnapshotRetryInput {
   readonly depositYAtomic: string;
 }
 
-export interface EntryPositionRuntime extends Pick<AdapterApi, "enterPosition"> {}
+export interface EntryPositionRuntime extends Pick<
+  AdapterApi,
+  "enterPosition" | "countMissingBinArrays"
+> {}
+
+/** Parse a pool address without throwing out of an Effect generator. */
+function parsePoolKey(poolAddress: string): PublicKey | null {
+  try {
+    return new PublicKey(poolAddress);
+  } catch {
+    return null;
+  }
+}
 
 export function createEntryPosition(
   ctx: AdapterRuntimeContext,
@@ -114,6 +139,53 @@ export function createEntryPosition(
     if (forceSingleSided === "x") return `${tokenX}=${priceX}`;
     if (forceSingleSided === "y") return `${tokenY}=${priceY}`;
     return `${tokenX}=${priceX}, ${tokenY}=${priceY}`;
+  }
+
+  /**
+   * One batched existence read for the DLMM bin-array PDAs covering a range.
+   * `known:false` on any read problem: only CONFIRMED new arrays block an
+   * entry, so an unreadable account response is unknown, never "missing".
+   */
+  function readMissingBinArrayAccounts(
+    pool: PublicKey,
+    indices: readonly number[],
+  ): Effect.Effect<BinArrayExistenceRead, never> {
+    if (indices.length === 0) return Effect.succeed({ known: false, indices, missingIndices: [] });
+    const pdas = indices.map((index) => deriveBinArrayPda(pool, index));
+    return rpcCall((conn) => conn.getMultipleAccountsInfo(pdas)).pipe(
+      Effect.map((accounts) => finishBinArrayExistenceRead(indices, accounts)),
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          logger.warn(
+            "Bin-array existence read unavailable — new-bin-array rent gate fails open (no confirmed creation)",
+            { pool: pool.toBase58(), error: underlyingErrorMessage(error) },
+          );
+          return { known: false, indices, missingIndices: [] };
+        }),
+      ),
+    );
+  }
+
+  /** Confirmed missing bin arrays the supplied range would initialize. */
+  function countMissingBinArraysForRange(
+    poolAddress: string,
+    lowerBinId: number,
+    upperBinId: number,
+  ): Effect.Effect<
+    { readonly known: boolean; readonly missingCount: number; readonly indices: readonly number[] },
+    never
+  > {
+    const indices = binArrayIndicesForRange(lowerBinId, upperBinId);
+    if (indices === null) return Effect.succeed({ known: false, missingCount: 0, indices: [] });
+    const pool = parsePoolKey(poolAddress);
+    if (pool === null) return Effect.succeed({ known: false, missingCount: 0, indices: [] });
+    return readMissingBinArrayAccounts(pool, indices).pipe(
+      Effect.map((read) => ({
+        known: read.known,
+        missingCount: read.missingIndices.length,
+        indices: read.indices,
+      })),
+    );
   }
 
   /** Fetch and validate entry-leg prices (forced single-sided skips the unused leg). */
@@ -352,6 +424,67 @@ export function createEntryPosition(
     });
   }
 
+  /**
+   * Pre-signing new-bin-array rent abort for the FINAL funded bounds: the
+   * missing PDAs are exactly the accounts the SDK would initialize below, and
+   * their shared pool-level rent is never refunded on close. Returns null when
+   * the gate is off, the range is malformed, the read cannot confirm the
+   * accounts, or every array already exists.
+   */
+  function newBinArrayRentAbortError(
+    poolAddress: string,
+    lowerBinId: number,
+    upperBinId: number,
+  ): Effect.Effect<EntryBinArrayRentError | null, never> {
+    if (config.entryAbortNewBinArrayRent === false) return Effect.succeed(null);
+    const indices = binArrayIndicesForRange(lowerBinId, upperBinId);
+    const pool = indices === null ? null : parsePoolKey(poolAddress);
+    if (indices === null || pool === null) return Effect.succeed(null);
+    return Effect.gen(function* () {
+      const read = yield* readMissingBinArrayAccounts(pool, indices);
+      if (!read.known || read.missingIndices.length === 0) return null;
+      // Dynamic SOL price only: SOL rent is exact and always reported; USD
+      // stays null when no live price resolves (never a fabricated figure).
+      const solPriceUsd = yield* fetchTokenPrices([SOL_MINT], {
+        useFallback: false,
+      }).pipe(
+        Effect.map((prices) => prices[SOL_MINT] ?? 0),
+        Effect.catch(() => Effect.succeed(0)),
+      );
+      const rentDecision = newBinArrayRentDecision({
+        enabled: true,
+        newBinArrayCount: read.missingIndices.length,
+        solPriceUsd,
+      });
+      logger.warn("ENTRY aborted before signing — new non-refundable bin-array rent", {
+        pool: poolAddress,
+        binArrayIndices: read.missingIndices,
+        rentSol: rentDecision.rentSol,
+        rentUsd: rentDecision.rentUsd,
+      });
+      return new EntryBinArrayRentError({
+        message: newBinArrayRentSkipReason(rentDecision),
+        poolAddress,
+        newBinArrayCount: rentDecision.newBinArrayCount,
+        binArrayIndices: read.missingIndices,
+        rentLamports: rentDecision.rentLamports,
+        rentSol: rentDecision.rentSol,
+        rentUsd: rentDecision.rentUsd,
+      });
+    });
+  }
+
+  /** Fail the ENTER with the rent error when a confirmed new array exists. */
+  function requireNoNewBinArrayRent(
+    poolAddress: string,
+    lowerBinId: number,
+    upperBinId: number,
+  ): Effect.Effect<void, EntryBinArrayRentError> {
+    return newBinArrayRentAbortError(poolAddress, lowerBinId, upperBinId).pipe(
+      Effect.flatMap((error) => (error === null ? Effect.void : Effect.fail(error))),
+    );
+  }
+
   const entryApi: EntryPositionRuntime = {
     enterPosition: (poolAddress, lowerBinId, upperBinId, positionSizeUsd, options) =>
       Effect.gen(function* () {
@@ -482,6 +615,19 @@ export function createEntryPosition(
           forcedSide: forceSingleSided,
           poolAddress,
         });
+
+        // Hard pre-entry new-bin-array rent abort: the funded range's missing
+        // bin-array PDAs are exactly what the SDK's
+        // `initializePositionAndAddLiquidityByStrategy` would initialize below.
+        // Their rent is paid now and never refunded on close, so a confirmed
+        // creation aborts BEFORE the transaction is built/signed. Unknown
+        // reads (RPC failure/malformed range) fail open — only a confirmed
+        // new array may block an ENTER. EXIT/reclaim never reach this path.
+        yield* requireNoNewBinArrayRent(
+          poolAddress,
+          fundedBounds.lowerBinId,
+          fundedBounds.upperBinId,
+        );
 
         // On-chain zero-fill guard: a deposit leg can only land when the
         // range has bins on its side of the active bin (bins above active
@@ -678,6 +824,8 @@ export function createEntryPosition(
         ),
         Effect.ensuring(invalidateBalanceCaches),
       ),
+    countMissingBinArrays: (poolAddress, lowerBinId, upperBinId) =>
+      countMissingBinArraysForRange(poolAddress, lowerBinId, upperBinId),
   };
   return entryApi;
 }

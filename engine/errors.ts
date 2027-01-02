@@ -157,6 +157,27 @@ export class PositionEnterError extends Schema.TaggedError<
   cause: Schema.optionalKey(Schema.Unknown),
 }) {}
 
+/**
+ * A live ENTER was aborted BEFORE the position transaction was built/signed
+ * because the funded range would initialize new DLMM bin-array accounts. The
+ * rent is paid by the entry that creates the shared pool account and is never
+ * refunded when the position closes, so the gate refuses the burn outright.
+ * The caller classifies this as a capacity-style skip (audited, never an
+ * execution failure) and keeps the full rent estimate on the audit row.
+ */
+export class EntryBinArrayRentError extends Schema.TaggedError<
+  EntryBinArrayRentError,
+  { readonly brand: unique symbol }
+>()("EntryBinArrayRentError", {
+  message: Schema.String,
+  poolAddress: Schema.String,
+  newBinArrayCount: Schema.Number,
+  binArrayIndices: Schema.Array(Schema.Number),
+  rentLamports: Schema.Number,
+  rentSol: Schema.Number,
+  rentUsd: Schema.NullOr(Schema.Number),
+}) {}
+
 /** Pre/post wallet token deltas captured on a multi-tx partial close failure. */
 export interface PartialCloseWithdrawalEvidence {
   readonly tokenXMint?: string | undefined;
@@ -545,6 +566,34 @@ export function positionEnterErrorFrom(err: unknown): PositionEnterError | null 
   ) {
     seen.add(current);
     if (current instanceof PositionEnterError) return current;
+    if (!("cause" in current)) {
+      current = undefined;
+      continue;
+    }
+    // SAFETY: the `in` guard above proves this object carries a `cause` member.
+    current = (current as { readonly cause: unknown }).cause;
+  }
+  return null;
+}
+
+/**
+ * Find an `EntryBinArrayRentError` through adapter/Effect error wrappers.
+ * Mirrors `positionEnterErrorFrom`: the adapter wraps the structural pre-entry
+ * abort in an `AdapterError` (and Effect may wrap that again), so the caller
+ * must walk the `cause` chain to classify it as a capacity-style skip.
+ */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- error boundary: adapter/Effect failures arrive as arbitrary wrapped values (AdapterError, UnknownException, plain Errors), each checked structurally below.
+export function entryBinArrayRentErrorFrom(err: unknown): EntryBinArrayRentError | null {
+  let current: unknown = err;
+  const seen = new Set<unknown>();
+  while (
+    current !== null &&
+    current !== undefined &&
+    current instanceof Object &&
+    !seen.has(current)
+  ) {
+    seen.add(current);
+    if (current instanceof EntryBinArrayRentError) return current;
     if (!("cause" in current)) {
       current = undefined;
       continue;

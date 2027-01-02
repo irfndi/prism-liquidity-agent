@@ -57,6 +57,10 @@ import {
   mcapFloorVerdictMicro,
 } from "../scripts/blood/oracle-downtrend-guard.js";
 import { usdToMicroUsd } from "../engine/fixed-usd.js";
+import {
+  DLMM_BIN_ARRAY_RENT_LAMPORTS,
+  newBinArrayRentDecision,
+} from "../engine/entry-bin-array-rent.js";
 import type { TremorPositionState } from "../engine/tremor-exit.js";
 import {
   compoundAllocationHeadroomUsd,
@@ -1029,6 +1033,27 @@ describeIf("lean parity", () => {
         runLeanBool(`K.budget_skips(${budgetMs}n, ${elapsedMs}n, ${leanBool(isHeldPool)})`),
       ).toBe(ts);
     }
+  });
+
+  it("new-bin-array rent kernels match the TS rent decision (enabled × count)", () => {
+    for (const enabled of [true, false]) {
+      for (const count of [0, 1, 2, 3, 8]) {
+        const decision = newBinArrayRentDecision({
+          enabled,
+          newBinArrayCount: count,
+          solPriceUsd: null,
+        });
+        expect(runLeanBool(`K.new_bin_array_rent_abort(${leanBool(enabled)}, ${count}n)`)).toBe(
+          decision.abort,
+        );
+        expect(runLeanNat(`K.new_bin_array_rent_lamports(${count}n)`)).toBe(
+          BigInt(decision.rentLamports),
+        );
+      }
+    }
+    expect(runLeanNat("K.dlmm_bin_array_rent_lamports()")).toBe(
+      BigInt(DLMM_BIN_ARRAY_RENT_LAMPORTS),
+    );
   });
 
   it("exit-impact kernel matches exceedsExitImpactPct (incl. boundaries + field vector)", () => {

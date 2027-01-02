@@ -22,6 +22,7 @@ import {
   takeExitImpactLadderShadowBudget,
   type ExitImpactLadderQuote,
 } from "../exit-impact.js";
+import { NEW_BIN_ARRAY_RENT_TAG } from "../entry-bin-array-rent.js";
 import { deriveExitImpactMaxPct } from "../config/derived-policy.js";
 import { feesMeasuredOf } from "../fee-known-replay.js";
 import { resolveExpectedProfitHoldingDays } from "./paper-economics.js";
@@ -350,7 +351,7 @@ export function createDecisionExecutionHelpers(
           executionError = liveResult.error;
           executionSkipped = liveResult.skipped === true;
           positionIds = liveResult.positionIds ?? [];
-          movedLiveFunds = !executionSkipped;
+          movedLiveFunds = liveResult.fundsMoved ?? !executionSkipped;
         });
       }
 
@@ -448,7 +449,7 @@ export function createDecisionExecutionHelpers(
           executionError = liveResult.error;
           executionSkipped = liveResult.skipped === true;
           positionIds = liveResult.positionIds ?? [];
-          movedLiveFunds = !executionSkipped;
+          movedLiveFunds = liveResult.fundsMoved ?? !executionSkipped;
           if (liveResult.pendingVerification === true) {
             pendingVerification = true;
             rt.liveEntriesBlockedRestOfCycle = true;
@@ -1194,7 +1195,15 @@ export function createDecisionExecutionHelpers(
       }
       function syncEntryPostExecution(): Effect.Effect<void, Error> {
         return Effect.gen(function* () {
-          if (decision.action === "ENTER" && isEntryFundingConditionError(executionError)) {
+          if (
+            decision.action === "ENTER" &&
+            (isEntryFundingConditionError(executionError) ||
+              // A confirmed new-bin-array rent abort is a capacity-style skip,
+              // but retrying the same range every cycle would still pay prep
+              // swap costs before the same refusal — arm the bounded
+              // entry-failure backoff so the pool waits for the array.
+              decision.reasoning.includes(NEW_BIN_ARRAY_RENT_TAG))
+          ) {
             recordEntryFundingBackoff(executionError);
             return;
           }

@@ -505,6 +505,30 @@ export interface AdapterExecutionApi {
   >;
 
   /**
+   * Count the DLMM bin-array accounts the supplied range needs that do not
+   * exist on-chain yet — exactly the accounts `initializePositionAndAddLiquidityByStrategy`
+   * would initialize (and whose rent-exempt reserve the entry would pay,
+   * never refunded on close). One batched `getMultipleAccountsInfo` read.
+   *
+   * `known:false` means the read could not answer (bad range/address or RPC
+   * failure) and the caller must NOT abort: only a CONFIRMED new array may
+   * block an ENTER. Optional so legacy test doubles stay valid; absent reads
+   * as unknown. EXIT/reclaim paths never consult this.
+   */
+  readonly countMissingBinArrays?: (
+    poolAddress: string,
+    lowerBinId: number,
+    upperBinId: number,
+  ) => Effect.Effect<
+    {
+      readonly known: boolean;
+      readonly missingCount: number;
+      readonly indices: readonly number[];
+    },
+    never
+  >;
+
+  /**
    * Close a live position via the SDK's `removeLiquidity` (full-withdraw +
    * `shouldClaimAndClose`, which claims accrued swap fees AND LM rewards
    * on-chain in the same batch). All accounting fields are OPTIONAL so the

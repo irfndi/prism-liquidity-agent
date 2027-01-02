@@ -373,6 +373,16 @@ export interface AppConfigStrategy {
   // Auto-swap USDC into missing pool tokens before live ENTER
   readonly autoSwapEntry: boolean;
   /**
+   * Hard pre-entry abort when the funded range would initialize one or more
+   * new DLMM bin-array accounts (`ENTRY_ABORT_NEW_BIN_ARRAY_RENT`, default
+   * true). Bin-array rent is paid by the entry that first covers a 70-bin
+   * chunk and is never refunded when the position closes, so a confirmed new
+   * array (~0.0714 SOL each) is refused before the position transaction is
+   * built/signed. EXIT/reclaim paths are never gated. A read that cannot
+   * confirm the accounts fails open.
+   */
+  readonly entryAbortNewBinArrayRent?: boolean | undefined;
+  /**
    * DLMM deposit distribution for position creation (ENTRY_STRATEGY_TYPE).
    * `spot` (default) | `curve` | `bidask` | `auto` (`auto` resolves per pool
    * from recent volatility/trend metrics in the decision loop).
