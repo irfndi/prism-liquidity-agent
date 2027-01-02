@@ -147,15 +147,24 @@ function nav(authed: boolean): string {
 
 const LANDING = `
 <div class="hero">
-  <h1>Autonomous liquidity,<br>working for everyone.</h1>
-  <p>Prism is an autonomous market-making engine for Solana concentrated-liquidity pools. Proven strategies, copy trading and leaderboards — without giving up custody of your wallet.</p>
+  <h1>Autonomous liquidity<br>for Solana DLMM.</h1>
+  <p>Prism is an autonomous market-making engine for Meteora DLMM pools. Pick a proven strategy, copy top operators — without giving up custody of your wallet.</p>
   <a class="btn" href="/signup">Create free account</a>
+  <p class="muted" style="margin-top:14px">Start in paper-trading mode — no capital at risk.</p>
 </div>
 <div class="grid">
-  <div class="card"><h3>Strategy marketplace</h3><p>Browse and copy the best-performing liquidity strategies, ranked on a public leaderboard.</p></div>
-  <div class="card"><h3>Copy trading</h3><p>Mirror top operators automatically. Non-custodial: keys never leave your machine.</p></div>
-  <div class="card"><h3>Usage analytics</h3><p>Track your agent's scans, positions and performance from one dashboard.</p></div>
-  <div class="card"><h3>Local-first engine</h3><p>The CLI engine runs on your box and works offline; the cloud adds accounts, analytics and signals.</p></div>
+  <div class="card"><h3>Proven strategies</h3><p>Battle-tested liquidity strategies for DLMM bins — tight ranges, wide ranges, single-sided deposits — verified against historical pool data before they ship.</p></div>
+  <div class="card"><h3>Strategy marketplace</h3><p>Browse strategies from other operators, or publish your own and earn a share of the profits they make.</p></div>
+  <div class="card"><h3>Copy trading</h3><p>Mirror top operators automatically. Non-custodial: your keys never leave your machine.</p></div>
+  <div class="card"><h3>Public leaderboard</h3><p>Strategies and operators ranked on realized performance — see who actually delivers before you copy them.</p></div>
+  <div class="card"><h3>Safety first</h3><p>Every transaction waits for your manual approval, and autonomous circuit breakers halt the agent on drawdowns or compromised tokens.</p></div>
+  <div class="card"><h3>Usage analytics</h3><p>Track your agent's scans, positions and performance from one dashboard. The engine runs locally and works offline.</p></div>
+</div>
+<h2 class="section" style="text-align:center">How it works</h2>
+<div class="grid" style="padding-top:12px">
+  <div class="card"><h3>1. Create a free account</h3><p>Sign up with an email — no wallet connection or deposit required.</p></div>
+  <div class="card"><h3>2. Run the engine locally</h3><p>Install the CLI on your own box and start in paper-trading mode to test strategies risk-free.</p></div>
+  <div class="card"><h3>3. Copy or publish</h3><p>Mirror a leaderboard strategy, or list your own on the marketplace when you're ready to go live.</p></div>
 </div>
 <p class="muted" style="text-align:center;padding-bottom:40px">Early access — free while in beta. Fees and profit sharing arrive with the strategy marketplace.</p>
 `;
@@ -285,7 +294,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       if (user || !(await recentlyViewed(env, clientIp(request)))) {
         await trackEvent(env, "page_view", user?.id ?? null, request);
       }
-      return html(page("Autonomous liquidity for everyone", `${nav(!!user)}${LANDING}`));
+      return html(page("Autonomous liquidity for Solana DLMM", `${nav(!!user)}${LANDING}`));
     }
 
     if (url.pathname === "/signup" || url.pathname === "/login") {
