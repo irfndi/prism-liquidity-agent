@@ -556,16 +556,29 @@ const opsRowSchema = z.array(
 type OpsDoc = {
   readonly halt_blocks_enter: ReadonlyArray<JsonValue>;
   readonly pool_count_blocks_enter: ReadonlyArray<JsonValue>;
+  readonly halt_armed: ReadonlyArray<JsonValue>;
+  readonly halt_armed_since: ReadonlyArray<JsonValue>;
+  readonly rwa_market_hours: ReadonlyArray<JsonValue>;
   readonly volume_auth_fee_ceiling: ReadonlyArray<JsonValue>;
   readonly volume_auth_fee_outlier: ReadonlyArray<JsonValue>;
+  readonly resolve_probe_aux: ReadonlyArray<JsonValue>;
+  readonly settlement_retry_state: ReadonlyArray<JsonValue>;
 };
 
 function opsDoc(partial: Partial<OpsDoc>): OpsDoc {
+  // The binary validates the full fixture shape strictly: every section key
+  // must be present even when empty (the lenient test shim masks a missing
+  // key, so this has to mirror `emptyDoc` in engine/blood-ops-market-guards-kernels.ts).
   return {
     halt_blocks_enter: [],
     pool_count_blocks_enter: [],
+    halt_armed: [],
+    halt_armed_since: [],
+    rwa_market_hours: [],
     volume_auth_fee_ceiling: [],
     volume_auth_fee_outlier: [],
+    resolve_probe_aux: [],
+    settlement_retry_state: [],
     ...partial,
   };
 }
