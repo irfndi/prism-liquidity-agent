@@ -8648,3 +8648,107 @@ theorem ata_dust_burn_usd_ceiling_pin_refuses :
     ata_dust_burn_verdict true true 0 500000 30001 30000
       false false true false false false true = 11 := by
   decide
+
+/-! ## Auto-learning dev-blocklist on confirmed rug (Wave B) -/
+
+/-- The master switch is sovereign: with auto-learn off the kernel never
+quarantines any deployer. -/
+theorem dev_blocklist_disabled_never_quarantines :
+    ∀ (confirmed_rug deployer_known manually_allowlisted is_major_or_system : Bool),
+      dev_blocklist_quarantines false confirmed_rug deployer_known manually_allowlisted
+        is_major_or_system = false := by
+  intro confirmed_rug deployer_known manually_allowlisted is_major_or_system
+  simp [dev_blocklist_quarantines]
+
+/-- Only a CONFIRMED rug can quarantine: an unconfirmed report never blocks. -/
+theorem dev_blocklist_unconfirmed_never_quarantines :
+    ∀ (enabled deployer_known manually_allowlisted is_major_or_system : Bool),
+      dev_blocklist_quarantines enabled false deployer_known manually_allowlisted
+        is_major_or_system = false := by
+  intro enabled deployer_known manually_allowlisted is_major_or_system
+  simp [dev_blocklist_quarantines]
+
+/-- An unknown deployer (no mint authority, e.g. renounced) is never
+quarantined: the kernel has no address to attribute the rug to. -/
+theorem dev_blocklist_unknown_deployer_never_quarantines :
+    ∀ (enabled confirmed_rug manually_allowlisted is_major_or_system : Bool),
+      dev_blocklist_quarantines enabled confirmed_rug false manually_allowlisted
+        is_major_or_system = false := by
+  intro enabled confirmed_rug manually_allowlisted is_major_or_system
+  simp [dev_blocklist_quarantines]
+
+/-- A manual allowlist entry always wins over an otherwise-quarantining
+observation. -/
+theorem dev_blocklist_allowlisted_never_quarantines :
+    ∀ (enabled confirmed_rug deployer_known is_major_or_system : Bool),
+      dev_blocklist_quarantines enabled confirmed_rug deployer_known true
+        is_major_or_system = false := by
+  intro enabled confirmed_rug deployer_known is_major_or_system
+  simp [dev_blocklist_quarantines]
+
+/-- Major/system addresses are never quarantined, even on a confirmed rug. -/
+theorem dev_blocklist_major_or_system_never_quarantines :
+    ∀ (enabled confirmed_rug deployer_known manually_allowlisted : Bool),
+      dev_blocklist_quarantines enabled confirmed_rug deployer_known manually_allowlisted
+        true = false := by
+  intro enabled confirmed_rug deployer_known manually_allowlisted
+  simp [dev_blocklist_quarantines]
+
+/-- TTL monotonicity: every quarantining verdict persists an expiry at least
+`now_ms + ttl_ms`, so a short TTL can never expire a fresh rug instantly. -/
+theorem dev_blocklist_ttl_monotone :
+    ∀ (enabled confirmed_rug deployer_known manually_allowlisted is_major_or_system : Bool)
+      (now_ms ttl_ms existing : Nat),
+      dev_blocklist_quarantines enabled confirmed_rug deployer_known manually_allowlisted
+        is_major_or_system = true →
+      now_ms + ttl_ms ≤
+        dev_blocklist_new_expiry enabled confirmed_rug deployer_known manually_allowlisted
+          is_major_or_system now_ms ttl_ms existing := by
+  intro enabled confirmed_rug deployer_known manually_allowlisted is_major_or_system
+    now_ms ttl_ms existing h
+  simp [dev_blocklist_new_expiry, h, Nat.le_max_right]
+
+/-- A re-learn never shortens a longer existing quarantine. -/
+theorem dev_blocklist_never_shortens_existing :
+    ∀ (enabled confirmed_rug deployer_known manually_allowlisted is_major_or_system : Bool)
+      (now_ms ttl_ms existing : Nat),
+      existing ≤
+        dev_blocklist_new_expiry enabled confirmed_rug deployer_known manually_allowlisted
+          is_major_or_system now_ms ttl_ms existing := by
+  intro enabled confirmed_rug deployer_known manually_allowlisted is_major_or_system
+    now_ms ttl_ms existing
+  by_cases h : dev_blocklist_quarantines enabled confirmed_rug deployer_known
+      manually_allowlisted is_major_or_system
+  · simp [dev_blocklist_new_expiry, h, Nat.le_max_left]
+  · simp [dev_blocklist_new_expiry, h]
+
+/-- A skipped verdict leaves the existing expiry unchanged. -/
+theorem dev_blocklist_skip_preserves_existing :
+    ∀ (enabled confirmed_rug deployer_known manually_allowlisted is_major_or_system : Bool)
+      (now_ms ttl_ms existing : Nat),
+      dev_blocklist_quarantines enabled confirmed_rug deployer_known manually_allowlisted
+        is_major_or_system = false →
+      dev_blocklist_new_expiry enabled confirmed_rug deployer_known manually_allowlisted
+        is_major_or_system now_ms ttl_ms existing = existing := by
+  intro enabled confirmed_rug deployer_known manually_allowlisted is_major_or_system
+    now_ms ttl_ms existing h
+  simp [dev_blocklist_new_expiry, h]
+
+/-- Pin: an enabled confirmed rug with a known, non-allowlisted, non-major
+deployer quarantines. -/
+theorem dev_blocklist_pin_quarantine :
+    dev_blocklist_quarantines true true true false false = true := by decide
+
+/-- Pin: disabled auto-learn is inert. -/
+theorem dev_blocklist_pin_disabled :
+    dev_blocklist_quarantines false true true false false = false := by decide
+
+/-- Pin: expiry is `now + ttl` when that exceeds the existing row. -/
+theorem dev_blocklist_pin_expiry_extends :
+    dev_blocklist_new_expiry true true true false false 1_000_000 604_800_000 0 =
+      605_800_000 := by decide
+
+/-- Pin: a longer existing quarantine is preserved on re-learn. -/
+theorem dev_blocklist_pin_expiry_keeps_longer :
+    dev_blocklist_new_expiry true true true false false 1_000_000 604_800_000 900_000_000 =
+      900_000_000 := by decide

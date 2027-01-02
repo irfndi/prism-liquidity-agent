@@ -7612,3 +7612,73 @@ test "ata-reclaim both dust ceilings refuse above the line and allow at it" {
     let at_line = ata_reclaim_case(true, true, 500_000, 30_000, false, false, true, false, false, false, true)
     assert ata_reclaim_kernels.verdict_code(at_line) == 0
 }
+
+// Auto-learning dev-blocklist on a confirmed rug (dev-blocklist family):
+// replay the Lean laws `dev_blocklist_*` (master switch, confirmed-rug and
+// known-deployer requirements, manual-allowlist/major exemptions, TTL
+// monotonicity and no-shortening).
+
+priv fn dev_blocklist_gates(
+    enabled: bool,
+    confirmed_rug: bool,
+    deployer_known: bool,
+    manually_allowlisted: bool,
+    is_major_or_system: bool,
+) -> dev_blocklist_kernels.DevBlocklistGates {
+    dev_blocklist_kernels.DevBlocklistGates {
+        enabled: enabled,
+        confirmed_rug: confirmed_rug,
+        deployer_known: deployer_known,
+        manually_allowlisted: manually_allowlisted,
+        is_major_or_system: is_major_or_system,
+    }
+}
+
+test "dev blocklist replays the Lean pins and laws" {
+    let on = dev_blocklist_gates(true, true, true, false, false)
+    assert dev_blocklist_kernels.dev_blocklist_quarantines(on)
+    assert !dev_blocklist_kernels.dev_blocklist_quarantines(dev_blocklist_gates(false, true, true, false, false))
+    assert !dev_blocklist_kernels.dev_blocklist_quarantines(dev_blocklist_gates(true, false, true, false, false))
+    assert !dev_blocklist_kernels.dev_blocklist_quarantines(dev_blocklist_gates(true, true, false, false, false))
+    assert !dev_blocklist_kernels.dev_blocklist_quarantines(dev_blocklist_gates(true, true, true, true, false))
+    assert !dev_blocklist_kernels.dev_blocklist_quarantines(dev_blocklist_gates(true, true, true, false, true))
+    // TTL: at least now + ttl, and never shorter than an existing row.
+    assert dev_blocklist_kernels.dev_blocklist_new_expiry(on, 1_000_000, 604_800_000, 0) == 605_800_000
+    assert dev_blocklist_kernels.dev_blocklist_new_expiry(on, 1_000_000, 604_800_000, 900_000_000) == 900_000_000
+    // A skipped verdict preserves the existing expiry unchanged.
+    let off = dev_blocklist_gates(false, true, true, false, false)
+    assert dev_blocklist_kernels.dev_blocklist_new_expiry(off, 1_000_000, 604_800_000, 900_000_000) == 900_000_000
+}
+
+test "dev blocklist quarantines only under its complete gate conjunction" (seed: u64, mut random: std.Tape) {
+    let enabled = random.pick(2) == 1
+    let confirmed = random.pick(2) == 1
+    let known = random.pick(2) == 1
+    let allowlisted = random.pick(2) == 1
+    let major = random.pick(2) == 1
+    let now = random.pick(2_000_000_000)
+    let ttl = random.pick(2_592_000_000)
+    let existing = random.pick(2_000_000_000)
+    let gates = dev_blocklist_gates(enabled, confirmed, known, allowlisted, major)
+    let quarantines = dev_blocklist_kernels.dev_blocklist_quarantines(gates)
+    let expected = enabled && confirmed && known && !allowlisted && !major
+    assert quarantines == expected
+    let expiry = dev_blocklist_kernels.dev_blocklist_new_expiry(gates, now, ttl, existing)
+    let expected_expiry = if expected {
+        if existing > now + ttl { existing } else { now + ttl }
+    } else {
+        existing
+    }
+    assert expiry == expected_expiry
+    assert expiry >= existing
+    if expected {
+        assert expiry >= now + ttl
+    }
+}
+
+test "dev blocklist malformed payload decodes to none" {
+    match dev_blocklist_kernels.run("{") {
+        .None => assert true,
+        .Some(_) => assert false,
+    }
+}

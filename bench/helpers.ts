@@ -335,6 +335,11 @@ export function defaultAppConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     feeCaptureConversionCostPct: 0.05,
     rugExitLossPct: 0.5,
     rugTokenBlockMs: 604_800_000,
+    // Pinned OFF (production default false) so existing program suites keep
+    // byte-identical ENTER admission; dev-blocklist tests opt in explicitly.
+    devBlocklistAutoLearnEnabled: false,
+    devBlocklistTtlMs: 604_800_000,
+    devBlocklistAllowlist: new Set<string>(),
     tokenFailureBlockMs: 3_600_000,
     runnerSwapCostPct: 0.005,
     harvestTxCostUsdEst: 0.001,

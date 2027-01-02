@@ -329,6 +329,9 @@ export function createScanUniverseHelpers(rt: LiveProgramRuntime): ScanUniverseH
     rugExitLossPct: rt.config.rugExitLossPct,
     rugTokenBlockMs: rt.config.rugTokenBlockMs,
     stablecoinMints: rt.config.stablecoinMints,
+    devBlocklistAutoLearnEnabled: rt.config.devBlocklistAutoLearnEnabled,
+    devBlocklistTtlMs: rt.config.devBlocklistTtlMs,
+    devBlocklistAllowlist: rt.config.devBlocklistAllowlist,
   });
   // ─── Launch-mode execution state (Launch Mode v2) ────────────────────────
   // The launch radar's admitted pool set, populated by refreshLaunchScan ONLY

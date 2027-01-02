@@ -54,6 +54,7 @@ import { walletReserve } from "./parity-wallet-reserve.js";
 import { entryBand } from "./parity-entry-band.js";
 import { cooldownWin } from "./parity-cooldown-win.js";
 import { feeDecay } from "./parity-fee-decay.js";
+import { devBlocklist } from "./parity-dev-blocklist.js";
 import { trailingTp } from "./parity-trailing-tp.js";
 import { launchExit } from "./parity-launch-exit.js";
 import { smallPredicates } from "./parity-small-predicates.js";
@@ -1778,6 +1779,7 @@ const FAMILIES = [
   robinhood,
   robinhoodPermissions,
   feeDecay,
+  devBlocklist,
   trailingTp,
   launchExit,
   smallPredicates,

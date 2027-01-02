@@ -16,6 +16,7 @@ import { classifyPoolStockExposure } from "../stock-lookalike.js";
 import { evaluateQuoteAllowlist } from "../quote-allowlist.js";
 import { MAX_TRACKED_POOL_STATE } from "./cycle-support.js";
 import { failOpenPromise } from "../promise-seam.js";
+import { devBlocklistPolicyFromConfig, findDevBlocklistedDeployer } from "../dev-blocklist.js";
 import { consultTokenRisks } from "../token-risk-service.js";
 import { AgentDecision, PoolState } from "../types.js";
 import { logger } from "./cycle-support.js";
@@ -57,6 +58,7 @@ type SafetyScreeningRuntime = Pick<
   | "config"
   | "adapter"
   | "audit"
+  | "db"
   | "memory"
   | "blacklist"
   | "strategy"
@@ -505,6 +507,29 @@ export function createSafetyScreeningHelpers(rt: SafetyScreeningRuntime): Safety
           "[mint-authority-runner] Live mint authority exempted for runner pool — entry will be size-capped",
           { pool: poolAddress },
         );
+      }
+      // 2b. Auto-learned dev-blocklist (opt-in, default OFF): a confirmed rug
+      //     quarantines the rugged token's on-chain mint authority, the
+      //     documented deployer fallback. ENTER-only — EXIT, settlement and
+      //     claims never consult this gate, and a manual allowlist entry wins
+      //     over every learned row. Disabled policy performs no metadata read.
+      const devBlocklistRejection = yield* findDevBlocklistedDeployer(
+        rt.db,
+        devBlocklistPolicyFromConfig(rt.config),
+        {
+          deployers: [resolveMintAuthority(authX) ?? null, resolveMintAuthority(authY) ?? null],
+          nowMs: Date.now(),
+        },
+      );
+      if (devBlocklistRejection !== null) {
+        return {
+          rejections: yield* rejectForSafety(
+            `[dev-blocklist] deployer ${devBlocklistRejection.deployer} quarantined from a confirmed rug until ${new Date(devBlocklistRejection.expiresAtMs).toISOString()} — ENTER rejected (DEV_BLOCKLIST_ALLOWLIST exempts)`,
+          ),
+          mintAuthorityRunnerExempt: false,
+          preRunnerRejection: false,
+          universeSafetyExclusion: null,
+        };
       }
       // Deterministic local rejection precedes any network lookup: a pool
       // whose token or deployer is already in the loaded blacklist rejects

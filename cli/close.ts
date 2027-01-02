@@ -15,6 +15,11 @@ import { accumulateSolFlow, solFlowValue } from "../engine/sol-flows.js";
 import { creditSweptRewards, unpricedPricing } from "../engine/cycle/settlement-ledger.js";
 import { liveCloseCostsUsd, type LiveCloseCostsParams } from "../engine/fee-capture.js";
 import { SOL_MINT } from "../engine/constants.js";
+import {
+  DEV_BLOCKLIST_DEFAULT_TTL_MS,
+  devBlocklistPolicyFromConfig,
+  learnDevBlocklistDeployersForMints,
+} from "../engine/dev-blocklist.js";
 import { createLogger } from "../engine/logger.js";
 import { activeDaemonLock } from "./lockfile.js";
 import { buildCliPortfolioLayer } from "./runtime-adapter.js";
@@ -527,13 +532,18 @@ export function creditManualExitSweep(
   });
 }
 
+interface ManualRugBlockConfig {
+  readonly rugExitLossPct?: number | undefined;
+  readonly rugTokenBlockMs?: number | undefined;
+  readonly stablecoinMints?: ReadonlySet<string> | undefined;
+  readonly devBlocklistAutoLearnEnabled?: boolean | undefined;
+  readonly devBlocklistTtlMs?: number | undefined;
+  readonly devBlocklistAllowlist?: ReadonlySet<string> | undefined;
+}
+
 function armManualRugBlocks(
   db: DbApi,
-  config: {
-    readonly rugExitLossPct?: number | undefined;
-    readonly rugTokenBlockMs?: number | undefined;
-    readonly stablecoinMints?: ReadonlySet<string> | undefined;
-  },
+  config: ManualRugBlockConfig,
   pos: PositionRecord,
   realizedPnlUsd: number | null,
   poolState: PoolState | null,
@@ -555,14 +565,35 @@ function armManualRugBlocks(
   ).pipe(Effect.as(rugBlockedMints));
 }
 
+/** Auto-learning dev-blocklist write for a manual close (opt-in, post-close,
+ *  fail-open). Extracted from `finalizeManualClose` so the close path keeps a
+ *  readable branch budget. */
+function learnManualRugDeployers(
+  adapter: AdapterApi,
+  db: DbApi,
+  config: ManualRugBlockConfig,
+  rugBlockedMints: ReadonlyArray<string>,
+): Effect.Effect<void, never> {
+  if (config.devBlocklistAutoLearnEnabled !== true || rugBlockedMints.length === 0) {
+    return Effect.void;
+  }
+  return learnDevBlocklistDeployersForMints(
+    adapter,
+    db,
+    devBlocklistPolicyFromConfig({
+      devBlocklistAutoLearnEnabled: true,
+      devBlocklistTtlMs: config.devBlocklistTtlMs ?? DEV_BLOCKLIST_DEFAULT_TTL_MS,
+      devBlocklistAllowlist: config.devBlocklistAllowlist ?? new Set<string>(),
+      stablecoinMints: config.stablecoinMints ?? new Set<string>(),
+    }),
+    { mints: rugBlockedMints },
+  ).pipe(Effect.asVoid);
+}
+
 function finalizeManualClose(
   db: DbApi,
   adapter: AdapterApi,
-  config: {
-    readonly rugExitLossPct?: number | undefined;
-    readonly rugTokenBlockMs?: number | undefined;
-    readonly stablecoinMints?: ReadonlySet<string> | undefined;
-  },
+  config: ManualRugBlockConfig,
   pos: PositionRecord,
   result: Parameters<typeof recordManualExitEvent>[2],
   accounting: ManualCloseAccounting,
@@ -587,7 +618,18 @@ function finalizeManualClose(
       yield* recordEmptyReap(db, pos.positionPubKey);
     }
     yield* recordManualExitEvent(db, pos, result, accounting, exitSolPriceUsd, poolPrice);
-    return yield* armManualRugBlocks(db, config, pos, accounting.realizedPnlUsd, poolState);
+    const rugBlockedMints = yield* armManualRugBlocks(
+      db,
+      config,
+      pos,
+      accounting.realizedPnlUsd,
+      poolState,
+    );
+    // Auto-learning dev-blocklist (opt-in): the same confirmed-rug close also
+    // quarantines the rugged leg's mint authority. Post-close and fail-open —
+    // the token rug block above is the primary control.
+    yield* learnManualRugDeployers(adapter, db, config, rugBlockedMints);
+    return rugBlockedMints;
   });
 }
 
