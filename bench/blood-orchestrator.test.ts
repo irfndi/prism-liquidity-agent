@@ -755,6 +755,8 @@ describe("blood orchestrator primary mode (S5)", () => {
     entryScorePpm: 900_000,
     thresholdPpm: 800_000,
   };
+  const zeroLabel = { decisions: 0, mismatches: 0, fallbacks: 0 };
+  const appliedLabel = { decisions: 1, mismatches: 0, fallbacks: 0 };
 
   function primaryEnv(extra: Record<string, string> = {}) {
     return baseEnv({
@@ -782,6 +784,7 @@ describe("blood orchestrator primary mode (S5)", () => {
     expect(bloodOrchestratorShadowStats(primaryEnv())).toMatchObject({
       enabled: false,
       mode: "primary",
+      primaryByLabel: { "candidate-gate": zeroLabel, schedule: zeroLabel },
     });
     await stopBloodOrchestratorShadow();
   });
@@ -848,6 +851,17 @@ describe("blood orchestrator primary mode (S5)", () => {
     expect(shadow.primaryDecisions()).toBe(8);
     expect(shadow.primaryFallbacks()).toBe(0);
     expect(shadow.status().mismatches).toBe(0);
+    expect(bloodOrchestratorShadowStats(primaryEnv()).primaryByLabel).toEqual({
+      "candidate-gate": appliedLabel,
+      "exit-ladder": appliedLabel,
+      "exit-ordering": appliedLabel,
+      "enter-quality": appliedLabel,
+      "enter-skip": appliedLabel,
+      "rebalance-lane": appliedLabel,
+      "launch-lane": appliedLabel,
+      "weighted-score": appliedLabel,
+      schedule: zeroLabel,
+    });
     await stopBloodOrchestratorShadow();
   });
 
@@ -876,6 +890,10 @@ describe("blood orchestrator primary mode (S5)", () => {
     expect(plan.runRiskSubTick).toBe(true);
     expect(shadow.primaryDecisions()).toBe(1);
     expect(shadow.primaryFallbacks()).toBe(0);
+    expect(shadow.primaryByLabelCounters()).toMatchObject({
+      "candidate-gate": zeroLabel,
+      schedule: appliedLabel,
+    });
     await stopBloodOrchestratorShadow();
   });
 
@@ -897,6 +915,11 @@ describe("blood orchestrator primary mode (S5)", () => {
     expect(shadow.primaryFallbacks()).toBe(1);
     expect(shadow.primaryDecisions()).toBe(0);
     expect(shadow.status().mismatches).toBe(1);
+    expect(shadow.primaryByLabelCounters()).toMatchObject({
+      "candidate-gate": { decisions: 0, mismatches: 1, fallbacks: 1 },
+      "exit-ladder": zeroLabel,
+      schedule: zeroLabel,
+    });
     await stopBloodOrchestratorShadow();
   });
 
@@ -923,6 +946,11 @@ describe("blood orchestrator primary mode (S5)", () => {
     expect(plan.kind).toBe("risk_subtick");
     expect(plan.heartbeatStale).toBe(false);
     expect(shadow.primaryFallbacks()).toBe(1);
+    expect(shadow.primaryByLabelCounters().schedule).toEqual({
+      decisions: 0,
+      mismatches: 1,
+      fallbacks: 1,
+    });
     await stopBloodOrchestratorShadow();
   });
 
@@ -948,6 +976,11 @@ describe("blood orchestrator primary mode (S5)", () => {
       });
       expect(applied).toEqual({ passed: true, failures: [] });
       expect(shadow.primaryFallbacks()).toBe(1);
+      expect(shadow.primaryByLabelCounters()["candidate-gate"]).toEqual({
+        decisions: 0,
+        mismatches: 0,
+        fallbacks: 1,
+      });
       await stopBloodOrchestratorShadow();
     }
   });
@@ -976,7 +1009,21 @@ describe("blood orchestrator primary mode (S5)", () => {
       tsVerdict: { passed: true, failures: [] },
     });
     expect(applied).toEqual({ passed: true, failures: [] });
-    expect(bloodOrchestratorShadowStats({})).toMatchObject({ enabled: false, mode: "off" });
+    expect(bloodOrchestratorShadowStats({})).toMatchObject({
+      enabled: false,
+      mode: "off",
+      primaryByLabel: {
+        "candidate-gate": zeroLabel,
+        "exit-ladder": zeroLabel,
+        "exit-ordering": zeroLabel,
+        "enter-quality": zeroLabel,
+        "enter-skip": zeroLabel,
+        "rebalance-lane": zeroLabel,
+        "launch-lane": zeroLabel,
+        "weighted-score": zeroLabel,
+        schedule: zeroLabel,
+      },
+    });
   });
 });
 

@@ -639,6 +639,23 @@ describe("companion v1 discovery and diagnostic reads", () => {
       mismatches: 1,
       fallbacks: 0,
     });
+    const orchestrator = jsonObject(capabilities.bloodOrchestrator);
+    expect(Object.keys(jsonObject(orchestrator.primaryByLabel)).sort()).toEqual([
+      "candidate-gate",
+      "enter-quality",
+      "enter-skip",
+      "exit-ladder",
+      "exit-ordering",
+      "launch-lane",
+      "rebalance-lane",
+      "schedule",
+      "weighted-score",
+    ]);
+    expect(jsonObject(orchestrator.primaryByLabel)["candidate-gate"]).toEqual({
+      decisions: 0,
+      mismatches: 0,
+      fallbacks: 0,
+    });
   });
 
   it("never leaks runtime secrets through any diagnostic read", async () => {
